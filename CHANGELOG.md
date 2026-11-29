@@ -17,7 +17,32 @@ is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- **Decisions and events ship as soon as they are recorded.**
+  A member Data Plane used to send its decision and event batches to its coordinator at its membership pass, once a minute, so a decision reached the Control Plane, and Permguard Admin, 0 to 60 seconds after it was answered; a Host running both Planes sent them to itself every 2 seconds.
+  Now every durable append wakes one shipper per Host, which sends after a linger of 200 ms what is due, on ship sessions it keeps open across batches within the lease's signed `max_concurrency`, and within each task's signed `max_rate_per_minute` (a token bucket shared by the task's streams, in turn).
+  The membership pass ships nothing any more: it asks the shipper to reconcile.
+  The wire, the batches and their acknowledgements are unchanged: a member of this release ships to an older coordinator, and an older member still ships at its pass.
+- **A deferral backs off from 100 ms to 30 s**, with full jitter, instead of 1 s to 5 minutes, and a session ended by the membership's state syncs the membership at once.
+
+- **A shipping stall is judged from 30 seconds**, a reconnection and a watch pass, instead of 75: a record no longer waits for a pass, so `objectives.evidence_shipping_lag` is useful from 38s.
+- **`decisions tail --follow` and `events tail --follow` wait on the control plane** when it announces `tail-wait`, instead of asking again every second: a decision is printed as soon as its batch is acknowledged.
+
 ### Added
+
+- **Evidence freshness, measured and optionally an objective.**
+  `permguard_stream_ship_freshness_seconds` measures the wait from an append to its acknowledgement, beside `permguard_stream_ship_sessions` and `permguard_stream_ship_rounds_total{outcome}`.
+  `objectives.evidence_freshness` (100ms to 1h) declares a p99: while the last five minutes pass it the Host is `degraded: freshness`, never non-ready; it is never required, and under twice `operations.streams.ship_linger` it is inconsistent, refused from `production`.
+  The alert `PermguardEvidenceLate` fires when the p99 passes `metrics.prometheusRule.shipping.freshnessP99Seconds`, 2 by default, for ten minutes.
+- **A tail read waits for its next record.**
+  `wait_ms` on a decision or event read with no `until` (REST, and `wait_ms` on gRPC's `Read` and `ListRecords`) holds the read until a record of its scope is acknowledged or the wait ends, at most `max_wait_ms`, 25 s; beside `until` it is refused with `invalid_argument`.
+  The discovery documents announce it: `tail-wait` among the capabilities, `wait_ms` among the read parameters, `max_wait_ms` among the limits.
+  On `postgresql-s3` an instance tells the others over a database notification, sent by a thread of its own so a member's acknowledgement never waits on it, and a read waiting on one is woken by a batch another acknowledged.
+  A waiting read is authorized again at every reading, reads again at most every 100 ms however many batches arrive, and answers at once when a filtered scan reaches its bound (`more` true); once the Host drains, every waiting read answers within 250 ms.
+  A tail answered at once with nothing, by a control plane with no room for one more waiting read, waits a second before it asks again.
+- **`operations.streams.ship_linger`** (`PERMGUARD_STREAM_SHIP_LINGER`, default `200ms`, at most `5s`): how long the shipper waits after an append before it ships, so what is appended meanwhile leaves in the same batch; `0s` ships at once.
+  A coordinator that wants fewer, larger batches signs a lower `max_rate_per_minute` instead.
 
 - **`storage.backend` names where a process keeps its state.**
   `files`, the default, keeps it on the volume, as before; the setting is also read from `PERMGUARD_STORAGE_BACKEND`.

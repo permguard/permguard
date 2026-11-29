@@ -1044,6 +1044,80 @@ sections:
     tests:
       - crates/permguard-stream/src/engine/tests.rs::each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required
       - crates/permguard-stream/src/engine/tests.rs::a_silent_required_subscription_still_blocks_until_its_task_leaves_the_manifest
+  "1-architecture/6-architecture-server-host-streams.md#shipping":
+    paths:
+      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-host/src/membership/member.rs
+      - crates/permguard-host/src/membership/shipping.rs
+      - crates/permguard-host/src/membership/local.rs
+      - crates/permguard-stream/src/engine/producer/ship.rs
+    tests:
+      - crates/permguard-server/tests/peer_session.rs::a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pass
+      - crates/permguard-stream/src/engine/producer/ship.rs::a_deferral_backs_off_exponentially_up_to_its_cap
+      - crates/permguard-stream/src/engine/tests.rs::a_store_failure_is_deferred
+      - crates/permguard-stream/src/engine/tests.rs::the_handler_reports_a_fork_and_defers_a_store_failure
+  "1-architecture/6-architecture-server-host-streams.md#the-shipper":
+    paths:
+      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-stream/src/engine/producer.rs
+      - crates/permguard-host/src/composition.rs
+      - crates/permguard-core/src/config.rs
+    tests:
+      - crates/permguard-server/tests/peer_session.rs::a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pass
+      - crates/permguard-core/tests/config.rs::test_the_shipper_lingers_as_declared_within_five_seconds
+  "1-architecture/6-architecture-server-host-streams.md#the-leases-limits":
+    paths:
+      - crates/permguard-host/src/membership/shipping.rs
+      - crates/permguard-host/src/membership/task.rs
+      - crates/permguard-stream/src/engine/producer/seal.rs
+    tests:
+      - crates/permguard-host/src/membership/task/tests.rs::a_tasks_signed_rate_paces_its_batches
+      - crates/permguard-host/src/membership/shipping.rs::a_tasks_bucket_holds_a_seconds_worth_and_refills_at_its_rate
+      - crates/permguard-host/src/membership/shipping.rs::a_slow_rate_keeps_one_token_and_waits_for_the_next
+      - crates/permguard-host/src/membership/shipping.rs::a_rate_limited_answer_empties_the_bucket_for_a_second
+      - crates/permguard-host/src/membership/shipping.rs::a_new_rate_applies_from_its_revision
+      - crates/permguard-host/src/membership/shipping.rs::the_streams_of_a_task_take_turns
+      - crates/permguard-stream/src/engine/tests.rs::a_batch_over_a_subscriptions_bound_stops_it_as_unshippable
+  "1-architecture/6-architecture-server-host-streams.md#sessions":
+    paths:
+      - crates/permguard-host/src/membership/shipping.rs
+      - crates/permguard-host/src/membership/member.rs
+      - crates/permguard-host/src/membership/task.rs
+    tests:
+      - crates/permguard-host/src/membership/task/tests.rs::a_ship_session_is_kept_across_rounds
+      - crates/permguard-host/src/membership/task/tests.rs::a_suspension_ends_a_kept_session_and_the_member_syncs_at_once
+      - crates/permguard-host/src/membership/task/tests.rs::a_reset_fence_ends_a_kept_session_at_its_next_message
+      - crates/permguard-host/src/membership/shipping.rs::a_stream_in_use_is_left_to_the_round_holding_it
+      - crates/permguard-stream/src/engine/tests.rs::a_run_ships_on_after_a_repin_under_both_pins
+  "1-architecture/6-architecture-server-host-streams.md#reconciliation":
+    paths:
+      - crates/permguard-runtime/src/repin.rs
+      - crates/permguard-runtime/src/shipping.rs
+    tests:
+      - crates/permguard-server/tests/peer_session.rs::a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume
+      - crates/permguard-stream/src/engine/tests.rs::an_incomplete_drain_marks_the_streams_behind_and_shipping_settles_them
+      - crates/permguard-host/src/membership/task/tests.rs::the_ship_pass_sends_what_the_engine_has_due_and_hands_back_the_answers
+  "1-architecture/6-architecture-server-host-streams.md#the-local-task":
+    paths:
+      - crates/permguard-host/src/membership/local.rs
+      - crates/permguard-runtime/src/shipping.rs
+    tests:
+      - crates/permguard-stream/src/engine/tests.rs::a_host_ships_its_own_streams_to_itself_under_its_own_ring
+  "1-architecture/6-architecture-server-host-streams.md#freshness":
+    paths:
+      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-runtime/src/objectives.rs
+      - crates/permguard-core/src/objectives.rs
+      - lab/compose/permguard-lab.sh
+      - scripts/compose-lab.sh
+      - bench/slo.json
+    tests:
+      - crates/permguard-runtime/src/shipping.rs::the_freshness_p99_is_the_last_five_minutes
+      - crates/permguard-runtime/src/shipping.rs::a_freshness_past_its_objective_degrades_the_host_and_clears_by_itself
+      - crates/permguard-core/src/objectives.rs::evidence_freshness_is_optional_bounded_and_at_least_twice_the_linger
+      - crates/permguard-runtime/src/objectives.rs::a_record_waiting_for_a_reconnection_is_not_a_stall
+    gaps:
+      - "open (test): the freshness gate is the Compose lab's (scripts/compose-lab.sh, all-in-one and multi-data-plane), not a Rust test"
   "1-architecture/6-architecture-server-host-streams.md#signer-observations":
     paths:
       - crates/permguard-stream/src/signers.rs
@@ -2279,7 +2353,14 @@ sections:
       - crates/permguard-control-plane/src/events/read/host_reads.rs
       - crates/permguard-control-plane/src/events/import.rs
       - crates/permguard-control-plane-server/src/decisions/http.rs
+      - crates/permguard-control-plane/src/arrivals.rs
+      - crates/permguard-stream/src/engine/consumer.rs
+      - crates/permguard-s3/src/backend.rs
     tests:
+      - crates/permguard-control-plane/src/arrivals.rs::a_waiting_read_answers_when_a_record_arrives
+      - crates/permguard-control-plane/src/arrivals.rs::a_read_woken_for_another_scope_goes_on_waiting_until_its_deadline
+      - crates/permguard-control-plane/src/arrivals.rs::without_a_wait_a_read_answers_at_once_and_a_wait_is_bounded
+      - crates/permguard-stream/src/engine/tests.rs::an_append_wakes_the_shippers_and_an_ingest_its_readers_and_relays
       - crates/permguard-control-plane/src/evidence.rs::nothing_granted_under_the_plane_is_refused_before_any_lookup
       - crates/permguard-control-plane/src/decisions/read.rs::a_stream_read_names_a_host_run
       - crates/permguard-control-plane/src/decisions/read.rs::a_host_position_behind_retention_is_answered
@@ -4286,7 +4367,9 @@ sections:
       - crates/permguard-stream/src/window.rs
       - crates/permguard-stream/src/cursor.rs
       - crates/permguard-control-plane/src/query.rs
+      - crates/permguard-control-plane/src/arrivals.rs
     tests:
+      - crates/permguard-control-plane-server/src/decisions/http.rs::a_tail_waits_for_its_next_record_and_an_export_never_waits
       - crates/permguard-stream/src/window.rs::both_bounds_are_clamped_and_neither_can_be_zero
       - crates/permguard-control-plane/src/query.rs::a_query_takes_its_parameters_once_and_refuses_the_rest
       - crates/permguard-stream/src/cursor.rs::a_cursor_presented_under_other_filters_is_refused

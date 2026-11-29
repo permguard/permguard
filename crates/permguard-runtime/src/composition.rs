@@ -2465,6 +2465,25 @@ impl Composition {
                 watch_hub.relay_to(Arc::clone(&relayed.0));
                 relayed.0.listen(Arc::downgrade(&watch_hub))
             });
+        // On a backend other instances share, a batch a consumer here acknowledges wakes the tails
+        // waiting on them, and theirs the ones waiting here (iteration 04, WP-33.2).
+        let _arrivals = match (&shared, &ingests) {
+            (Some(shared), Some((decisions, events))) => shared
+                .handle::<permguard_host::composition::ArrivalsRelayed>()
+                .map(|relayed| {
+                    let relay = Arc::clone(&relayed.0);
+                    decisions.add_relay(Arc::new(move || relay.send("decisions")));
+                    let relay = Arc::clone(&relayed.0);
+                    events.add_relay(Arc::new(move || relay.send("events")));
+                    let (decisions, events) = (Arc::clone(decisions), Arc::clone(events));
+                    relayed.0.listen(Box::new(move |stream| match stream {
+                        "decisions" => decisions.heard(),
+                        "events" => events.heard(),
+                        _ => {}
+                    }))
+                }),
+            _ => None,
+        };
         // The coordinator side of the re-pin pass, with the Host API's member side (WP-4.5).
         let mut local_shipper: Option<Arc<permguard_host::membership::local::LocalShipping>> = None;
         let mut repinning_coordinator: Option<
@@ -3017,9 +3036,21 @@ impl Composition {
         if let Some(api) = serving.as_ref() {
             crate::shipping::resume(api, config.shutdown_drain_timeout()).await;
         }
-        // The local ship tasks run on their own short pass: the Control Plane reads what this
-        // Host decided within seconds, not at the next re-pin pass.
-        let _local_shipping = local_shipper.map(crate::shipping::drive_local);
+        // One shipper for the memberships' ship tasks and the local ones, woken by every durable
+        // append (iteration 04, WP-31.3): what is decided reaches its Control Plane within the
+        // linger, not at a pass.
+        let _shipping = serving.as_ref().and_then(|api| {
+            crate::shipping::drive_observed(
+                Arc::clone(api),
+                config.ship_linger(),
+                Some(crate::shipping::Observing {
+                    health: context.health().clone(),
+                    metrics: context.metrics().clone(),
+                    objective: objectives.evidence_freshness,
+                }),
+            )
+        });
+        drop(local_shipper);
         // A `shared-bounded` member imports on a pass its bound can meet, every half of it, and
         // the re-pin pass leaves the import to it (BUG-0130).
         let shared_bounded =
@@ -3300,6 +3331,7 @@ fn objectives_checked(
         audit_checkpoints_max_lag: config.audit_checkpoints_max_lag(),
         backup_retention: config.backup_retention(),
         host_quota_bytes: storage.quotas.host.bytes,
+        ship_linger: Some(config.ship_linger()),
     };
     let missing = objectives.missing();
     let inconsistent = objectives.inconsistencies(&limits);

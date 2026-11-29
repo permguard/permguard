@@ -25,7 +25,14 @@
 # stopped, answering nothing and restarted, S3 stopped, an instance killed while it rotates keys
 # and revokes tokens, rotations and revocations at once on both, and a load. BACKEND=import runs it with its Control Plane on
 # files first (`docker-compose.lab.import.yml`), stops it, imports its volume into PostgreSQL and
-# S3 with `permguard migrate import`, serves it from there and proves the profile again.
+# S3 with `permguard migrate import`, serves it from there and proves the profile again. The
+# all-in-one and the multi-data-plane prove the evidence freshness, from a decision's answer to its
+# durable acknowledgement by the Control Plane (iteration 04): LAB_FRESHNESS_SAMPLES samples, six by
+# default, the worst held to bench/slo.json's `freshness_ms`; LAB_FRESHNESS_P99_MS=0 only measures.
+# SHIP_DRILLS=1 runs the shipping drills on the multi-data-plane (iteration 04, WP-35.1): the
+# coordinator stopped, cut from the network, frozen, killed in a burst and restored from a snapshot,
+# a member killed in a burst, and a burst from both members; every decision answered is proved held
+# by the coordinator, and the time it took reported.
 set -euo pipefail
 
 # Written for the bash macOS ships, 3.2: no negative indexes, no empty array expanded under `-u`.
@@ -111,6 +118,22 @@ run_profile() {
         [ "${code}" = 0 ]
     }
 
+    # Evidence freshness (iteration 04, WP-32.2): the worst sample held to the product's target
+    # (bench/slo.json), `local_p99` for a Host to itself and `member_p99` for a member to its
+    # coordinator, scaled as the latency is on an engine nested in a virtual machine.
+    # LAB_FRESHNESS_P99_MS overrides it; `0` measures without gating.
+    freshness() {
+        local key objective
+        key=member_p99
+        [ "$1" != all-in-one ] || key=local_p99
+        objective="${LAB_FRESHNESS_P99_MS:-$(jq -r --arg key "${key}" --arg scale "${LAB_P99_OBJECTIVE_SCALE:-1}" \
+            '.freshness_ms[$key] * ($scale | tonumber) | floor' bench/slo.json)}"
+        [ "${objective}" != 0 ] || objective=""
+        dc run --rm -e "LAB_FRESHNESS_P99_MS=${objective}" \
+            -e "LAB_FRESHNESS_SAMPLES=${LAB_FRESHNESS_SAMPLES:-6}" \
+            -e "LAB_FRESHNESS_TIMEOUT=${LAB_FRESHNESS_TIMEOUT:-120}" lab assert "$1" freshness
+    }
+
     # The resilience drills (WP-29.1): the servers stopped, paused and killed from here, what each
     # drill proves asserted from the lab's tools, its log under ARTIFACTS.
     run_drills() {
@@ -154,6 +177,106 @@ run_profile() {
         drill load
         step "${profile}: what it must prove, after the drills"
         dc run --rm lab assert "${profile}" || failed "an assertion failed after the drills"
+    }
+
+    # The shipping drills (iteration 04, WP-35.1) on the multi-data-plane: what each fault does is
+    # done from here, the decisions and the proof that every one answered is held by the
+    # coordinator from the lab's tools; the time each took is reported at the end.
+    run_ship_drills() {
+        local container volume snapshot burst ended
+        ship() {
+            local phase="$1"
+            shift
+            dc run --rm "$@" lab assert "${profile}" "ship-${phase}" || failed "the shipping drill ${phase} failed"
+        }
+        decide() { ship decide -e "SHIP_HOSTS=$1" -e "SHIP_COUNT=$2" -e "SHIP_WORKERS=${3:-1}" -e "SHIP_CUT=${4:-0}"; }
+        # The fault lifted, on the host's clock, which the engine's virtual machine keeps in step:
+        # a drill's recovery is measured from here, the restart included.
+        lifted() { ended="$(python3 -c 'import time; print(int(time.time() * 1000))')"; }
+        drained() { ship drained -e "SHIP_LABEL=$1" -e "SHIP_BOUND=${2:-120}" -e "SHIP_SINCE_MS=${ended}"; }
+        coordinator_up() { dc up -d --no-deps --wait control-plane 2>/dev/null || failed "the coordinator did not serve again"; }
+        container="$(dc ps -q control-plane)"
+        volume="${project}_control-plane-state"
+        snapshot="${project}_ship-snapshot"
+
+        step "${profile}: shipping drills"
+        ship before
+
+        step "${profile}: drill: the coordinator stopped, the members decide"
+        dc stop control-plane >/dev/null 2>&1 || failed "the coordinator did not stop"
+        decide "data-plane-a data-plane-b" 20
+        lifted
+        coordinator_up
+        drained "coordinator stopped, then started"
+
+        step "${profile}: drill: the coordinator cut from the network"
+        docker network disconnect "${project}_default" "${container}" || failed "the coordinator was not cut"
+        decide "data-plane-a data-plane-b" 20
+        sleep 20
+        lifted
+        docker network connect --alias control-plane "${project}_default" "${container}" ||
+            failed "the coordinator was not reconnected"
+        drained "coordinator cut from the network for 20 s"
+
+        # A disk that answers nothing at all, the worst of a slow one: the coordinator's process
+        # and its disk stop together, every connection held open.
+        step "${profile}: drill: the coordinator frozen"
+        docker pause "${container}" >/dev/null || failed "the coordinator was not frozen"
+        decide "data-plane-a data-plane-b" 20
+        sleep 20
+        lifted
+        docker unpause "${container}" >/dev/null || failed "the coordinator was not thawed"
+        drained "coordinator frozen for 20 s"
+
+        step "${profile}: drill: a member killed in the middle of a burst"
+        # Several seconds of decisions, the member killed a second and a half in: the phase fails
+        # unless the kill cut the burst short, so the drill is the one it says.
+        decide data-plane-a 4000 4 1 &
+        burst=$!
+        sleep 1.5
+        docker kill -s KILL "$(dc ps -q data-plane-a)" >/dev/null || failed "data-plane-a was not killed"
+        wait "${burst}" || failed "the burst on data-plane-a failed"
+        lifted
+        dc up -d --no-deps --wait data-plane-a 2>/dev/null || failed "data-plane-a did not serve again"
+        drained "member killed in the middle of a burst, then started"
+
+        step "${profile}: drill: the coordinator killed in the middle of a burst"
+        # The members go on deciding: the kill falls while their batches are being ingested.
+        decide "data-plane-a data-plane-b" 3000 4 &
+        burst=$!
+        sleep 1.5
+        docker kill -s KILL "${container}" >/dev/null || failed "the coordinator was not killed"
+        wait "${burst}" || failed "the burst failed"
+        lifted
+        coordinator_up
+        drained "coordinator killed in the middle of a burst, then started"
+
+        step "${profile}: drill: a burst from both members at once"
+        decide "data-plane-a data-plane-b" 600 8
+        lifted
+        drained "burst of 1200 decisions from two members, 16 at once" 300
+
+        step "${profile}: drill: the coordinator restored from a snapshot"
+        dc stop control-plane >/dev/null 2>&1 || failed "the coordinator did not stop"
+        docker volume create "${snapshot}" >/dev/null
+        # As root: the server's own user cannot write a volume the engine just made.
+        docker run --rm --user 0 --entrypoint sh -v "${volume}:/from:ro" -v "${snapshot}:/to" \
+            "${PERMGUARD_LAB_IMAGE}" -c 'cp -a /from/. /to/' || failed "no snapshot of the coordinator"
+        coordinator_up
+        decide "data-plane-a data-plane-b" 20
+        lifted
+        drained "decisions after the snapshot"
+        dc stop control-plane >/dev/null 2>&1 || failed "the coordinator did not stop"
+        docker run --rm --user 0 --entrypoint sh -v "${snapshot}:/from:ro" -v "${volume}:/to" \
+            "${PERMGUARD_LAB_IMAGE}" -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/' ||
+            failed "the coordinator was not restored"
+        docker volume rm "${snapshot}" >/dev/null || true
+        lifted
+        coordinator_up
+        decide "data-plane-a data-plane-b" 10
+        drained "coordinator restored from a snapshot behind its members" 180
+
+        ship report
     }
 
     step "${profile}: a fresh project, ${project}"
@@ -214,6 +337,10 @@ run_profile() {
     if [ "${profile}" = all-in-one ]; then
         step "${profile}: service accounts, keys and tokens of the Authority Plane"
         dc run --rm lab assert "${profile}" authority || failed "an Authority Plane assertion failed"
+        step "${profile}: evidence freshness to its own Control Plane (iteration 04)"
+        freshness "${profile}" || failed "the evidence freshness passed its objective"
+        step "${profile}: a tail waiting on the Control Plane answers with the next decision (iteration 04)"
+        dc run --rm lab assert "${profile}" tail-wait || failed "the waiting read was not woken"
     fi
     if [ "${profile}" = multi-data-plane ]; then
         step "${profile}: decisions by the Authority Plane's tokens"
@@ -225,8 +352,13 @@ run_profile() {
         objective="$(jq -r --arg scale "${LAB_P99_OBJECTIVE_SCALE:-1}" '.p99_ms.required * ($scale | tonumber)' bench/slo.json)"
         dc run --rm -e "LAB_P99_OBJECTIVE_MS=${objective}" lab assert "${profile}" latency ||
             failed "the evaluation latency passed its objective"
+        step "${profile}: evidence freshness from a member to its coordinator (iteration 04)"
+        freshness "${profile}" || failed "the evidence freshness passed its objective"
         step "${profile}: the Authority Plane rotates its token key, the members follow (WP-12.6)"
         dc run --rm lab assert "${profile}" rotation || failed "a member did not follow the token key's rotation"
+        if [ "${SHIP_DRILLS:-0}" = 1 ]; then
+            run_ship_drills
+        fi
         step "${profile}: the Control Plane stopped, the members decide on what they hold"
         dc stop control-plane >/dev/null 2>&1 || failed "the Control Plane did not stop"
         dc run --rm lab assert "${profile}" offline || failed "a member stopped deciding without its Control Plane"

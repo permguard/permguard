@@ -2256,9 +2256,45 @@ pub struct Shipment {
     pub last_seq: u64,
 }
 
+/// What an engine calls once an append is durable (iteration 04, WP-31.1): the shipper's wake.
+/// It must return at once, holding no lock the append path takes: it only signals.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Tells the other instances of a backend they share that a consumer here acknowledged a batch of
+/// `stream`, `decisions` or `events`, and hears theirs (iteration 04, WP-33.2,
+/// `3-control-plane/3` Reads): a tail waiting on another instance reads again. A notification lost
+/// costs a waiting read its wait at most.
+pub trait ArrivalRelay: Send + Sync {
+    /// Tells the other instances.
+    fn send(&self, stream: &str);
+
+    /// Hands `heard` each stream another instance announces, until the answer is dropped.
+    fn listen(
+        &self,
+        heard: Box<dyn Fn(&str) + Send + Sync>,
+    ) -> Box<dyn std::any::Any + Send + Sync>;
+}
+
+/// The arrivals relay a backend hands the composition, as one of its handles.
+#[derive(Clone)]
+pub struct ArrivalsRelayed(pub Arc<dyn ArrivalRelay>);
+
+impl std::fmt::Debug for ArrivalsRelayed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArrivalsRelayed").finish_non_exhaustive()
+    }
+}
+
 /// What shipping a stream's batches to a coordinator needs of the engine (WP-5.4, owner
-/// decision): the member's pass drives the task sessions, the engine keeps the subscriptions.
+/// decision): the shippers drive the task sessions, the engine keeps the subscriptions.
 pub trait StreamShipping: Send + Sync {
+    /// Registers `wake`, called once every append is durable, so a shipper ships what an append
+    /// made due without waiting for a pass (iteration 04, `1-architecture/6` Shipping). An engine
+    /// that produces nothing calls it never.
+    fn on_append(&self, wake: Wake) {
+        let _ = wake;
+    }
+
     /// The resources of the streams `subscription` ships now: a paused subscription whose epoch
     /// moved resumes; one backing off or stopped is not due.
     fn due(&self, subscription: &Subscribed<'_>) -> Result<Vec<String>, String>;
@@ -2529,6 +2565,13 @@ pub trait StreamImport: Send + Sync {
 /// What a Plane reads of a stream the Host consumes (WP-6.1, owner decision of 2026-10-18): the
 /// public reads answer from the consumer in-process, one copy.
 pub trait StreamConsumerReads: Send + Sync {
+    /// Registers `wake`, called once an ingest acknowledged a batch here, or another instance
+    /// said it did one (iteration 04, `3-control-plane/3` Reads): a tail waiting for a record reads
+    /// again. A consumer that ingests nothing calls it never.
+    fn on_ingest(&self, wake: Wake) {
+        let _ = wake;
+    }
+
     /// The runs held over `resource`, by producer and then the order they opened.
     fn runs(&self, resource: &Resource) -> Result<Vec<ConsumedRun>, String>;
 
@@ -2643,6 +2686,11 @@ impl StreamConsumer {
 
     pub fn runs(&self, resource: &Resource) -> Result<Vec<ConsumedRun>, String> {
         self.reads.runs(resource)
+    }
+
+    /// Registers `wake` with the consumer: called once an ingest acknowledged a batch.
+    pub fn on_ingest(&self, wake: Wake) {
+        self.reads.on_ingest(wake);
     }
 
     /// The signers of each run over `resource` (WP-6.2b).

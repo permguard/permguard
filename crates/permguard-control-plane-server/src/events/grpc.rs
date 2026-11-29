@@ -40,8 +40,9 @@ impl EventLog for crate::served::Served<EventFacade> {
             scope_of(&asked).map_err(|refused| status_of(&refused, self.0.disclosure))?;
         // Same gate and resolution as the HTTP list, so the two transports narrow to the same
         // records (WP-6.3c).
-        let scope = match self.0.gate(&actor, scope) {
-            Ok(scope) => scope,
+        // A tail that waits is authorized again at every reading below.
+        match self.0.gate(&actor, scope.clone()) {
+            Ok(_) => {}
             Err(crate::evidence::Gated::Denied(denial)) => {
                 self.0.denied(kind);
                 return Err(crate::wire::grpc_denial(&denial));
@@ -49,9 +50,11 @@ impl EventLog for crate::served::Served<EventFacade> {
             Err(crate::evidence::Gated::Refused(error)) => {
                 return Err(read_status(error, self.0.disclosure));
             }
-        };
+        }
         let filters =
             filters_of(&asked).map_err(|refused| status_of(&refused, self.0.disclosure))?;
+        let wait = crate::query::wait_of(asked.wait_ms, !asked.until.is_empty())
+            .map_err(|refused| status_of(&refused, self.0.disclosure))?;
         let window = permguard_stream::Window {
             from: (!asked.from.is_empty()).then(|| asked.from.clone()),
             until: (!asked.until.is_empty())
@@ -62,11 +65,45 @@ impl EventLog for crate::served::Served<EventFacade> {
             proof: asked.proof,
         };
 
-        let facade = self.0.clone();
-        let page =
-            tokio::task::spawn_blocking(move || facade.read(&scope, &filters, &window, kind))
-                .await
-                .unwrap_or_else(|error| Err(read::ReadError::Unavailable(error.to_string())));
+        // Waiting for the next event, exactly as on HTTP (iteration 04, WP-33.1).
+        let arrivals = std::sync::Arc::clone(&self.0.arrivals);
+        let page = arrivals
+            .read_waiting(
+                wait,
+                || {
+                    let (facade, actor, scope, filters, window) = (
+                        self.0.clone(),
+                        std::sync::Arc::clone(&actor),
+                        scope.clone(),
+                        filters.clone(),
+                        window.clone(),
+                    );
+                    Box::pin(async move {
+                        tokio::task::spawn_blocking(move || {
+                            let scope = facade.gate(&actor, scope)?;
+                            facade
+                                .read(&scope, &filters, &window, kind)
+                                .map_err(crate::evidence::Gated::Refused)
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            Err(crate::evidence::Gated::Refused(
+                                read::ReadError::Unavailable(error.to_string()),
+                            ))
+                        })
+                    })
+                },
+                crate::query::answers,
+            )
+            .await;
+        let page = match page {
+            Ok(page) => Ok(page),
+            Err(crate::evidence::Gated::Denied(denial)) => {
+                self.0.denied(kind);
+                return Err(crate::wire::grpc_denial(&denial));
+            }
+            Err(crate::evidence::Gated::Refused(error)) => Err(error),
+        };
 
         match page {
             Ok(page) => Ok(Response::new(ListRecordsResponse {
@@ -312,6 +349,7 @@ impl EventLog for crate::served::Served<EventFacade> {
                 ("max_records".to_owned(), document.limits.max_records),
                 ("max_bytes".to_owned(), document.limits.max_bytes),
                 ("max_examined".to_owned(), document.limits.max_examined),
+                ("max_wait_ms".to_owned(), document.limits.max_wait_ms),
             ]
             .into_iter()
             .collect(),

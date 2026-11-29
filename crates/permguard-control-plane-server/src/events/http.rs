@@ -370,22 +370,61 @@ async fn serve(
     asked: Asked,
     kind: &'static str,
 ) -> Response {
-    // Authorization before any lookup that could say whether the ledger exists (WP-6.3c).
-    let scope = match facade.gate(&actor, scope) {
-        Ok(scope) => scope,
+    // Authorization before any lookup that could say whether the ledger exists (WP-6.3c); a tail
+    // that waits is authorized again at every reading below.
+    match facade.gate(&actor, scope.clone()) {
+        Ok(_) => {}
         Err(crate::evidence::Gated::Denied(denial)) => {
             facade.denied(kind);
             return wire::http_denial(&denial);
         }
         Err(crate::evidence::Gated::Refused(error)) => return read_refusal(&facade, error),
+    }
+    let wait = match asked.query.wait() {
+        Ok(wait) => wait,
+        Err(error) => return refuse(&facade, error),
     };
     let window = asked.window();
     let filters = asked.filters.clone();
-    let page = {
-        let (facade, scope) = (facade.clone(), scope.clone());
-        tokio::task::spawn_blocking(move || facade.read(&scope, &filters, &window, kind))
-            .await
-            .unwrap_or_else(|error| Err(read::ReadError::Unavailable(error.to_string())))
+    // A tail asking to wait reads again each time a batch is acknowledged, until it holds an
+    // event (iteration 04, WP-33.1).
+    let arrivals = std::sync::Arc::clone(&facade.arrivals);
+    let page = arrivals
+        .read_waiting(
+            wait,
+            || {
+                let (facade, actor, scope, filters, window) = (
+                    facade.clone(),
+                    Arc::clone(&actor),
+                    scope.clone(),
+                    filters.clone(),
+                    window.clone(),
+                );
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let scope = facade.gate(&actor, scope)?;
+                        facade
+                            .read(&scope, &filters, &window, kind)
+                            .map_err(crate::evidence::Gated::Refused)
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(crate::evidence::Gated::Refused(
+                            read::ReadError::Unavailable(error.to_string()),
+                        ))
+                    })
+                })
+            },
+            crate::query::answers,
+        )
+        .await;
+    let page = match page {
+        Ok(page) => Ok(page),
+        Err(crate::evidence::Gated::Denied(denial)) => {
+            facade.denied(kind);
+            return wire::http_denial(&denial);
+        }
+        Err(crate::evidence::Gated::Refused(error)) => Err(error),
     };
 
     match page {
@@ -876,6 +915,7 @@ mod openapi {
             authorization: std::sync::Arc::new(
                 permguard_host::composition::Authorization::permissive(),
             ),
+            arrivals: std::sync::Arc::default(),
         };
         for (error, code) in [
             (CursorError::Forged, "forged"),
@@ -950,6 +990,7 @@ mod gate {
                     permguard_core::authz::Selector::parse(selector).expect("a selector"),
                 ),
             ])),
+            arrivals: Arc::default(),
         }
     }
 
@@ -1024,7 +1065,7 @@ mod gate {
             ),
             ("", "control-plane", "bootstrap", "v1alpha1", None)
         );
-        for name in ["max_records", "max_bytes", "max_examined"] {
+        for name in ["max_records", "max_bytes", "max_examined", "max_wait_ms"] {
             assert_eq!(
                 serde_json::json!(over_grpc.limits[name]),
                 document["limits"][name],
