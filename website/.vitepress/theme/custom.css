@@ -1534,7 +1534,7 @@
 }
 
 /* The line under the navigation bar: a hairline instead of the solid black VitePress draws on the
-   dark theme, as on the Soglia site. */
+   dark theme. */
 :root {
   --vp-nav-divider-color: rgba(15, 23, 32, .08);
 }

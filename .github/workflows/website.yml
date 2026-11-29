@@ -5,12 +5,10 @@
 #
 #   /                the Permguard documentation, `latest`, built from `main`
 #   /MAJOR.MINOR/    each documented line, built from its newest `vMAJOR.MINOR.PATCH` tag
-#   /soglia/         the Soglia site, built from permguard/soglia
 #
 # Pages replaces the whole site on each deploy, so each deploy rebuilds all of it
 # (see `website/scripts/build-versions.sh`). Deploys run only from `main`, which the `github-pages`
 # environment allows: a release tag asks for a fresh run on `main`, and that run picks the tag up.
-# The daily schedule brings Soglia changes in even when nothing changed here.
 
 name: website
 
@@ -26,10 +24,6 @@ on:
     paths:
       - "website/**"
       - ".github/workflows/website.yml"
-  schedule:
-    - cron: "17 3 * * *"
-  repository_dispatch:
-    types: [soglia-docs]
   workflow_dispatch:
 
 permissions:
@@ -81,11 +75,6 @@ jobs:
         with:
           # Every release tag is needed to build its version.
           fetch-depth: 0
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: permguard/soglia
-          ref: main
-          path: .soglia
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -97,15 +86,6 @@ jobs:
           "${RUNNER_TEMP}/site"
           "${{ steps.pages.outputs.base_path }}"
           "${{ steps.pages.outputs.base_url }}"
-      - name: build Soglia under /soglia
-        working-directory: .soglia/website
-        env:
-          VITEPRESS_BASE: ${{ steps.pages.outputs.base_path }}/soglia
-        run: |
-          npm ci --no-audit --no-fund
-          npm run docs:build
-          mkdir -p "${RUNNER_TEMP}/site/soglia"
-          cp -R .vitepress/dist/. "${RUNNER_TEMP}/site/soglia/"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/site

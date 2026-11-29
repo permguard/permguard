@@ -14,8 +14,7 @@
 <p align="center">
   <a href="https://permguard.com"><b>Website</b></a> ·
   <a href="https://docs.permguard.com/"><b>Documentation</b></a> ·
-  <a href="#five-minutes"><b>Five minutes</b></a> ·
-  <a href="https://github.com/permguard/soglia"><b>Soglia</b></a>
+  <a href="#five-minutes"><b>Five minutes</b></a>
 </p>
 
 **Authorization policy, versioned like code and shipped like code.**
@@ -1072,7 +1071,6 @@ See the organization-wide [contribution rules](https://github.com/permguard/.git
 ## Part of a bigger picture
 
 Permguard is the Policy Decision Point of the [Permguard organization](https://github.com/permguard).
-[Soglia](https://github.com/permguard/soglia), in development, is the runtime where AI agents run confined: Permguard decides, Soglia confines.
 
 ## License
 
