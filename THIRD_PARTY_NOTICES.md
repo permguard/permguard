@@ -19,7 +19,7 @@ says so and its repository is the authority.
 
 ## Packages
 
-491 packages.
+492 packages.
 
 | Package | Version | Licence | Source |
 | ------- | ------- | ------- | ------ |
@@ -132,6 +132,7 @@ says so and its repository is the authority.
 | `errno` | 0.3.14 | MIT OR Apache-2.0 | https://github.com/lambda-fairy/rust-errno |
 | `fallible-iterator` | 0.2.0 | MIT/Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator |
 | `fancy-regex` | 0.19.2 | MIT | https://github.com/fancy-regex/fancy-regex |
+| `fancy-regex` | 0.20.2 | MIT | https://github.com/fancy-regex/fancy-regex |
 | `fastrand` | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/fastrand |
 | `find-msvc-tools` | 0.1.14 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | `fixedbitset` | 0.5.7 | MIT OR Apache-2.0 | https://github.com/petgraph/fixedbitset |
@@ -199,11 +200,11 @@ says so and its repository is the authority.
 | `jiff-tzdb-platform` | 0.1.3 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | `js-sys` | 0.3.106 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
 | `jsonschema` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema` | 0.59.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
 | `jsonschema-regex` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema-regex` | 0.59.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-regex` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
 | `jsonschema-value` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema-value` | 0.59.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-value` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
 | `keccak` | 0.1.6 | Apache-2.0 OR MIT | https://github.com/RustCrypto/sponges/tree/master/keccak |
 | `lalrpop` | 0.22.2 | Apache-2.0 OR MIT | https://github.com/lalrpop/lalrpop |
 | `lalrpop-util` | 0.22.2 | Apache-2.0 OR MIT | https://github.com/lalrpop/lalrpop |
@@ -321,7 +322,7 @@ says so and its repository is the authority.
 | `ref-cast` | 1.0.27 | MIT OR Apache-2.0 | https://github.com/dtolnay/ref-cast |
 | `ref-cast-impl` | 1.0.27 | MIT OR Apache-2.0 | https://github.com/dtolnay/ref-cast |
 | `referencing` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `referencing` | 0.59.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `referencing` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
 | `regex` | 1.13.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regex-automata` | 0.4.18 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regex-syntax` | 0.8.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
