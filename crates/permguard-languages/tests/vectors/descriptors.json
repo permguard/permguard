@@ -7,7 +7,7 @@
         "language_version": "4.11.0",
         "engine_name": "cedar-policy",
         "engine_version": "4.11.0",
-        "engine_build": "sha256:f40bb42e2737b15af6b2fa436e03f2063a0a31a57fc8d54fac9c1534912cc3a9",
+        "engine_build": "sha256:710a0fa7769cd738bfdd0dd9d103c3cf91a060d9d1709acbd0f59124e424e69c",
         "experimental": false,
         "evaluation_interfaces": [
           {
@@ -51,7 +51,7 @@
           "reason": "Cedar evaluation terminates by construction and holds no state between requests"
         }
       },
-      "digest": "sha256:925accc491bf725943af5252aa03b5d700bafaf498e5cacdd0266ef464b95bbb"
+      "digest": "sha256:8bb5f6b9ff42b64e7bd1314d080e2fef6d8430feb7f25ea2fdf9e58950849149"
     },
     {
       "descriptor": {
@@ -59,7 +59,7 @@
         "language_version": "1.0.0",
         "engine_name": "dogwood-language",
         "engine_version": "1.1.0",
-        "engine_build": "sha256:e83ffc3784ed6b146939d51b35ef29d81606116cb64f48ad34b4304dce2493cd",
+        "engine_build": "sha256:d334ef494fbcdc6bad41ea4f29b72a0f97961b538a460cd85e0c317b682b1fad",
         "experimental": true,
         "evaluation_interfaces": [
           {
@@ -112,7 +112,7 @@
           "reason": "provider work is bounded by operation and data-size limits but not by wall clock, and upstream offers no cancellation (LANG-08): from production upward a partition carrying providers is refused at load, and one without them runs in-process"
         }
       },
-      "digest": "sha256:897efa447fa213521f88835952726a9af4fce182ec235b9a8fcf9d1f0ab3d2d0"
+      "digest": "sha256:946c878bd7face2f9b818f3e09d9e9199ab2b87923d358a6bd121a576f45762e"
     },
     {
       "descriptor": {
@@ -120,7 +120,7 @@
         "language_version": "1.0.0",
         "engine_name": "regorus",
         "engine_version": "0.12.0",
-        "engine_build": "sha256:661a13b86aeb9dbce5e325626e175d3235f8b6d1de2f75318df4e283263612fa",
+        "engine_build": "sha256:809058ac619e2be44d91186d278b8ad0afbc87b8e03da159aec56714e3b8583f",
         "experimental": false,
         "evaluation_interfaces": [
           {
@@ -184,7 +184,7 @@
           "reason": "one decreasing deadline bounds each partition's work; memory is not bounded in-process (LANG-04), so from production upward every partition compiles and evaluates in the supervised worker, or is refused"
         }
       },
-      "digest": "sha256:ed371ed5c77b61b8510cd3d209106b4e151f8e2aa55347f77634a852b0e87804"
+      "digest": "sha256:9a7aa67c4a34f7093c31ab8e3f456157fdcbfc6a11c71a3c969ef122313769f1"
     }
   ]
 }

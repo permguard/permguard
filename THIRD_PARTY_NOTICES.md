@@ -19,7 +19,7 @@ says so and its repository is the authority.
 
 ## Packages
 
-491 packages.
+492 packages.
 
 | Package | Version | Licence | Source |
 | ------- | ------- | ------- | ------ |
@@ -79,10 +79,10 @@ says so and its repository is the authority.
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/stream-ciphers |
 | `chrono` | 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono |
 | `chrono-tz` | 0.10.4 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono-tz |
-| `clap` | 4.6.7 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
+| `clap` | 4.6.9 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
 | `clap_builder` | 4.6.7 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
-| `clap_complete` | 4.6.11 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
-| `clap_derive` | 4.6.7 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
+| `clap_complete` | 4.6.12 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
+| `clap_derive` | 4.6.9 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
 | `clap_lex` | 1.1.1 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
 | `cmov` | 0.5.4 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | `cobs` | 0.3.0 | MIT OR Apache-2.0 | https://github.com/jamesmunns/cobs.rs |
@@ -132,6 +132,7 @@ says so and its repository is the authority.
 | `errno` | 0.3.14 | MIT OR Apache-2.0 | https://github.com/lambda-fairy/rust-errno |
 | `fallible-iterator` | 0.2.0 | MIT/Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator |
 | `fancy-regex` | 0.19.2 | MIT | https://github.com/fancy-regex/fancy-regex |
+| `fancy-regex` | 0.20.2 | MIT | https://github.com/fancy-regex/fancy-regex |
 | `fastrand` | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/fastrand |
 | `find-msvc-tools` | 0.1.14 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | `fixedbitset` | 0.5.7 | MIT OR Apache-2.0 | https://github.com/petgraph/fixedbitset |
@@ -199,11 +200,11 @@ says so and its repository is the authority.
 | `jiff-tzdb-platform` | 0.1.3 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | `js-sys` | 0.3.106 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
 | `jsonschema` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema` | 0.59.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
 | `jsonschema-regex` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema-regex` | 0.59.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-regex` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
 | `jsonschema-value` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema-value` | 0.59.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-value` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
 | `keccak` | 0.1.6 | Apache-2.0 OR MIT | https://github.com/RustCrypto/sponges/tree/master/keccak |
 | `lalrpop` | 0.22.2 | Apache-2.0 OR MIT | https://github.com/lalrpop/lalrpop |
 | `lalrpop-util` | 0.22.2 | Apache-2.0 OR MIT | https://github.com/lalrpop/lalrpop |
@@ -321,7 +322,7 @@ says so and its repository is the authority.
 | `ref-cast` | 1.0.27 | MIT OR Apache-2.0 | https://github.com/dtolnay/ref-cast |
 | `ref-cast-impl` | 1.0.27 | MIT OR Apache-2.0 | https://github.com/dtolnay/ref-cast |
 | `referencing` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `referencing` | 0.59.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `referencing` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
 | `regex` | 1.13.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regex-automata` | 0.4.18 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regex-syntax` | 0.8.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
@@ -382,7 +383,7 @@ says so and its repository is the authority.
 | `strum_macros` | 0.28.0 | MIT | https://github.com/Peternator7/strum |
 | `subtle` | 2.6.1 | BSD-3-Clause | https://github.com/dalek-cryptography/subtle |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
-| `syn` | 3.0.6 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
+| `syn` | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | `sync_wrapper` | 1.0.2 | Apache-2.0 | https://github.com/Actyx/sync_wrapper |
 | `synstructure` | 0.13.2 | MIT | https://github.com/mystor/synstructure |
 | `synstructure` | 0.14.0 | MIT | https://github.com/mystor/synstructure |
@@ -394,8 +395,8 @@ says so and its repository is the authority.
 | `thiserror-impl` | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | `thread_local` | 1.1.10 | MIT OR Apache-2.0 | https://github.com/Amanieu/thread_local-rs |
-| `tikv-jemalloc-sys` | 0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7 | MIT/Apache-2.0 | https://github.com/tikv/jemallocator |
-| `tikv-jemallocator` | 0.6.1 | MIT/Apache-2.0 | https://github.com/tikv/jemallocator |
+| `tikv-jemalloc-sys` | 0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8 | MIT/Apache-2.0 | https://github.com/tikv/jemallocator |
+| `tikv-jemallocator` | 0.7.0 | MIT/Apache-2.0 | https://github.com/tikv/jemallocator |
 | `time` | 0.3.55 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
 | `time-core` | 0.1.9 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
 | `time-macros` | 0.2.32 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
@@ -507,7 +508,7 @@ says so and its repository is the authority.
 | `zerocopy-derive` | 0.8.59 | BSD-2-Clause OR Apache-2.0 OR MIT | https://github.com/google/zerocopy |
 | `zerofrom` | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `zerofrom-derive` | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| `zeroize` | 1.9.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
+| `zeroize` | 1.9.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | `zeroize_derive` | 1.5.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | `zerotrie` | 0.2.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `zerovec` | 0.11.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
