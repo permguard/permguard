@@ -258,7 +258,7 @@ pub struct Globals {
     #[arg(short, long, global = true, default_value = ".", value_name = "DIR")]
     pub workdir: PathBuf,
 
-    /// Configuration file to read and write, instead of ~/.permguard/config.yml.
+    /// Configuration file to read and write, instead of ~/.permguard/cli/config.yml.
     #[arg(long, global = true, env = "PERMGUARD_CONFIG", value_name = "FILE")]
     pub config: Option<String>,
 
@@ -3094,7 +3094,7 @@ pub enum AuthorityAction {
         subcommand_negates_reqs = true,
         after_help = "A new token is written to a new file only its owner reads.
 
-Examples:\n  permguard authority token --out ~/.permguard/token\n  permguard authority token --scope decision.evaluate --lifetime 600 --out token.jwt\n  permguard authority token forget\n  permguard authority token revoke"
+Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard authority token --scope decision.evaluate --lifetime 600 --out token.jwt\n  permguard authority token forget\n  permguard authority token revoke"
     )]
     Token {
         #[command(subcommand)]

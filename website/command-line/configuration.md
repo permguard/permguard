@@ -19,7 +19,7 @@ The last two sections say what a command prints and the status it exits with, wh
 
 ## Where a value comes from
 
-<div class="pgx-cli-steps" role="img" aria-label="A setting is read from the first layer that states it: a flag, then a PERMGUARD environment variable, then the configuration file at ~/.permguard/config.yml, then the compiled default.">
+<div class="pgx-cli-steps" role="img" aria-label="A setting is read from the first layer that states it: a flag, then a PERMGUARD environment variable, then the configuration file at ~/.permguard/cli/config.yml, then the compiled default.">
   <article class="pgx-cli-steps__accent"><b>01</b><strong>Flag</strong><span>what you typed: always wins</span></article>
   <article><b>02</b><strong>Environment</strong><span><code>PERMGUARD_*</code> for a deployment or a CI job</span></article>
   <article><b>03</b><strong>Configuration file</strong><span>your own context, once</span></article>
@@ -36,7 +36,7 @@ The compiled defaults point the Control Plane at `http://127.0.0.1:6443` and the
 | `-o, --output <OUTPUT>`          |                                    | `terminal` (default), `json` or `yaml`                                              |
 | `-v, --verbose`                  |                                    | narrates what is being done, on stderr                                              |
 | `-w, --workdir <DIR>`            |                                    | the directory relative paths are resolved against; `.` by default                   |
-| `--config <FILE>`                | `PERMGUARD_CONFIG`                 | the configuration file, instead of `~/.permguard/config.yml`                        |
+| `--config <FILE>`                | `PERMGUARD_CONFIG`                 | the configuration file, instead of `~/.permguard/cli/config.yml`                    |
 | `--control-endpoint <URL>`       | `PERMGUARD_CONTROL_PLANE_ENDPOINT` | where the Control Plane is reached                                                  |
 | `--data-endpoint <URL>`          | `PERMGUARD_DATA_PLANE_ENDPOINT`    | where the Data Plane is reached                                                     |
 | `--host-endpoint <URL>`          | `PERMGUARD_HOST_ENDPOINT`          | where the Host listener is reached                                                  |
@@ -92,7 +92,7 @@ A command authenticates in one of two ways:
 | a bearer token file | `--token-file`, or `auth.token_file`                             | sends the token as it is; the file is readable by its owner only                           |
 | an access key       | `--secret-key-file` (and `--access-key`), `--authority-endpoint` | obtains a token at the Authority Plane, keeps it, and sends it when no token file is given |
 
-A kept token lives under `~/.permguard/tokens/`, in a file only its owner reads, and is reused until a minute before it expires.
+A kept token lives under `~/.permguard/cli/tokens/`, in a file only its owner reads, and is reused until a minute before it expires.
 `auth.client.scope` (`PERMGUARD_CLIENT_SCOPE`) narrows the operations the token asks for; unset, it asks for all of the account's.
 `permguard authority token forget` drops the kept token, and `permguard authority token revoke` revokes it on every Plane: see [Authority](./authority#tokens).
 
@@ -104,7 +104,7 @@ permguard --authority-endpoint https://permguard.example:8443 --secret-key-file 
 
 ## The configuration file
 
-The file is `~/.permguard/config.yml`, or the one `--config` or `PERMGUARD_CONFIG` names.
+The file is `~/.permguard/cli/config.yml`, or the one `--config` or `PERMGUARD_CONFIG` names.
 The `config` commands read and write it; they never contact a server.
 
 ```sh

@@ -855,7 +855,7 @@ assert_all_in_one_authority() {
             fail "${scheme}: the account ${name} was not created"
         pg --authority-endpoint "${scheme}://all-in-one:8443" authority keys create "${name}" \
             --secret-out "${key}" >/dev/null || fail "${scheme}: no key for ${name}"
-        rm -rf "${HOME}/.permguard/tokens"
+        rm -rf "${HOME}/.permguard/cli/tokens"
         answer="$(zones_with "${key}" "${scheme}")"
         jq -e '.zones | length >= 1' >/dev/null 2>&1 <<<"${answer}" ||
             fail "${scheme}: ${name} does not read the catalog: ${answer}"
@@ -867,7 +867,7 @@ assert_all_in_one_authority() {
         log "${scheme}: ${name} reads the catalog and is refused a write"
 
         pg authority service-accounts suspend "${name}" >/dev/null
-        rm -rf "${HOME}/.permguard/tokens"
+        rm -rf "${HOME}/.permguard/cli/tokens"
         answer="$(zones_with "${key}" "${scheme}")"
         grep -Eq 'unauthenticated|invalid_client' <<<"${answer}" ||
             fail "${scheme}: a suspended ${name} still reads: ${answer}"

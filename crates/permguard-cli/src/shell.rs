@@ -10,7 +10,7 @@
 //! # How a setting is decided
 //!
 //! A flag beats the environment, the environment beats the configuration file in
-//! `~/.permguard/config.yml`, and the file beats the default compiled in. `permguard config show`
+//! `~/.permguard/cli/config.yml`, and the file beats the default compiled in. `permguard config show`
 //! reports which of those four each value came from, which is the question an operator asks when a
 //! command talks to the wrong server.
 //!

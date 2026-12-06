@@ -31,8 +31,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Where the configuration file lives, under the user's home.
+/// Where the configuration file lives, under the user's home: the command line's own folder,
+/// `~/.permguard/cli`, beside Permguard Admin's `admin/` and Desktop's `desktop/`.
 const CONFIG_DIRECTORY: &str = ".permguard";
+const CONFIG_FOLDER: &str = "cli";
 const CONFIG_FILE: &str = "config.yml";
 
 /// What is written at the top of a file this CLI creates.
@@ -573,7 +575,10 @@ pub fn config_path(explicit: Option<&str>) -> Result<PathBuf, Error> {
         return Ok(PathBuf::from(path));
     }
 
-    Ok(home_directory()?.join(CONFIG_DIRECTORY).join(CONFIG_FILE))
+    Ok(home_directory()?
+        .join(CONFIG_DIRECTORY)
+        .join(CONFIG_FOLDER)
+        .join(CONFIG_FILE))
 }
 
 /// The user's home directory, from the environment.

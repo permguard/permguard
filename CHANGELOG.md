@@ -19,6 +19,10 @@ is cut.
 
 ### Changed
 
+- **The command line keeps its configuration in its own folder, `~/.permguard/cli/`.**
+  The default file is now `~/.permguard/cli/config.yml` and kept tokens are under `~/.permguard/cli/tokens/`, beside Permguard Admin's `~/.permguard/admin/` and Desktop's `~/.permguard/desktop/`.
+  Nothing is migrated: the old `~/.permguard/config.yml` is no longer read, so set its values again with `permguard config set`, then remove it and `~/.permguard/tokens/` by hand.
+  `--config` and `PERMGUARD_CONFIG` are unchanged.
 - **Decisions and events ship as soon as they are recorded.**
   A member Data Plane used to send its decision and event batches to its coordinator at its membership pass, once a minute, so a decision reached the Control Plane, and Permguard Admin, 0 to 60 seconds after it was answered; a Host running both Planes sent them to itself every 2 seconds.
   Now every durable append wakes one shipper per Host, which sends after a linger of 200 ms what is due, on ship sessions it keeps open across batches within the lease's signed `max_concurrency`, and within each task's signed `max_rate_per_minute` (a token bucket shared by the task's streams, in turn).

@@ -5,7 +5,7 @@
 //! key, from the flags or the configuration, obtain a token at the Authority Plane's token
 //! endpoint; every command that reaches a Plane or a Host API sends it when no `--token-file` is
 //! given. The token is kept in `tokens/` beside the configuration file the command reads,
-//! `~/.permguard/tokens/` by default, in a file only its owner reads, keyed by
+//! `~/.permguard/cli/tokens/` by default, in a file only its owner reads, keyed by
 //! the access key, whether flagged, configured or named by the key file, its secret key, the
 //! Authority Plane and what it asked for, and reused until a minute before it expires. Nothing here traces a secret or a token: the trace names the access key and the expiry.
 
@@ -251,7 +251,7 @@ fn cache_name(access_key: &str, secret: &str, endpoint: &str, scope: Option<&str
 
 /// Where the token for this client is kept: in `tokens/` beside the configuration file the
 /// command reads, so `--config` and `PERMGUARD_CONFIG` move the cache with it; with the default
-/// file, `~/.permguard/tokens/` (BUG-0338).
+/// file, `~/.permguard/cli/tokens/` (BUG-0338).
 fn cache_path(
     store: &Store,
     access_key: &str,

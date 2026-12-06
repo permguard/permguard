@@ -3966,3 +3966,55 @@ fn a_real_event_export_of_host_batches_verifies_offline() {
     altered["records"][1]["observed_at"] = serde_json::json!("2001-01-01T00:00:00Z");
     assert_eq!(verify(&altered).status.code(), Some(2), "a record altered");
 }
+
+/// The configuration lives in the command line's own folder, `~/.permguard/cli/`, beside Permguard
+/// Admin's `admin/` and Desktop's `desktop/`; nothing is written at the old place,
+/// `~/.permguard/config.yml`, and nothing there is read or moved.
+#[test]
+fn the_default_configuration_is_in_the_command_lines_own_folder() {
+    let home = scratch("home-config");
+    std::fs::create_dir_all(home.join(".permguard")).expect("the old folder");
+    std::fs::write(
+        home.join(".permguard").join("config.yml"),
+        "controlPlane:\n  endpoint: http://old-place:6443\n",
+    )
+    .expect("an old configuration");
+    let permguard = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_permguard"))
+            .args(args)
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("PERMGUARD_CONFIG")
+            .env_remove("PERMGUARD_CONTROL_ENDPOINT")
+            .env_remove("PERMGUARD_TLS_CA_FILE")
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("the binary runs")
+    };
+
+    let set = permguard(&[
+        "config",
+        "set",
+        "control-plane.endpoint",
+        "http://127.0.0.1:7443",
+    ]);
+    assert!(set.status.success(), "{}", stderr(&set));
+
+    let written = std::fs::read_to_string(home.join(".permguard").join("cli").join("config.yml"))
+        .expect("the configuration is written under ~/.permguard/cli");
+    assert!(written.contains("http://127.0.0.1:7443"), "{written}");
+    assert_eq!(
+        std::fs::read_to_string(home.join(".permguard").join("config.yml")).expect("left alone"),
+        "controlPlane:\n  endpoint: http://old-place:6443\n",
+        "the old file is neither rewritten nor moved"
+    );
+
+    let shown = permguard(&["config", "get", "control-plane.endpoint"]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    assert!(
+        stdout(&shown).contains("http://127.0.0.1:7443") && !stdout(&shown).contains("old-place"),
+        "{}",
+        stdout(&shown)
+    );
+}

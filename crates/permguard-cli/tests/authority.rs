@@ -468,7 +468,10 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             Some(dir.join("tokens").as_path()),
             "{kept}"
         );
-        assert!(!dir.join(".permguard").join("tokens").exists(), "{scheme}");
+        assert!(
+            !dir.join(".permguard").join("cli").join("tokens").exists(),
+            "{scheme}"
+        );
         let kept_jti = kept["jti"].as_str().expect("a jti").to_owned();
 
         // Its own bearer revokes it, without `tokens.revoke`, and it is kept no more.
