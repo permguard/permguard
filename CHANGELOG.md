@@ -17,6 +17,10 @@ is cut.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.1.35] - 2026-12-06
+
 ### Changed
 
 - **The command line keeps its configuration in its own folder, `~/.permguard/cli/`.**
@@ -32,41 +36,6 @@ is cut.
 
 - **A shipping stall is judged from 30 seconds**, a reconnection and a watch pass, instead of 75: a record no longer waits for a pass, so `objectives.evidence_shipping_lag` is useful from 38s.
 - **`decisions tail --follow` and `events tail --follow` wait on the control plane** when it announces `tail-wait`, instead of asking again every second: a decision is printed as soon as its batch is acknowledged.
-
-### Added
-
-- **Evidence freshness, measured and optionally an objective.**
-  `permguard_stream_ship_freshness_seconds` measures the wait from an append to its acknowledgement, beside `permguard_stream_ship_sessions` and `permguard_stream_ship_rounds_total{outcome}`.
-  `objectives.evidence_freshness` (100ms to 1h) declares a p99: while the last five minutes pass it the Host is `degraded: freshness`, never non-ready; it is never required, and under twice `operations.streams.ship_linger` it is inconsistent, refused from `production`.
-  The alert `PermguardEvidenceLate` fires when the p99 passes `metrics.prometheusRule.shipping.freshnessP99Seconds`, 2 by default, for ten minutes.
-- **A tail read waits for its next record.**
-  `wait_ms` on a decision or event read with no `until` (REST, and `wait_ms` on gRPC's `Read` and `ListRecords`) holds the read until a record of its scope is acknowledged or the wait ends, at most `max_wait_ms`, 25 s; beside `until` it is refused with `invalid_argument`.
-  The discovery documents announce it: `tail-wait` among the capabilities, `wait_ms` among the read parameters, `max_wait_ms` among the limits.
-  On `postgresql-s3` an instance tells the others over a database notification, sent by a thread of its own so a member's acknowledgement never waits on it, and a read waiting on one is woken by a batch another acknowledged.
-  A waiting read is authorized again at every reading, reads again at most every 100 ms however many batches arrive, and answers at once when a filtered scan reaches its bound (`more` true); once the Host drains, every waiting read answers within 250 ms.
-  A tail answered at once with nothing, by a control plane with no room for one more waiting read, waits a second before it asks again.
-- **`operations.streams.ship_linger`** (`PERMGUARD_STREAM_SHIP_LINGER`, default `200ms`, at most `5s`): how long the shipper waits after an append before it ships, so what is appended meanwhile leaves in the same batch; `0s` ships at once.
-  A coordinator that wants fewer, larger batches signs a lower `max_rate_per_minute` instead.
-
-- **`storage.backend` names where a process keeps its state.**
-  `files`, the default, keeps it on the volume, as before; the setting is also read from `PERMGUARD_STORAGE_BACKEND`.
-  `postgresql-s3` keeps a Control Plane's state, and its Authority Plane's, in a PostgreSQL database and an S3 bucket, named under `storage.postgresql` and `storage.s3` (`PERMGUARD_STORAGE_POSTGRESQL_*`, `PERMGUARD_STORAGE_S3_*`), with no volume; a Data Plane keeps its volume and is refused on it.
-  Where a process keeps no volume, a backup, a restore, `volume claim`, `volume verify` and `migrate plan` answer `storage_backend_unsupported` and change nothing.
-- **Several Control Plane instances behind one address.**
-  On `postgresql-s3` the instances serve one catalog, one Host identity and one set of memberships, and any of them answers any request; the work that must run once runs under a lease.
-  The chart runs several replicas, `controlPlane.replicaCount` or `autoscaling`, on that backend only, and refuses `autogenerate` with them: the instances share the Host's own secrets from one Secret.
-- **Readiness follows the backend.**
-  An instance on `postgresql-s3` asks the database and the bucket every 5 seconds whether they answer, and holds readiness, `degraded: storage_backend`, while either does not: it then makes no change and issues no token.
-- **Offline commands on `postgresql-s3`.**
-  `permguard migrate import` moves a stopped server's volume into the backend, and the server starts there as the same Host.
-  `permguard host audit copy --out <DIRECTORY>` copies the trails out of the database and the bucket for `audit verify`, and `permguard evidence rotate-cursor-root` rotates an evidence store's cursor root.
-  `host identity provision --if-missing` and `host grants bootstrap` take the server's configuration, `--server-config`, in place of `--volume`.
-- **A Data Plane names the endpoints of its Control Plane's instances.**
-  `host.coordinator_endpoints`, or `PERMGUARD_HOST_COORDINATOR_ENDPOINTS`, one `<host_id> <endpoint> ...` line per coordinator.
-  A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; the pinned identity is proven on whichever answers.
-
-### Changed
-
 - **A push to a ledger waits while that ledger is swept.**
   The garbage collection held a ledger's transfer sessions on a store of its own, so a push negotiated during a sweep was not kept out: an object it had been told was present could be removed before its commit, which was then refused for the missing object and had to be pushed again.
   A ledger now has one store for the life of the process, and a push, a collection, an export, an import and the check at load go through it.
@@ -114,6 +83,38 @@ is cut.
   A suspension, a resumption, a deletion, a narrowing of scopes and a deleted key write the account first and its tokens second; a process that died between the two left the tokens valid.
   The Authority Plane now completes the tokens from the accounts at every start, before it serves, logs `authority.tokens_completed` and records `authority.tokens.completed` in the audit trail with how many it ended and how many it suspended; it does not serve when it cannot.
   The same pass ends the tokens of a key that `authority admin-key` removed to make room for a new one, which used to stay valid until they expired.
+
+### Added
+
+- **Evidence freshness, measured and optionally an objective.**
+  `permguard_stream_ship_freshness_seconds` measures the wait from an append to its acknowledgement, beside `permguard_stream_ship_sessions` and `permguard_stream_ship_rounds_total{outcome}`.
+  `objectives.evidence_freshness` (100ms to 1h) declares a p99: while the last five minutes pass it the Host is `degraded: freshness`, never non-ready; it is never required, and under twice `operations.streams.ship_linger` it is inconsistent, refused from `production`.
+  The alert `PermguardEvidenceLate` fires when the p99 passes `metrics.prometheusRule.shipping.freshnessP99Seconds`, 2 by default, for ten minutes.
+- **A tail read waits for its next record.**
+  `wait_ms` on a decision or event read with no `until` (REST, and `wait_ms` on gRPC's `Read` and `ListRecords`) holds the read until a record of its scope is acknowledged or the wait ends, at most `max_wait_ms`, 25 s; beside `until` it is refused with `invalid_argument`.
+  The discovery documents announce it: `tail-wait` among the capabilities, `wait_ms` among the read parameters, `max_wait_ms` among the limits.
+  On `postgresql-s3` an instance tells the others over a database notification, sent by a thread of its own so a member's acknowledgement never waits on it, and a read waiting on one is woken by a batch another acknowledged.
+  A waiting read is authorized again at every reading, reads again at most every 100 ms however many batches arrive, and answers at once when a filtered scan reaches its bound (`more` true); once the Host drains, every waiting read answers within 250 ms.
+  A tail answered at once with nothing, by a control plane with no room for one more waiting read, waits a second before it asks again.
+- **`operations.streams.ship_linger`** (`PERMGUARD_STREAM_SHIP_LINGER`, default `200ms`, at most `5s`): how long the shipper waits after an append before it ships, so what is appended meanwhile leaves in the same batch; `0s` ships at once.
+  A coordinator that wants fewer, larger batches signs a lower `max_rate_per_minute` instead.
+
+- **`storage.backend` names where a process keeps its state.**
+  `files`, the default, keeps it on the volume, as before; the setting is also read from `PERMGUARD_STORAGE_BACKEND`.
+  `postgresql-s3` keeps a Control Plane's state, and its Authority Plane's, in a PostgreSQL database and an S3 bucket, named under `storage.postgresql` and `storage.s3` (`PERMGUARD_STORAGE_POSTGRESQL_*`, `PERMGUARD_STORAGE_S3_*`), with no volume; a Data Plane keeps its volume and is refused on it.
+  Where a process keeps no volume, a backup, a restore, `volume claim`, `volume verify` and `migrate plan` answer `storage_backend_unsupported` and change nothing.
+- **Several Control Plane instances behind one address.**
+  On `postgresql-s3` the instances serve one catalog, one Host identity and one set of memberships, and any of them answers any request; the work that must run once runs under a lease.
+  The chart runs several replicas, `controlPlane.replicaCount` or `autoscaling`, on that backend only, and refuses `autogenerate` with them: the instances share the Host's own secrets from one Secret.
+- **Readiness follows the backend.**
+  An instance on `postgresql-s3` asks the database and the bucket every 5 seconds whether they answer, and holds readiness, `degraded: storage_backend`, while either does not: it then makes no change and issues no token.
+- **Offline commands on `postgresql-s3`.**
+  `permguard migrate import` moves a stopped server's volume into the backend, and the server starts there as the same Host.
+  `permguard host audit copy --out <DIRECTORY>` copies the trails out of the database and the bucket for `audit verify`, and `permguard evidence rotate-cursor-root` rotates an evidence store's cursor root.
+  `host identity provision --if-missing` and `host grants bootstrap` take the server's configuration, `--server-config`, in place of `--volume`.
+- **A Data Plane names the endpoints of its Control Plane's instances.**
+  `host.coordinator_endpoints`, or `PERMGUARD_HOST_COORDINATOR_ENDPOINTS`, one `<host_id> <endpoint> ...` line per coordinator.
+  A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; the pinned identity is proven on whichever answers.
 
 ## [0.1.34] - 2026-11-20
 
