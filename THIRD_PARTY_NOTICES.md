@@ -79,8 +79,8 @@ says so and its repository is the authority.
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/stream-ciphers |
 | `chrono` | 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono |
 | `chrono-tz` | 0.10.4 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono-tz |
-| `clap` | 4.6.9 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
-| `clap_builder` | 4.6.7 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
+| `clap` | 4.6.10 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
+| `clap_builder` | 4.6.10 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
 | `clap_complete` | 4.6.12 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
 | `clap_derive` | 4.6.9 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
 | `clap_lex` | 1.1.1 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
@@ -171,7 +171,7 @@ says so and its repository is the authority.
 | `httparse` | 1.10.1 | MIT OR Apache-2.0 | https://github.com/seanmonstar/httparse |
 | `httpdate` | 1.0.3 | MIT OR Apache-2.0 | https://github.com/pyfisch/httpdate |
 | `hybrid-array` | 0.4.15 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hybrid-array |
-| `hyper` | 1.12.0 | MIT | https://github.com/hyperium/hyper |
+| `hyper` | 1.13.0 | MIT | https://github.com/hyperium/hyper |
 | `hyper-timeout` | 0.5.2 | MIT OR Apache-2.0 | https://github.com/hjr3/hyper-timeout |
 | `hyper-util` | 0.1.21 | MIT | https://github.com/hyperium/hyper-util |
 | `iana-time-zone` | 0.1.65 | MIT OR Apache-2.0 | https://github.com/strawlab/iana-time-zone |
@@ -284,7 +284,7 @@ says so and its repository is the authority.
 | `pico-args` | 0.5.0 | MIT | https://github.com/RazrFalcon/pico-args |
 | `pin-project` | 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project |
 | `pin-project-internal` | 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project |
-| `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
 | `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic-util |
 | `postcard` | 1.1.3 | MIT OR Apache-2.0 | https://github.com/jamesmunns/postcard |
@@ -358,7 +358,7 @@ says so and its repository is the authority.
 | `serde_spanned` | 1.1.1 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `serde_with` | 3.24.0 | MIT OR Apache-2.0 | https://github.com/jonasbb/serde_with/ |
 | `serde_with_macros` | 3.24.0 | MIT OR Apache-2.0 | https://github.com/jonasbb/serde_with/ |
-| `sha2` | 0.11.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | `sha3` | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | `sharded-slab` | 0.1.7 | MIT | https://github.com/hawkw/sharded-slab |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
