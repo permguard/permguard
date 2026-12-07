@@ -46,15 +46,18 @@ pub mod listeners;
 pub mod settings;
 
 pub use discovery::{
-    DiscoveredPlane, InterfaceLink, PlaneConfiguration, PlaneDescriptor, PlaneId,
-    discovered_planes, plane_configuration, plane_http_base, server_configuration_document,
-    streams_document, streams_route,
+    DiscoveredPlane, InterfaceLink, PlaneConfiguration, PlaneDescriptor, PlaneId, PlaneKeys,
+    discovered_planes, plane_configuration, plane_discovery_routes, plane_http_base,
+    plane_keys_route, server_configuration_document, streams_document, streams_route,
 };
 pub use factories::build_settings;
 pub use permguard_core::planes::{PlaneAddress, PlaneAddresses, PlaneTls};
 /// What the Control and the Data Plane read from their sections beyond flat settings: their
 /// modules apply them through [`PlaneModule::structured`].
 pub use permguard_runtime::planes::{control_plane_section, data_plane_section};
+/// The caller a request acts as, which the surface decided before any route of a Plane runs: what
+/// a Plane's handler authorizes with its registration's `Authorization` (HX-6).
+pub use permguard_transport::ActorOf;
 pub use settings::*;
 
 use discovery::{plane_enabled, plane_required};

@@ -199,6 +199,7 @@ pub struct Declaration {
     public_rings: Vec<RingId>,
     audit: Vec<(&'static str, &'static [&'static str])>,
     audit_records: Vec<crate::audit::ActionSchema>,
+    operations: Vec<permguard_core::authz::operations::PlaneOperation>,
     zone_keys: Vec<crate::secrets::ZonePurpose>,
     streams: Vec<String>,
     read_streams: Vec<String>,
@@ -243,6 +244,17 @@ impl Declaration {
     pub fn audits<T: AuditSchema>(mut self) -> Self {
         self.audit.push((T::NAME, T::ACTIONS));
         self.audit_records.extend_from_slice(T::RECORDS);
+        self
+    }
+
+    /// Declares the operations of its own this Plane's routes authorize (HX-6): each named
+    /// `<plane>.<verb>`, applying under `plane/<plane>` alone. A token's scope may name them, and
+    /// so may a public grant of the Host that runs the Plane, as their class allows.
+    pub fn authorizes(
+        mut self,
+        operations: &[permguard_core::authz::operations::PlaneOperation],
+    ) -> Self {
+        self.operations.extend_from_slice(operations);
         self
     }
 
@@ -354,6 +366,12 @@ impl Declaration {
     pub fn own_actions(&self) -> &[crate::audit::ActionSchema] {
         &self.audit_records
     }
+
+    /// The operations of its own this Plane's routes authorize (HX-6). The runtime checks the
+    /// public grants against them, and hands them to the Authority Plane beside it.
+    pub fn own_operations(&self) -> &[permguard_core::authz::operations::PlaneOperation] {
+        &self.operations
+    }
 }
 
 /// Why composition refused a declaration or a handle.
@@ -381,6 +399,8 @@ pub enum CompositionError {
     /// A Plane registered an audit action outside its own domain or root, or declared one that
     /// neither it nor the Host registers (HX-5).
     ForeignAction { plane: String, action: String },
+    /// A Plane declared an operation that is not named under it (HX-6).
+    ForeignOperation { plane: String, operation: String },
 }
 
 /// The content types the Host identity signs and no Plane may declare as its artifact: a verifier
@@ -418,6 +438,12 @@ impl std::fmt::Display for CompositionError {
                 "the plane `{plane}` declared the audit action `{action}`: an action a Plane \
                  registers is named `{plane}.<verb>` and rooted at `plane/{plane}`, and every \
                  action a schema lists is registered by the Host or by the Plane"
+            ),
+            Self::ForeignOperation { plane, operation } => write!(
+                f,
+                "the plane `{plane}` declared the operation `{operation}`: an operation a Plane \
+                 declares is named `{plane}.<verb>`, under a Plane that is not the Host's or a \
+                 first-party one, and is never a registered operation"
             ),
             Self::Undeclared { plane, what } => write!(
                 f,
@@ -739,6 +765,16 @@ impl Host {
             return Err(CompositionError::ForeignAction {
                 plane,
                 action: (*action).to_owned(),
+            });
+        }
+        // An operation of its own is named under the Plane, so it applies under the Plane alone
+        // and never decides on the Host's resources or another Plane's (HX-6).
+        if let Some(operation) = declaration.operations.iter().find(|operation| {
+            permguard_core::authz::operations::plane_of(operation.name) != Some(plane.as_str())
+        }) {
+            return Err(CompositionError::ForeignOperation {
+                plane,
+                operation: operation.name.to_owned(),
             });
         }
         if declaration.feeds_trust && plane != AUTHORITY_PLANE {
@@ -4371,6 +4407,40 @@ mod tests {
             refused(Declaration::new("server").audits::<Taken>()),
             "server.start"
         );
+    }
+
+    /// HX-6: a Plane declares operations named under it, and none named under the Host, a
+    /// first-party Plane, another Plane, or a registered operation.
+    #[test]
+    fn a_plane_declares_operations_of_its_own_and_no_other() {
+        use permguard_core::authz::operations::{CATALOG_READ, Class, PlaneOperation};
+
+        const EDGE_WRITE: PlaneOperation = PlaneOperation::new("edge.rules.write", Class::Write);
+        let declaration = Declaration::new("edge").authorizes(&[EDGE_WRITE]);
+        assert_eq!(declaration.own_operations(), &[EDGE_WRITE]);
+        Host::builder()
+            .build()
+            .register(declaration)
+            .expect("its own operations register");
+
+        fn refused(plane: &str, operation: &'static str) -> String {
+            let declaration =
+                Declaration::new(plane).authorizes(&[PlaneOperation::new(operation, Class::Read)]);
+            match Host::builder().build().register(declaration) {
+                Err(CompositionError::ForeignOperation { operation, .. }) => operation,
+                other => panic!("expected a foreign operation, got {other:?}"),
+            }
+        }
+        assert_eq!(refused("edge", "other.rules.read"), "other.rules.read");
+        assert_eq!(
+            refused("edge", "edgeways.rules.read"),
+            "edgeways.rules.read"
+        );
+        assert_eq!(refused("edge", "edge"), "edge");
+        assert_eq!(refused("host", "host.rules.read"), "host.rules.read");
+        assert_eq!(refused("data", "data.rules.read"), "data.rules.read");
+        assert_eq!(refused("catalog", CATALOG_READ), CATALOG_READ);
+        assert_eq!(refused("catalog", "catalog.purge"), "catalog.purge");
     }
 
     #[test]

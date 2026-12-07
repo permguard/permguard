@@ -37,7 +37,9 @@ use crate::AccessDenial;
 
 /// The operations this release's routes check, closed: a grant naming another is refused at
 /// issue and ignored at load (owner decision, 2026-10-06). A later package adds the operations
-/// its routes check.
+/// its routes check. A Plane of another repository declares its own beside them, each named
+/// under it and applying under it alone ([`operations::plane_of`], HX-6, owner decision of
+/// 2026-12-07).
 pub mod operations {
     /// Read the catalog of zones and ledgers.
     pub const CATALOG_READ: &str = "catalog.read";
@@ -172,6 +174,105 @@ pub mod operations {
     /// administered by an authenticated principal only (`2-security/6`, BUG-0202).
     pub fn never_public(operation: &str) -> bool {
         class(operation) == Some(Class::Administrative)
+    }
+
+    /// The Planes no operation of a Plane's own is named under: the Host's and the first-party
+    /// Planes'. The first segment of a registered operation is reserved too, by [`plane_of`].
+    const RESERVED_PLANES: &[&str] = &["host", "authority", "control", "data"];
+
+    /// The longest operation of a Plane's own, in bytes.
+    const MAX_PLANE_OPERATION: usize = 128;
+
+    /// The Plane an operation of a Plane's own belongs to: `reme` for `reme.rules.write` (HX-6).
+    ///
+    /// `None` for a registered operation and for one not shaped `<plane>.<verb>`: the plane 1 or
+    /// more of `a-z 0-9 - _` starting with a letter, never the Host's, a first-party Plane's or
+    /// the first segment of a registered operation (`catalog`, `audit`...); the verb 1 or more of
+    /// `a-z 0-9 - _ .`, not ending in `.`; the whole at most 128 bytes. Such an operation applies
+    /// under `plane/<plane>` alone ([`super::operation_fits`]), so it never reaches another
+    /// Plane's resources or the Host's.
+    pub fn plane_of(operation: &str) -> Option<&str> {
+        if operation.len() > MAX_PLANE_OPERATION || is_registered(operation) {
+            return None;
+        }
+        let (plane, verb) = operation.split_once('.')?;
+        let plane_ok = plane.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+            && plane
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'));
+        let verb_ok = !verb.is_empty()
+            && !verb.ends_with('.')
+            && verb.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+            });
+        let reserved = RESERVED_PLANES.contains(&plane)
+            || ALL
+                .iter()
+                .any(|registered| registered.split('.').next() == Some(plane));
+        (plane_ok && verb_ok && !reserved).then_some(plane)
+    }
+
+    /// An operation a Plane of another repository declares (HX-6): named `<plane>.<verb>`,
+    /// applying under `plane/<plane>` alone, of the class that decides whether a public grant may
+    /// name it, as a registered operation's does.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct PlaneOperation {
+        pub name: &'static str,
+        pub class: Class,
+    }
+
+    impl PlaneOperation {
+        pub const fn new(name: &'static str, class: Class) -> Self {
+            Self { name, class }
+        }
+    }
+
+    /// Every operation one process knows: the registered ones, and those its Planes declared
+    /// (HX-6). What its public grants are checked against.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct Known {
+        planes: Vec<PlaneOperation>,
+    }
+
+    impl Known {
+        /// The registered operations and `planes`; one not shaped as a Plane's own is left out,
+        /// and the Host refuses the Plane that declared it when it registers.
+        pub fn new(planes: impl IntoIterator<Item = PlaneOperation>) -> Self {
+            let mut planes: Vec<PlaneOperation> = planes
+                .into_iter()
+                .filter(|operation| plane_of(operation.name).is_some())
+                .collect();
+            planes.sort_by_key(|operation| operation.name);
+            planes.dedup_by_key(|operation| operation.name);
+            Self { planes }
+        }
+
+        /// The class of `operation`, registered or declared; `None` for one this process does not
+        /// know.
+        pub fn class(&self, operation: &str) -> Option<Class> {
+            class(operation).or_else(|| {
+                self.planes
+                    .iter()
+                    .find(|declared| declared.name == operation)
+                    .map(|declared| declared.class)
+            })
+        }
+
+        /// Whether this process knows `operation`.
+        pub fn contains(&self, operation: &str) -> bool {
+            self.class(operation).is_some()
+        }
+
+        /// Whether a public grant may never name `operation`: an administrative one, registered
+        /// or declared.
+        pub fn never_public(&self, operation: &str) -> bool {
+            self.class(operation) == Some(Class::Administrative)
+        }
+
+        /// The operations the Planes declared, by name.
+        pub fn planes(&self) -> &[PlaneOperation] {
+            &self.planes
+        }
     }
 }
 
@@ -437,7 +538,8 @@ impl fmt::Display for Selector {
 
 /// Whether a grant of `operation` on `selector` can ever allow anything: the selector contains at
 /// least one resource of the kinds the operation applies to (iteration 02, `2-security/6` Grant
-/// coherence). An unregistered operation fits nothing.
+/// coherence). A Plane's own operation fits under that Plane alone; any other unregistered
+/// operation fits nothing.
 pub fn operation_fits(operation: &str, selector: &Selector) -> bool {
     use operations as op;
     let prefix = selector.prefix();
@@ -468,7 +570,8 @@ pub fn operation_fits(operation: &str, selector: &Selector) -> bool {
             plane(Some("control"))
         }
         op::DECISION_EVALUATE | op::EVENT_SUBMIT => plane(Some("data")),
-        _ => false,
+        // A Plane's own operation applies under that Plane alone (HX-6).
+        _ => op::plane_of(operation).is_some_and(|own| plane(Some(own))),
     }
 }
 
@@ -1002,6 +1105,8 @@ pub struct PublicGrantRule {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostAuth {
     pub public: Vec<PublicGrantRule>,
+    /// The operations the grants were checked against, which class each one (HX-6).
+    pub known: operations::Known,
 }
 
 impl HostAuth {
@@ -1019,7 +1124,7 @@ impl HostAuth {
             grant
                 .operations
                 .iter()
-                .any(|operation| operations::class(operation) == Some(operations::Class::Write))
+                .any(|operation| self.known.class(operation) == Some(operations::Class::Write))
         }) {
             in_force.push(Relaxation::AuthzPublicWrite);
         }
@@ -1046,7 +1151,7 @@ impl HostAuth {
             if let Some(write) = grant
                 .operations
                 .iter()
-                .find(|operation| operations::class(operation) == Some(operations::Class::Write))
+                .find(|operation| self.known.class(operation) == Some(operations::Class::Write))
                 && !assurance.permits(Relaxation::AuthzPublicWrite)
             {
                 return Err(format!(
@@ -1545,6 +1650,7 @@ mod public_grant_tests {
                     resource_types: vec![resource_types::ANY.to_owned()],
                 })
                 .collect(),
+            known: operations::Known::default(),
         }
     }
 
@@ -1628,5 +1734,111 @@ mod public_grant_tests {
             grants(&[&[operations::EVENT_SUBMIT]]).relaxations(),
             vec![Relaxation::AuthzPublic, Relaxation::AuthzPublicWrite]
         );
+    }
+
+    const EDGE_READ: operations::PlaneOperation =
+        operations::PlaneOperation::new("edge.rules.read", operations::Class::Read);
+    const EDGE_WRITE: operations::PlaneOperation =
+        operations::PlaneOperation::new("edge.rules.write", operations::Class::Write);
+    const EDGE_ADMIN: operations::PlaneOperation =
+        operations::PlaneOperation::new("edge.keys.admin", operations::Class::Administrative);
+
+    /// HX-6: an operation of a Plane's own is named under a Plane that is neither the Host, a
+    /// first-party Plane nor the first segment of a registered operation.
+    #[test]
+    fn test_an_operation_of_a_plane_s_own_is_named_under_it_and_under_nothing_reserved() {
+        assert_eq!(operations::plane_of("edge.rules.write"), Some("edge"));
+        assert_eq!(operations::plane_of("reme2.match_fired"), Some("reme2"));
+        for refused in [
+            operations::CATALOG_READ,
+            "catalog.delete",
+            "audit.export",
+            "host.reboot",
+            "authority.mint",
+            "control.x",
+            "data.x",
+            "edge",
+            "edge.",
+            "edge.rules.",
+            ".rules",
+            "Edge.rules",
+            "2edge.rules",
+            "edge.Rules",
+            "edge.rules write",
+            "edge/rules.write",
+        ] {
+            assert_eq!(operations::plane_of(refused), None, "{refused}");
+        }
+        assert_eq!(
+            operations::plane_of(&format!("edge.{}", "r".repeat(124))),
+            None,
+            "past 128 bytes"
+        );
+    }
+
+    /// HX-6: a Plane's own operation fits under that Plane alone, never the Host, another Plane or
+    /// a first-party one.
+    #[test]
+    fn test_an_operation_of_a_plane_s_own_fits_under_that_plane_alone() {
+        let fits = |selector: &str| {
+            operation_fits(
+                EDGE_WRITE.name,
+                &Selector::parse(selector).expect("a selector"),
+            )
+        };
+        assert!(fits("plane/edge"));
+        assert!(fits("plane/edge/*"));
+        assert!(fits("plane/edge/zone/z/*"));
+        assert!(!fits("host"));
+        assert!(!fits("host/*"));
+        assert!(!fits("plane/data/*"));
+        assert!(!fits("plane/edgeway/*"));
+        assert!(!operation_fits(
+            "catalog.delete",
+            &Selector::parse("plane/catalog/*").expect("a selector")
+        ));
+    }
+
+    /// HX-6: the operations a process knows are the registered ones and its Planes' own, each of
+    /// its declared class; one not shaped as a Plane's own is left out.
+    #[test]
+    fn test_a_process_knows_its_planes_operations_by_their_class() {
+        let known = operations::Known::new([
+            EDGE_WRITE,
+            EDGE_ADMIN,
+            operations::PlaneOperation::new("catalog.purge", operations::Class::Read),
+        ]);
+        assert_eq!(
+            known.class(operations::CATALOG_WRITE),
+            Some(operations::Class::Write)
+        );
+        assert_eq!(known.class(EDGE_WRITE.name), Some(operations::Class::Write));
+        assert!(known.never_public(EDGE_ADMIN.name));
+        assert!(!known.contains(EDGE_READ.name), "not declared");
+        assert!(!known.contains("catalog.purge"), "not a Plane's own");
+        assert_eq!(known.planes(), &[EDGE_ADMIN, EDGE_WRITE]);
+    }
+
+    /// HX-6: a Plane's own write granted publicly is a write, refused from `production` upward
+    /// as a registered one is; its read is a read.
+    #[test]
+    fn test_a_public_grant_of_a_plane_s_own_operation_keeps_its_class() {
+        let known = operations::Known::new([EDGE_READ, EDGE_WRITE]);
+        let grant = |operation: &str| HostAuth {
+            known: known.clone(),
+            ..grants(&[&[operation]])
+        };
+        let production = Assurance::new(AssuranceProfile::Production, []);
+        let refused = grant(EDGE_WRITE.name)
+            .check(&production)
+            .expect_err("a public write");
+        assert!(refused.contains("edge.rules.write"), "{refused}");
+        assert_eq!(
+            grant(EDGE_WRITE.name).relaxations(),
+            vec![Relaxation::AuthzPublic, Relaxation::AuthzPublicWrite]
+        );
+        grant(EDGE_READ.name)
+            .check(&production)
+            .expect("a public read");
     }
 }

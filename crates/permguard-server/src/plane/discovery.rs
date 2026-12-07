@@ -309,6 +309,83 @@ pub struct ServerConfiguration {
     pub objectives: Option<permguard_core::objectives::ObjectivesReport>,
 }
 
+/// The public keys a Plane signs with, as a verifier reads them.
+pub type PlaneKeys = std::sync::Arc<dyn permguard_core::keys::PublicSet>;
+
+/// `GET /<public name>/v1/keys`, the `jwks_uri` of `plane`'s document: the public set of the ring
+/// it signs with (HX-6, Q5).
+///
+/// Three states, three answers. A composed ring that reads is the JWKS with the cache header
+/// every verifier's refresh is tuned to; a Plane with no ring, `None`, is the empty set, because
+/// that is the truth about what it publishes; and a ring that cannot be read is a `503`, never
+/// `{"keys":[]}`, which reads as a legitimate state of a young ring and would send a verifier
+/// away satisfied while an operator should be looking at the volume.
+pub fn plane_keys_route(plane: PlaneId, keys: Option<PlaneKeys>) -> axum::Router {
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse as _;
+    use permguard_core::keys::{JwkSet, KEY_SET_MAX_AGE};
+
+    let answer = move || {
+        let keys = keys.clone();
+        async move {
+            let Some(keys) = keys else {
+                return axum::Json(JwkSet::new(Vec::new())).into_response();
+            };
+            match keys.public_keys() {
+                Ok(published) => (
+                    [(
+                        header::CACHE_CONTROL,
+                        format!("max-age={}", KEY_SET_MAX_AGE.as_secs()),
+                    )],
+                    axum::Json(JwkSet::new(published)),
+                )
+                    .into_response(),
+                Err(error) => {
+                    tracing::warn!(
+                        event.name = "plane.keys.unreadable",
+                        component = plane.public_name(),
+                        error = %error,
+                        "the plane signing ring could not be read"
+                    );
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the signing ring could not be read\n",
+                    )
+                        .into_response()
+                }
+            }
+        }
+    };
+    axum::Router::new().route(
+        &format!("/{}/v1/keys", plane.public_name()),
+        axum::routing::get(answer),
+    )
+}
+
+/// The two routes every Plane answers about itself (HX-6, Q5): `GET
+/// /.well-known/server-configuration`, its `document` with its lifecycle phase read when asked
+/// rather than when composed (WP-7.4a), and [`plane_keys_route`].
+///
+/// `document` is [`plane_configuration`]'s, extended with whatever interfaces the Plane serves.
+pub fn plane_discovery_routes(
+    plane: PlaneId,
+    document: PlaneConfiguration,
+    health: permguard_core::PlaneHealth,
+    keys: Option<PlaneKeys>,
+) -> axum::Router {
+    let configuration = move || {
+        let mut document = document.clone();
+        document.state = health.phase().as_str().to_owned();
+        std::future::ready(axum::Json(document))
+    };
+    axum::Router::new()
+        .route(
+            "/.well-known/server-configuration",
+            axum::routing::get(configuration),
+        )
+        .merge(plane_keys_route(plane, keys))
+}
+
 #[cfg(test)]
 mod document_tests {
     #![allow(clippy::expect_used)]

@@ -250,6 +250,25 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             "no authority.tokens ring is composed: the Authority Plane issues no {what}"
         );
     };
+    // The operations of Planes' own a scope may name: those the Planes beside it declared, and
+    // those `authority.operations` lists for Planes elsewhere (HX-6).
+    let mut plane_operations: std::collections::BTreeSet<String> = context
+        .extension::<permguard_core::authz::operations::Known>()
+        .map(|known| {
+            known
+                .planes()
+                .iter()
+                .map(|operation| operation.name.to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    match permguard_core::planes::settings::authority_operations(config) {
+        Ok(listed) => plane_operations.extend(listed),
+        Err(error) => {
+            fail("authority.operations does not read", &error);
+            return None;
+        }
+    }
     let token_signer = registration.signer::<AccessTokenV1>().ok().flatten();
     if token_signer.is_none() {
         signer("token");
@@ -283,6 +302,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                         as Arc<dyn crate::marks::MarkStore>
                 }),
         },
+        plane_operations,
     }) {
         Ok(authority) => Arc::new(authority),
         Err(error) => {
@@ -370,6 +390,8 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
              (authorityPlane.public.http)"
         );
     }
+    // A list naming what no Plane may declare is a typo, refused before anything binds (HX-6).
+    permguard_core::planes::settings::authority_operations(config)?;
     // A secret key crosses only TLS outside `development` (`2-security/8` Profiles).
     let profile = config.assurance().profile();
     let tls = config.setting(SETTING_AUTHORITY_HTTP_TLS_CERT).is_some()

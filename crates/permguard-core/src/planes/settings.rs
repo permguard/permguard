@@ -141,14 +141,19 @@ pub const SETTING_AUTHORITY_TLS_CA: &str = "PERMGUARD_AUTHORITY_TLS_CA";
 /// this binary registers one (HX-4): its own stays dormant, and the key set and status lists are
 /// fetched from there. `false` unless stated.
 pub const SETTING_AUTHORITY_EXTERNAL: &str = "PERMGUARD_AUTHORITY_EXTERNAL";
+/// The operations of Planes that run in other processes, which the Authority Plane of this one
+/// lets an account's scopes name beside its own Planes' (HX-6): comma-separated, each
+/// `<plane>.<verb>`. Read by the Authority Plane alone.
+pub const SETTING_AUTHORITY_OPERATIONS: &str = "PERMGUARD_AUTHORITY_OPERATIONS";
 
 /// Every setting of the `authority` section: read by every Server, whatever Planes it runs.
-pub const AUTHORITY_SETTINGS: [&str; 5] = [
+pub const AUTHORITY_SETTINGS: [&str; 6] = [
     SETTING_AUTHORITY_URL,
     SETTING_AUTHORITY_ENDPOINT,
     SETTING_AUTHORITY_AUDIENCE,
     SETTING_AUTHORITY_TLS_CA,
     SETTING_AUTHORITY_EXTERNAL,
+    SETTING_AUTHORITY_OPERATIONS,
 ];
 
 /// Whether `authority.external` says the Authority Plane runs elsewhere; a value that is not a
@@ -161,6 +166,27 @@ pub fn authority_external(config: &Config) -> Result<bool> {
         .map_or(Ok(false), |value| {
             parse_bool(value).with_context(|| format!("reading {SETTING_AUTHORITY_EXTERNAL}"))
         })
+}
+
+/// The operations `authority.operations` lists, each an operation of a Plane's own; one that is
+/// not is refused by name.
+pub fn authority_operations(config: &Config) -> Result<Vec<String>> {
+    let Some(listed) = config.setting(SETTING_AUTHORITY_OPERATIONS) else {
+        return Ok(Vec::new());
+    };
+    listed
+        .split(',')
+        .map(str::trim)
+        .filter(|operation| !operation.is_empty())
+        .map(|operation| match crate::authz::operations::plane_of(operation) {
+            Some(_) => Ok(operation.to_owned()),
+            None => anyhow::bail!(
+                "{SETTING_AUTHORITY_OPERATIONS} names `{operation}`, which is not an operation of \
+                 a Plane's own: `<plane>.<verb>`, under a Plane that is not the Host's or a \
+                 first-party one"
+            ),
+        })
+        .collect()
 }
 
 /// The setting keys of one plane's configuration section: its two endpoints, and its own signing
@@ -489,6 +515,8 @@ pub fn authority_settings(value: &Value) -> Result<Vec<(String, String)>> {
         tls: AuthorityTls,
         #[serde(default)]
         external: Option<bool>,
+        #[serde(default)]
+        operations: Option<Vec<String>>,
     }
     #[derive(Debug, Default, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -507,6 +535,10 @@ pub fn authority_settings(value: &Value) -> Result<Vec<(String, String)>> {
         (
             SETTING_AUTHORITY_EXTERNAL,
             section.external.map(|external| external.to_string()),
+        ),
+        (
+            SETTING_AUTHORITY_OPERATIONS,
+            section.operations.map(|operations| operations.join(",")),
         ),
     ]
     .into_iter()
@@ -1213,6 +1245,37 @@ mod tests {
         );
 
         assert!(authority_settings(&value("external: perhaps\n")).is_err());
+    }
+
+    /// HX-6: `authority.operations` travels as one setting, and names Planes' own operations
+    /// alone.
+    #[test]
+    fn the_authority_section_lists_the_operations_of_planes_elsewhere() {
+        let settings =
+            authority_settings(&value("operations: [reme.rules.write, reme.events.read]\n"))
+                .expect("the section reads");
+        assert!(settings.contains(&(
+            SETTING_AUTHORITY_OPERATIONS.to_owned(),
+            "reme.rules.write,reme.events.read".to_owned()
+        )));
+        let config = |listed: &str| {
+            crate::Config::from_layers(
+                crate::config::BuildSettings::new("0.0.0-test", "2022", "Nitro Agility S.r.l."),
+                AUTHORITY_SETTINGS,
+                crate::config::Layers::new()
+                    .with_file([(SETTING_AUTHORITY_OPERATIONS.to_owned(), listed.to_owned())]),
+            )
+            .expect("a configuration")
+        };
+        assert_eq!(
+            authority_operations(&config("reme.rules.write, reme.events.read"))
+                .expect("Planes' own"),
+            vec!["reme.rules.write", "reme.events.read"]
+        );
+        let error = authority_operations(&config("reme.rules.write,catalog.read"))
+            .expect_err("a registered operation")
+            .to_string();
+        assert!(error.contains("catalog.read"), "{error}");
     }
 
     /// The macro spells a plane's keys exactly as the first-party planes' were written by hand:

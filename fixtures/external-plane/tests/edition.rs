@@ -12,6 +12,7 @@
 //! | asks its own Plane's ping                  | its typed business section reached its routes     |
 //! | asks its Plane's discovery and keys        | it is published as the Planes of the kit are      |
 //! | asks for a receipt                         | the Host signs under the Plane's ring and audits  |
+//! | grants its operation publicly, or does not | the Host decides on the Plane's own operation     |
 //! | asks the Data Plane's discovery            | an open-source Plane is reused as it is           |
 //! | reads its task's flag                      | its background work starts and stops with it      |
 //! | resolves its shutdown future               | drained and stopped in order                      |
@@ -62,9 +63,13 @@ async fn call(address: &str, method: &str, path: &str) -> (String, String) {
     panic!("{address} never listened: {last}");
 }
 
+/// What anybody may do without a token on this Host: ask for a receipt, the fixture's own
+/// operation on its own Plane. A write, so granted publicly under `development` alone.
+const RECEIPTS_PUBLIC: &str = "  authz:\n    public:\n      - operations: [fixture.receipt.issue]\n        selector: plane/fixture\n";
+
 /// A fresh directory for one test, and its configuration file holding `body` after the
-/// development profile and the volume.
-fn workspace(name: &str, body: &str) -> (PathBuf, PathBuf) {
+/// development profile, the volume and the `host` section with `host` beside its address.
+fn workspace(name: &str, host: &str, body: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "permguard-external-plane-{name}-{}",
         std::process::id()
@@ -75,7 +80,7 @@ fn workspace(name: &str, body: &str) -> (PathBuf, PathBuf) {
     std::fs::write(
         &file,
         format!(
-            "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n{body}",
+            "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n{host}{body}",
             dir.join("volume").to_str().expect("a UTF-8 path")
         ),
     )
@@ -106,6 +111,7 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
     let (data_http, data_grpc) = (free_address(), free_address());
     let (dir, file) = workspace(
         "serves",
+        RECEIPTS_PUBLIC,
         &format!(
             "fixturePlane:\n  public:\n    http:\n      addr: {fixture_http}\n    grpc: {fixture_grpc}\nfixture:\n  greeting: hello\n"
         ),
@@ -153,7 +159,8 @@ async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
             .collect();
         assert!(!published.is_empty(), "{keys}");
 
-        // The Host signs the receipt under the Plane's ring, with the header it writes.
+        // Granted publicly, the receipt is the Host's to sign under the Plane's ring, with the
+        // header it writes.
         let (status, receipt) = call(fixture_http, "POST", "/fixture/v1/receipts").await;
         assert!(status.contains("200"), "{status}: {receipt}");
         let mut parts = receipt.split('.');
@@ -207,10 +214,68 @@ async fn a_business_section_that_makes_no_sense_stops_the_start() {
         ("empty", "fixture:\n  greeting: \"\"\n", "greeting"),
         ("misspelled", "fixture:\n  greting: hello\n", "greting"),
     ] {
-        let (_, file) = workspace(name, section);
+        let (_, file) = workspace(name, "", section);
         let refused = edition(Arc::new(AtomicBool::new(false)))
             .config_from(Some(&file), std::iter::empty::<(String, String)>())
             .expect_err("a section that makes no sense");
         assert!(format!("{refused:#}").contains(expected), "{refused:#}");
     }
+}
+
+/// Without a grant of `fixture.receipt.issue`, nobody is handed a receipt: the Host decides on
+/// the Plane's own operation as on its own, closed by default. A public grant naming an operation
+/// the Plane did not declare stops the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_needs_the_plane_s_own_operation() {
+    let (fixture_http, fixture_grpc) = (free_address(), free_address());
+    let (data_http, data_grpc) = (free_address(), free_address());
+    let (_, file) = workspace(
+        "closed",
+        "",
+        &format!(
+            "fixturePlane:\n  public:\n    http:\n      addr: {fixture_http}\n    grpc: {fixture_grpc}\n"
+        ),
+    );
+    let app = edition(Arc::new(AtomicBool::new(false)));
+    let config = app
+        .config_from(
+            Some(&file),
+            [
+                (SETTING_DATA_HTTP_ADDR.to_owned(), data_http.to_owned()),
+                (SETTING_DATA_GRPC_ADDR.to_owned(), data_grpc.to_owned()),
+            ],
+        )
+        .expect("the server's configuration");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let program = async {
+        let (status, body) = call(fixture_http, "GET", "/fixture/v1/ping").await;
+        assert!(
+            status.contains("200"),
+            "the ping is not authorized: {status}"
+        );
+        let (status, body_refused) = call(fixture_http, "POST", "/fixture/v1/receipts").await;
+        assert!(status.contains("401"), "{status}: {body_refused} ({body})");
+        assert!(body_refused.contains("unauthenticated"), "{body_refused}");
+        stop.send(()).expect("the server is still running");
+    };
+    let (served, ()) = tokio::join!(
+        app.serve_until(&config, &file, async {
+            let _ = stopped.await;
+        }),
+        program
+    );
+    served.expect("the server started, drained and stopped");
+
+    let (_, file) = workspace(
+        "undeclared",
+        "  authz:\n    public:\n      - operations: [fixture.receipt.forge]\n        selector: plane/fixture\n",
+        "",
+    );
+    let refused = edition(Arc::new(AtomicBool::new(false)))
+        .config_from(Some(&file), std::iter::empty::<(String, String)>())
+        .expect_err("an operation no Plane declared");
+    assert!(
+        format!("{refused:#}").contains("fixture.receipt.forge"),
+        "{refused:#}"
+    );
 }

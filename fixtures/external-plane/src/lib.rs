@@ -14,6 +14,7 @@
 //! | a typed business section                 | parsing and validation before anything starts      |
 //! | an artifact under its own ring           | the ring opened, rotated and published, the header |
 //! | an audit schema                          | the Host's audit trail, refusing undeclared actions |
+//! | the operations its routes authorize      | tokens and public grants decided by the Host       |
 //! | nothing                                  | discovery, health, metrics, the volume             |
 //!
 //! Everything it touches is public: [`PlaneModule`] for what a Plane serves, declares and runs,
@@ -31,6 +32,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
+use permguard_core::authz::operations::{Class, PlaneOperation};
 use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
 use permguard_host::composition::Declaration;
@@ -45,6 +47,11 @@ pub const PLANE: &str = "fixture";
 
 /// The Plane's name in documents and logs.
 pub const COMPONENT: &str = "fixture-plane";
+
+/// What `POST /fixture/v1/receipts` requires on `plane/fixture`: a write, so a public grant names
+/// it only under the `development` profile, and a token's scope anywhere.
+pub const ISSUE_RECEIPT: PlaneOperation =
+    PlaneOperation::new("fixture.receipt.issue", Class::Write);
 
 /// A Plane the workspace does not know: its routes, one background task, one declaration.
 pub struct FixturePlane {
@@ -83,12 +90,14 @@ impl PlaneModule for FixturePlane {
     }
 
     /// What the Plane asks of the Host, which the Host registers and answers handles for: a
-    /// signer for its receipts under its own ring, the ring's public keys, and its audit schema.
+    /// signer for its receipts under its own ring, the ring's public keys, its audit schema, and
+    /// the operation its receipts route authorizes.
     fn declaration(&self, _: &permguard_core::Config) -> Declaration {
         Declaration::new(PLANE)
             .signs::<ReceiptV1>()
             .reads_public_keys(RING)
             .audits::<FixtureAudit>()
+            .authorizes(&[ISSUE_RECEIPT])
     }
 }
 

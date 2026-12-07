@@ -5,7 +5,8 @@
 # workspace, a Plane the workspace does not know, registered beside an open-source Plane in a
 # server built from the kit, through public interfaces alone. Nothing here is a product: it is the
 # template a new Nitro host starts from, and proves every seam a host relies on: its own section,
-# its own typed settings, its own key ring, its own audit schema, discovery and ordered shutdown.
+# its own typed settings, its own key ring, its own audit schema, its own operations, discovery and
+# ordered shutdown.
 # `scripts/check-external-plane-fixture.sh` resolves, builds and tests it.
 [package]
 name = "permguard-external-plane-fixture"

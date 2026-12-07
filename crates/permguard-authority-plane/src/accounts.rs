@@ -194,8 +194,10 @@ pub fn check_description(description: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks a set of scopes: at most [`MAX_TOKEN_SCOPES`], each naming registered operations
-/// only, every one of which fits its selector (`2-security/6` Scope coherence).
+/// Checks a set of scopes: at most [`MAX_TOKEN_SCOPES`], each naming registered operations or
+/// operations of a Plane's own (HX-6), every one of which fits its selector (`2-security/6` Scope
+/// coherence). Whether the Authority knows a Plane's operation is the facade's to decide: a store
+/// checks the shape alone, so an account written while the Plane was known still reads.
 pub fn check_scopes(scopes: &[TokenScope]) -> Result<(), String> {
     if scopes.len() > MAX_TOKEN_SCOPES {
         return Err(format!(
@@ -207,9 +209,10 @@ pub fn check_scopes(scopes: &[TokenScope]) -> Result<(), String> {
             return Err(format!("scope {position} names no operation"));
         }
         for operation in &scope.operations {
-            if !operations::is_registered(operation) {
+            if !operations::is_registered(operation) && operations::plane_of(operation).is_none() {
                 return Err(format!(
-                    "scope {position} names `{operation}`, which is not a registered operation"
+                    "scope {position} names `{operation}`, which is not a registered operation or \
+                     one of a Plane's own"
                 ));
             }
             if !operation_fits(operation, &scope.selector) {

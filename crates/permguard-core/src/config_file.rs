@@ -1953,6 +1953,15 @@ impl ConfigFile {
     /// The `host.authz.public[]` grants, typed and checked: a public grant names registered
     /// operations and types and a selector that parses.
     pub fn host_auth(&self) -> Result<crate::authz::HostAuth> {
+        self.host_auth_knowing(&crate::authz::operations::Known::default())
+    }
+
+    /// [`ConfigFile::host_auth`] for a process whose Planes declared operations of their own
+    /// (HX-6): a grant names an operation `known` holds, and is classed as `known` says.
+    pub fn host_auth_knowing(
+        &self,
+        known: &crate::authz::operations::Known,
+    ) -> Result<crate::authz::HostAuth> {
         use crate::authz::{PublicGrantRule, Selector};
         use crate::authz::{operations, resource_types};
 
@@ -1965,11 +1974,18 @@ impl ConfigFile {
             if let Some(unknown) = grant
                 .operations
                 .iter()
-                .find(|operation| !operations::is_registered(operation))
+                .find(|operation| !known.contains(operation))
             {
+                let declared = known.planes().iter().map(|operation| operation.name);
                 bail!(
-                    "{at}.operations names `{unknown}`, which is not a registered operation ({})",
-                    operations::ALL.join(", ")
+                    "{at}.operations names `{unknown}`, which is not a registered operation or one \
+                     a Plane of this process declares ({})",
+                    operations::ALL
+                        .iter()
+                        .copied()
+                        .chain(declared)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
             }
             // Who may call, and the Host's custody, are never anybody's to change: accounts, tokens,
@@ -1979,7 +1995,7 @@ impl ConfigFile {
             if let Some(administrative) = grant
                 .operations
                 .iter()
-                .find(|operation| operations::never_public(operation))
+                .find(|operation| known.never_public(operation))
             {
                 bail!(
                     "{at}.operations names `{administrative}`, an administrative operation, which \
@@ -2008,7 +2024,10 @@ impl ConfigFile {
                 resource_types,
             });
         }
-        Ok(crate::authz::HostAuth { public })
+        Ok(crate::authz::HostAuth {
+            public,
+            known: known.clone(),
+        })
     }
 
     /// The service objectives the file declares (TS-5), every value read and bounded.
@@ -2638,6 +2657,46 @@ mod tests {
         )
         .expect("the file parses");
         assert!(unknown.host_auth().is_err(), "an unregistered operation");
+    }
+
+    /// HX-6: a public grant names a Plane's own operation only in a process whose Plane declared
+    /// it, and never an administrative one.
+    #[test]
+    fn test_host_auth_reads_a_plane_s_own_operation_only_where_the_plane_declared_it() {
+        use crate::authz::operations::{Class, Known, PlaneOperation};
+
+        let known = Known::new([
+            PlaneOperation::new("edge.rules.read", Class::Read),
+            PlaneOperation::new("edge.keys.admin", Class::Administrative),
+        ]);
+        let grant = |operation: &str| {
+            ConfigFile::parse(&format!(
+                "host:\n  authz:\n    public:\n      - operations: [{operation}]\n        selector: plane/edge/*\n"
+            ))
+            .expect("the file parses")
+        };
+        let auth = grant("edge.rules.read")
+            .host_auth_knowing(&known)
+            .expect("declared");
+        assert_eq!(auth.known, known);
+        let error = grant("edge.rules.read")
+            .host_auth()
+            .expect_err("no Plane declared it")
+            .to_string();
+        assert!(error.contains("edge.rules.read"), "{error}");
+        let error = grant("edge.rules.write")
+            .host_auth_knowing(&known)
+            .expect_err("not declared")
+            .to_string();
+        assert!(
+            error.contains("edge.rules.read"),
+            "the declared ones listed: {error}"
+        );
+        let error = grant("edge.keys.admin")
+            .host_auth_knowing(&known)
+            .expect_err("administrative")
+            .to_string();
+        assert!(error.contains("never public"), "{error}");
     }
 
     #[test]

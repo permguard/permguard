@@ -505,6 +505,18 @@ impl Composition {
             .collect()
     }
 
+    /// The operations the selected Planes declared of their own (HX-6), beside the registered
+    /// ones: what the public grants are checked against and the Authority Plane in this process
+    /// lets a scope name.
+    fn plane_operations(&self, config: &Config) -> permguard_core::authz::operations::Known {
+        permguard_core::authz::operations::Known::new(
+            self.plane_declarations
+                .iter()
+                .filter_map(|declare| declare(config))
+                .flat_map(|(_, _, declaration)| declaration.own_operations().to_vec()),
+        )
+    }
+
     fn runs_plane(&self, config: &Config, id: &str) -> bool {
         self.plane_declarations
             .iter()
@@ -1392,7 +1404,7 @@ impl Composition {
             // against the profile before anything binds, naming the entry the profile refuses,
             // and published in the assurance block when they stand.
             let auth = parsed
-                .host_auth()
+                .host_auth_knowing(&self.plane_operations(&config))
                 .with_context(|| format!("in the configuration file {}", path.display()))?;
             auth.check(&config.assurance()).map_err(|refused| {
                 anyhow::anyhow!("in the configuration file {}: {refused}", path.display())
@@ -1435,7 +1447,7 @@ impl Composition {
         use permguard_host::authz::{AuthorityTrust, Authorization, PrincipalMapper, PublicGrant};
 
         let auth = file
-            .host_auth()
+            .host_auth_knowing(&self.plane_operations(config))
             .with_context(|| format!("in the configuration file {}", config_file.display()))?;
         // A coordinator is never a member of another: only a member joins from an invitation
         // (TD-5).
@@ -2407,7 +2419,10 @@ impl Composition {
         let mut context = self
             .context(config, pseudonymizer.as_deref(), keys)
             .with_audit(audit.as_ref())
-            .with_realms(realms);
+            .with_realms(realms)
+            // The operations the Planes declared of their own, which the Authority Plane in this
+            // process lets a scope name (HX-6).
+            .with_extension(Arc::new(self.plane_operations(config)));
         // On a shared backend, what the Planes compose their own stores over: the one
         // database and the one bucket of the process.
         if let Some(shared) = &shared {
@@ -2802,7 +2817,7 @@ impl Composition {
                 // The settings, and the public grants beside them (BUG-0202): a structured section
                 // with no variable, read from the file the authorization was built from.
                 effective: Effective::of(config.effective_settings()).with_public_grants(
-                    file.host_auth()
+                    file.host_auth_knowing(&self.plane_operations(config))
                         .with_context(|| {
                             format!("in the configuration file {}", config_file.display())
                         })?

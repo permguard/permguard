@@ -36,6 +36,10 @@ use crate::{PLANE, access_keys};
 
 type Ring = Arc<dyn permguard_core::KeyManager>;
 
+/// The operations a Plane `edge` beside the bench's Authority declares (HX-6).
+const EDGE_READ: &str = "edge.rules.read";
+const EDGE_WRITE: &str = "edge.rules.write";
+
 /// A ring at its first epoch: what a signer reads of a key set.
 struct EpochOne(Ring);
 
@@ -323,6 +327,8 @@ fn bench(tag: &str) -> Bench {
         trust: None,
         time: Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
         marks: None,
+        // As a Plane `edge` beside it declares them (HX-6).
+        plane_operations: [EDGE_READ, EDGE_WRITE].map(str::to_owned).into(),
     })
     .expect("the Authority is made");
     Bench {
@@ -393,6 +399,123 @@ fn valid_tokens(bench: &Bench, account: &str) -> usize {
         .iter()
         .filter(|token| token.account == account && token.status == status::VALID)
         .count()
+}
+
+/// HX-6: an account's scopes name the operations of a Plane the Authority knows, under that
+/// Plane alone, and a token issued from them carries them; an operation of a Plane it does not
+/// know is refused, at creation and at a change of the scopes alike.
+#[test]
+fn a_scope_names_the_operations_of_a_plane_the_authority_knows_under_that_plane() {
+    use crate::authority::{CreateAccount, ScopeView, SetScopes};
+
+    let bench = bench("plane-operations");
+    let scope = |operations: &[&str], selector: &str| ScopeView {
+        operations: operations
+            .iter()
+            .map(|operation| (*operation).to_owned())
+            .collect(),
+        selector: selector.to_owned(),
+    };
+    let create = |name: &str, scopes: Vec<ScopeView>| CreateAccount {
+        request_id: format!("create-{name}"),
+        name: name.to_owned(),
+        description: String::new(),
+        scopes,
+    };
+    bench
+        .authority
+        .create_account(
+            &operator(),
+            create("edge-writer", vec![scope(&[EDGE_WRITE], "plane/edge/*")]),
+        )
+        .expect("an operation the Authority knows, under its Plane");
+    let refused = bench
+        .authority
+        .create_account(
+            &operator(),
+            create(
+                "stranger",
+                vec![scope(&["reme.rules.write"], "plane/reme/*")],
+            ),
+        )
+        .expect_err("a Plane the Authority does not know");
+    assert!(
+        format!("{refused:?}").contains("authority.operations"),
+        "{refused:?}"
+    );
+    let asked = AtomicUsize::new(0);
+    let set = |scopes: Vec<ScopeView>| SetScopes {
+        request_id: format!("scopes-{}", asked.fetch_add(1, Ordering::SeqCst)),
+        scopes,
+        expected_revision: None,
+        revoke_tokens: false,
+    };
+    assert!(
+        bench
+            .authority
+            .set_scopes(
+                &operator(),
+                "edge-writer",
+                set(vec![scope(&[EDGE_WRITE], "plane/data/*")])
+            )
+            .is_err(),
+        "never under another Plane"
+    );
+    assert!(
+        bench
+            .authority
+            .set_scopes(
+                &operator(),
+                "edge-writer",
+                set(vec![scope(&[EDGE_WRITE], "host")])
+            )
+            .is_err(),
+        "never on the Host"
+    );
+    bench
+        .authority
+        .set_scopes(
+            &operator(),
+            "edge-writer",
+            set(vec![scope(&[EDGE_READ, EDGE_WRITE], "plane/edge/*")]),
+        )
+        .expect("a widening under its Plane");
+
+    let (access_key, secret) = account_with_key(&bench, "edge-caller", 1);
+    bench
+        .authority
+        .set_scopes(
+            &operator(),
+            "edge-caller",
+            set(vec![scope(&[EDGE_READ], "plane/edge")]),
+        )
+        .expect("its own Plane");
+    bench
+        .authority
+        .issue_token(&request(&access_key, &secret), "192.0.2.1")
+        .expect("issued");
+    let issued = bench.tokens.live_tokens(0).expect("the tokens read");
+    let carried = issued
+        .iter()
+        .find(|token| token.account == "edge-caller")
+        .expect("the token is recorded");
+    assert!(
+        carried
+            .scopes
+            .iter()
+            .any(|scope| scope.operations.contains(EDGE_READ)),
+        "{:?}",
+        carried.scopes
+    );
+    let supported = bench.authority.metadata()["scopes_supported"].clone();
+    assert!(
+        supported
+            .as_array()
+            .expect("a list")
+            .iter()
+            .any(|operation| operation == EDGE_WRITE),
+        "{supported}"
+    );
 }
 
 /// The bench works: a token is issued, and a suspension ends it.

@@ -293,7 +293,6 @@ fn discovery_routes(
     struct Discovery {
         /// Everything after `plane` and `state`: the document as composed at start.
         rest: String,
-        keys: Option<std::sync::Arc<dyn permguard_core::keys::PublicSet>>,
         health: permguard_core::PlaneHealth,
     }
 
@@ -307,61 +306,18 @@ fn discovery_routes(
             .into_response()
     }
 
-    /// Three states, three answers. A composed ring that reads is the JWKS with the cache header
-    /// every verifier's refresh is tuned to; a plane with no ring is the empty set, because that
-    /// is the truth about what it publishes; and a ring that cannot be read is a `503` — never
-    /// `{"keys":[]}`, which reads as a legitimate state of a young ring and would send a verifier
-    /// away satisfied while an operator should be looking at the volume.
-    async fn keys(State(state): State<Discovery>) -> axum::response::Response {
-        use axum::http::{StatusCode, header};
-        use axum::response::IntoResponse as _;
-
-        // No composed ring answers the empty set: the plane's document advertises this route
-        // unconditionally, and "nothing is published" is the truthful state of a plane that
-        // signs nothing. Only a ring that exists and cannot be read is an error.
-        let Some(keys) = state.keys.as_ref() else {
-            return Json(permguard_core::keys::JwkSet::new(Vec::new())).into_response();
-        };
-
-        match keys.public_keys() {
-            Ok(published) => (
-                [(
-                    header::CACHE_CONTROL,
-                    format!(
-                        "max-age={}",
-                        permguard_core::keys::KEY_SET_MAX_AGE.as_secs()
-                    ),
-                )],
-                Json(permguard_core::keys::JwkSet::new(published)),
-            )
-                .into_response(),
-            Err(error) => {
-                tracing::warn!(
-                    event.name = "plane.keys.unreadable",
-                    component = COMPONENT,
-                    error = %error,
-                    "the plane signing ring could not be read"
-                );
-
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "the signing ring could not be read\n",
-                )
-                    .into_response()
-            }
-        }
-    }
-
     let state = Discovery {
         rest: control_configuration_document(context, events_composed, decisions_composed),
-        keys: crate::handles::own_public_keys(context),
         health: context.health(),
     };
 
     Router::new()
         .route("/.well-known/server-configuration", get(configuration))
-        .route("/control-plane/v1/keys", get(keys))
         .with_state(state)
+        .merge(permguard_server::plane::plane_keys_route(
+            permguard_server::plane::PlaneId::CONTROL,
+            crate::handles::own_public_keys(context),
+        ))
 }
 
 /// The plane document as answered: `plane`, then `state`, the phase as it is now rather than as
