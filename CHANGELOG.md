@@ -17,6 +17,10 @@ is cut.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.1.36] - 2026-12-07
+
 ### Fixed
 
 - **A refused client certificate over gRPCS is the operator's to fix on Windows too.**
