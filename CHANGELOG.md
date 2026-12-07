@@ -17,7 +17,10 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **A refused client certificate over gRPCS is the operator's to fix on Windows too.**
+  There the listener's reset can reach the client as `operation was canceled`, which was reported as `internal` with exit `70`; it is now diagnosed like any connection failure, and answered `tls_client_certificate_required` with exit `64`.
 
 ## [0.1.35] - 2026-12-06
 

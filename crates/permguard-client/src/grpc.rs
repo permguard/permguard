@@ -98,6 +98,24 @@ pub fn refusal_of(status: &tonic::Status) -> Option<String> {
     }
 }
 
+/// Whether a failed call failed on the connection rather than being answered: a transport error,
+/// or a stream cancelled or ended with no word from a plane, which names what it refuses in its
+/// metadata. On Windows a listener that refuses the client's certificate resets the connection
+/// as the request leaves, and the client reads that as "operation was canceled", raised by the
+/// HTTP/2 layer rather than by tonic's transport.
+#[cfg(feature = "http")]
+fn from_the_connection(status: &tonic::Status) -> bool {
+    use std::error::Error as _;
+
+    let transport = status
+        .source()
+        .is_some_and(|source| source.is::<tonic::transport::Error>());
+    let unanswered = matches!(status.code(), tonic::Code::Cancelled | tonic::Code::Unknown)
+        && status.metadata().get(GRPC_ERROR_CLASS).is_none()
+        && status.metadata().get(GRPC_ERROR_CODE).is_none();
+    transport || unanswered
+}
+
 /// The local reason a failed call is reported under (TC-1): a deadline, an endpoint that could
 /// not be reached, or a transport failure after it was.
 pub fn reason_of(status: &tonic::Status) -> &'static str {
@@ -342,13 +360,8 @@ impl GrpcChannel {
     /// of the same address, over HTTP and with no token, reads it; anything else keeps its status.
     #[cfg(feature = "http")]
     fn diagnosed(&self, status: tonic::Status) -> tonic::Status {
-        use std::error::Error as _;
-
-        let transport = status
-            .source()
-            .is_some_and(|source| source.is::<tonic::transport::Error>());
         // A deadline is the network's: probing it again would only wait twice.
-        if !transport || status.code() == tonic::Code::DeadlineExceeded {
+        if !from_the_connection(&status) || status.code() == tonic::Code::DeadlineExceeded {
             return status;
         }
         let secure = self.endpoint.is_tls();
@@ -2097,6 +2110,36 @@ mod request_tests {
 
     use super::*;
     use serde_json::json;
+
+    /// A stream cancelled or ended with no word from a plane failed on the connection, and is
+    /// diagnosed as one: on Windows a refused client certificate arrives as "operation was
+    /// canceled". What a plane answered, named in its metadata, is never probed again.
+    #[cfg(feature = "http")]
+    #[test]
+    fn a_cancelled_call_with_no_answer_is_the_connections() {
+        assert!(from_the_connection(&tonic::Status::cancelled(
+            "operation was canceled"
+        )));
+        assert!(from_the_connection(&tonic::Status::unknown(
+            "transport error"
+        )));
+        let mut metadata = tonic::metadata::MetadataMap::new();
+        metadata.insert(
+            GRPC_ERROR_CLASS,
+            AsciiMetadataValue::try_from("internal").unwrap(),
+        );
+        assert!(!from_the_connection(&tonic::Status::with_metadata(
+            tonic::Code::Cancelled,
+            "stopping",
+            metadata
+        )));
+        assert!(!from_the_connection(&tonic::Status::invalid_argument(
+            "bad"
+        )));
+        assert!(!from_the_connection(&tonic::Status::unavailable(
+            "no route"
+        )));
+    }
 
     /// BUG-0331: skipping verification means nothing over plain `grpc://`, which has no
     /// certificate, and is accepted there as over `http://`; over `grpcs://` it stays refused.
