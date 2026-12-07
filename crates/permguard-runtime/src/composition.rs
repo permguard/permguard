@@ -1524,6 +1524,7 @@ impl Composition {
             permguard_core::authz::check_service_url(url, development)
                 .map_err(|error| anyhow::anyhow!("authority.url: {error}"))?;
         }
+        check_external_authority(config, issuer.is_some())?;
         // Where the keys and lists are fetched, when not at the issuer: either transport.
         if let Some(endpoint) = config
             .setting(permguard_core::planes::settings::SETTING_AUTHORITY_ENDPOINT)
@@ -3922,6 +3923,40 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
         })
         .collect();
     (!ledgers.is_empty()).then_some(ledgers)
+}
+
+/// What `authority.external` asks of the rest of the configuration (HX-4): an issuer to trust
+/// elsewhere, and no selection of this process's own Authority Plane beside it.
+fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
+    use permguard_core::planes::settings::{SETTING_RUNTIME_PLANES, authority_external};
+
+    if !authority_external(config)? {
+        return Ok(());
+    }
+    if !issuer {
+        anyhow::bail!(
+            "authority.external is true and authority.url names no Authority Plane: set \
+             authority.url to the issuer this Server trusts, or leave authority.external out to \
+             run this binary's own"
+        );
+    }
+    let selects_its_own = config
+        .setting(SETTING_RUNTIME_PLANES)
+        .is_some_and(|planes| {
+            planes
+                .split(',')
+                .map(str::trim)
+                .any(|plane| plane == permguard_host::composition::AUTHORITY_PLANE)
+        });
+    if selects_its_own {
+        anyhow::bail!(
+            "authority.external is true and runtime.planes selects this process's own Authority \
+             Plane: one issuer is trusted, so leave `authority` out of runtime.planes or \
+             authority.external out of the configuration"
+        );
+    }
+
+    Ok(())
 }
 
 /// Where `name` first stands in `text` as a whole setting name, not inside a longer one: neither

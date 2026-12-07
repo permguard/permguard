@@ -137,14 +137,31 @@ pub const SETTING_AUTHORITY_ENDPOINT: &str = "PERMGUARD_AUTHORITY_ENDPOINT";
 pub const SETTING_AUTHORITY_AUDIENCE: &str = "PERMGUARD_AUTHORITY_AUDIENCE";
 /// The authority the Authority Plane's certificate is checked against, beside the system's.
 pub const SETTING_AUTHORITY_TLS_CA: &str = "PERMGUARD_AUTHORITY_TLS_CA";
+/// Whether the Authority Plane this Server trusts runs elsewhere, at `authority.url`, even when
+/// this binary registers one (HX-4): its own stays dormant, and the key set and status lists are
+/// fetched from there. `false` unless stated.
+pub const SETTING_AUTHORITY_EXTERNAL: &str = "PERMGUARD_AUTHORITY_EXTERNAL";
 
 /// Every setting of the `authority` section: read by every Server, whatever Planes it runs.
-pub const AUTHORITY_SETTINGS: [&str; 4] = [
+pub const AUTHORITY_SETTINGS: [&str; 5] = [
     SETTING_AUTHORITY_URL,
     SETTING_AUTHORITY_ENDPOINT,
     SETTING_AUTHORITY_AUDIENCE,
     SETTING_AUTHORITY_TLS_CA,
+    SETTING_AUTHORITY_EXTERNAL,
 ];
+
+/// Whether `authority.external` says the Authority Plane runs elsewhere; a value that is not a
+/// boolean is refused.
+pub fn authority_external(config: &Config) -> Result<bool> {
+    config
+        .setting(SETTING_AUTHORITY_EXTERNAL)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map_or(Ok(false), |value| {
+            parse_bool(value).with_context(|| format!("reading {SETTING_AUTHORITY_EXTERNAL}"))
+        })
+}
 
 /// The setting keys of one plane's configuration section: its two endpoints, and its own signing
 /// ring when it has one.
@@ -470,6 +487,8 @@ pub fn authority_settings(value: &Value) -> Result<Vec<(String, String)>> {
         audience: Option<String>,
         #[serde(default)]
         tls: AuthorityTls,
+        #[serde(default)]
+        external: Option<bool>,
     }
     #[derive(Debug, Default, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -485,6 +504,10 @@ pub fn authority_settings(value: &Value) -> Result<Vec<(String, String)>> {
         (SETTING_AUTHORITY_ENDPOINT, section.endpoint),
         (SETTING_AUTHORITY_AUDIENCE, section.audience),
         (SETTING_AUTHORITY_TLS_CA, section.tls.ca),
+        (
+            SETTING_AUTHORITY_EXTERNAL,
+            section.external.map(|external| external.to_string()),
+        ),
     ]
     .into_iter()
     .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value)))
@@ -1172,6 +1195,24 @@ mod tests {
 
     fn value(text: &str) -> Value {
         serde_norway::from_str(text).expect("the YAML parses")
+    }
+
+    /// HX-4: `authority.external` travels as a setting, `false` unless stated.
+    #[test]
+    fn the_authority_section_says_whether_the_authority_plane_runs_elsewhere() {
+        let settings = authority_settings(&value("url: https://sts.example\nexternal: true\n"))
+            .expect("the section reads");
+        assert!(settings.contains(&(SETTING_AUTHORITY_EXTERNAL.to_owned(), "true".to_owned())));
+
+        let settings =
+            authority_settings(&value("url: https://sts.example\n")).expect("the section reads");
+        assert!(
+            settings
+                .iter()
+                .all(|(key, _)| key != SETTING_AUTHORITY_EXTERNAL)
+        );
+
+        assert!(authority_settings(&value("external: perhaps\n")).is_err());
     }
 
     /// The macro spells a plane's keys exactly as the first-party planes' were written by hand:

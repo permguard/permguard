@@ -349,7 +349,11 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
 
 /// Whether the Authority Plane, though selected, has nothing to serve under `config`.
 pub fn dormant(config: &permguard_core::Config) -> bool {
-    !listening(config)
+    // An Authority Plane trusted elsewhere (HX-4): this one serves and signs nothing, whatever
+    // its listeners say. A value that is not a boolean is refused by the start itself.
+    let elsewhere = permguard_core::planes::settings::authority_external(config).unwrap_or(false);
+
+    elsewhere || !listening(config)
 }
 
 /// What the Authority Plane requires of a configuration before the process starts: an issuer, and
@@ -473,5 +477,66 @@ impl PlaneTask for ListsService {
             }
             Ok(())
         })
+    }
+}
+
+/// When the Authority Plane of this process serves, and when it leaves the issuing to another
+/// (HX-4).
+#[cfg(test)]
+mod dormancy_tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::planes::settings::{
+        AUTHORITY_SETTINGS, PlaneSettingKeys, SETTING_AUTHORITY_EXTERNAL,
+        SETTING_AUTHORITY_HTTP_ADDR, SETTING_AUTHORITY_URL,
+    };
+    use permguard_core::{BuildSettings, Config};
+
+    use super::dormant;
+
+    fn config_with(pairs: &[(&str, &str)]) -> Config {
+        let mut declared: Vec<&str> = AUTHORITY_SETTINGS.to_vec();
+        declared.extend(PlaneSettingKeys::AUTHORITY.settings());
+        Config::from_layers(
+            BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
+            declared,
+            permguard_core::config::Layers {
+                file: pairs
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .expect("the test configuration builds")
+    }
+
+    #[test]
+    fn an_authority_plane_with_a_listener_serves() {
+        assert!(!dormant(&config_with(&[(
+            SETTING_AUTHORITY_HTTP_ADDR,
+            "127.0.0.1:8443"
+        )])));
+    }
+
+    #[test]
+    fn an_authority_plane_with_no_listener_is_dormant() {
+        assert!(dormant(&config_with(&[])));
+    }
+
+    #[test]
+    fn an_authority_plane_trusted_elsewhere_is_dormant_whatever_its_listeners() {
+        let elsewhere = config_with(&[
+            (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
+            (SETTING_AUTHORITY_URL, "https://sts.example"),
+            (SETTING_AUTHORITY_EXTERNAL, "true"),
+        ]);
+        assert!(dormant(&elsewhere));
+
+        let here = config_with(&[
+            (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
+            (SETTING_AUTHORITY_EXTERNAL, "false"),
+        ]);
+        assert!(!dormant(&here));
     }
 }
