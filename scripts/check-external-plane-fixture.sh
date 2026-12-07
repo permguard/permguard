@@ -15,7 +15,9 @@
 #                     line, no argument parser, no OTLP exporter, and no other Plane's adapter
 #   how much          no more packages than its budget: the count measured when it was last
 #                     settled, with a margin of about five in a hundred
-#   what it does      its Plane is served beside the open-source one and both stop in order
+#   what it does      its Plane is served beside the open-source one from its own section and
+#                     typed settings, is discovered, signs under its own ring, records on the
+#                     Host's audit trail, and both stop in order
 #
 # The fixture's lockfile is the workspace's, copied before the run.
 
@@ -80,4 +82,4 @@ if ! printf '%s\n' "${output}" | grep -Eq '^test result: ok\. [1-9][0-9]* passed
     exit 1
 fi
 
-printf 'ok: a Plane of another repository is served by the kit beside an open-source one\n'
+printf 'ok: a Plane of another repository is served, signs and audits through the kit beside an open-source one\n'

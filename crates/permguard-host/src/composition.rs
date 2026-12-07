@@ -184,6 +184,11 @@ pub trait AuditSchema: 'static {
     const NAME: &'static str;
     /// Every action the holder may record.
     const ACTIONS: &'static [&'static str];
+    /// How the Host records the actions this schema registers itself: none for a first-party
+    /// Plane, whose actions are the Host's registry (`audit::REGISTRY`); for a Plane of another
+    /// repository, each of its actions, named `<plane>.<verb>` and rooted at `plane/<plane>`
+    /// (HX-5). The Host refuses a schema whose actions are registered by neither.
+    const RECORDS: &'static [crate::audit::ActionSchema] = &[];
 }
 
 /// What a Plane declares before its state opens.
@@ -193,6 +198,7 @@ pub struct Declaration {
     signers: Vec<(&'static str, RingId)>,
     public_rings: Vec<RingId>,
     audit: Vec<(&'static str, &'static [&'static str])>,
+    audit_records: Vec<crate::audit::ActionSchema>,
     zone_keys: Vec<crate::secrets::ZonePurpose>,
     streams: Vec<String>,
     read_streams: Vec<String>,
@@ -236,6 +242,7 @@ impl Declaration {
     /// Declares the audit schema `T`.
     pub fn audits<T: AuditSchema>(mut self) -> Self {
         self.audit.push((T::NAME, T::ACTIONS));
+        self.audit_records.extend_from_slice(T::RECORDS);
         self
     }
 
@@ -341,6 +348,12 @@ impl Declaration {
         rings.dedup();
         rings
     }
+
+    /// The audit actions this Plane registers itself, beside the Host's registry (HX-5). The
+    /// runtime opens the audit trails with them before the Plane registers.
+    pub fn own_actions(&self) -> &[crate::audit::ActionSchema] {
+        &self.audit_records
+    }
 }
 
 /// Why composition refused a declaration or a handle.
@@ -365,6 +378,9 @@ pub enum CompositionError {
     UnknownGcJob { plane: String, job: String },
     /// A Plane declared a ring of its own that is not named under it (HX-3).
     ForeignRing { plane: String, ring: String },
+    /// A Plane registered an audit action outside its own domain or root, or declared one that
+    /// neither it nor the Host registers (HX-5).
+    ForeignAction { plane: String, action: String },
 }
 
 /// The content types the Host identity signs and no Plane may declare as its artifact: a verifier
@@ -396,6 +412,12 @@ impl std::fmt::Display for CompositionError {
                 "the plane `{plane}` declared the ring `{ring}`: a Plane's own ring is named \
                  `{plane}.<purpose>`, so it never names the Host's, a first-party Plane's or \
                  another Plane's"
+            ),
+            Self::ForeignAction { plane, action } => write!(
+                f,
+                "the plane `{plane}` declared the audit action `{action}`: an action a Plane \
+                 registers is named `{plane}.<verb>` and rooted at `plane/{plane}`, and every \
+                 action a schema lists is registered by the Host or by the Plane"
             ),
             Self::Undeclared { plane, what } => write!(
                 f,
@@ -675,6 +697,48 @@ impl Host {
             return Err(CompositionError::ForeignRing {
                 plane,
                 ring: ring.as_str().to_owned(),
+            });
+        }
+        // An action of its own is named and rooted under the Plane, never one the Host registers;
+        // and an action nobody registers would be refused at its first record, so it is refused
+        // here, where a human composing the build is watching.
+        let own_root = format!("plane/{plane}");
+        let own_action = |schema: &crate::audit::ActionSchema| {
+            plane != "host"
+                && schema.root == own_root
+                && schema
+                    .action
+                    .strip_prefix(plane.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+                && crate::audit::REGISTRY
+                    .iter()
+                    .all(|held| held.action != schema.action)
+        };
+        let registered = |action: &str| {
+            crate::audit::REGISTRY
+                .iter()
+                .chain(&declaration.audit_records)
+                .any(|schema| schema.action == action)
+        };
+        if let Some(schema) = declaration
+            .audit_records
+            .iter()
+            .find(|schema| !own_action(schema))
+        {
+            return Err(CompositionError::ForeignAction {
+                plane,
+                action: schema.action.to_owned(),
+            });
+        }
+        if let Some(action) = declaration
+            .audit
+            .iter()
+            .flat_map(|(_, actions)| actions.iter())
+            .find(|action| !registered(action))
+        {
+            return Err(CompositionError::ForeignAction {
+                plane,
+                action: (*action).to_owned(),
             });
         }
         if declaration.feeds_trust && plane != AUTHORITY_PLANE {
@@ -4190,6 +4254,140 @@ mod tests {
             !control
                 .provide_gc_job(crate::gc::OBJECTS, Arc::new(NoJob))
                 .expect("answered")
+        );
+    }
+
+    /// An action the Plane `edge` registers, rooted under it unless told otherwise.
+    const fn edge_action(action: &'static str, root: &'static str) -> crate::audit::ActionSchema {
+        crate::audit::ActionSchema {
+            action,
+            class: crate::audit::Class::Security,
+            root,
+            facts: &[],
+            max_bytes: 4096,
+            phases: false,
+        }
+    }
+
+    /// The audit schema of the Plane `edge`, the actions it records registered by itself.
+    struct EdgeAudit;
+
+    impl AuditSchema for EdgeAudit {
+        const NAME: &'static str = "edge";
+        const ACTIONS: &'static [&'static str] = &["edge.receipt.issued"];
+        const RECORDS: &'static [crate::audit::ActionSchema] =
+            &[edge_action("edge.receipt.issued", "plane/edge")];
+    }
+
+    /// An audit schema of the Plane `edge` that registers, or lists, what it may not.
+    struct WrongAudit<const N: usize>;
+
+    impl AuditSchema for WrongAudit<0> {
+        const NAME: &'static str = "edge-other-domain";
+        const ACTIONS: &'static [&'static str] = &["other.receipt.issued"];
+        const RECORDS: &'static [crate::audit::ActionSchema] =
+            &[edge_action("other.receipt.issued", "plane/edge")];
+    }
+
+    impl AuditSchema for WrongAudit<1> {
+        const NAME: &'static str = "edge-other-root";
+        const ACTIONS: &'static [&'static str] = &["edge.receipt.issued"];
+        const RECORDS: &'static [crate::audit::ActionSchema] =
+            &[edge_action("edge.receipt.issued", crate::audit::HOST)];
+    }
+
+    impl AuditSchema for WrongAudit<2> {
+        const NAME: &'static str = "edge-unregistered";
+        const ACTIONS: &'static [&'static str] = &["edge.receipt.forgotten"];
+    }
+
+    impl AuditSchema for WrongAudit<3> {
+        const NAME: &'static str = "edge-prefix";
+        const ACTIONS: &'static [&'static str] = &["edgeways.receipt.issued"];
+        const RECORDS: &'static [crate::audit::ActionSchema] =
+            &[edge_action("edgeways.receipt.issued", "plane/edge")];
+    }
+
+    #[test]
+    fn a_plane_registers_audit_actions_of_its_own_under_its_domain_and_root() {
+        let declaration = Declaration::new("edge").audits::<EdgeAudit>();
+        assert_eq!(declaration.own_actions(), EdgeAudit::RECORDS);
+        Host::builder()
+            .build()
+            .register(declaration)
+            .expect("its own actions register");
+
+        let registry = crate::audit::registry_with(EdgeAudit::RECORDS.iter().copied());
+        assert_eq!(registry.len(), crate::audit::REGISTRY.len() + 1);
+        crate::audit::check_registry(&registry).expect("the Host's registry and the Plane's");
+    }
+
+    #[test]
+    fn a_plane_may_not_register_or_list_an_action_that_is_not_its_own() {
+        fn refused(declaration: Declaration) -> String {
+            match Host::builder().build().register(declaration) {
+                Err(CompositionError::ForeignAction { action, .. }) => action,
+                other => panic!("expected a foreign action, got {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            refused(Declaration::new("edge").audits::<WrongAudit<0>>()),
+            "other.receipt.issued"
+        );
+        assert_eq!(
+            refused(Declaration::new("edge").audits::<WrongAudit<1>>()),
+            "edge.receipt.issued"
+        );
+        assert_eq!(
+            refused(Declaration::new("edge").audits::<WrongAudit<2>>()),
+            "edge.receipt.forgotten"
+        );
+        assert_eq!(
+            refused(Declaration::new("edge").audits::<WrongAudit<3>>()),
+            "edgeways.receipt.issued"
+        );
+        // The Host's `host.*` actions stay the Host's whatever a Plane is called.
+        struct HostAudit;
+        impl AuditSchema for HostAudit {
+            const NAME: &'static str = "host-imposter";
+            const ACTIONS: &'static [&'static str] = &["host.receipt.issued"];
+            const RECORDS: &'static [crate::audit::ActionSchema] =
+                &[edge_action("host.receipt.issued", "plane/host")];
+        }
+        assert_eq!(
+            refused(Declaration::new("host").audits::<HostAudit>()),
+            "host.receipt.issued"
+        );
+        // An action the Host registers is never registered again by a Plane.
+        struct Taken;
+        impl AuditSchema for Taken {
+            const NAME: &'static str = "server-imposter";
+            const ACTIONS: &'static [&'static str] = &["server.start"];
+            const RECORDS: &'static [crate::audit::ActionSchema] =
+                &[edge_action("server.start", "plane/server")];
+        }
+        assert_eq!(
+            refused(Declaration::new("server").audits::<Taken>()),
+            "server.start"
+        );
+    }
+
+    #[test]
+    fn the_audit_registry_roots_a_plane_s_actions_only_under_their_own_domain() {
+        assert!(
+            crate::audit::check_registry(&[edge_action("edge.receipt.issued", "plane/edge")])
+                .is_ok()
+        );
+        assert!(
+            crate::audit::check_registry(&[edge_action("other.receipt.issued", "plane/edge")])
+                .is_err()
+        );
+        assert!(
+            crate::audit::check_registry(&[edge_action("edge.receipt.issued", "plane/")]).is_err()
+        );
+        assert!(
+            crate::audit::check_registry(&[edge_action("edge.receipt.issued", "edge")]).is_err()
         );
     }
 

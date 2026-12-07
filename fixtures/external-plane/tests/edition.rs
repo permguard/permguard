@@ -2,24 +2,33 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A server assembled outside the workspace serves a Plane the workspace does not know beside an
-//! open-source one, and stops in order when its program says so.
+//! open-source one, with every seam a new host relies on, and stops in order when its program
+//! says so.
 //!
-//! | What the program does                  | What it proves                                      |
-//! | -------------------------------------- | --------------------------------------------------- |
-//! | registers two Planes, composes, serves | the kit is enough: no command line, no signal       |
-//! | asks its own Plane's route             | its routes are served by the kit's listener         |
-//! | asks the Data Plane's discovery        | an open-source Plane is reused as it is             |
-//! | reads its task's flag                  | its background work starts and stops with the server |
-//! | resolves its shutdown future           | drained and stopped in order                        |
+//! | What the program does                      | What it proves                                    |
+//! | ------------------------------------------ | ------------------------------------------------- |
+//! | registers two Planes, composes, serves     | the kit is enough: no command line, no signal     |
+//! | names its listeners under `fixturePlane:`  | a Plane reads its own section                     |
+//! | asks its own Plane's ping                  | its typed business section reached its routes     |
+//! | asks its Plane's discovery and keys        | it is published as the Planes of the kit are      |
+//! | asks for a receipt                         | the Host signs under the Plane's ring and audits  |
+//! | asks the Data Plane's discovery            | an open-source Plane is reused as it is           |
+//! | reads its task's flag                      | its background work starts and stops with it      |
+//! | resolves its shutdown future               | drained and stopped in order                      |
+//! | writes a business section that is wrong   | the start refuses it before anything binds        |
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use permguard_external_plane_fixture::edition;
-use permguard_server::plane::{PlaneAddresses, SETTING_DATA_GRPC_ADDR, SETTING_DATA_HTTP_ADDR};
+use permguard_external_plane_fixture::evidence::RECEIPT_ISSUED;
+use permguard_server::plane::{SETTING_DATA_GRPC_ADDR, SETTING_DATA_HTTP_ADDR};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// A loopback address nothing listens on yet.
@@ -29,14 +38,15 @@ fn free_address() -> &'static str {
     Box::leak(address.into_boxed_str())
 }
 
-/// `GET path` over plain HTTP/1.1: the status line and the body.
-async fn get(address: &str, path: &str) -> (String, String) {
+/// `method path` over plain HTTP/1.1: the status line and the body.
+async fn call(address: &str, method: &str, path: &str) -> (String, String) {
     let mut last = String::new();
     for _ in 0..100 {
         match tokio::net::TcpStream::connect(address).await {
             Ok(mut stream) => {
-                let request =
-                    format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+                let request = format!(
+                    "{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
                 stream.write_all(request.as_bytes()).await.expect("sent");
                 let mut answer = Vec::new();
                 stream.read_to_end(&mut answer).await.expect("answered");
@@ -52,35 +62,57 @@ async fn get(address: &str, path: &str) -> (String, String) {
     panic!("{address} never listened: {last}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_plane_the_workspace_does_not_know_is_served_beside_an_open_source_one() {
-    let dir = std::env::temp_dir().join(format!("permguard-external-plane-{}", std::process::id()));
+/// A fresh directory for one test, and its configuration file holding `body` after the
+/// development profile and the volume.
+fn workspace(name: &str, body: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-external-plane-{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the fixture directory");
     let file = dir.join("config.yml");
     std::fs::write(
         &file,
         format!(
-            "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n",
+            "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n{body}",
             dir.join("volume").to_str().expect("a UTF-8 path")
         ),
     )
     .expect("the configuration file");
+    (dir, file)
+}
 
-    let working = Arc::new(AtomicBool::new(false));
+/// Whether any file under `dir` holds `needle`.
+fn holds(dir: &Path, needle: &[u8]) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            holds(&path, needle)
+        } else {
+            std::fs::read(&path)
+                .map(|bytes| bytes.windows(needle.len()).any(|window| window == needle))
+                .unwrap_or(false)
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_built_from_the_kit_serves_signs_audits_and_stops_in_order() {
     let (fixture_http, fixture_grpc) = (free_address(), free_address());
     let (data_http, data_grpc) = (free_address(), free_address());
-    let app = edition(
-        Arc::clone(&working),
-        PlaneAddresses::env(
-            "PERMGUARD_FIXTURE_HTTP_ADDR",
-            fixture_http,
-            "PERMGUARD_FIXTURE_GRPC_ADDR",
-            fixture_grpc,
+    let (dir, file) = workspace(
+        "serves",
+        &format!(
+            "fixturePlane:\n  public:\n    http:\n      addr: {fixture_http}\n    grpc: {fixture_grpc}\nfixture:\n  greeting: hello\n"
         ),
-    )
-    .expect("the Planes are registered")
-    .compose();
+    );
+
+    let working = Arc::new(AtomicBool::new(false));
+    let app = edition(Arc::clone(&working));
     let config = app
         .config_from(
             Some(&file),
@@ -93,14 +125,61 @@ async fn a_plane_the_workspace_does_not_know_is_served_beside_an_open_source_one
 
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let program = async {
-        // The fixture's own Plane answers on the listener the kit bound for it.
-        let (status, body) = get(fixture_http, "/fixture/v1/ping").await;
+        // The fixture's own Plane answers on the listener its section named, with its settings.
+        let (status, body) = call(fixture_http, "GET", "/fixture/v1/ping").await;
         assert!(status.contains("200"), "{status}");
-        assert_eq!(body, "pong 9.9.9");
+        assert_eq!(body, "hello 9.9.9");
         assert!(working.load(Ordering::SeqCst), "its background task runs");
 
+        // It is discovered the way the kit's Planes are, and publishes its ring.
+        let (status, body) = call(fixture_http, "GET", "/.well-known/server-configuration").await;
+        assert!(status.contains("200"), "{status}: {body}");
+        let document: serde_json::Value = serde_json::from_str(&body).expect("a JSON document");
+        assert_eq!(document["plane"], "fixture-plane", "{document}");
+        assert_eq!(document["state"], "serving", "{document}");
+        assert_eq!(
+            document["jwks_uri"],
+            format!("http://{fixture_http}/fixture-plane/v1/keys"),
+            "{document}"
+        );
+        let (status, body) = call(fixture_http, "GET", "/fixture-plane/v1/keys").await;
+        assert!(status.contains("200"), "{status}: {body}");
+        let keys: serde_json::Value = serde_json::from_str(&body).expect("a JWK set");
+        let published: Vec<&str> = keys["keys"]
+            .as_array()
+            .expect("a key list")
+            .iter()
+            .filter_map(|key| key["kid"].as_str())
+            .collect();
+        assert!(!published.is_empty(), "{keys}");
+
+        // The Host signs the receipt under the Plane's ring, with the header it writes.
+        let (status, receipt) = call(fixture_http, "POST", "/fixture/v1/receipts").await;
+        assert!(status.contains("200"), "{status}: {receipt}");
+        let mut parts = receipt.split('.');
+        let header: serde_json::Value = serde_json::from_slice(
+            &B64.decode(parts.next().expect("a header"))
+                .expect("base64url"),
+        )
+        .expect("a JSON header");
+        assert_eq!(header["alg"], "EdDSA", "{header}");
+        assert_eq!(header["typ"], "fixture.receipt.v1", "{header}");
+        let kid = header["kid"].as_str().expect("a key id");
+        assert!(published.contains(&kid), "{kid} in {published:?}");
+        let payload: serde_json::Value = serde_json::from_slice(
+            &B64.decode(parts.next().expect("a payload"))
+                .expect("base64url"),
+        )
+        .expect("a JSON payload");
+        assert_eq!(payload["greeting"], "hello", "{payload}");
+
         // The open-source Data Plane answers beside it, from its own module, unchanged.
-        let (status, body) = get(data_http, "/.well-known/permguard-pdp-v1-configuration").await;
+        let (status, body) = call(
+            data_http,
+            "GET",
+            "/.well-known/permguard-pdp-v1-configuration",
+        )
+        .await;
         assert!(status.contains("200"), "{status}: {body}");
 
         stop.send(()).expect("the server is still running");
@@ -116,4 +195,22 @@ async fn a_plane_the_workspace_does_not_know_is_served_beside_an_open_source_one
         !working.load(Ordering::SeqCst),
         "its background task stopped"
     );
+    assert!(
+        holds(&dir.join("volume"), RECEIPT_ISSUED.as_bytes()),
+        "the Host's audit trail holds the receipt"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_business_section_that_makes_no_sense_stops_the_start() {
+    for (name, section, expected) in [
+        ("empty", "fixture:\n  greeting: \"\"\n", "greeting"),
+        ("misspelled", "fixture:\n  greting: hello\n", "greting"),
+    ] {
+        let (_, file) = workspace(name, section);
+        let refused = edition(Arc::new(AtomicBool::new(false)))
+            .config_from(Some(&file), std::iter::empty::<(String, String)>())
+            .expect_err("a section that makes no sense");
+        assert!(format!("{refused:#}").contains(expected), "{refused:#}");
+    }
 }

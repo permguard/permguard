@@ -204,7 +204,7 @@ pub fn audit(database: &Database) -> std::sync::Arc<permguard_host::audit::Engin
     let engine = Engine::over_registry(
         std::sync::Arc::new(crate::audit::PostgresTrails::new(database.clone())),
         Vec::new(),
-        registry,
+        *registry,
         Stamp {
             host_id: [1; 16],
             boot_id: [2; 16],

@@ -495,6 +495,16 @@ impl Composition {
             .collect()
     }
 
+    /// The audit actions the selected Planes register themselves (HX-5), which the audit trails
+    /// open with beside the Host's registry.
+    fn plane_actions(&self, config: &Config) -> Vec<permguard_host::audit::ActionSchema> {
+        self.plane_declarations
+            .iter()
+            .filter_map(|declare| declare(config))
+            .flat_map(|(_, _, declaration)| declaration.own_actions().to_vec())
+            .collect()
+    }
+
     fn runs_plane(&self, config: &Config, id: &str) -> bool {
         self.plane_declarations
             .iter()
@@ -2000,12 +2010,16 @@ impl Composition {
             };
             let pseudonyms =
                 pseudonym_root.map(permguard_host::audit::pseudonym::ResourcePseudonyms::new);
+            let registry = permguard_host::audit::registry_with(self.plane_actions(config));
             Arc::new(
                 match (&volume, &shared) {
-                    (Some(volume), _) => Engine::open(volume, stamp, Arc::clone(&time), pseudonyms),
-                    (None, Some(shared)) => Engine::over(
+                    (Some(volume), _) => {
+                        Engine::open_with(volume, registry, stamp, Arc::clone(&time), pseudonyms)
+                    }
+                    (None, Some(shared)) => Engine::over_registry(
                         Arc::clone(&shared.trails),
                         Vec::new(),
+                        registry,
                         stamp,
                         Arc::clone(&time),
                         pseudonyms,
