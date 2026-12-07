@@ -10,6 +10,8 @@
 #                        and of the pushes that arrive meanwhile only the newest waits its turn
 #   every night          every job, on `main`
 #   asked for by hand    every job, on the ref named: what a release candidate runs before its tag
+#   a release tag        called by `release-pipeline.yml` on the tagged commit, as a push: nothing
+#                        is published before these jobs pass
 #
 # Not on a push: the Compose lab on macOS, the next toolchain and the coverage report.
 
@@ -24,6 +26,7 @@ on:
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
+  workflow_call:
 
 # One group per pull request, and per branch and kind of run otherwise: a nightly run and a run
 # asked for by hand are never the push a newer push replaces. Only a pull request's run is

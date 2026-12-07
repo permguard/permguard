@@ -161,12 +161,21 @@ jobs:
         with:
           command: check advisories licenses bans sources
 
+  # What `main` is held to beyond `ci.yml`, run again on the tagged commit: the tests on Windows,
+  # the chart on a cluster, the Compose lab, the drain controller. A tag can stand on a commit whose
+  # push never ran them, or ran them red; the release waits for them here instead of trusting that.
+  integration:
+    name: Integration on the tagged commit
+    permissions:
+      contents: read
+    uses: ./.github/workflows/integration.yml
+
   # The builder: every binary, every package and image, their provenance, its verification, and the
   # release. A reusable workflow, so the provenance names it rather than this file (see its header).
   # The permissions are the most it may use; inside, only the job that compiles nothing uses them.
   build:
     name: Build and publish
-    needs: [lint, tests, verify, supply-chain]
+    needs: [lint, tests, verify, supply-chain, integration]
     permissions:
       contents: write
       id-token: write
