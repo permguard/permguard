@@ -17,6 +17,10 @@ is cut.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.1.37] - 2026-12-07
+
 ### Added
 
 - **`authority.external: true` runs an all-in-one on an Authority Plane elsewhere.**
