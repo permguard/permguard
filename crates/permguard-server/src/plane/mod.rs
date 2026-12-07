@@ -46,9 +46,9 @@ pub mod listeners;
 pub mod settings;
 
 pub use discovery::{
-    DiscoveredPlane, InterfaceLink, PlaneConfiguration, PlaneId, discovered_planes,
-    plane_configuration, plane_http_base, server_configuration_document, streams_document,
-    streams_route,
+    DiscoveredPlane, InterfaceLink, PlaneConfiguration, PlaneDescriptor, PlaneId,
+    discovered_planes, plane_configuration, plane_http_base, server_configuration_document,
+    streams_document, streams_route,
 };
 pub use factories::build_settings;
 pub use permguard_core::planes::{PlaneAddress, PlaneAddresses, PlaneTls};
@@ -236,6 +236,15 @@ impl PlaneService {
     /// The module this plane hosts, for the composition's own checks.
     pub fn module(&self) -> std::sync::Arc<dyn PlaneModule> {
         std::sync::Arc::clone(&self.module)
+    }
+
+    /// What the Host knows of this plane before it serves it: its id, the name its documents and
+    /// logs use, and where its listeners read their addresses from.
+    pub fn descriptor(&self) -> PlaneDescriptor {
+        PlaneDescriptor::new(
+            PlaneId::new(self.module.id(), self.module.component()),
+            self.addresses,
+        )
     }
 }
 
@@ -478,8 +487,8 @@ impl PlaneService {
         // configuration is still being assembled — before the log subscriber exists, so nobody
         // hears them.
         if protocol.contains("http")
-            && let Some(plane) = discovery::PlaneId::parse(self.module.id())
-            && let Some(published) = discovery::plane_http_base(context.config(), plane)
+            && let Some(plane) = context.config().plane(self.module.id())
+            && let Some(published) = discovery::plane_http_base(context.config(), plane.id())
             && published
                 .split_once("://")
                 .is_some_and(|(_, rest)| discovery::is_wildcard_address(rest))
@@ -584,6 +593,8 @@ impl PlaneServer {
             Some(open) => app.with_shared_backend(open),
             None => app,
         };
+        // The planes discovery publishes and a plane id is looked up in: the ones registered here.
+        let app = app.with_planes(self.planes.iter().map(PlaneService::descriptor));
         // What the offline commands read on a stopped volume: a ring's journal for
         // `keys export --directory` (WP-3.4), the Host's trails, their checkpoints and anchors for
         // `audit verify --directory` (WP-3.7), the Planes' content-addressed trees for

@@ -152,7 +152,7 @@ fn data_plane_configuration(
     let base = authz::base_url(context);
     let mut configuration = permguard_server::plane::plane_configuration(
         context.config(),
-        permguard_server::plane::PlaneId::Data,
+        permguard_server::plane::PlaneId::DATA,
     );
     // Every runtime this build carries, and what this deployment does with it: discovery reads the
     // conformance gate (TL-6), so a caller learns a runtime is not served here, and why, from the

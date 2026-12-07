@@ -370,7 +370,7 @@ fn control_configuration_document(
 ) -> String {
     let base = permguard_server::plane::plane_http_base(
         context.config(),
-        permguard_server::plane::PlaneId::Control,
+        permguard_server::plane::PlaneId::CONTROL,
     )
     .unwrap_or_default();
     let ledger = format!("{base}/notp/v1/zones/{{zone}}/ledgers/{{ledger}}");

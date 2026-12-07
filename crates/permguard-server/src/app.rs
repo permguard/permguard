@@ -454,6 +454,17 @@ impl App {
         self
     }
 
+    /// The planes the server registered, carried by every configuration this application builds
+    /// (HX-1): what discovery publishes and what a plane id is looked up in.
+    pub fn with_planes(
+        mut self,
+        planes: impl IntoIterator<Item = permguard_core::planes::discovery::PlaneDescriptor>,
+    ) -> Self {
+        self.composition = self.composition.with_planes(planes);
+
+        self
+    }
+
     /// Declares extra setting keys this build understands, on top of the typed ones.
     ///
     /// A key that is not declared is discarded at every configuration layer.

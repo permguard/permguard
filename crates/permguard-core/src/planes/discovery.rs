@@ -4,10 +4,13 @@
 //! Which planes this process serves and where each is reached: resolved from the configuration
 //! the listeners bind with, so a document and a socket never disagree, and so a plane can name its
 //! own published address without the server (the crate boundaries refactoring, RD-1).
+//!
+//! The planes are the ones the server registered, carried by the [`Config`] (the host extension
+//! refactoring, HX-1): a Plane written outside this workspace is discovered as the first-party
+//! ones are.
 
-use super::settings::{
-    SETTING_RUNTIME_OPTIONAL_PLANES, SETTING_RUNTIME_PLANES, addresses_for_plane,
-};
+use super::addresses::PlaneAddresses;
+use super::settings::{PlaneSettingKeys, SETTING_RUNTIME_OPTIONAL_PLANES, SETTING_RUNTIME_PLANES};
 use crate::Config;
 
 /// One plane's entry in the server-configuration document.
@@ -25,66 +28,75 @@ pub struct DiscoveredPlane {
     pub http_base: String,
 }
 
-/// Which plane, as a value rather than a string.
+/// Which plane: the id configuration and modules spell, and the name documents and logs use.
 ///
 /// # Why this is not a `&str`
 ///
-/// Four places matched on a plane id and wrote `_ => data-plane`, so every typo, every future
+/// Four places once matched on a plane id and wrote `_ => data-plane`, so every typo, every future
 /// plane and every empty string was silently the data plane — and the answer was a plausible
-/// document about the wrong process. A closed set makes the wrong id unrepresentable, and
-/// [`PlaneId::parse`] makes the boundary where a string becomes one explicit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaneId {
-    Control,
-    Data,
-    Authority,
+/// document about the wrong process. A plane is now found among the planes the server registered
+/// ([`Config::plane`]), and an id nobody registered is `None`, never another plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PlaneId {
+    id: &'static str,
+    public_name: &'static str,
 }
 
 impl PlaneId {
+    /// The Control Plane.
+    pub const CONTROL: Self = Self::new("control", "control-plane");
+    /// The Data Plane.
+    pub const DATA: Self = Self::new("data", "data-plane");
+    /// The Authority Plane.
+    pub const AUTHORITY: Self = Self::new("authority", "authority-plane");
+
+    /// A plane named `id` in configuration and `public_name` in documents and logs.
+    pub const fn new(id: &'static str, public_name: &'static str) -> Self {
+        Self { id, public_name }
+    }
+
     /// The id as configuration and modules spell it: `control`, `data`.
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Control => "control",
-            Self::Data => "data",
-            Self::Authority => "authority",
-        }
+        self.id
     }
 
     /// The name a document and a log line use, which is not the same word.
     pub const fn public_name(self) -> &'static str {
-        match self {
-            Self::Control => "control-plane",
-            Self::Data => "data-plane",
-            Self::Authority => "authority-plane",
-        }
+        self.public_name
+    }
+}
+
+/// A plane this process registered: who it is, and where its listeners read their addresses from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaneDescriptor {
+    id: PlaneId,
+    addresses: PlaneAddresses,
+}
+
+impl PlaneDescriptor {
+    /// The plane `id`, listening where `addresses` say.
+    pub const fn new(id: PlaneId, addresses: PlaneAddresses) -> Self {
+        Self { id, addresses }
     }
 
-    /// Where this plane is told to advertise itself.
-    pub const fn advertised_url_setting(self) -> &'static str {
-        match self {
-            Self::Control => super::settings::SETTING_CONTROL_HTTP_ADVERTISED_URL,
-            Self::Data => super::settings::SETTING_DATA_HTTP_ADVERTISED_URL,
-            Self::Authority => super::settings::SETTING_AUTHORITY_HTTP_ADVERTISED_URL,
-        }
+    /// Which plane.
+    pub const fn id(&self) -> PlaneId {
+        self.id
     }
 
-    /// Where this plane's gRPC is told to advertise itself.
-    pub const fn grpc_advertised_url_setting(self) -> &'static str {
-        match self {
-            Self::Control => super::settings::SETTING_CONTROL_GRPC_ADVERTISED_URL,
-            Self::Data => super::settings::SETTING_DATA_GRPC_ADVERTISED_URL,
-            Self::Authority => super::settings::SETTING_AUTHORITY_GRPC_ADVERTISED_URL,
-        }
+    /// Where its listeners read their addresses and TLS material from.
+    pub const fn addresses(&self) -> PlaneAddresses {
+        self.addresses
     }
 
-    /// The plane a module id names, or `None` for a name this build does not host.
-    pub fn parse(id: &str) -> Option<Self> {
-        match id {
-            "control" => Some(Self::Control),
-            "data" => Some(Self::Data),
-            "authority" => Some(Self::Authority),
-            _ => None,
-        }
+    /// The three first-party planes, as a process that registered every one of them holds them:
+    /// what a [`Config`] built outside a server answers about.
+    pub fn first_party() -> Vec<Self> {
+        vec![
+            Self::new(PlaneId::AUTHORITY, PlaneSettingKeys::AUTHORITY.addresses()),
+            Self::new(PlaneId::CONTROL, PlaneSettingKeys::CONTROL.addresses()),
+            Self::new(PlaneId::DATA, PlaneSettingKeys::DATA.addresses()),
+        ]
     }
 }
 
@@ -105,16 +117,12 @@ impl PlaneId {
 /// The **scheme** comes from that endpoint's own TLS settings, never from a global one: a plane
 /// serving HTTPS while its document says `http://` is a document that cannot be followed either.
 pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
-    const KNOWN: [&str; 3] = ["authority", "control", "data"];
-
     let mut planes = Vec::new();
-    for id in KNOWN {
-        if !plane_enabled(config, id) {
+    for plane in config.planes() {
+        if !plane_enabled(config, plane.id().as_str()) {
             continue;
         }
-        let Some(addresses) = addresses_for_plane(id) else {
-            continue;
-        };
+        let addresses = plane.addresses();
         let Ok(Some(addr)) = addresses.http().resolve(config) else {
             continue;
         };
@@ -122,14 +130,11 @@ pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
             Ok(Some(_)) => "https",
             _ => "http",
         };
-        let Some(plane) = PlaneId::parse(id) else {
-            continue;
-        };
         let advertised =
             advertised_url(config, plane).unwrap_or_else(|| format!("{scheme}://{addr}"));
 
         planes.push(DiscoveredPlane {
-            id: plane.public_name(),
+            id: plane.id().public_name(),
             http_base: advertised,
         });
     }
@@ -142,16 +147,12 @@ pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
 ///
 /// The endpoint's scheme follows its own TLS settings, like every published address here.
 pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
-    const KNOWN: [&str; 3] = ["authority", "control", "data"];
-
     let mut planes = Vec::new();
-    for id in KNOWN {
-        if !plane_enabled(config, id) {
+    for plane in config.planes() {
+        if !plane_enabled(config, plane.id().as_str()) {
             continue;
         }
-        let Some(addresses) = addresses_for_plane(id) else {
-            continue;
-        };
+        let addresses = plane.addresses();
         let Ok(Some(addr)) = addresses.grpc().resolve(config) else {
             continue;
         };
@@ -159,22 +160,20 @@ pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
             Ok(Some(_)) => "https",
             _ => "http",
         };
-        let Some(plane) = PlaneId::parse(id) else {
-            continue;
-        };
         // Where it is reached, by the rule its HTTP follows (owner decision of 2026-11-15): what
         // it was told to advertise; else, sharing the HTTP listener's address, what that listener
         // advertises, the same port behind the same name; else where it binds.
         let shared = matches!(addresses.http().resolve(config), Ok(Some(http)) if http == addr);
-        let advertised = config
-            .setting(plane.grpc_advertised_url_setting())
+        let advertised = addresses
+            .grpc_advertised_setting()
+            .and_then(|setting| config.setting(setting))
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .map(|url| url.trim_end_matches('/').to_owned())
             .or_else(|| shared.then(|| advertised_url(config, plane)).flatten());
 
         planes.push((
-            plane.public_name(),
+            plane.id().public_name(),
             advertised.unwrap_or_else(|| format!("{scheme}://{addr}")),
         ));
     }
@@ -186,9 +185,11 @@ pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
 ///
 /// A trailing slash is trimmed: every caller of this appends a path, and `…//catalog/v1/zones` is not the
 /// address anybody meant.
-pub fn advertised_url(config: &Config, plane: PlaneId) -> Option<String> {
-    config
-        .setting(plane.advertised_url_setting())
+pub fn advertised_url(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
+    plane
+        .addresses()
+        .http_advertised_setting()
+        .and_then(|setting| config.setting(setting))
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .map(|url| url.trim_end_matches('/').to_owned())

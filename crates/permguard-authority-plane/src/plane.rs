@@ -57,14 +57,14 @@ pub fn issuer_of(config: &permguard_core::Config) -> Option<String> {
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .map(str::to_owned)
-        .or_else(|| plane_http_base(config, PlaneId::Authority))
+        .or_else(|| plane_http_base(config, PlaneId::AUTHORITY))
         .map(|url| permguard_host::authz::authority::normalized(&url))
 }
 
 /// Whether the Authority Plane has a listener of its own: without one it is dormant, as every
 /// Plane is that is given no address, and serves and signs nothing.
 fn listening(config: &permguard_core::Config) -> bool {
-    plane_http_base(config, PlaneId::Authority).is_some()
+    plane_http_base(config, PlaneId::AUTHORITY).is_some()
         || config
             .setting(SETTING_AUTHORITY_GRPC_ADDR)
             .is_some_and(|address| !address.trim().is_empty())

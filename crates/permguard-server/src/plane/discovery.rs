@@ -136,9 +136,10 @@ pub struct PlaneConfiguration {
 /// the module that mounts an interface knows that it did.
 pub fn plane_configuration(config: &Config, plane: PlaneId) -> PlaneConfiguration {
     // The Authority Plane publishes the key set every token verifies under at its API's own path.
-    let keys_path = match plane {
-        PlaneId::Authority => "authority",
-        _ => plane.public_name(),
+    let keys_path = if plane == PlaneId::AUTHORITY {
+        "authority"
+    } else {
+        plane.public_name()
     };
     let jwks_uri = discovered_planes(config)
         .into_iter()
@@ -174,12 +175,12 @@ pub fn server_configuration_document(
 ) -> String {
     // A plane is listed by its public name and reports its phase under its id (WP-7.4a).
     let phase_of = |public: &str| {
-        let id = match public {
-            "control-plane" => PlaneId::Control.as_str(),
-            "data-plane" => PlaneId::Data.as_str(),
-            "authority-plane" => PlaneId::Authority.as_str(),
-            other => other,
-        };
+        let id = config
+            .planes()
+            .iter()
+            .map(permguard_core::planes::discovery::PlaneDescriptor::id)
+            .find(|plane| plane.public_name() == public)
+            .map_or(public, |plane| plane.as_str());
         lifecycle
             .phase(id)
             .unwrap_or(permguard_core::lifecycle::Phase::Bootstrap)
@@ -388,7 +389,7 @@ mod document_tests {
         let planes = discovered_planes(&config);
         assert_eq!(planes.len(), 1);
         assert_eq!(planes[0].id, "control-plane");
-        assert!(plane_http_base(&config, PlaneId::Data).is_none());
+        assert!(plane_http_base(&config, PlaneId::DATA).is_none());
     }
 
     #[test]
@@ -412,7 +413,7 @@ mod document_tests {
     fn the_plane_document_names_itself_and_its_keys() {
         let config = config_with(&[(SETTING_CONTROL_HTTP_ADDR, "127.0.0.1:6443")]);
 
-        let document = serde_json::to_string(&plane_configuration(&config, PlaneId::Control))
+        let document = serde_json::to_string(&plane_configuration(&config, PlaneId::CONTROL))
             .expect("the plane configuration serializes");
         assert!(
             document.contains("\"plane\":\"control-plane\""),
@@ -785,7 +786,7 @@ mod document_tests {
         ]);
 
         assert_eq!(
-            plane_http_base(&config, PlaneId::Control).expect("the plane is discovered"),
+            plane_http_base(&config, PlaneId::CONTROL).expect("the plane is discovered"),
             "https://127.0.0.1:6443"
         );
     }
@@ -867,13 +868,13 @@ mod advertisement_tests {
         ]);
 
         assert_eq!(
-            plane_http_base(&config, PlaneId::Data).expect("the data plane is discovered"),
+            plane_http_base(&config, PlaneId::DATA).expect("the data plane is discovered"),
             "https://pdp.example.com",
             "the trailing slash is trimmed, because every caller appends a path"
         );
         // And the plane that was told nothing still falls back to its bind address.
         assert_eq!(
-            plane_http_base(&config, PlaneId::Control).expect("the control plane is discovered"),
+            plane_http_base(&config, PlaneId::CONTROL).expect("the control plane is discovered"),
             "http://0.0.0.0:6443"
         );
     }
@@ -947,5 +948,151 @@ mod advertisement_tests {
             (SETTING_DATA_HTTP_ADVERTISED_URL, "https://pdp.example.com"),
         ]);
         assert!(unroutable_planes(&told).is_empty());
+    }
+}
+
+/// The planes a server registered are the ones it publishes (HX-1): a Plane written outside this
+/// workspace is discovered as the first-party ones are, and an id nobody registered names nothing.
+#[cfg(test)]
+mod registered_planes_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::plane::PlaneAddresses;
+    use crate::plane::settings::*;
+    use permguard_core::lifecycle::{Kind, Lifecycle, Phase};
+
+    /// A Plane no first-party crate knows, listening where two variables nobody sets default to.
+    fn edge() -> PlaneDescriptor {
+        PlaneDescriptor::new(
+            PlaneId::new("edge", "edge-plane"),
+            PlaneAddresses::env(
+                "PERMGUARD_TEST_UNSET_EDGE_HTTP_ADDR",
+                "127.0.0.1:9443",
+                "PERMGUARD_TEST_UNSET_EDGE_GRPC_ADDR",
+                "127.0.0.1:9444",
+            ),
+        )
+    }
+
+    fn data() -> PlaneDescriptor {
+        PlaneDescriptor::new(PlaneId::DATA, PlaneSettingKeys::DATA.addresses())
+    }
+
+    #[test]
+    fn a_configuration_nobody_gave_planes_holds_the_first_party_ones() {
+        let config = document_tests::config_with(&[]);
+
+        let ids: Vec<&str> = config
+            .planes()
+            .iter()
+            .map(|plane| plane.id().as_str())
+            .collect();
+        assert_eq!(ids, vec!["authority", "control", "data"]);
+    }
+
+    #[test]
+    fn the_registered_planes_are_kept_sorted_and_replace_the_first_party_ones() {
+        let config = document_tests::config_with(&[]).with_planes([edge(), data()]);
+
+        let ids: Vec<&str> = config
+            .planes()
+            .iter()
+            .map(|plane| plane.id().as_str())
+            .collect();
+        assert_eq!(ids, vec!["data", "edge"]);
+        assert!(config.plane("control").is_none(), "not registered here");
+        assert!(config.plane("").is_none());
+        assert_eq!(
+            config.plane("edge").map(|plane| plane.id().public_name()),
+            Some("edge-plane")
+        );
+    }
+
+    #[test]
+    fn an_outside_plane_is_discovered_over_http_and_grpc_by_its_public_name() {
+        let config = document_tests::config_with(&[(SETTING_DATA_HTTP_ADDR, "127.0.0.1:7443")])
+            .with_planes([edge(), data()]);
+
+        let planes = discovered_planes(&config);
+        let found: Vec<(&str, &str)> = planes
+            .iter()
+            .map(|plane| (plane.id, plane.http_base.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("data-plane", "http://127.0.0.1:7443"),
+                ("edge-plane", "http://127.0.0.1:9443"),
+            ]
+        );
+        assert!(
+            grpc_planes(&config).contains(&("edge-plane", "http://127.0.0.1:9444".to_owned())),
+            "{:?}",
+            grpc_planes(&config)
+        );
+        assert_eq!(
+            plane_http_base(&config, PlaneId::new("edge", "edge-plane")).as_deref(),
+            Some("http://127.0.0.1:9443")
+        );
+    }
+
+    #[test]
+    fn a_plane_this_server_did_not_register_is_never_published() {
+        // Addresses for the Control Plane are configured, but this server registered no Control
+        // Plane: nothing listens there, so no document may say otherwise.
+        let config = document_tests::config_with(&[
+            (SETTING_CONTROL_HTTP_ADDR, "127.0.0.1:6443"),
+            (SETTING_DATA_HTTP_ADDR, "127.0.0.1:7443"),
+        ])
+        .with_planes([data()]);
+
+        let ids: Vec<&str> = discovered_planes(&config)
+            .iter()
+            .map(|plane| plane.id)
+            .collect();
+        assert_eq!(ids, vec!["data-plane"]);
+        assert!(plane_http_base(&config, PlaneId::CONTROL).is_none());
+    }
+
+    #[test]
+    fn the_process_document_lists_an_outside_plane_with_its_phase_and_its_listeners() {
+        let config = document_tests::config_with(&[]).with_planes([edge()]);
+        let lifecycle = Lifecycle::new();
+        lifecycle.enter("edge", Kind::Plane, true, Phase::Ready);
+
+        let document: serde_json::Value =
+            serde_json::from_str(&server_configuration_document(&config, &lifecycle))
+                .expect("JSON");
+        assert_eq!(document["planes"]["edge-plane"]["state"], "ready");
+        assert_eq!(
+            document["planes"]["edge-plane"]["server_configuration"],
+            "http://127.0.0.1:9443/.well-known/server-configuration"
+        );
+        let names: Vec<&str> = document["listeners"]
+            .as_array()
+            .expect("the listeners")
+            .iter()
+            .filter_map(|listener| listener["name"].as_str())
+            .collect();
+        assert!(names.contains(&"edge-http"), "{names:?}");
+        assert!(names.contains(&"edge-grpc"), "{names:?}");
+    }
+
+    #[test]
+    fn a_disabled_outside_plane_is_not_published() {
+        let config = document_tests::config_with(&[(SETTING_RUNTIME_PLANES, "data")])
+            .with_planes([edge(), data()]);
+
+        assert!(
+            discovered_planes(&config)
+                .iter()
+                .all(|plane| plane.id != "edge-plane")
+        );
+        assert!(
+            grpc_planes(&config)
+                .iter()
+                .all(|(id, _)| *id != "edge-plane")
+        );
     }
 }

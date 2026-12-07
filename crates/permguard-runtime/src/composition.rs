@@ -232,6 +232,9 @@ pub struct Composition {
     peer_connector: Option<PeerConnectorFactory>,
     authority_refresh: Option<AuthorityRefresh>,
     listeners: Option<ListenerReports>,
+    /// The planes the server registered, when one did: every configuration this composition
+    /// builds carries them (HX-1).
+    planes: Option<Vec<permguard_core::planes::discovery::PlaneDescriptor>>,
 }
 
 impl Composition {
@@ -279,6 +282,7 @@ impl Composition {
             peer_connector: None,
             authority_refresh: None,
             listeners: None,
+            planes: None,
         }
     }
 
@@ -575,6 +579,17 @@ impl Composition {
     {
         self.declared_settings
             .extend(keys.into_iter().map(Into::into));
+
+        self
+    }
+
+    /// The planes the server registered: what discovery publishes and what a plane id is looked up
+    /// in. Without them a configuration holds the three first-party planes.
+    pub fn with_planes(
+        mut self,
+        planes: impl IntoIterator<Item = permguard_core::planes::discovery::PlaneDescriptor>,
+    ) -> Self {
+        self.planes = Some(planes.into_iter().collect());
 
         self
     }
@@ -1313,6 +1328,9 @@ impl Composition {
             }
             anyhow::anyhow!("{said}")
         })?;
+        if let Some(planes) = &self.planes {
+            config = config.with_planes(planes.iter().copied());
+        }
 
         // Realms are structured, not flat settings, so they are attached here rather than merged
         // through the layered pipeline above. They come only from the file today; a database is the

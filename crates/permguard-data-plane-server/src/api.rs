@@ -138,7 +138,7 @@ mod tests {
             health: PlaneHealth::new(health.clone(), "data"),
             configuration: permguard_server::plane::plane_configuration(
                 &permguard_core::Config::default(),
-                permguard_server::plane::PlaneId::Data,
+                permguard_server::plane::PlaneId::DATA,
             ),
             keys: None,
             streams: permguard_server::plane::streams_document(&[]),

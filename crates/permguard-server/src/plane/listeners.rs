@@ -18,8 +18,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::listener::{ListenerClass, ListenerReport, is_loopback_bind};
 use permguard_core::{Config, TlsSettings};
 
-use super::discovery::{PlaneId, plane_enabled};
-use super::settings::addresses_for_plane;
+use super::discovery::plane_enabled;
 use super::{ListenerEndpoints as _, PlaneAddresses};
 
 /// The protocol label of a listener serving HTTP alone.
@@ -149,23 +148,21 @@ fn unused_public_addresses(
 }
 
 /// Every listener of the process, sorted by name: the Host listener and telemetry from the
-/// configuration, and each first-party Plane's, derived from the configuration as discovery
+/// configuration, and each registered Plane's, derived from the configuration as discovery
 /// derives its planes. A Plane whose endpoints do not resolve is left out, the others kept; the
 /// start refuses it anyway.
 pub fn listeners(config: &Config) -> Vec<ListenerReport> {
     let mut reports = config.core_listeners();
-    for plane in [PlaneId::Control, PlaneId::Data] {
-        if !plane_enabled(config, plane.as_str()) {
+    for plane in config.planes() {
+        let id = plane.id();
+        if !plane_enabled(config, id.as_str()) {
             continue;
         }
-        let Some(addresses) = addresses_for_plane(plane.as_str()) else {
-            continue;
-        };
-        if let Ok(endpoints) = addresses.endpoints(config, plane.public_name()) {
+        if let Ok(endpoints) = plane.addresses().endpoints(config, id.public_name()) {
             reports.extend(
                 endpoints
                     .iter()
-                    .map(|endpoint| endpoint.report(plane.as_str())),
+                    .map(|endpoint| endpoint.report(id.as_str())),
             );
         }
     }

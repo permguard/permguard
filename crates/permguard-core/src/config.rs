@@ -1732,6 +1732,9 @@ pub struct Config {
     // `from_layers`.
     origins: BTreeMap<String, (String, SettingOrigin)>,
     sections: BTreeMap<&'static str, Arc<dyn AnyConfigSection>>,
+    /// The planes this process registered, sorted by id: what discovery publishes and what a plane
+    /// id is looked up in (HX-1).
+    planes: Vec<crate::planes::discovery::PlaneDescriptor>,
 }
 
 /// The layer an effective setting came from.
@@ -1947,6 +1950,7 @@ impl Default for Config {
             declared_values: BTreeMap::new(),
             origins: BTreeMap::new(),
             sections: BTreeMap::new(),
+            planes: crate::planes::discovery::PlaneDescriptor::first_party(),
         }
     }
 }
@@ -3894,6 +3898,32 @@ produce: use `EdDSA` or `ES256`"
     /// Returns the names of the sections this configuration is carrying.
     pub fn section_names(&self) -> impl Iterator<Item = &'static str> {
         self.sections.keys().copied()
+    }
+
+    /// Replaces the planes this process serves with the ones a server registered.
+    ///
+    /// Kept sorted by id, so every document that lists them lists them in one order, whatever
+    /// order the program registered them in. A configuration nobody gave planes holds the three
+    /// first-party ones.
+    pub fn with_planes(
+        mut self,
+        planes: impl IntoIterator<Item = crate::planes::discovery::PlaneDescriptor>,
+    ) -> Self {
+        let mut planes: Vec<_> = planes.into_iter().collect();
+        planes.sort_by_key(|plane| plane.id().as_str());
+        self.planes = planes;
+
+        self
+    }
+
+    /// The planes this process registered, sorted by id.
+    pub fn planes(&self) -> &[crate::planes::discovery::PlaneDescriptor] {
+        &self.planes
+    }
+
+    /// The registered plane named `id`, or `None` when this process registered none by that name.
+    pub fn plane(&self, id: &str) -> Option<&crate::planes::discovery::PlaneDescriptor> {
+        self.planes.iter().find(|plane| plane.id().as_str() == id)
     }
 
     /// Returns where secrets are resolved from.
