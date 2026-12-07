@@ -135,6 +135,13 @@ impl PlaneModule for AuthorityPlaneModule {
         "authority plane"
     }
 
+    fn section(&self) -> Option<permguard_server::plane::PlaneSection> {
+        Some(permguard_server::plane::PlaneSection {
+            name: "authorityPlane",
+            keys: permguard_server::plane::PlaneSettingKeys::AUTHORITY,
+        })
+    }
+
     fn declaration(&self, config: &permguard_core::Config) -> Declaration {
         domain::declaration(config)
     }

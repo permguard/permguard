@@ -91,6 +91,23 @@ impl PlaneModule for ControlPlaneModule {
         "control plane"
     }
 
+    fn section(&self) -> Option<permguard_server::plane::PlaneSection> {
+        Some(permguard_server::plane::PlaneSection {
+            name: "controlPlane",
+            keys: permguard_server::plane::PlaneSettingKeys::CONTROL,
+        })
+    }
+
+    /// The decision and event producer keys and what decisions are accepted: lists, attached once
+    /// the layers are resolved.
+    fn structured(
+        &self,
+        config: permguard_core::Config,
+        section: &permguard_core::Value,
+    ) -> anyhow::Result<permguard_core::Config> {
+        permguard_server::plane::control_plane_section(config, section)
+    }
+
     /// Background work this plane runs beside its listeners: measuring what
     /// it holds, so "how much disk is this deployment using" is a number and
     /// not an ssh session.

@@ -226,6 +226,23 @@ impl PlaneModule for DataPlaneModule {
         "data plane"
     }
 
+    fn section(&self) -> Option<permguard_server::plane::PlaneSection> {
+        Some(permguard_server::plane::PlaneSection {
+            name: "dataPlane",
+            keys: permguard_server::plane::PlaneSettingKeys::DATA,
+        })
+    }
+
+    /// The mirrors, the ledgers it pulls, where it records decisions and events: lists and
+    /// structures, attached once the layers are resolved.
+    fn structured(
+        &self,
+        config: permguard_core::Config,
+        section: &permguard_core::Value,
+    ) -> anyhow::Result<permguard_core::Config> {
+        permguard_server::plane::data_plane_section(config, section)
+    }
+
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
         let state = plane_state(context);
 

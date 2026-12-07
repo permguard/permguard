@@ -52,6 +52,9 @@ pub use discovery::{
 };
 pub use factories::build_settings;
 pub use permguard_core::planes::{PlaneAddress, PlaneAddresses, PlaneTls};
+/// What the Control and the Data Plane read from their sections beyond flat settings: their
+/// modules apply them through [`PlaneModule::structured`].
+pub use permguard_runtime::planes::{control_plane_section, data_plane_section};
 pub use settings::*;
 
 use discovery::{plane_enabled, plane_required};
@@ -70,6 +73,23 @@ pub trait PlaneModule: Send + Sync + 'static {
 
     /// Human-readable service name used in startup errors.
     fn description(&self) -> &'static str;
+
+    /// The configuration-file section this plane reads its listeners from, and the keys it fills:
+    /// `controlPlane` with [`PlaneSettingKeys::CONTROL`], say, or a section of its own with keys
+    /// from [`plane_setting_keys!`](permguard_core::plane_setting_keys). `None`, the default,
+    /// reads no section: its listeners read the addresses it was registered with.
+    fn section(&self) -> Option<PlaneSection> {
+        None
+    }
+
+    /// Applies what its section holds that a flat setting cannot: a list, a structure. Runs once
+    /// the layers are resolved, with the section as the file wrote it; the default changes
+    /// nothing.
+    fn structured(&self, config: Config, section: &permguard_core::Value) -> Result<Config> {
+        let _ = section;
+
+        Ok(config)
+    }
 
     /// Builds this plane's HTTP router, from the plane's own view of the Host.
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router;
@@ -633,28 +653,17 @@ impl PlaneServer {
             // `permguard.host.v1` when `admin.addr` is set, and nothing otherwise.
             .with_service(Box::new(crate::host_api::HostApiService::new()));
 
-        for section in section_settings_for(&self.planes) {
-            app = app.with_section_settings(section.name, move |value| {
-                plane_settings(value, section.keys)
-            });
-
-            // The data plane's `mirrors` lists and `decisions.log.server`
-            // are lists and structures, so they cannot ride the setting
-            // layers: they are attached as structured configuration, and their
-            // shape is checked while somebody is watching.
-            if section.name == "controlPlane" {
-                app = app.with_structured_section(
-                    section.name,
-                    permguard_runtime::planes::control_plane_section,
-                );
-            }
-
-            if section.name == "dataPlane" {
-                app = app.with_structured_section(
-                    section.name,
-                    permguard_runtime::planes::data_plane_section,
-                );
-            }
+        // Each plane's own section: its listeners and TLS as settings, and what only a structure
+        // can say — the data plane's `mirrors` lists, say — attached once the layers are
+        // resolved, its shape checked while somebody is watching.
+        for (section, module) in sections_of(&self.planes) {
+            app = app
+                .with_section_settings(section.name, move |value| {
+                    plane_settings(value, section.keys)
+                })
+                .with_structured_section(section.name, move |config, value| {
+                    module.structured(config, value)
+                });
         }
 
         // Each selected plane declares itself to the Host before any service starts.
