@@ -882,6 +882,8 @@ mod tests {
             "outside a decision the same name resolves"
         );
 
+        // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+        #[allow(deprecated)]
         let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
         let tls = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])

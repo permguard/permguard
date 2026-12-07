@@ -238,6 +238,8 @@ impl Bucket {
         if !config.prefix.is_empty() && !config.prefix.strip_suffix('/').is_some_and(plain) {
             return refused("the prefix is a path of plain names that ends with `/`");
         }
+        // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+        #[allow(deprecated)]
         let tls = match &config.tls {
             Tls::Verified(roots) => Some(tokio_rustls::TlsConnector::from(Arc::new(
                 rustls::ClientConfig::builder_with_provider(Arc::new(

@@ -201,6 +201,8 @@ fn client_tls(ca: Option<&std::path::Path>) -> anyhow::Result<tokio_rustls::TlsC
             }
         }
     }
+    // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+    #[allow(deprecated)]
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
