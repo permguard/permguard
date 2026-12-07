@@ -117,8 +117,8 @@ says so and its repository is the authority.
 | `digest` | 0.10.7 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | `displaydoc` | 0.2.7 | MIT OR Apache-2.0 | https://github.com/yaahc/displaydoc |
-| `dogwood-language` | 1.1.0 | Apache-2.0 | https://github.com/dogwood-policy/dogwood |
-| `dogwood-syntax` | 1.1.0 | Apache-2.0 | https://github.com/dogwood-policy/dogwood |
+| `dogwood-language` | 1.1.3 | Apache-2.0 | https://github.com/dogwood-policy/dogwood |
+| `dogwood-syntax` | 1.1.3 | Apache-2.0 | https://github.com/dogwood-policy/dogwood |
 | `dyn-clone` | 1.0.20 | MIT OR Apache-2.0 | https://github.com/dtolnay/dyn-clone |
 | `educe` | 0.6.0 | MIT | https://github.com/magiclen/educe |
 | `either` | 1.18.0 | MIT OR Apache-2.0 | https://github.com/rayon-rs/either |
@@ -157,7 +157,7 @@ says so and its repository is the authority.
 | `getrandom` | 0.2.17 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | `getrandom` | 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | `getrandom` | 0.4.3 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
-| `globset` | 0.4.20 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/globset |
+| `globset` | 0.4.22 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/globset |
 | `h2` | 0.4.19 | MIT | https://github.com/hyperium/h2 |
 | `hashbrown` | 0.12.3 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | `hashbrown` | 0.15.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
@@ -165,7 +165,7 @@ says so and its repository is the authority.
 | `heck` | 0.5.0 | MIT OR Apache-2.0 | https://github.com/withoutboats/heck |
 | `hex` | 0.4.3 | MIT OR Apache-2.0 | https://github.com/KokaKiwi/rust-hex |
 | `hmac` | 0.13.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/MACs |
-| `http` | 1.5.0 | MIT OR Apache-2.0 | https://github.com/hyperium/http |
+| `http` | 1.6.0 | MIT OR Apache-2.0 | https://github.com/hyperium/http |
 | `http-body` | 1.1.0 | MIT | https://github.com/hyperium/http-body |
 | `http-body-util` | 0.1.5 | MIT | https://github.com/hyperium/http-body |
 | `httparse` | 1.10.1 | MIT OR Apache-2.0 | https://github.com/seanmonstar/httparse |
@@ -323,9 +323,9 @@ says so and its repository is the authority.
 | `ref-cast-impl` | 1.0.27 | MIT OR Apache-2.0 | https://github.com/dtolnay/ref-cast |
 | `referencing` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
 | `referencing` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
-| `regex` | 1.13.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
-| `regex-automata` | 0.4.18 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
-| `regex-syntax` | 0.8.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
+| `regex-automata` | 0.4.19 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
+| `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regorus` | 0.12.0 | MIT AND Apache-2.0 AND BSD-3-Clause | https://github.com/microsoft/regorus |
 | `rhai` | 1.26.1 | MIT OR Apache-2.0 | https://github.com/rhaiscript/rhai |
 | `rhai_codegen` | 3.2.0 | MIT OR Apache-2.0 | https://github.com/rhaiscript/rhai |
@@ -334,7 +334,7 @@ says so and its repository is the authority.
 | `rustc-literal-escaper` | 0.0.7 | Apache-2.0 OR MIT | https://github.com/rust-lang/literal-escaper |
 | `rusticata-macros` | 4.1.0 | MIT/Apache-2.0 | https://github.com/rusticata/rusticata-macros.git |
 | `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix |
-| `rustls` | 0.23.46 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
+| `rustls` | 0.23.48 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
 | `rustls-native-certs` | 0.8.5 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls-native-certs |
 | `rustls-pki-types` | 1.15.1 | MIT OR Apache-2.0 | https://github.com/rustls/pki-types |
 | `rustls-webpki` | 0.103.16 | ISC | https://github.com/rustls/webpki |
