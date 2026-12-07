@@ -1,0 +1,157 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Plane's HTTP routes: its business, and the discovery every Plane answers, which the kit
+//! writes.
+//!
+//! | Route                                 | Answers                                           |
+//! | ------------------------------------- | ------------------------------------------------- |
+//! | `GET /fixture/v1/ping`                | the configured greeting and the build's version   |
+//! | `POST /fixture/v1/receipts`           | a compact JWS under the Plane's ring, audited     |
+//! | `GET /.well-known/server-configuration` | the Plane's own discovery document              |
+//! | `GET /fixture-plane/v1/keys`          | the public keys its receipts verify under         |
+//!
+//! A receipt is handed to a caller holding `fixture.receipt.issue` on `plane/fixture` alone; the
+//! last two routes are the kit's, [`plane_discovery_routes`].
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use permguard_core::authz::Resource;
+use permguard_core::{PlaneContext, Subject};
+use permguard_host::authz::Authorization;
+use permguard_host::composition::{AuditHandle, Jws, Registration, Signer};
+use permguard_server::plane::{
+    ActorOf, PlaneId, PlaneKeys, plane_configuration, plane_discovery_routes,
+};
+
+use crate::evidence::{FixtureAudit, RECEIPT_ISSUED, RING, ReceiptV1};
+use crate::settings::FixtureSettings;
+
+/// The Plane as discovery and logs name it.
+pub const PLANE_ID: PlaneId = PlaneId::new(crate::PLANE, crate::COMPONENT);
+
+/// What the routes answer from: read once, when the Host composes the Plane.
+#[derive(Clone)]
+struct Routes {
+    greeting: String,
+    version: String,
+    signer: Option<Arc<Signer<ReceiptV1>>>,
+    audit: Option<AuditHandle<FixtureAudit>>,
+    authorization: Arc<Authorization>,
+}
+
+/// Every route, with the handles the Host answered for the Plane's declaration. A handle the
+/// Plane declared is always answered by a Host that registered it; with no Host, the Plane serves
+/// its business, signs and records nothing, and authorizes nobody.
+pub fn router(context: &PlaneContext<'_>) -> Router {
+    let config = context.config();
+    let settings = config
+        .section::<FixtureSettings>()
+        .cloned()
+        .unwrap_or_default();
+    let registration = context.handles::<Registration>();
+    let signer = registration
+        .as_ref()
+        .and_then(|registration| registration.signer::<ReceiptV1>().ok().flatten());
+    let keys = registration
+        .as_ref()
+        .and_then(|registration| registration.public_keys(RING).ok().flatten())
+        .map(|keys| Arc::new(keys) as PlaneKeys);
+    let audit = registration
+        .as_ref()
+        .and_then(|registration| registration.audit::<FixtureAudit>().ok().flatten());
+    let authorization = registration.as_ref().map_or_else(
+        || Arc::new(Authorization::closed()),
+        |registration| registration.authorization(),
+    );
+
+    let routes = Routes {
+        greeting: settings.greeting,
+        version: config.version().to_owned(),
+        signer: signer.map(Arc::new),
+        audit,
+        authorization,
+    };
+
+    Router::new()
+        .route("/fixture/v1/ping", get(ping))
+        .route("/fixture/v1/receipts", post(receipt))
+        .with_state(routes)
+        .merge(plane_discovery_routes(
+            PLANE_ID,
+            plane_configuration(config, PLANE_ID),
+            context.health(),
+            keys,
+        ))
+}
+
+async fn ping(State(routes): State<Routes>) -> String {
+    format!("{} {}", routes.greeting, routes.version)
+}
+
+/// Signs a receipt for a caller holding [`crate::ISSUE_RECEIPT`] on the Plane, and records who
+/// asked. Authorized before anything else runs: a token's scope or a public grant, as the Host
+/// decides. A receipt the trail does not hold is not handed back: the audit is written first,
+/// and a refused one fails the request.
+async fn receipt(State(routes): State<Routes>, ActorOf(actor): ActorOf) -> Response {
+    let principal = match routes.authorization.authorize_by(
+        &actor,
+        crate::ISSUE_RECEIPT.name,
+        &Resource::plane(crate::PLANE),
+    ) {
+        Ok(principal) => principal,
+        Err(denial) => {
+            let status =
+                StatusCode::from_u16(denial.http_status()).unwrap_or(StatusCode::FORBIDDEN);
+            return (status, Json(denial.on_the_wire())).into_response();
+        }
+    };
+    let (Some(signer), Some(audit)) = (routes.signer.as_ref(), routes.audit.as_ref()) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no Host composed the receipt's ring and audit\n",
+        )
+            .into_response();
+    };
+
+    let payload = serde_json::json!({
+        "greeting": routes.greeting,
+        "issued_at": signer.signing_time(),
+    })
+    .to_string();
+
+    let subject = if principal.is_anonymous() {
+        Subject::Anonymous
+    } else {
+        Subject::Principal(principal.as_str())
+    };
+    if let Err(error) = audit.record(RECEIPT_ISSUED, subject).await {
+        tracing::warn!(error = %error, "the receipt could not be audited");
+        return (StatusCode::SERVICE_UNAVAILABLE, "the audit trail refused\n").into_response();
+    }
+
+    match signer.sign(&Jws::<ReceiptV1>::new(payload.as_bytes())) {
+        // The compact serialization: what a verifier holding the Plane's keys checks.
+        Ok(signed) => (
+            [(header::CONTENT_TYPE, "application/jose")],
+            format!(
+                "{}.{}.{}",
+                signed.protected, signed.payload, signed.signature
+            ),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::warn!(error = %error, "the receipt could not be signed");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the receipt could not be signed\n",
+            )
+                .into_response()
+        }
+    }
+}

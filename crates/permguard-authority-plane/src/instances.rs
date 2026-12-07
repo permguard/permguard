@@ -83,6 +83,7 @@ fn instance_feeding(
         trust,
         time: Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
         marks: Some(Arc::new(PostgresMarks::new(database.clone())) as Arc<dyn MarkStore>),
+        plane_operations: std::collections::BTreeSet::new(),
     })
     .expect("the Authority is made")
 }

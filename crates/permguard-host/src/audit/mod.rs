@@ -598,6 +598,12 @@ const FORBIDDEN_FACTS: &[&str] = &[
     "cookie",
 ];
 
+/// The process's registry with `actions`, the audit actions the Planes it composes register
+/// themselves (HX-5): the registry an engine is opened with. Checked when the engine opens.
+pub fn registry_with(actions: impl IntoIterator<Item = ActionSchema>) -> Arc<[ActionSchema]> {
+    REGISTRY.iter().copied().chain(actions).collect()
+}
+
 /// Refuses a registry with an action named twice, an action that is not `<domain>.<verb>`, a
 /// fact named as a forbidden one or a root outside the three the Host assigns.
 pub fn check_registry(registry: &[ActionSchema]) -> Result<(), String> {
@@ -622,7 +628,14 @@ pub fn check_registry(registry: &[ActionSchema]) -> Result<(), String> {
                 schema.action, schema.max_bytes
             ));
         }
-        if ![HOST, CONTROL, DATA, AUTHORITY].contains(&schema.root) {
+        // A Plane of another repository records under `plane/<its id>`, the domain its actions
+        // are named in (HX-5); the Host checks the id is the Plane's when it registers it.
+        let own_root = schema
+            .root
+            .strip_prefix("plane/")
+            .zip(schema.action.split('.').next())
+            .is_some_and(|(root, domain)| root == domain);
+        if ![HOST, CONTROL, DATA, AUTHORITY].contains(&schema.root) && !own_root {
             return Err(format!(
                 "`{}` names the root `{}`, which the Host does not assign",
                 schema.action, schema.root
@@ -726,7 +739,7 @@ pub struct Stamp {
 struct Inner {
     /// The trails of the Host, on whatever backend keeps them.
     trails: Arc<dyn Trails>,
-    registry: &'static [ActionSchema],
+    registry: Arc<[ActionSchema]>,
     stamp: Stamp,
     time: Arc<TimeGuard>,
     pseudonyms: Option<ResourcePseudonyms>,
@@ -870,11 +883,12 @@ impl Engine {
         Self::over_registry(trails, lost, REGISTRY, stamp, time, pseudonyms)
     }
 
-    /// [`Engine::over`] with `registry`, for a test that registers its own actions.
+    /// [`Engine::over`] with `registry`: the process's registry and the actions its Planes
+    /// register ([`registry_with`]), or a test's own.
     pub fn over_registry(
         trails: Arc<dyn Trails>,
         lost: Vec<String>,
-        registry: &'static [ActionSchema],
+        registry: impl Into<Arc<[ActionSchema]>>,
         stamp: Stamp,
         time: Arc<TimeGuard>,
         pseudonyms: Option<ResourcePseudonyms>,
@@ -895,13 +909,14 @@ impl Engine {
     fn over_with_queue(
         trails: Arc<dyn Trails>,
         found_lost: Vec<String>,
-        registry: &'static [ActionSchema],
+        registry: impl Into<Arc<[ActionSchema]>>,
         stamp: Stamp,
         time: Arc<TimeGuard>,
         pseudonyms: Option<ResourcePseudonyms>,
         queue: usize,
     ) -> Result<Self, Refused> {
-        check_registry(registry).map_err(Refused::Fact)?;
+        let registry = registry.into();
+        check_registry(&registry).map_err(Refused::Fact)?;
         for trail in &found_lost {
             tracing::error!(
                 event.name = "audit.trail_lost",
@@ -1409,7 +1424,7 @@ impl Stamp {
 impl Inner {
     fn build(
         &self,
-        schema: &'static ActionSchema,
+        schema: &ActionSchema,
         event: &AuditEvent<'_>,
         policy: Option<&dyn Pseudonymizer>,
     ) -> Result<AuditRecord, Refused> {

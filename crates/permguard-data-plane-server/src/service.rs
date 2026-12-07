@@ -52,79 +52,12 @@ struct HealthBody {
 /// the key set is published empty: the endpoint exists from day one so the
 /// pattern is uniform, and keys appear here the day this plane signs.
 fn discovery_routes(context: &PlaneContext<'_>) -> Router {
-    #[derive(Clone)]
-    struct Discovery {
-        document: permguard_server::plane::PlaneConfiguration,
-        keys: Option<std::sync::Arc<dyn permguard_core::keys::PublicSet>>,
-        health: permguard_core::PlaneHealth,
-    }
-
-    /// Serialized by the response type, not by hand. A document that could not be rendered is a
-    /// server error and says so — never an empty object that reads as a plane offering nothing.
-    async fn configuration(
-        State(state): State<Discovery>,
-    ) -> Json<permguard_server::plane::PlaneConfiguration> {
-        // The phase as it is now, not as it was when the document was composed (WP-7.4a).
-        let mut document = state.document;
-        document.state = state.health.phase().as_str().to_owned();
-        Json(document)
-    }
-
-    /// Three states, three answers. A composed ring that reads is the JWKS with the cache header
-    /// every verifier's refresh is tuned to; a plane with no ring is the empty set, because that
-    /// is the truth about what it publishes; and a ring that cannot be read is a `503` — never
-    /// `{"keys":[]}`, which reads as a legitimate state of a young ring and would send a verifier
-    /// away satisfied while an operator should be looking at the volume.
-    async fn keys(State(state): State<Discovery>) -> axum::response::Response {
-        use axum::http::{StatusCode, header};
-        use axum::response::IntoResponse as _;
-
-        // No composed ring answers the empty set: the plane's document advertises this route
-        // unconditionally, and "nothing is published" is the truthful state of a plane that
-        // signs nothing. Only a ring that exists and cannot be read is an error.
-        let Some(keys) = state.keys.as_ref() else {
-            return Json(permguard_core::keys::JwkSet::new(Vec::new())).into_response();
-        };
-
-        match keys.public_keys() {
-            Ok(published) => (
-                [(
-                    header::CACHE_CONTROL,
-                    format!(
-                        "max-age={}",
-                        permguard_core::keys::KEY_SET_MAX_AGE.as_secs()
-                    ),
-                )],
-                Json(permguard_core::keys::JwkSet::new(published)),
-            )
-                .into_response(),
-            Err(error) => {
-                tracing::warn!(
-                    event.name = "plane.keys.unreadable",
-                    component = COMPONENT,
-                    error = %error,
-                    "the plane signing ring could not be read"
-                );
-
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "the signing ring could not be read\n",
-                )
-                    .into_response()
-            }
-        }
-    }
-
-    let state = Discovery {
-        document: data_plane_configuration(context),
-        keys: crate::handles::public_keys(context),
-        health: context.health(),
-    };
-
-    Router::new()
-        .route("/.well-known/server-configuration", get(configuration))
-        .route("/data-plane/v1/keys", get(keys))
-        .with_state(state)
+    permguard_server::plane::plane_discovery_routes(
+        permguard_server::plane::PlaneId::DATA,
+        data_plane_configuration(context),
+        context.health(),
+        crate::handles::public_keys(context),
+    )
 }
 
 /// This plane's own discovery document: who it is, what it signs with, and **which interfaces it
@@ -152,7 +85,7 @@ fn data_plane_configuration(
     let base = authz::base_url(context);
     let mut configuration = permguard_server::plane::plane_configuration(
         context.config(),
-        permguard_server::plane::PlaneId::Data,
+        permguard_server::plane::PlaneId::DATA,
     );
     // Every runtime this build carries, and what this deployment does with it: discovery reads the
     // conformance gate (TL-6), so a caller learns a runtime is not served here, and why, from the
@@ -224,6 +157,23 @@ impl PlaneModule for DataPlaneModule {
 
     fn description(&self) -> &'static str {
         "data plane"
+    }
+
+    fn section(&self) -> Option<permguard_server::plane::PlaneSection> {
+        Some(permguard_server::plane::PlaneSection {
+            name: "dataPlane",
+            keys: permguard_server::plane::PlaneSettingKeys::DATA,
+        })
+    }
+
+    /// The mirrors, the ledgers it pulls, where it records decisions and events: lists and
+    /// structures, attached once the layers are resolved.
+    fn structured(
+        &self,
+        config: permguard_core::Config,
+        section: &permguard_core::Value,
+    ) -> anyhow::Result<permguard_core::Config> {
+        permguard_server::plane::data_plane_section(config, section)
     }
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {

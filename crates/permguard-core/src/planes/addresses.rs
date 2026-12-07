@@ -78,6 +78,10 @@ pub struct PlaneAddresses {
     grpc: PlaneAddress,
     http_tls: PlaneTls,
     grpc_tls: PlaneTls,
+    /// The settings that say where each endpoint is reached, when that is not where it binds:
+    /// only a plane configured from its own section has them.
+    http_advertised: Option<&'static str>,
+    grpc_advertised: Option<&'static str>,
 }
 
 impl PlaneAddresses {
@@ -101,6 +105,16 @@ impl PlaneAddresses {
         self.grpc_tls
     }
 
+    /// The setting that names where the HTTP endpoint is reached, when the plane has one.
+    pub const fn http_advertised_setting(&self) -> Option<&'static str> {
+        self.http_advertised
+    }
+
+    /// The setting that names where the gRPC endpoint is reached, when the plane has one.
+    pub const fn grpc_advertised_setting(&self) -> Option<&'static str> {
+        self.grpc_advertised
+    }
+
     /// Uses the configured public HTTP and gRPC addresses.
     pub const fn config_public() -> Self {
         Self {
@@ -108,6 +122,8 @@ impl PlaneAddresses {
             grpc: PlaneAddress::ConfigPublicGrpc,
             http_tls: PlaneTls::Public,
             grpc_tls: PlaneTls::Public,
+            http_advertised: None,
+            grpc_advertised: None,
         }
     }
 
@@ -123,6 +139,8 @@ impl PlaneAddresses {
             grpc: PlaneAddress::env(grpc_variable, grpc_default),
             http_tls: PlaneTls::Public,
             grpc_tls: PlaneTls::Public,
+            http_advertised: None,
+            grpc_advertised: None,
         }
     }
 
@@ -133,6 +151,8 @@ impl PlaneAddresses {
             grpc: PlaneAddress::setting(grpc.enabled, grpc.addr),
             http_tls: PlaneTls::setting(http.tls),
             grpc_tls: PlaneTls::setting(grpc.tls),
+            http_advertised: http.advertised_url,
+            grpc_advertised: grpc.advertised_url,
         }
     }
 }

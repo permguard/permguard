@@ -49,9 +49,24 @@ use permguard_core::authz::Resource;
 pub struct RingId(&'static str);
 
 impl RingId {
+    /// A ring named `name`: its directory under `host/keys`, and the name every key it holds and
+    /// every record of it carries.
+    ///
+    /// A Plane's own ring is named under the Plane, `<plane>.<purpose>` (HX-3): [`Host::register`]
+    /// refuses any other name a Plane declares, so no Plane claims a Host ring, a first-party
+    /// Plane's ring or another Plane's.
+    pub const fn new(name: &'static str) -> Self {
+        Self(name)
+    }
+
     /// The ring's registered name.
     pub fn as_str(&self) -> &'static str {
         self.0
+    }
+
+    /// Whether this ring is one the Host or a first-party Plane names: never a Plane's own.
+    fn is_first_party(self) -> bool {
+        FIRST_PARTY_RINGS.contains(&self)
     }
 }
 
@@ -65,6 +80,19 @@ pub const HOST_OPERATIONS: RingId = RingId("host.operations");
 /// The Authority Plane's ring: access tokens and status list tokens, which only the Authority
 /// Plane signs; no other Plane declares a signer on it.
 pub const AUTHORITY_TOKENS: RingId = RingId("authority.tokens");
+
+/// The Host identity's ring: it binds every other ring, and no Plane signs under it.
+pub const HOST_IDENTITY: RingId = RingId("host.identity");
+
+/// The rings the Host and the first-party Planes name, opened by the Host whoever declares them;
+/// every other ring a Plane signs under is its own, named under it (HX-3).
+const FIRST_PARTY_RINGS: [RingId; 5] = [
+    HOST_IDENTITY,
+    HOST_OPERATIONS,
+    CONTROL_ATTEST,
+    DATA_ATTEST,
+    AUTHORITY_TOKENS,
+];
 
 /// The directory under the volume root each Plane keeps its own state in.
 pub const PLANES: &str = "planes";
@@ -156,6 +184,11 @@ pub trait AuditSchema: 'static {
     const NAME: &'static str;
     /// Every action the holder may record.
     const ACTIONS: &'static [&'static str];
+    /// How the Host records the actions this schema registers itself: none for a first-party
+    /// Plane, whose actions are the Host's registry (`audit::REGISTRY`); for a Plane of another
+    /// repository, each of its actions, named `<plane>.<verb>` and rooted at `plane/<plane>`
+    /// (HX-5). The Host refuses a schema whose actions are registered by neither.
+    const RECORDS: &'static [crate::audit::ActionSchema] = &[];
 }
 
 /// What a Plane declares before its state opens.
@@ -165,6 +198,8 @@ pub struct Declaration {
     signers: Vec<(&'static str, RingId)>,
     public_rings: Vec<RingId>,
     audit: Vec<(&'static str, &'static [&'static str])>,
+    audit_records: Vec<crate::audit::ActionSchema>,
+    operations: Vec<permguard_core::authz::operations::PlaneOperation>,
     zone_keys: Vec<crate::secrets::ZonePurpose>,
     streams: Vec<String>,
     read_streams: Vec<String>,
@@ -208,6 +243,18 @@ impl Declaration {
     /// Declares the audit schema `T`.
     pub fn audits<T: AuditSchema>(mut self) -> Self {
         self.audit.push((T::NAME, T::ACTIONS));
+        self.audit_records.extend_from_slice(T::RECORDS);
+        self
+    }
+
+    /// Declares the operations of its own this Plane's routes authorize (HX-6): each named
+    /// `<plane>.<verb>`, applying under `plane/<plane>` alone. A token's scope may name them, and
+    /// so may a public grant of the Host that runs the Plane, as their class allows.
+    pub fn authorizes(
+        mut self,
+        operations: &[permguard_core::authz::operations::PlaneOperation],
+    ) -> Self {
+        self.operations.extend_from_slice(operations);
         self
     }
 
@@ -298,6 +345,33 @@ impl Declaration {
     pub fn plane(&self) -> &str {
         &self.plane
     }
+
+    /// The rings of its own this Plane signs under, once each: every ring it declares a signer on
+    /// that is not the Host's or a first-party Plane's (HX-3). The runtime opens them before the
+    /// Plane registers.
+    pub fn own_rings(&self) -> Vec<RingId> {
+        let mut rings: Vec<RingId> = self
+            .signers
+            .iter()
+            .map(|(_, ring)| *ring)
+            .filter(|ring| !ring.is_first_party())
+            .collect();
+        rings.sort();
+        rings.dedup();
+        rings
+    }
+
+    /// The audit actions this Plane registers itself, beside the Host's registry (HX-5). The
+    /// runtime opens the audit trails with them before the Plane registers.
+    pub fn own_actions(&self) -> &[crate::audit::ActionSchema] {
+        &self.audit_records
+    }
+
+    /// The operations of its own this Plane's routes authorize (HX-6). The runtime checks the
+    /// public grants against them, and hands them to the Authority Plane beside it.
+    pub fn own_operations(&self) -> &[permguard_core::authz::operations::PlaneOperation] {
+        &self.operations
+    }
 }
 
 /// Why composition refused a declaration or a handle.
@@ -320,6 +394,13 @@ pub enum CompositionError {
     Reserved { plane: String, artifact: String },
     /// A Plane declared a garbage-collection job the Host does not serve (WP-7.11b).
     UnknownGcJob { plane: String, job: String },
+    /// A Plane declared a ring of its own that is not named under it (HX-3).
+    ForeignRing { plane: String, ring: String },
+    /// A Plane registered an audit action outside its own domain or root, or declared one that
+    /// neither it nor the Host registers (HX-5).
+    ForeignAction { plane: String, action: String },
+    /// A Plane declared an operation that is not named under it (HX-6).
+    ForeignOperation { plane: String, operation: String },
 }
 
 /// The content types the Host identity signs and no Plane may declare as its artifact: a verifier
@@ -346,6 +427,24 @@ impl std::fmt::Display for CompositionError {
                  declared once"
             ),
             Self::AlreadyRegistered(plane) => write!(f, "the plane `{plane}` registered twice"),
+            Self::ForeignRing { plane, ring } => write!(
+                f,
+                "the plane `{plane}` declared the ring `{ring}`: a Plane's own ring is named \
+                 `{plane}.<purpose>`, so it never names the Host's, a first-party Plane's or \
+                 another Plane's"
+            ),
+            Self::ForeignAction { plane, action } => write!(
+                f,
+                "the plane `{plane}` declared the audit action `{action}`: an action a Plane \
+                 registers is named `{plane}.<verb>` and rooted at `plane/{plane}`, and every \
+                 action a schema lists is registered by the Host or by the Plane"
+            ),
+            Self::ForeignOperation { plane, operation } => write!(
+                f,
+                "the plane `{plane}` declared the operation `{operation}`: an operation a Plane \
+                 declares is named `{plane}.<verb>`, under a Plane that is not the Host's or a \
+                 first-party one, and is never a registered operation"
+            ),
             Self::Undeclared { plane, what } => write!(
                 f,
                 "the plane `{plane}` asked for {what}, which it did not declare"
@@ -609,6 +708,73 @@ impl Host {
             return Err(CompositionError::Reserved {
                 plane,
                 artifact: (*artifact).to_owned(),
+            });
+        }
+        // A ring of its own is named under the Plane: `edge.attest` for the Plane `edge`. The
+        // Host's own `host.*` stays the Host's whatever a Plane is called.
+        if let Some(ring) = declaration.own_rings().into_iter().find(|ring| {
+            plane == "host"
+                || ring
+                    .as_str()
+                    .strip_prefix(plane.as_str())
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_none_or(str::is_empty)
+        }) {
+            return Err(CompositionError::ForeignRing {
+                plane,
+                ring: ring.as_str().to_owned(),
+            });
+        }
+        // An action of its own is named and rooted under the Plane, never one the Host registers;
+        // and an action nobody registers would be refused at its first record, so it is refused
+        // here, where a human composing the build is watching.
+        let own_root = format!("plane/{plane}");
+        let own_action = |schema: &crate::audit::ActionSchema| {
+            plane != "host"
+                && schema.root == own_root
+                && schema
+                    .action
+                    .strip_prefix(plane.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+                && crate::audit::REGISTRY
+                    .iter()
+                    .all(|held| held.action != schema.action)
+        };
+        let registered = |action: &str| {
+            crate::audit::REGISTRY
+                .iter()
+                .chain(&declaration.audit_records)
+                .any(|schema| schema.action == action)
+        };
+        if let Some(schema) = declaration
+            .audit_records
+            .iter()
+            .find(|schema| !own_action(schema))
+        {
+            return Err(CompositionError::ForeignAction {
+                plane,
+                action: schema.action.to_owned(),
+            });
+        }
+        if let Some(action) = declaration
+            .audit
+            .iter()
+            .flat_map(|(_, actions)| actions.iter())
+            .find(|action| !registered(action))
+        {
+            return Err(CompositionError::ForeignAction {
+                plane,
+                action: (*action).to_owned(),
+            });
+        }
+        // An operation of its own is named under the Plane, so it applies under the Plane alone
+        // and never decides on the Host's resources or another Plane's (HX-6).
+        if let Some(operation) = declaration.operations.iter().find(|operation| {
+            permguard_core::authz::operations::plane_of(operation.name) != Some(plane.as_str())
+        }) {
+            return Err(CompositionError::ForeignOperation {
+                plane,
+                operation: operation.name.to_owned(),
             });
         }
         if declaration.feeds_trust && plane != AUTHORITY_PLANE {
@@ -1697,6 +1863,40 @@ impl JwsArtifact for DecisionBatchV1 {
 impl JwsArtifact for EventBatchV1 {
     const ALGORITHM: &'static str = "EdDSA";
     const DECLARES_TYPE: bool = true;
+}
+
+/// A JWS artifact a Plane defines for itself (HX-3): a compact JWS signed with EdDSA under the
+/// Plane's own ring, its header the closed JCS `{"alg","kid","typ"}` with [`Artifact::TYPE`] as
+/// its `typ`.
+///
+/// The framing is fixed, not chosen: a Plane names what it signs and the ring it signs with, and
+/// the Host writes the header and the signing input as it does for its own artifacts, so a Plane
+/// still never reaches a `sign(bytes)` (WP-3.2). Implementing this trait makes the artifact a
+/// [`JwsArtifact`]; [`Host::register`] still refuses a type the Host reserves, a type or a ring
+/// another Plane declared, and a ring not named under the Plane.
+///
+/// ```
+/// use permguard_host::composition::{Artifact, PlaneJwsArtifact, RingId};
+///
+/// /// What the `edge` Plane signs for a delivery it made.
+/// struct DeliveryReceiptV1;
+///
+/// impl Artifact for DeliveryReceiptV1 {
+///     const TYPE: &'static str = "edge.delivery.receipt.v1";
+///     const RING: RingId = RingId::new("edge.attest");
+///     const TIME_SENSITIVE: bool = true;
+/// }
+///
+/// impl PlaneJwsArtifact for DeliveryReceiptV1 {}
+/// ```
+pub trait PlaneJwsArtifact: Artifact {}
+
+impl<T: PlaneJwsArtifact> sealed::Sealed for T {}
+
+impl<T: PlaneJwsArtifact> JwsArtifact for T {
+    const ALGORITHM: &'static str = "EdDSA";
+    const DECLARES_TYPE: bool = true;
+    const CANONICAL_HEADER: bool = true;
 }
 
 /// A JWS payload of `T`: the canonical bytes its format fixes. The Host writes the protected
@@ -4091,5 +4291,326 @@ mod tests {
                 .provide_gc_job(crate::gc::OBJECTS, Arc::new(NoJob))
                 .expect("answered")
         );
+    }
+
+    /// An action the Plane `edge` registers, rooted under it unless told otherwise.
+    const fn edge_action(action: &'static str, root: &'static str) -> crate::audit::ActionSchema {
+        crate::audit::ActionSchema {
+            action,
+            class: crate::audit::Class::Security,
+            root,
+            facts: &[],
+            max_bytes: 4096,
+            phases: false,
+        }
+    }
+
+    /// The audit schema of the Plane `edge`, the actions it records registered by itself.
+    struct EdgeAudit;
+
+    impl AuditSchema for EdgeAudit {
+        const NAME: &'static str = "edge";
+        const ACTIONS: &'static [&'static str] = &["edge.receipt.issued"];
+        const RECORDS: &'static [crate::audit::ActionSchema] =
+            &[edge_action("edge.receipt.issued", "plane/edge")];
+    }
+
+    /// An audit schema of the Plane `edge` that registers, or lists, what it may not.
+    struct WrongAudit<const N: usize>;
+
+    impl AuditSchema for WrongAudit<0> {
+        const NAME: &'static str = "edge-other-domain";
+        const ACTIONS: &'static [&'static str] = &["other.receipt.issued"];
+        const RECORDS: &'static [crate::audit::ActionSchema] =
+            &[edge_action("other.receipt.issued", "plane/edge")];
+    }
+
+    impl AuditSchema for WrongAudit<1> {
+        const NAME: &'static str = "edge-other-root";
+        const ACTIONS: &'static [&'static str] = &["edge.receipt.issued"];
+        const RECORDS: &'static [crate::audit::ActionSchema] =
+            &[edge_action("edge.receipt.issued", crate::audit::HOST)];
+    }
+
+    impl AuditSchema for WrongAudit<2> {
+        const NAME: &'static str = "edge-unregistered";
+        const ACTIONS: &'static [&'static str] = &["edge.receipt.forgotten"];
+    }
+
+    impl AuditSchema for WrongAudit<3> {
+        const NAME: &'static str = "edge-prefix";
+        const ACTIONS: &'static [&'static str] = &["edgeways.receipt.issued"];
+        const RECORDS: &'static [crate::audit::ActionSchema] =
+            &[edge_action("edgeways.receipt.issued", "plane/edge")];
+    }
+
+    #[test]
+    fn a_plane_registers_audit_actions_of_its_own_under_its_domain_and_root() {
+        let declaration = Declaration::new("edge").audits::<EdgeAudit>();
+        assert_eq!(declaration.own_actions(), EdgeAudit::RECORDS);
+        Host::builder()
+            .build()
+            .register(declaration)
+            .expect("its own actions register");
+
+        let registry = crate::audit::registry_with(EdgeAudit::RECORDS.iter().copied());
+        assert_eq!(registry.len(), crate::audit::REGISTRY.len() + 1);
+        crate::audit::check_registry(&registry).expect("the Host's registry and the Plane's");
+    }
+
+    #[test]
+    fn a_plane_may_not_register_or_list_an_action_that_is_not_its_own() {
+        fn refused(declaration: Declaration) -> String {
+            match Host::builder().build().register(declaration) {
+                Err(CompositionError::ForeignAction { action, .. }) => action,
+                other => panic!("expected a foreign action, got {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            refused(Declaration::new("edge").audits::<WrongAudit<0>>()),
+            "other.receipt.issued"
+        );
+        assert_eq!(
+            refused(Declaration::new("edge").audits::<WrongAudit<1>>()),
+            "edge.receipt.issued"
+        );
+        assert_eq!(
+            refused(Declaration::new("edge").audits::<WrongAudit<2>>()),
+            "edge.receipt.forgotten"
+        );
+        assert_eq!(
+            refused(Declaration::new("edge").audits::<WrongAudit<3>>()),
+            "edgeways.receipt.issued"
+        );
+        // The Host's `host.*` actions stay the Host's whatever a Plane is called.
+        struct HostAudit;
+        impl AuditSchema for HostAudit {
+            const NAME: &'static str = "host-imposter";
+            const ACTIONS: &'static [&'static str] = &["host.receipt.issued"];
+            const RECORDS: &'static [crate::audit::ActionSchema] =
+                &[edge_action("host.receipt.issued", "plane/host")];
+        }
+        assert_eq!(
+            refused(Declaration::new("host").audits::<HostAudit>()),
+            "host.receipt.issued"
+        );
+        // An action the Host registers is never registered again by a Plane.
+        struct Taken;
+        impl AuditSchema for Taken {
+            const NAME: &'static str = "server-imposter";
+            const ACTIONS: &'static [&'static str] = &["server.start"];
+            const RECORDS: &'static [crate::audit::ActionSchema] =
+                &[edge_action("server.start", "plane/server")];
+        }
+        assert_eq!(
+            refused(Declaration::new("server").audits::<Taken>()),
+            "server.start"
+        );
+    }
+
+    /// HX-6: a Plane declares operations named under it, and none named under the Host, a
+    /// first-party Plane, another Plane, or a registered operation.
+    #[test]
+    fn a_plane_declares_operations_of_its_own_and_no_other() {
+        use permguard_core::authz::operations::{CATALOG_READ, Class, PlaneOperation};
+
+        const EDGE_WRITE: PlaneOperation = PlaneOperation::new("edge.rules.write", Class::Write);
+        let declaration = Declaration::new("edge").authorizes(&[EDGE_WRITE]);
+        assert_eq!(declaration.own_operations(), &[EDGE_WRITE]);
+        Host::builder()
+            .build()
+            .register(declaration)
+            .expect("its own operations register");
+
+        fn refused(plane: &str, operation: &'static str) -> String {
+            let declaration =
+                Declaration::new(plane).authorizes(&[PlaneOperation::new(operation, Class::Read)]);
+            match Host::builder().build().register(declaration) {
+                Err(CompositionError::ForeignOperation { operation, .. }) => operation,
+                other => panic!("expected a foreign operation, got {other:?}"),
+            }
+        }
+        assert_eq!(refused("edge", "other.rules.read"), "other.rules.read");
+        assert_eq!(
+            refused("edge", "edgeways.rules.read"),
+            "edgeways.rules.read"
+        );
+        assert_eq!(refused("edge", "edge"), "edge");
+        assert_eq!(refused("host", "host.rules.read"), "host.rules.read");
+        assert_eq!(refused("data", "data.rules.read"), "data.rules.read");
+        assert_eq!(refused("catalog", CATALOG_READ), CATALOG_READ);
+        assert_eq!(refused("catalog", "catalog.purge"), "catalog.purge");
+    }
+
+    #[test]
+    fn the_audit_registry_roots_a_plane_s_actions_only_under_their_own_domain() {
+        assert!(
+            crate::audit::check_registry(&[edge_action("edge.receipt.issued", "plane/edge")])
+                .is_ok()
+        );
+        assert!(
+            crate::audit::check_registry(&[edge_action("other.receipt.issued", "plane/edge")])
+                .is_err()
+        );
+        assert!(
+            crate::audit::check_registry(&[edge_action("edge.receipt.issued", "plane/")]).is_err()
+        );
+        assert!(
+            crate::audit::check_registry(&[edge_action("edge.receipt.issued", "edge")]).is_err()
+        );
+    }
+
+    /// What the Plane `edge` signs under its own ring.
+    struct EdgeReceiptV1;
+
+    impl Artifact for EdgeReceiptV1 {
+        const TYPE: &'static str = "edge.receipt.v1";
+        const RING: RingId = RingId::new("edge.attest");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    impl PlaneJwsArtifact for EdgeReceiptV1 {}
+
+    /// A Plane's artifact on a ring it names wrongly.
+    struct Misnamed<const N: usize>;
+
+    impl Artifact for Misnamed<0> {
+        const TYPE: &'static str = "edge.misnamed.v0";
+        const RING: RingId = RingId::new("other.attest");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    impl Artifact for Misnamed<1> {
+        const TYPE: &'static str = "edge.misnamed.v1";
+        const RING: RingId = RingId::new("edge");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    impl Artifact for Misnamed<2> {
+        const TYPE: &'static str = "edge.misnamed.v2";
+        const RING: RingId = RingId::new("edge.");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    impl Artifact for Misnamed<3> {
+        const TYPE: &'static str = "edge.misnamed.v3";
+        const RING: RingId = RingId::new("edgeway.attest");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    /// HX-3: a Plane's own rings are the rings it signs under that the Host and the first-party
+    /// Planes do not name, once each.
+    #[test]
+    fn a_declaration_names_as_its_own_only_the_rings_nobody_else_names() {
+        let declaration = Declaration::new("edge")
+            .signs::<EdgeReceiptV1>()
+            .signs::<HeadStatementV1>()
+            .signs::<DecisionBatchV1>();
+        assert_eq!(declaration.own_rings(), vec![RingId::new("edge.attest")]);
+        assert!(
+            Declaration::new("control")
+                .signs::<HeadStatementV1>()
+                .own_rings()
+                .is_empty()
+        );
+    }
+
+    /// HX-3: a Plane's own ring is named under it; any other name is refused before anything is
+    /// registered.
+    #[test]
+    fn a_ring_of_its_own_is_refused_unless_it_is_named_under_the_plane() {
+        fn refused<T: Artifact>(plane: &str) -> CompositionError {
+            Host::builder()
+                .build()
+                .register(Declaration::new(plane).signs::<T>())
+                .expect_err("a ring not named under the plane")
+        }
+
+        for refusal in [
+            refused::<Misnamed<0>>("edge"),
+            refused::<Misnamed<1>>("edge"),
+            refused::<Misnamed<2>>("edge"),
+            refused::<Misnamed<3>>("edge"),
+        ] {
+            assert!(
+                matches!(&refusal, CompositionError::ForeignRing { plane, .. } if plane == "edge"),
+                "{refusal}"
+            );
+        }
+        // The Host's own names stay the Host's, whatever a Plane is called.
+        struct HostNamed;
+        impl Artifact for HostNamed {
+            const TYPE: &'static str = "host.named.v1";
+            const RING: RingId = RingId::new("host.attest");
+            const TIME_SENSITIVE: bool = false;
+        }
+        assert!(matches!(
+            refused::<HostNamed>("host"),
+            CompositionError::ForeignRing { .. }
+        ));
+        assert!(
+            refused::<Misnamed<0>>("edge")
+                .to_string()
+                .contains("a Plane's own ring is named `edge.<purpose>`")
+        );
+    }
+
+    /// HX-3: a Plane signs its own artifact under its own ring, framed by the Host: the closed JCS
+    /// header naming the ring's key and the artifact's type.
+    #[test]
+    fn a_plane_signs_its_own_artifact_under_its_own_ring() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+        use permguard_core::keys::PublicSet as _;
+
+        let registration = Host::builder()
+            .ring(RingId::new("edge.attest"), Arc::new(TaggedRing("edge-1")))
+            .build()
+            .register(
+                Declaration::new("edge")
+                    .signs::<EdgeReceiptV1>()
+                    .reads_public_keys(RingId::new("edge.attest")),
+            )
+            .expect("registers");
+        let signed = registration
+            .signer::<EdgeReceiptV1>()
+            .expect("declared")
+            .expect("composed")
+            .sign(&Jws::<EdgeReceiptV1>::new(b"{}"))
+            .expect("signs");
+        assert_eq!(
+            B64.decode(&signed.protected).expect("base64url"),
+            br#"{"alg":"EdDSA","kid":"edge-1","typ":"edge.receipt.v1"}"#
+        );
+        assert_eq!(
+            registration
+                .public_keys(RingId::new("edge.attest"))
+                .expect("declared")
+                .expect("composed")
+                .public_keys()
+                .expect("read")
+                .len(),
+            1
+        );
+    }
+
+    /// HX-3: two Planes never share a ring of their own.
+    #[test]
+    fn a_plane_cannot_sign_under_another_plane_s_ring() {
+        let host = Host::builder().build();
+        host.register(Declaration::new("edge").signs::<EdgeReceiptV1>())
+            .expect("the first registers");
+
+        struct Borrowed;
+        impl Artifact for Borrowed {
+            const TYPE: &'static str = "intruder.receipt.v1";
+            const RING: RingId = RingId::new("edge.attest");
+            const TIME_SENSITIVE: bool = false;
+        }
+        assert!(matches!(
+            host.register(Declaration::new("intruder").signs::<Borrowed>()),
+            Err(CompositionError::ForeignRing { .. })
+        ));
     }
 }

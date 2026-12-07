@@ -6,57 +6,35 @@
 //! the two questions only the server can answer, which settings and sections the planes it
 //! composes declare.
 
+use std::sync::Arc;
+
 pub use permguard_core::planes::settings::*;
 
-use super::PlaneService;
+use super::{PlaneModule, PlaneService};
 
 pub(crate) fn declared_settings_for(planes: &[PlaneService]) -> Vec<&'static str> {
     let mut settings = vec![SETTING_RUNTIME_PLANES, SETTING_RUNTIME_OPTIONAL_PLANES];
     settings.extend(AUTHORITY_SETTINGS);
 
-    for section in section_settings_for(planes) {
+    for (section, _) in sections_of(planes) {
         settings.extend(section.keys.settings());
     }
 
     settings
 }
 
-pub(crate) fn section_settings_for(planes: &[PlaneService]) -> Vec<PlaneSection> {
-    let mut sections = Vec::new();
+/// Every section the registered planes read, once each, beside the module that reads it: each
+/// module names its own (HX-2), and the first plane to name a section owns it.
+pub(crate) fn sections_of(planes: &[PlaneService]) -> Vec<(PlaneSection, Arc<dyn PlaneModule>)> {
+    let mut sections: Vec<(PlaneSection, Arc<dyn PlaneModule>)> = Vec::new();
 
     for plane in planes {
-        match plane.module.id() {
-            "control"
-                if !sections
-                    .iter()
-                    .any(|section: &PlaneSection| section.name == "controlPlane") =>
-            {
-                sections.push(PlaneSection {
-                    name: "controlPlane",
-                    keys: PlaneSettingKeys::CONTROL,
-                });
-            }
-            "data"
-                if !sections
-                    .iter()
-                    .any(|section: &PlaneSection| section.name == "dataPlane") =>
-            {
-                sections.push(PlaneSection {
-                    name: "dataPlane",
-                    keys: PlaneSettingKeys::DATA,
-                });
-            }
-            "authority"
-                if !sections
-                    .iter()
-                    .any(|section: &PlaneSection| section.name == "authorityPlane") =>
-            {
-                sections.push(PlaneSection {
-                    name: "authorityPlane",
-                    keys: PlaneSettingKeys::AUTHORITY,
-                });
-            }
-            _ => {}
+        let module = plane.module();
+        let Some(section) = module.section() else {
+            continue;
+        };
+        if sections.iter().all(|(held, _)| held.name != section.name) {
+            sections.push((section, module));
         }
     }
 

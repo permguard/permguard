@@ -1,8 +1,21 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A server assembled outside the Permguard workspace: a Plane of its own, registered beside the
-//! open-source Data Plane in a server built from the kit, `permguard-server` with no feature.
+//! A server assembled outside the Permguard workspace, and the template a new Nitro host starts
+//! from: a Plane of its own, registered beside the open-source Data Plane in a server built from
+//! the kit, `permguard-server` with no feature.
+//!
+//! The Plane writes its business and declares what it needs; the kit gives it the rest.
+//!
+//! | The Plane writes                         | The kit gives it                                   |
+//! | ---------------------------------------- | -------------------------------------------------- |
+//! | its id, its routes, its background tasks | listeners, TLS, admission, ordered start and stop  |
+//! | its section's keys ([`settings::KEYS`])  | layered configuration: file, environment, flags    |
+//! | a typed business section                 | parsing and validation before anything starts      |
+//! | an artifact under its own ring           | the ring opened, rotated and published, the header |
+//! | an audit schema                          | the Host's audit trail, refusing undeclared actions |
+//! | the operations its routes authorize      | tokens and public grants decided by the Host       |
+//! | nothing                                  | discovery, health, metrics, the volume             |
 //!
 //! Everything it touches is public: [`PlaneModule`] for what a Plane serves, declares and runs,
 //! [`PlaneServer`] to register Planes and compose the server, and `App::serve_until` to run it on
@@ -11,18 +24,36 @@
 
 #![forbid(unsafe_code)]
 
+pub mod evidence;
+pub mod routes;
+pub mod settings;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
-use axum::routing::get;
+use permguard_core::authz::operations::{Class, PlaneOperation};
+use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
-use permguard_server::plane::{PlaneAddresses, PlaneModule, PlaneServer, build_settings};
+use permguard_host::composition::Declaration;
+use permguard_server::App;
+use permguard_server::plane::{PlaneModule, PlaneServer, build_settings};
+
+use crate::evidence::{FixtureAudit, RING, ReceiptV1};
+use crate::settings::FixtureSettings;
 
 /// The Plane's id, as `runtime.planes` would name it.
 pub const PLANE: &str = "fixture";
 
-/// A Plane the workspace does not know: one route, one background task, one declaration.
+/// The Plane's name in documents and logs.
+pub const COMPONENT: &str = "fixture-plane";
+
+/// What `POST /fixture/v1/receipts` requires on `plane/fixture`: a write, so a public grant names
+/// it only under the `development` profile, and a token's scope anywhere.
+pub const ISSUE_RECEIPT: PlaneOperation =
+    PlaneOperation::new("fixture.receipt.issue", Class::Write);
+
+/// A Plane the workspace does not know: its routes, one background task, one declaration.
 pub struct FixturePlane {
     /// Set once the Plane's background task has started, cleared when it stops.
     pub working: Arc<AtomicBool>,
@@ -34,23 +65,20 @@ impl PlaneModule for FixturePlane {
     }
 
     fn component(&self) -> &'static str {
-        "fixture-plane"
+        COMPONENT
     }
 
     fn description(&self) -> &'static str {
         "fixture Plane"
     }
 
+    /// The section its listeners are read from, `fixturePlane:` in the file.
+    fn section(&self) -> Option<PlaneSection> {
+        Some(settings::SECTION)
+    }
+
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
-        // The Plane's own view of the Host: here, the configuration it runs under.
-        let version = context.config().version().to_owned();
-        Router::new().route(
-            "/fixture/v1/ping",
-            get(move || {
-                let version = version.clone();
-                async move { format!("pong {version}") }
-            }),
-        )
+        routes::router(context)
     }
 
     fn grpc_routes(&self, _: &PlaneContext<'_>) -> Router {
@@ -61,10 +89,15 @@ impl PlaneModule for FixturePlane {
         vec![Box::new(Working(Arc::clone(&self.working)))]
     }
 
-    /// What the Plane asks of the Host: nothing but its own name, which the Host registers and
-    /// answers handles for.
-    fn declaration(&self, _: &permguard_core::Config) -> permguard_host::composition::Declaration {
-        permguard_host::composition::Declaration::new(PLANE)
+    /// What the Plane asks of the Host, which the Host registers and answers handles for: a
+    /// signer for its receipts under its own ring, the ring's public keys, its audit schema, and
+    /// the operation its receipts route authorizes.
+    fn declaration(&self, _: &permguard_core::Config) -> Declaration {
+        Declaration::new(PLANE)
+            .signs::<ReceiptV1>()
+            .reads_public_keys(RING)
+            .audits::<FixtureAudit>()
+            .authorizes(&[ISSUE_RECEIPT])
     }
 }
 
@@ -87,9 +120,10 @@ impl PlaneTask for Working {
     }
 }
 
-/// The edition: the fixture's Plane at `addresses`, beside the open-source Data Plane at the
-/// addresses its own settings name.
-pub fn edition(working: Arc<AtomicBool>, addresses: PlaneAddresses) -> anyhow::Result<PlaneServer> {
+/// The edition: the fixture's Plane at the addresses its own section names, beside the
+/// open-source Data Plane at the addresses its section names, with the fixture's business
+/// section registered.
+pub fn edition(working: Arc<AtomicBool>) -> App {
     let identity = ProductIdentity::new(
         "external-edition",
         "External Edition",
@@ -97,11 +131,15 @@ pub fn edition(working: Arc<AtomicBool>, addresses: PlaneAddresses) -> anyhow::R
         "a server assembled outside the workspace",
         "",
     );
-    Ok(PlaneServer::new(identity, build_settings("9.9.9"))
-        .with_plane(Box::new(FixturePlane { working }), addresses)
+    PlaneServer::new(identity, build_settings("9.9.9"))
+        .with_plane(
+            Box::new(FixturePlane { working }),
+            settings::KEYS.addresses(),
+        )
         .with_plane(
             permguard_data_plane_server::module(),
-            permguard_server::addresses_for_plane("data")
-                .ok_or_else(|| anyhow::anyhow!("the Data Plane's addresses are not known"))?,
-        ))
+            permguard_core::planes::settings::PlaneSettingKeys::DATA.addresses(),
+        )
+        .compose()
+        .with_config_section::<FixtureSettings>()
 }

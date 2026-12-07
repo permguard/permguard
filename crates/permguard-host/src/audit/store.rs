@@ -224,15 +224,28 @@ impl Engine {
         time: Arc<TimeGuard>,
         pseudonyms: Option<ResourcePseudonyms>,
     ) -> Result<Self, Refused> {
-        let engine = Self::with_registry(volume, REGISTRY, stamp, time, pseudonyms)?;
+        Self::open_with(volume, REGISTRY, stamp, time, pseudonyms)
+    }
+
+    /// [`Engine::open`] with `registry`: the process's registry and the actions its Planes
+    /// register ([`super::registry_with`]).
+    pub fn open_with(
+        volume: &Volume,
+        registry: impl Into<Arc<[ActionSchema]>>,
+        stamp: Stamp,
+        time: Arc<TimeGuard>,
+        pseudonyms: Option<ResourcePseudonyms>,
+    ) -> Result<Self, Refused> {
+        let engine = Self::with_registry(volume, registry, stamp, time, pseudonyms)?;
         engine.record_lost();
         Ok(engine)
     }
 
-    /// The engine over `registry`, for a test that registers its own actions.
+    /// The engine over `registry`: the process's registry and the actions its Planes register
+    /// ([`super::registry_with`]), or a test's own.
     pub fn with_registry(
         volume: &Volume,
-        registry: &'static [ActionSchema],
+        registry: impl Into<Arc<[ActionSchema]>>,
         stamp: Stamp,
         time: Arc<TimeGuard>,
         pseudonyms: Option<ResourcePseudonyms>,
@@ -242,7 +255,7 @@ impl Engine {
 
     pub(crate) fn with_queue(
         volume: &Volume,
-        registry: &'static [ActionSchema],
+        registry: impl Into<Arc<[ActionSchema]>>,
         stamp: Stamp,
         time: Arc<TimeGuard>,
         pseudonyms: Option<ResourcePseudonyms>,

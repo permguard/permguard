@@ -156,6 +156,79 @@ async fn test_an_authority_plane_named_elsewhere_is_refused_without_a_client_to_
     assert_eq!(runs.load(Ordering::SeqCst), 0, "the server host never ran");
 }
 
+/// HX-4: an Authority Plane trusted elsewhere needs its issuer, and never beside this process's
+/// own selected in `runtime.planes`; with both right, the start goes on to fetch its keys there.
+#[tokio::test]
+async fn test_an_authority_plane_trusted_elsewhere_needs_its_url_and_no_own_selected() {
+    use permguard_core::planes::settings::{SETTING_AUTHORITY_EXTERNAL, SETTING_RUNTIME_PLANES};
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let composition = composition(&runs)
+        .with_declared_settings([
+            SETTING_AUTHORITY_URL,
+            SETTING_AUTHORITY_EXTERNAL,
+            SETTING_RUNTIME_PLANES,
+        ])
+        .with_shutdown_signal(|| Box::pin(std::future::ready(())));
+    let (file, _) = fixture("authority-external");
+
+    let no_url = start(&composition, &file, &[(SETTING_AUTHORITY_EXTERNAL, "true")])
+        .await
+        .expect_err("nothing to trust");
+    assert!(
+        format!("{no_url:#}").contains("authority.url names no Authority Plane"),
+        "{no_url:#}"
+    );
+
+    let both = start(
+        &composition,
+        &file,
+        &[
+            (SETTING_AUTHORITY_EXTERNAL, "true"),
+            (SETTING_AUTHORITY_URL, "https://sts.example"),
+            (SETTING_RUNTIME_PLANES, "control,authority"),
+        ],
+    )
+    .await
+    .expect_err("two issuers");
+    assert!(
+        format!("{both:#}").contains("runtime.planes selects this process's own Authority Plane"),
+        "{both:#}"
+    );
+
+    let not_a_boolean = start(
+        &composition,
+        &file,
+        &[
+            (SETTING_AUTHORITY_EXTERNAL, "maybe"),
+            (SETTING_AUTHORITY_URL, "https://sts.example"),
+        ],
+    )
+    .await
+    .expect_err("not a boolean");
+    assert!(
+        format!("{not_a_boolean:#}").contains(SETTING_AUTHORITY_EXTERNAL),
+        "{not_a_boolean:#}"
+    );
+
+    // Right: the issuer elsewhere is the one whose keys this composition must fetch.
+    let elsewhere = start(
+        &composition,
+        &file,
+        &[
+            (SETTING_AUTHORITY_EXTERNAL, "true"),
+            (SETTING_AUTHORITY_URL, "https://sts.example"),
+        ],
+    )
+    .await
+    .expect_err("no adapter fetches the key set here");
+    assert!(
+        format!("{elsewhere:#}").contains("no client to fetch its key set and status lists"),
+        "{elsewhere:#}"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "the server host never ran");
+}
+
 /// A configuration that grants a write without a credential is refused before anything binds
 /// under `production`, naming the entry (BUG-0318), and an administrative operation under any
 /// profile (BUG-0202); under `development` the write stands and is published as relaxed.

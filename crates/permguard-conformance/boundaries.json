@@ -1733,11 +1733,6 @@
       "reason": "the token registry's own journal on the Authority Plane's volume, written by this process; every frame is decoded by `TokenTransition::decode`, the registered boundary"
     },
     {
-      "source": "crates/permguard-core/src/planes/discovery.rs",
-      "item": "PlaneId::parse",
-      "reason": "a Plane module's id, from the closed set this build registers; never received"
-    },
-    {
       "source": "crates/permguard-host/src/identity/files.rs",
       "item": "FileIdentity::open",
       "reason": "the identity directory on the Host's own volume (WP-2.2), opened as a store of bytes: what a process that stopped left of a write or a deletion is completed through the storage library, and no record is decoded here; `Identity` verifies each against the provisioning record and the chain"

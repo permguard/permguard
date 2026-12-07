@@ -137,16 +137,65 @@ pub const SETTING_AUTHORITY_ENDPOINT: &str = "PERMGUARD_AUTHORITY_ENDPOINT";
 pub const SETTING_AUTHORITY_AUDIENCE: &str = "PERMGUARD_AUTHORITY_AUDIENCE";
 /// The authority the Authority Plane's certificate is checked against, beside the system's.
 pub const SETTING_AUTHORITY_TLS_CA: &str = "PERMGUARD_AUTHORITY_TLS_CA";
+/// Whether the Authority Plane this Server trusts runs elsewhere, at `authority.url`, even when
+/// this binary registers one (HX-4): its own stays dormant, and the key set and status lists are
+/// fetched from there. `false` unless stated.
+pub const SETTING_AUTHORITY_EXTERNAL: &str = "PERMGUARD_AUTHORITY_EXTERNAL";
+/// The operations of Planes that run in other processes, which the Authority Plane of this one
+/// lets an account's scopes name beside its own Planes' (HX-6): comma-separated, each
+/// `<plane>.<verb>`. Read by the Authority Plane alone.
+pub const SETTING_AUTHORITY_OPERATIONS: &str = "PERMGUARD_AUTHORITY_OPERATIONS";
 
 /// Every setting of the `authority` section: read by every Server, whatever Planes it runs.
-pub const AUTHORITY_SETTINGS: [&str; 4] = [
+pub const AUTHORITY_SETTINGS: [&str; 6] = [
     SETTING_AUTHORITY_URL,
     SETTING_AUTHORITY_ENDPOINT,
     SETTING_AUTHORITY_AUDIENCE,
     SETTING_AUTHORITY_TLS_CA,
+    SETTING_AUTHORITY_EXTERNAL,
+    SETTING_AUTHORITY_OPERATIONS,
 ];
 
-#[derive(Debug, Clone, Copy)]
+/// Whether `authority.external` says the Authority Plane runs elsewhere; a value that is not a
+/// boolean is refused.
+pub fn authority_external(config: &Config) -> Result<bool> {
+    config
+        .setting(SETTING_AUTHORITY_EXTERNAL)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map_or(Ok(false), |value| {
+            parse_bool(value).with_context(|| format!("reading {SETTING_AUTHORITY_EXTERNAL}"))
+        })
+}
+
+/// The operations `authority.operations` lists, each an operation of a Plane's own; one that is
+/// not is refused by name.
+pub fn authority_operations(config: &Config) -> Result<Vec<String>> {
+    let Some(listed) = config.setting(SETTING_AUTHORITY_OPERATIONS) else {
+        return Ok(Vec::new());
+    };
+    listed
+        .split(',')
+        .map(str::trim)
+        .filter(|operation| !operation.is_empty())
+        .map(|operation| match crate::authz::operations::plane_of(operation) {
+            Some(_) => Ok(operation.to_owned()),
+            None => anyhow::bail!(
+                "{SETTING_AUTHORITY_OPERATIONS} names `{operation}`, which is not an operation of \
+                 a Plane's own: `<plane>.<verb>`, under a Plane that is not the Host's or a \
+                 first-party one"
+            ),
+        })
+        .collect()
+}
+
+/// The setting keys of one plane's configuration section: its two endpoints, and its own signing
+/// ring when it has one.
+///
+/// The first-party planes' keys are the constants below; a Plane written outside this workspace
+/// builds its own with [`plane_setting_keys!`](crate::plane_setting_keys), which spells them the
+/// same way under a prefix of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaneSettingKeys {
     /// Which plane these keys belong to, so a block that only one plane can
     /// answer for — `mirrors`, `decisions`, `storage` — is refused on the other by name.
@@ -184,6 +233,7 @@ pub struct PlaneTlsKeys {
     pub terminated_upstream: &'static str,
 }
 
+/// A plane's configuration-file section: its name, `controlPlane` say, and the keys it fills.
 #[derive(Debug, Clone, Copy)]
 pub struct PlaneSection {
     pub name: &'static str,
@@ -191,6 +241,32 @@ pub struct PlaneSection {
 }
 
 impl PlaneSettingKeys {
+    /// The keys of a plane with no signing ring of its own, as
+    /// [`plane_setting_keys!`](crate::plane_setting_keys) builds them.
+    pub const fn new(id: &'static str, http: PlaneEndpointKeys, grpc: PlaneEndpointKeys) -> Self {
+        Self {
+            id,
+            http,
+            grpc,
+            keys: None,
+        }
+    }
+
+    /// The plane these keys belong to.
+    pub const fn id(&self) -> &'static str {
+        self.id
+    }
+
+    /// The keys of the HTTP endpoint.
+    pub const fn http(&self) -> PlaneEndpointKeys {
+        self.http
+    }
+
+    /// The keys of the gRPC endpoint.
+    pub const fn grpc(&self) -> PlaneEndpointKeys {
+        self.grpc
+    }
+
     pub const CONTROL: Self = Self {
         id: "control",
         http: PlaneEndpointKeys {
@@ -348,6 +424,51 @@ impl PlaneEndpointKeys {
     }
 }
 
+/// The setting keys of a plane's section, spelled as the first-party planes spell theirs, under
+/// `prefix`: `plane_setting_keys!("edge", "PERMGUARD_EDGE")` names `PERMGUARD_EDGE_HTTP_ADDR`,
+/// `PERMGUARD_EDGE_HTTP_TLS_CERT`, `PERMGUARD_EDGE_GRPC_ADDR` and the rest.
+///
+/// A macro because every layer of the configuration keys its settings by `&'static str`: the
+/// names are built at compile time, so nothing is leaked or allocated at run time.
+///
+/// ```
+/// use permguard_core::planes::settings::PlaneSettingKeys;
+///
+/// const EDGE: PlaneSettingKeys = permguard_core::plane_setting_keys!("edge", "PERMGUARD_EDGE");
+///
+/// assert_eq!(EDGE.id(), "edge");
+/// assert_eq!(EDGE.http().addr, "PERMGUARD_EDGE_HTTP_ADDR");
+/// assert_eq!(EDGE.grpc().tls.cert, "PERMGUARD_EDGE_GRPC_TLS_CERT");
+/// ```
+#[macro_export]
+macro_rules! plane_setting_keys {
+    ($id:literal, $prefix:literal) => {
+        $crate::planes::settings::PlaneSettingKeys::new(
+            $id,
+            $crate::plane_setting_keys!(@endpoint $prefix, "HTTP"),
+            $crate::plane_setting_keys!(@endpoint $prefix, "GRPC"),
+        )
+    };
+    (@endpoint $prefix:literal, $protocol:literal) => {
+        $crate::planes::settings::PlaneEndpointKeys {
+            enabled: concat!($prefix, "_", $protocol, "_ENABLED"),
+            addr: concat!($prefix, "_", $protocol, "_ADDR"),
+            advertised_url: Some(concat!($prefix, "_", $protocol, "_ADVERTISED_URL")),
+            tls: $crate::planes::settings::PlaneTlsKeys {
+                enabled: concat!($prefix, "_", $protocol, "_TLS_ENABLED"),
+                cert: concat!($prefix, "_", $protocol, "_TLS_CERT"),
+                key: concat!($prefix, "_", $protocol, "_TLS_KEY"),
+                client_ca: concat!($prefix, "_", $protocol, "_TLS_CLIENT_CA"),
+                client_auth: concat!($prefix, "_", $protocol, "_TLS_CLIENT_AUTH"),
+                crl: concat!($prefix, "_", $protocol, "_TLS_CRL"),
+                allow: concat!($prefix, "_", $protocol, "_TLS_ALLOW"),
+                min_version: concat!($prefix, "_", $protocol, "_TLS_MIN_VERSION"),
+                terminated_upstream: concat!($prefix, "_", $protocol, "_TLS_TERMINATED_UPSTREAM"),
+            },
+        }
+    };
+}
+
 /// Returns the default setting-backed addresses for a known plane id.
 pub const fn addresses_for_plane(id: &str) -> Option<PlaneAddresses> {
     match id.as_bytes() {
@@ -392,6 +513,10 @@ pub fn authority_settings(value: &Value) -> Result<Vec<(String, String)>> {
         audience: Option<String>,
         #[serde(default)]
         tls: AuthorityTls,
+        #[serde(default)]
+        external: Option<bool>,
+        #[serde(default)]
+        operations: Option<Vec<String>>,
     }
     #[derive(Debug, Default, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -407,6 +532,14 @@ pub fn authority_settings(value: &Value) -> Result<Vec<(String, String)>> {
         (SETTING_AUTHORITY_ENDPOINT, section.endpoint),
         (SETTING_AUTHORITY_AUDIENCE, section.audience),
         (SETTING_AUTHORITY_TLS_CA, section.tls.ca),
+        (
+            SETTING_AUTHORITY_EXTERNAL,
+            section.external.map(|external| external.to_string()),
+        ),
+        (
+            SETTING_AUTHORITY_OPERATIONS,
+            section.operations.map(|operations| operations.join(",")),
+        ),
     ]
     .into_iter()
     .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value)))
@@ -449,14 +582,21 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
     // kept. Each plane parses its own shape, so a member that belongs to the
     // other is refused by name rather than silently ignored.
     if let Some(decisions) = &section.decisions {
-        if keys.id == "data" {
-            let section: DecisionsSection = serde_norway::from_value(decisions.clone())
-                .context("parsing `dataPlane.decisions`")?;
-            settings.extend(section.settings());
-        } else {
-            let section: DecisionStoreSection = serde_norway::from_value(decisions.clone())
-                .context("parsing `controlPlane.decisions`")?;
-            settings.extend(section.settings());
+        match keys.id {
+            "data" => {
+                let section: DecisionsSection = serde_norway::from_value(decisions.clone())
+                    .context("parsing `dataPlane.decisions`")?;
+                settings.extend(section.settings());
+            }
+            "control" => {
+                let section: DecisionStoreSection = serde_norway::from_value(decisions.clone())
+                    .context("parsing `controlPlane.decisions`")?;
+                settings.extend(section.settings());
+            }
+            other => anyhow::bail!(
+                "`decisions` belongs to the Control Plane and the Data Plane, and the `{other}` \
+                 plane records none"
+            ),
         }
     }
 
@@ -465,14 +605,21 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
     // under `controlPlane` the store that receives it. Each plane parses its own shape, so a
     // member that belongs to the other is refused by name rather than silently ignored.
     if let Some(events) = &section.events {
-        if keys.id == "data" {
-            let section: EventsSection =
-                serde_norway::from_value(events.clone()).context("parsing `dataPlane.events`")?;
-            settings.extend(section.settings());
-        } else {
-            let section: EventStoreSection = serde_norway::from_value(events.clone())
-                .context("parsing `controlPlane.events`")?;
-            settings.extend(section.settings());
+        match keys.id {
+            "data" => {
+                let section: EventsSection = serde_norway::from_value(events.clone())
+                    .context("parsing `dataPlane.events`")?;
+                settings.extend(section.settings());
+            }
+            "control" => {
+                let section: EventStoreSection = serde_norway::from_value(events.clone())
+                    .context("parsing `controlPlane.events`")?;
+                settings.extend(section.settings());
+            }
+            other => anyhow::bail!(
+                "`events` belongs to the Control Plane and the Data Plane, and the `{other}` plane \
+                 keeps none"
+            ),
         }
     }
 
@@ -488,9 +635,16 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
 
     if let Some(signing) = section.keys {
         let Some((enabled_key, directory_key)) = keys.keys else {
+            if keys.id == "authority" {
+                anyhow::bail!(
+                    "`keys` names a Plane's own ring, and the Authority Plane signs under the \
+                     Host's `authority.tokens`: set its custody in operations.keys.rings"
+                );
+            }
             anyhow::bail!(
-                "`keys` names a Plane's own ring, and the Authority Plane signs under the Host's \
-                 `authority.tokens`: set its custody in operations.keys.rings"
+                "`keys` names the Control or the Data Plane's own ring, and the `{}` plane has \
+                 none: the rings it signs with are the Host's, under host/keys",
+                keys.id
             );
         };
         if let Some(enabled) = signing.enabled {
@@ -1073,6 +1227,139 @@ mod tests {
 
     fn value(text: &str) -> Value {
         serde_norway::from_str(text).expect("the YAML parses")
+    }
+
+    /// HX-4: `authority.external` travels as a setting, `false` unless stated.
+    #[test]
+    fn the_authority_section_says_whether_the_authority_plane_runs_elsewhere() {
+        let settings = authority_settings(&value("url: https://sts.example\nexternal: true\n"))
+            .expect("the section reads");
+        assert!(settings.contains(&(SETTING_AUTHORITY_EXTERNAL.to_owned(), "true".to_owned())));
+
+        let settings =
+            authority_settings(&value("url: https://sts.example\n")).expect("the section reads");
+        assert!(
+            settings
+                .iter()
+                .all(|(key, _)| key != SETTING_AUTHORITY_EXTERNAL)
+        );
+
+        assert!(authority_settings(&value("external: perhaps\n")).is_err());
+    }
+
+    /// HX-6: `authority.operations` travels as one setting, and names Planes' own operations
+    /// alone.
+    #[test]
+    fn the_authority_section_lists_the_operations_of_planes_elsewhere() {
+        let settings =
+            authority_settings(&value("operations: [reme.rules.write, reme.events.read]\n"))
+                .expect("the section reads");
+        assert!(settings.contains(&(
+            SETTING_AUTHORITY_OPERATIONS.to_owned(),
+            "reme.rules.write,reme.events.read".to_owned()
+        )));
+        let config = |listed: &str| {
+            crate::Config::from_layers(
+                crate::config::BuildSettings::new("0.0.0-test", "2022", "Nitro Agility S.r.l."),
+                AUTHORITY_SETTINGS,
+                crate::config::Layers::new()
+                    .with_file([(SETTING_AUTHORITY_OPERATIONS.to_owned(), listed.to_owned())]),
+            )
+            .expect("a configuration")
+        };
+        assert_eq!(
+            authority_operations(&config("reme.rules.write, reme.events.read"))
+                .expect("Planes' own"),
+            vec!["reme.rules.write", "reme.events.read"]
+        );
+        let error = authority_operations(&config("reme.rules.write,catalog.read"))
+            .expect_err("a registered operation")
+            .to_string();
+        assert!(error.contains("catalog.read"), "{error}");
+    }
+
+    /// The macro spells a plane's keys exactly as the first-party planes' were written by hand:
+    /// one scheme for every plane, whoever wrote it (HX-2).
+    #[test]
+    fn the_macro_spells_the_first_party_keys_as_they_were_written() {
+        for (built, written) in [
+            (
+                crate::plane_setting_keys!("control", "PERMGUARD_CONTROL"),
+                PlaneSettingKeys::CONTROL,
+            ),
+            (
+                crate::plane_setting_keys!("data", "PERMGUARD_DATA"),
+                PlaneSettingKeys::DATA,
+            ),
+            (
+                crate::plane_setting_keys!("authority", "PERMGUARD_AUTHORITY"),
+                PlaneSettingKeys::AUTHORITY,
+            ),
+        ] {
+            assert_eq!(built.id(), written.id());
+            assert_eq!(built.http(), written.http(), "{}", written.id());
+            assert_eq!(built.grpc(), written.grpc(), "{}", written.id());
+            assert_eq!(built.addresses(), written.addresses(), "{}", written.id());
+        }
+    }
+
+    const EDGE: PlaneSettingKeys = crate::plane_setting_keys!("edge", "PERMGUARD_EDGE");
+
+    /// A Plane written outside the workspace reads its listeners from its own section, as the
+    /// first-party planes do.
+    #[test]
+    fn an_outside_plane_reads_its_listeners_and_tls_from_its_section() {
+        let settings = plane_settings(
+            &value(
+                "public:\n  http:\n    addr: 127.0.0.1:9443\n    advertised_url: https://edge.example\n    tls:\n      cert: certs/edge.pem\n      key: certs/edge.key\n  grpc: 127.0.0.1:9444\n",
+            ),
+            EDGE,
+        )
+        .expect("the section reads");
+
+        for (key, expected) in [
+            ("PERMGUARD_EDGE_HTTP_ADDR", "127.0.0.1:9443"),
+            ("PERMGUARD_EDGE_HTTP_ADVERTISED_URL", "https://edge.example"),
+            ("PERMGUARD_EDGE_HTTP_TLS_CERT", "certs/edge.pem"),
+            ("PERMGUARD_EDGE_HTTP_TLS_KEY", "certs/edge.key"),
+            ("PERMGUARD_EDGE_GRPC_ADDR", "127.0.0.1:9444"),
+        ] {
+            assert!(
+                settings
+                    .iter()
+                    .any(|(name, value)| name == key && value == expected),
+                "{key} = {expected} in {settings:?}"
+            );
+        }
+        assert!(EDGE.settings().contains(&"PERMGUARD_EDGE_HTTP_TLS_CRL"));
+    }
+
+    /// The blocks that belong to the Control and the Data Plane are refused by name on any other,
+    /// never read as one of their shapes.
+    #[test]
+    fn an_outside_plane_is_refused_every_block_it_does_not_own() {
+        for (block, says) in [
+            ("mirrors: {}\n", "`mirrors` belongs to the data plane"),
+            (
+                "decisions: {}\n",
+                "`decisions` belongs to the Control Plane and the Data Plane",
+            ),
+            (
+                "events: {}\n",
+                "`events` belongs to the Control Plane and the Data Plane",
+            ),
+            ("storage: {}\n", "`storage` belongs to the control plane"),
+            (
+                "keys:\n  directory: keys/edge\n",
+                "the `edge` plane has none",
+            ),
+        ] {
+            let refused = format!(
+                "{:#}",
+                plane_settings(&value(block), EDGE).expect_err(block)
+            );
+            assert!(refused.contains(says), "{block}: {refused}");
+        }
     }
 
     /// `controlPlane.decisions.accept`: absent is `None`, declared is its three lists, a member the

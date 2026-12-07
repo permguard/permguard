@@ -624,6 +624,9 @@ pub struct Parts {
     pub time: Arc<TimeGuard>,
     /// Where the highest `iat` signed of each list is kept (BUG-0278); `None` keeps none.
     pub marks: Option<Arc<dyn MarkStore>>,
+    /// The operations of Planes' own a scope may name (HX-6): those the Planes beside it
+    /// declared, and those `authority.operations` lists for Planes elsewhere.
+    pub plane_operations: BTreeSet<String>,
 }
 
 /// The Authority Plane's facade: one per process, shared by both transports.
@@ -646,6 +649,7 @@ pub struct Authority {
     /// The highest `iat` signed of each list, as the volume holds it, and where.
     marks: Mutex<BTreeMap<[u8; 16], u64>>,
     mark_store: Option<Arc<dyn MarkStore>>,
+    plane_operations: BTreeSet<String>,
     limiter: Limiter,
     /// Every Argon2id verification, one bound.
     pub hashing: Arc<tokio::sync::Semaphore>,
@@ -697,6 +701,7 @@ impl Authority {
             audit: parts.audit,
             trust: parts.trust,
             time: parts.time,
+            plane_operations: parts.plane_operations,
             signed: Mutex::default(),
             limiter: Limiter::default(),
             hashing: Arc::new(tokio::sync::Semaphore::new(CONCURRENT_HASHES)),
@@ -751,7 +756,11 @@ impl Authority {
             "grant_types_supported": [CLIENT_CREDENTIALS],
             "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
             "response_types_supported": [],
-            "scopes_supported": operations::ALL,
+            "scopes_supported": operations::ALL
+                .iter()
+                .copied()
+                .chain(self.plane_operations.iter().map(String::as_str))
+                .collect::<Vec<_>>(),
             "permguard_edition": EDITION,
             "permguard_audience": self.audience,
             "permguard_status_lists": format!("{}/authority/v1/status-lists", self.issuer),
@@ -1403,6 +1412,7 @@ impl Authority {
             &name,
             || {
                 accounts::check_name(&name).map_err(AccountsError::Invalid)?;
+                self.check_known(&account.scopes)?;
                 if self.accounts.get(&name)?.is_some() {
                     return Err(AccountsError::Conflict(format!(
                         "the service account `{name}` exists"
@@ -1424,6 +1434,28 @@ impl Authority {
             rebuilt,
         )
         .map(|(view, _)| view)
+    }
+
+    /// Refuses a scope naming an operation of a Plane's own this Authority Plane does not know:
+    /// one a Plane beside it declared, or one `authority.operations` lists (HX-6). The stores
+    /// check its shape alone, so an account written while a Plane was known still reads.
+    fn check_known(&self, scopes: &[TokenScope]) -> Result<(), AccountsError> {
+        let unknown = scopes
+            .iter()
+            .flat_map(|scope| scope.operations.iter())
+            .find_map(|operation| {
+                operations::plane_of(operation)
+                    .filter(|_| !self.plane_operations.contains(operation))
+                    .map(|plane| (operation, plane))
+            });
+        match unknown {
+            Some((operation, plane)) => Err(AccountsError::Invalid(format!(
+                "`{operation}` is an operation of the Plane `{plane}`, which this Authority Plane \
+                 does not know: compose the Plane beside it, or list the operation in \
+                 authority.operations"
+            ))),
+            None => Ok(()),
+        }
     }
 
     fn expect_revision(account: &Account, expected: Option<u64>) -> Result<(), AccountsError> {
@@ -1659,6 +1691,7 @@ impl Authority {
                 ));
             }
             accounts::check_scopes(&scopes).map_err(AccountsError::Invalid)?;
+            self.check_known(&scopes)?;
             Self::expect_revision(current, set.expected_revision)?;
             Ok(Account {
                 scopes: scopes.clone(),

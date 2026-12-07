@@ -232,6 +232,9 @@ pub struct Composition {
     peer_connector: Option<PeerConnectorFactory>,
     authority_refresh: Option<AuthorityRefresh>,
     listeners: Option<ListenerReports>,
+    /// The planes the server registered, when one did: every configuration this composition
+    /// builds carries them (HX-1).
+    planes: Option<Vec<permguard_core::planes::discovery::PlaneDescriptor>>,
 }
 
 impl Composition {
@@ -279,6 +282,7 @@ impl Composition {
             peer_connector: None,
             authority_refresh: None,
             listeners: None,
+            planes: None,
         }
     }
 
@@ -454,6 +458,65 @@ impl Composition {
         self.runs_plane(config, "data") && !self.runs_plane(config, "control")
     }
 
+    /// Opens the rings of their own the selected Planes declare a signer on (HX-3): the default
+    /// custody, the configured ring policy, Ed25519 as the first-party Planes' rings.
+    fn plane_rings(
+        &self,
+        config: &Config,
+        opener: &permguard_host::keys::registry::Opener<'_>,
+    ) -> Result<
+        Vec<(
+            permguard_host::composition::RingId,
+            Arc<permguard_host::keys::ring::Ring>,
+        )>,
+    > {
+        let mut rings: Vec<permguard_host::composition::RingId> = self
+            .plane_declarations
+            .iter()
+            .filter_map(|declare| declare(config))
+            .flat_map(|(_, _, declaration)| declaration.own_rings())
+            .collect();
+        rings.sort();
+        rings.dedup();
+
+        rings
+            .into_iter()
+            .map(|ring| {
+                let opened = opener
+                    .open(
+                        ring.as_str(),
+                        permguard_host::identity::Suite::Ed25519Sha256V1,
+                        permguard_offline::factories::ring_policy(config),
+                        None,
+                    )
+                    .with_context(|| format!("opening the {} key ring", ring.as_str()))?;
+                Ok((ring, opened))
+            })
+            .collect()
+    }
+
+    /// The audit actions the selected Planes register themselves (HX-5), which the audit trails
+    /// open with beside the Host's registry.
+    fn plane_actions(&self, config: &Config) -> Vec<permguard_host::audit::ActionSchema> {
+        self.plane_declarations
+            .iter()
+            .filter_map(|declare| declare(config))
+            .flat_map(|(_, _, declaration)| declaration.own_actions().to_vec())
+            .collect()
+    }
+
+    /// The operations the selected Planes declared of their own (HX-6), beside the registered
+    /// ones: what the public grants are checked against and the Authority Plane in this process
+    /// lets a scope name.
+    fn plane_operations(&self, config: &Config) -> permguard_core::authz::operations::Known {
+        permguard_core::authz::operations::Known::new(
+            self.plane_declarations
+                .iter()
+                .filter_map(|declare| declare(config))
+                .flat_map(|(_, _, declaration)| declaration.own_operations().to_vec()),
+        )
+    }
+
     fn runs_plane(&self, config: &Config, id: &str) -> bool {
         self.plane_declarations
             .iter()
@@ -575,6 +638,17 @@ impl Composition {
     {
         self.declared_settings
             .extend(keys.into_iter().map(Into::into));
+
+        self
+    }
+
+    /// The planes the server registered: what discovery publishes and what a plane id is looked up
+    /// in. Without them a configuration holds the three first-party planes.
+    pub fn with_planes(
+        mut self,
+        planes: impl IntoIterator<Item = permguard_core::planes::discovery::PlaneDescriptor>,
+    ) -> Self {
+        self.planes = Some(planes.into_iter().collect());
 
         self
     }
@@ -1313,6 +1387,9 @@ impl Composition {
             }
             anyhow::anyhow!("{said}")
         })?;
+        if let Some(planes) = &self.planes {
+            config = config.with_planes(planes.iter().copied());
+        }
 
         // Realms are structured, not flat settings, so they are attached here rather than merged
         // through the layered pipeline above. They come only from the file today; a database is the
@@ -1327,7 +1404,7 @@ impl Composition {
             // against the profile before anything binds, naming the entry the profile refuses,
             // and published in the assurance block when they stand.
             let auth = parsed
-                .host_auth()
+                .host_auth_knowing(&self.plane_operations(&config))
                 .with_context(|| format!("in the configuration file {}", path.display()))?;
             auth.check(&config.assurance()).map_err(|refused| {
                 anyhow::anyhow!("in the configuration file {}: {refused}", path.display())
@@ -1370,7 +1447,7 @@ impl Composition {
         use permguard_host::authz::{AuthorityTrust, Authorization, PrincipalMapper, PublicGrant};
 
         let auth = file
-            .host_auth()
+            .host_auth_knowing(&self.plane_operations(config))
             .with_context(|| format!("in the configuration file {}", config_file.display()))?;
         // A coordinator is never a member of another: only a member joins from an invitation
         // (TD-5).
@@ -1469,6 +1546,7 @@ impl Composition {
             permguard_core::authz::check_service_url(url, development)
                 .map_err(|error| anyhow::anyhow!("authority.url: {error}"))?;
         }
+        check_external_authority(config, issuer.is_some())?;
         // Where the keys and lists are fetched, when not at the issuer: either transport.
         if let Some(endpoint) = config
             .setting(permguard_core::planes::settings::SETTING_AUTHORITY_ENDPOINT)
@@ -1944,12 +2022,16 @@ impl Composition {
             };
             let pseudonyms =
                 pseudonym_root.map(permguard_host::audit::pseudonym::ResourcePseudonyms::new);
+            let registry = permguard_host::audit::registry_with(self.plane_actions(config));
             Arc::new(
                 match (&volume, &shared) {
-                    (Some(volume), _) => Engine::open(volume, stamp, Arc::clone(&time), pseudonyms),
-                    (None, Some(shared)) => Engine::over(
+                    (Some(volume), _) => {
+                        Engine::open_with(volume, registry, stamp, Arc::clone(&time), pseudonyms)
+                    }
+                    (None, Some(shared)) => Engine::over_registry(
                         Arc::clone(&shared.trails),
                         Vec::new(),
+                        registry,
                         stamp,
                         Arc::clone(&time),
                         pseudonyms,
@@ -2158,6 +2240,12 @@ impl Composition {
         } else {
             None
         };
+        // The rings the selected Planes sign under of their own (HX-3), each named under its Plane:
+        // opened as the Host's are, so they rotate, journal, audit and answer `/host/v1/keys` like
+        // them.
+        let plane_rings = self
+            .plane_rings(config, &opener)
+            .context("opening the Planes' own key rings")?;
         let key_registry = Arc::new(permguard_host::keys::registry::Registry::new(
             Some(Arc::clone(&host_identity)),
             [
@@ -2169,6 +2257,7 @@ impl Composition {
             .into_iter()
             .flatten()
             .cloned()
+            .chain(plane_rings.iter().map(|(_, ring)| Arc::clone(ring)))
             .collect(),
         ));
         mutations
@@ -2330,7 +2419,10 @@ impl Composition {
         let mut context = self
             .context(config, pseudonymizer.as_deref(), keys)
             .with_audit(audit.as_ref())
-            .with_realms(realms);
+            .with_realms(realms)
+            // The operations the Planes declared of their own, which the Authority Plane in this
+            // process lets a scope name (HX-6).
+            .with_extension(Arc::new(self.plane_operations(config)));
         // On a shared backend, what the Planes compose their own stores over: the one
         // database and the one bucket of the process.
         if let Some(shared) = &shared {
@@ -2725,7 +2817,7 @@ impl Composition {
                 // The settings, and the public grants beside them (BUG-0202): a structured section
                 // with no variable, read from the file the authorization was built from.
                 effective: Effective::of(config.effective_settings()).with_public_grants(
-                    file.host_auth()
+                    file.host_auth_knowing(&self.plane_operations(config))
                         .with_context(|| {
                             format!("in the configuration file {}", config_file.display())
                         })?
@@ -3194,6 +3286,12 @@ impl Composition {
             let keys: Arc<dyn KeyManager> = keys;
             context = context.with_maintained_ring("control-signing", Arc::clone(&keys));
             host = host.ring(permguard_host::composition::CONTROL_ATTEST, keys);
+        }
+        // Each Plane's own rings rotate with the Host's, and sign for that Plane alone.
+        for (ring, keys) in plane_rings {
+            let keys: Arc<dyn KeyManager> = keys;
+            context = context.with_maintained_ring(ring.as_str(), Arc::clone(&keys));
+            host = host.ring(ring, keys);
         }
         if let Some(keys) = data_signing_keys {
             let keys: Arc<dyn KeyManager> = keys;
@@ -3854,6 +3952,40 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
         })
         .collect();
     (!ledgers.is_empty()).then_some(ledgers)
+}
+
+/// What `authority.external` asks of the rest of the configuration (HX-4): an issuer to trust
+/// elsewhere, and no selection of this process's own Authority Plane beside it.
+fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
+    use permguard_core::planes::settings::{SETTING_RUNTIME_PLANES, authority_external};
+
+    if !authority_external(config)? {
+        return Ok(());
+    }
+    if !issuer {
+        anyhow::bail!(
+            "authority.external is true and authority.url names no Authority Plane: set \
+             authority.url to the issuer this Server trusts, or leave authority.external out to \
+             run this binary's own"
+        );
+    }
+    let selects_its_own = config
+        .setting(SETTING_RUNTIME_PLANES)
+        .is_some_and(|planes| {
+            planes
+                .split(',')
+                .map(str::trim)
+                .any(|plane| plane == permguard_host::composition::AUTHORITY_PLANE)
+        });
+    if selects_its_own {
+        anyhow::bail!(
+            "authority.external is true and runtime.planes selects this process's own Authority \
+             Plane: one issuer is trusted, so leave `authority` out of runtime.planes or \
+             authority.external out of the configuration"
+        );
+    }
+
+    Ok(())
 }
 
 /// Where `name` first stands in `text` as a whole setting name, not inside a longer one: neither

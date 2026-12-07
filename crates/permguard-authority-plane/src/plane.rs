@@ -57,14 +57,14 @@ pub fn issuer_of(config: &permguard_core::Config) -> Option<String> {
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .map(str::to_owned)
-        .or_else(|| plane_http_base(config, PlaneId::Authority))
+        .or_else(|| plane_http_base(config, PlaneId::AUTHORITY))
         .map(|url| permguard_host::authz::authority::normalized(&url))
 }
 
 /// Whether the Authority Plane has a listener of its own: without one it is dormant, as every
 /// Plane is that is given no address, and serves and signs nothing.
 fn listening(config: &permguard_core::Config) -> bool {
-    plane_http_base(config, PlaneId::Authority).is_some()
+    plane_http_base(config, PlaneId::AUTHORITY).is_some()
         || config
             .setting(SETTING_AUTHORITY_GRPC_ADDR)
             .is_some_and(|address| !address.trim().is_empty())
@@ -250,6 +250,25 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             "no authority.tokens ring is composed: the Authority Plane issues no {what}"
         );
     };
+    // The operations of Planes' own a scope may name: those the Planes beside it declared, and
+    // those `authority.operations` lists for Planes elsewhere (HX-6).
+    let mut plane_operations: std::collections::BTreeSet<String> = context
+        .extension::<permguard_core::authz::operations::Known>()
+        .map(|known| {
+            known
+                .planes()
+                .iter()
+                .map(|operation| operation.name.to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    match permguard_core::planes::settings::authority_operations(config) {
+        Ok(listed) => plane_operations.extend(listed),
+        Err(error) => {
+            fail("authority.operations does not read", &error);
+            return None;
+        }
+    }
     let token_signer = registration.signer::<AccessTokenV1>().ok().flatten();
     if token_signer.is_none() {
         signer("token");
@@ -283,6 +302,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                         as Arc<dyn crate::marks::MarkStore>
                 }),
         },
+        plane_operations,
     }) {
         Ok(authority) => Arc::new(authority),
         Err(error) => {
@@ -349,7 +369,11 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
 
 /// Whether the Authority Plane, though selected, has nothing to serve under `config`.
 pub fn dormant(config: &permguard_core::Config) -> bool {
-    !listening(config)
+    // An Authority Plane trusted elsewhere (HX-4): this one serves and signs nothing, whatever
+    // its listeners say. A value that is not a boolean is refused by the start itself.
+    let elsewhere = permguard_core::planes::settings::authority_external(config).unwrap_or(false);
+
+    elsewhere || !listening(config)
 }
 
 /// What the Authority Plane requires of a configuration before the process starts: an issuer, and
@@ -366,6 +390,8 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
              (authorityPlane.public.http)"
         );
     }
+    // A list naming what no Plane may declare is a typo, refused before anything binds (HX-6).
+    permguard_core::planes::settings::authority_operations(config)?;
     // A secret key crosses only TLS outside `development` (`2-security/8` Profiles).
     let profile = config.assurance().profile();
     let tls = config.setting(SETTING_AUTHORITY_HTTP_TLS_CERT).is_some()
@@ -473,5 +499,66 @@ impl PlaneTask for ListsService {
             }
             Ok(())
         })
+    }
+}
+
+/// When the Authority Plane of this process serves, and when it leaves the issuing to another
+/// (HX-4).
+#[cfg(test)]
+mod dormancy_tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::planes::settings::{
+        AUTHORITY_SETTINGS, PlaneSettingKeys, SETTING_AUTHORITY_EXTERNAL,
+        SETTING_AUTHORITY_HTTP_ADDR, SETTING_AUTHORITY_URL,
+    };
+    use permguard_core::{BuildSettings, Config};
+
+    use super::dormant;
+
+    fn config_with(pairs: &[(&str, &str)]) -> Config {
+        let mut declared: Vec<&str> = AUTHORITY_SETTINGS.to_vec();
+        declared.extend(PlaneSettingKeys::AUTHORITY.settings());
+        Config::from_layers(
+            BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
+            declared,
+            permguard_core::config::Layers {
+                file: pairs
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .expect("the test configuration builds")
+    }
+
+    #[test]
+    fn an_authority_plane_with_a_listener_serves() {
+        assert!(!dormant(&config_with(&[(
+            SETTING_AUTHORITY_HTTP_ADDR,
+            "127.0.0.1:8443"
+        )])));
+    }
+
+    #[test]
+    fn an_authority_plane_with_no_listener_is_dormant() {
+        assert!(dormant(&config_with(&[])));
+    }
+
+    #[test]
+    fn an_authority_plane_trusted_elsewhere_is_dormant_whatever_its_listeners() {
+        let elsewhere = config_with(&[
+            (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
+            (SETTING_AUTHORITY_URL, "https://sts.example"),
+            (SETTING_AUTHORITY_EXTERNAL, "true"),
+        ]);
+        assert!(dormant(&elsewhere));
+
+        let here = config_with(&[
+            (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
+            (SETTING_AUTHORITY_EXTERNAL, "false"),
+        ]);
+        assert!(!dormant(&here));
     }
 }

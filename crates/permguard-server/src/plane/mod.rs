@@ -46,12 +46,18 @@ pub mod listeners;
 pub mod settings;
 
 pub use discovery::{
-    DiscoveredPlane, InterfaceLink, PlaneConfiguration, PlaneId, discovered_planes,
-    plane_configuration, plane_http_base, server_configuration_document, streams_document,
-    streams_route,
+    DiscoveredPlane, InterfaceLink, PlaneConfiguration, PlaneDescriptor, PlaneId, PlaneKeys,
+    discovered_planes, plane_configuration, plane_discovery_routes, plane_http_base,
+    plane_keys_route, server_configuration_document, streams_document, streams_route,
 };
 pub use factories::build_settings;
 pub use permguard_core::planes::{PlaneAddress, PlaneAddresses, PlaneTls};
+/// What the Control and the Data Plane read from their sections beyond flat settings: their
+/// modules apply them through [`PlaneModule::structured`].
+pub use permguard_runtime::planes::{control_plane_section, data_plane_section};
+/// The caller a request acts as, which the surface decided before any route of a Plane runs: what
+/// a Plane's handler authorizes with its registration's `Authorization` (HX-6).
+pub use permguard_transport::ActorOf;
 pub use settings::*;
 
 use discovery::{plane_enabled, plane_required};
@@ -70,6 +76,23 @@ pub trait PlaneModule: Send + Sync + 'static {
 
     /// Human-readable service name used in startup errors.
     fn description(&self) -> &'static str;
+
+    /// The configuration-file section this plane reads its listeners from, and the keys it fills:
+    /// `controlPlane` with [`PlaneSettingKeys::CONTROL`], say, or a section of its own with keys
+    /// from [`plane_setting_keys!`](permguard_core::plane_setting_keys). `None`, the default,
+    /// reads no section: its listeners read the addresses it was registered with.
+    fn section(&self) -> Option<PlaneSection> {
+        None
+    }
+
+    /// Applies what its section holds that a flat setting cannot: a list, a structure. Runs once
+    /// the layers are resolved, with the section as the file wrote it; the default changes
+    /// nothing.
+    fn structured(&self, config: Config, section: &permguard_core::Value) -> Result<Config> {
+        let _ = section;
+
+        Ok(config)
+    }
 
     /// Builds this plane's HTTP router, from the plane's own view of the Host.
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router;
@@ -236,6 +259,15 @@ impl PlaneService {
     /// The module this plane hosts, for the composition's own checks.
     pub fn module(&self) -> std::sync::Arc<dyn PlaneModule> {
         std::sync::Arc::clone(&self.module)
+    }
+
+    /// What the Host knows of this plane before it serves it: its id, the name its documents and
+    /// logs use, and where its listeners read their addresses from.
+    pub fn descriptor(&self) -> PlaneDescriptor {
+        PlaneDescriptor::new(
+            PlaneId::new(self.module.id(), self.module.component()),
+            self.addresses,
+        )
     }
 }
 
@@ -478,8 +510,8 @@ impl PlaneService {
         // configuration is still being assembled — before the log subscriber exists, so nobody
         // hears them.
         if protocol.contains("http")
-            && let Some(plane) = discovery::PlaneId::parse(self.module.id())
-            && let Some(published) = discovery::plane_http_base(context.config(), plane)
+            && let Some(plane) = context.config().plane(self.module.id())
+            && let Some(published) = discovery::plane_http_base(context.config(), plane.id())
             && published
                 .split_once("://")
                 .is_some_and(|(_, rest)| discovery::is_wildcard_address(rest))
@@ -584,6 +616,8 @@ impl PlaneServer {
             Some(open) => app.with_shared_backend(open),
             None => app,
         };
+        // The planes discovery publishes and a plane id is looked up in: the ones registered here.
+        let app = app.with_planes(self.planes.iter().map(PlaneService::descriptor));
         // What the offline commands read on a stopped volume: a ring's journal for
         // `keys export --directory` (WP-3.4), the Host's trails, their checkpoints and anchors for
         // `audit verify --directory` (WP-3.7), the Planes' content-addressed trees for
@@ -622,28 +656,17 @@ impl PlaneServer {
             // `permguard.host.v1` when `admin.addr` is set, and nothing otherwise.
             .with_service(Box::new(crate::host_api::HostApiService::new()));
 
-        for section in section_settings_for(&self.planes) {
-            app = app.with_section_settings(section.name, move |value| {
-                plane_settings(value, section.keys)
-            });
-
-            // The data plane's `mirrors` lists and `decisions.log.server`
-            // are lists and structures, so they cannot ride the setting
-            // layers: they are attached as structured configuration, and their
-            // shape is checked while somebody is watching.
-            if section.name == "controlPlane" {
-                app = app.with_structured_section(
-                    section.name,
-                    permguard_runtime::planes::control_plane_section,
-                );
-            }
-
-            if section.name == "dataPlane" {
-                app = app.with_structured_section(
-                    section.name,
-                    permguard_runtime::planes::data_plane_section,
-                );
-            }
+        // Each plane's own section: its listeners and TLS as settings, and what only a structure
+        // can say — the data plane's `mirrors` lists, say — attached once the layers are
+        // resolved, its shape checked while somebody is watching.
+        for (section, module) in sections_of(&self.planes) {
+            app = app
+                .with_section_settings(section.name, move |value| {
+                    plane_settings(value, section.keys)
+                })
+                .with_structured_section(section.name, move |config, value| {
+                    module.structured(config, value)
+                });
         }
 
         // Each selected plane declares itself to the Host before any service starts.

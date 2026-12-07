@@ -3,8 +3,10 @@
 
 # An edition assembled outside this repository, as another repository would assemble one: its own
 # workspace, a Plane the workspace does not know, registered beside an open-source Plane in a
-# server built from the kit, through public interfaces alone. Nothing here is a product: the
-# Plane answers one route and runs one background task, to prove the composition and no more.
+# server built from the kit, through public interfaces alone. Nothing here is a product: it is the
+# template a new Nitro host starts from, and proves every seam a host relies on: its own section,
+# its own typed settings, its own key ring, its own audit schema, its own operations, discovery and
+# ordered shutdown.
 # `scripts/check-external-plane-fixture.sh` resolves, builds and tests it.
 [package]
 name = "permguard-external-plane-fixture"
@@ -26,7 +28,11 @@ permguard-data-plane-server = { path = "../../crates/permguard-data-plane-server
 permguard-core = { path = "../../crates/permguard-core" }
 permguard-host = { path = "../../crates/permguard-host" }
 anyhow = "1"
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
 
 [dev-dependencies]
+base64 = "0.22"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "sync", "time"] }
