@@ -1,0 +1,27 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# Temporary: calls integration.yml exactly as release-pipeline.yml does, on a push, to prove the
+# release gate before a tag depends on it. Removed with its branch.
+name: release gate check
+
+on:
+  push:
+    branches: [ci/release-gate-check]
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: Integration on the tagged commit
+    permissions:
+      contents: read
+    uses: ./.github/workflows/integration.yml
+
+  build:
+    name: Build and publish (stand-in)
+    needs: [integration]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "the release would publish here"
