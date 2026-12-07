@@ -989,9 +989,9 @@ dependencies = [
 
 [[package]]
 name = "dogwood-language"
-version = "1.1.0"
+version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d806f46dea4d0261710b2fad54679ad4a57be81049e91cbfa7cf638ea2749790"
+checksum = "c6cb2a097f003490c8d458976d059ce695a72cb846cda7b664df1b80147a13c7"
 dependencies = [
  "cedar-policy",
  "cedar-policy-core",
@@ -1014,9 +1014,9 @@ dependencies = [
 
 [[package]]
 name = "dogwood-syntax"
-version = "1.1.0"
+version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19e9780ff1e99b171e6782df6527f359625cce0ee51b2fd2ce888f5c23fbec0f"
+checksum = "3a8de6ddac0100f7bd29834eda7d113a11d3f04a7b2006268b13d2c0a52dd218"
 dependencies = [
  "pest",
  "pest_derive",

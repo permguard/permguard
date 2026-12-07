@@ -244,4 +244,4 @@ regorus = { version = "=0.12.0", default-features = false, features = [
 # additive across a dependency graph, so "off by default" is a property of this build only while
 # nothing else in the graph asks for it; writing it down is what makes a future
 # `features = ["net"]` a visible decision in a diff rather than a silent one.
-dogwood-language = { version = "=1.1.0", default-features = false, features = [] }
+dogwood-language = { version = "=1.1.3", default-features = false, features = [] }
