@@ -49,9 +49,24 @@ use permguard_core::authz::Resource;
 pub struct RingId(&'static str);
 
 impl RingId {
+    /// A ring named `name`: its directory under `host/keys`, and the name every key it holds and
+    /// every record of it carries.
+    ///
+    /// A Plane's own ring is named under the Plane, `<plane>.<purpose>` (HX-3): [`Host::register`]
+    /// refuses any other name a Plane declares, so no Plane claims a Host ring, a first-party
+    /// Plane's ring or another Plane's.
+    pub const fn new(name: &'static str) -> Self {
+        Self(name)
+    }
+
     /// The ring's registered name.
     pub fn as_str(&self) -> &'static str {
         self.0
+    }
+
+    /// Whether this ring is one the Host or a first-party Plane names: never a Plane's own.
+    fn is_first_party(self) -> bool {
+        FIRST_PARTY_RINGS.contains(&self)
     }
 }
 
@@ -65,6 +80,19 @@ pub const HOST_OPERATIONS: RingId = RingId("host.operations");
 /// The Authority Plane's ring: access tokens and status list tokens, which only the Authority
 /// Plane signs; no other Plane declares a signer on it.
 pub const AUTHORITY_TOKENS: RingId = RingId("authority.tokens");
+
+/// The Host identity's ring: it binds every other ring, and no Plane signs under it.
+pub const HOST_IDENTITY: RingId = RingId("host.identity");
+
+/// The rings the Host and the first-party Planes name, opened by the Host whoever declares them;
+/// every other ring a Plane signs under is its own, named under it (HX-3).
+const FIRST_PARTY_RINGS: [RingId; 5] = [
+    HOST_IDENTITY,
+    HOST_OPERATIONS,
+    CONTROL_ATTEST,
+    DATA_ATTEST,
+    AUTHORITY_TOKENS,
+];
 
 /// The directory under the volume root each Plane keeps its own state in.
 pub const PLANES: &str = "planes";
@@ -298,6 +326,21 @@ impl Declaration {
     pub fn plane(&self) -> &str {
         &self.plane
     }
+
+    /// The rings of its own this Plane signs under, once each: every ring it declares a signer on
+    /// that is not the Host's or a first-party Plane's (HX-3). The runtime opens them before the
+    /// Plane registers.
+    pub fn own_rings(&self) -> Vec<RingId> {
+        let mut rings: Vec<RingId> = self
+            .signers
+            .iter()
+            .map(|(_, ring)| *ring)
+            .filter(|ring| !ring.is_first_party())
+            .collect();
+        rings.sort();
+        rings.dedup();
+        rings
+    }
 }
 
 /// Why composition refused a declaration or a handle.
@@ -320,6 +363,8 @@ pub enum CompositionError {
     Reserved { plane: String, artifact: String },
     /// A Plane declared a garbage-collection job the Host does not serve (WP-7.11b).
     UnknownGcJob { plane: String, job: String },
+    /// A Plane declared a ring of its own that is not named under it (HX-3).
+    ForeignRing { plane: String, ring: String },
 }
 
 /// The content types the Host identity signs and no Plane may declare as its artifact: a verifier
@@ -346,6 +391,12 @@ impl std::fmt::Display for CompositionError {
                  declared once"
             ),
             Self::AlreadyRegistered(plane) => write!(f, "the plane `{plane}` registered twice"),
+            Self::ForeignRing { plane, ring } => write!(
+                f,
+                "the plane `{plane}` declared the ring `{ring}`: a Plane's own ring is named \
+                 `{plane}.<purpose>`, so it never names the Host's, a first-party Plane's or \
+                 another Plane's"
+            ),
             Self::Undeclared { plane, what } => write!(
                 f,
                 "the plane `{plane}` asked for {what}, which it did not declare"
@@ -609,6 +660,21 @@ impl Host {
             return Err(CompositionError::Reserved {
                 plane,
                 artifact: (*artifact).to_owned(),
+            });
+        }
+        // A ring of its own is named under the Plane: `edge.attest` for the Plane `edge`. The
+        // Host's own `host.*` stays the Host's whatever a Plane is called.
+        if let Some(ring) = declaration.own_rings().into_iter().find(|ring| {
+            plane == "host"
+                || ring
+                    .as_str()
+                    .strip_prefix(plane.as_str())
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_none_or(str::is_empty)
+        }) {
+            return Err(CompositionError::ForeignRing {
+                plane,
+                ring: ring.as_str().to_owned(),
             });
         }
         if declaration.feeds_trust && plane != AUTHORITY_PLANE {
@@ -1697,6 +1763,40 @@ impl JwsArtifact for DecisionBatchV1 {
 impl JwsArtifact for EventBatchV1 {
     const ALGORITHM: &'static str = "EdDSA";
     const DECLARES_TYPE: bool = true;
+}
+
+/// A JWS artifact a Plane defines for itself (HX-3): a compact JWS signed with EdDSA under the
+/// Plane's own ring, its header the closed JCS `{"alg","kid","typ"}` with [`Artifact::TYPE`] as
+/// its `typ`.
+///
+/// The framing is fixed, not chosen: a Plane names what it signs and the ring it signs with, and
+/// the Host writes the header and the signing input as it does for its own artifacts, so a Plane
+/// still never reaches a `sign(bytes)` (WP-3.2). Implementing this trait makes the artifact a
+/// [`JwsArtifact`]; [`Host::register`] still refuses a type the Host reserves, a type or a ring
+/// another Plane declared, and a ring not named under the Plane.
+///
+/// ```
+/// use permguard_host::composition::{Artifact, PlaneJwsArtifact, RingId};
+///
+/// /// What the `edge` Plane signs for a delivery it made.
+/// struct DeliveryReceiptV1;
+///
+/// impl Artifact for DeliveryReceiptV1 {
+///     const TYPE: &'static str = "edge.delivery.receipt.v1";
+///     const RING: RingId = RingId::new("edge.attest");
+///     const TIME_SENSITIVE: bool = true;
+/// }
+///
+/// impl PlaneJwsArtifact for DeliveryReceiptV1 {}
+/// ```
+pub trait PlaneJwsArtifact: Artifact {}
+
+impl<T: PlaneJwsArtifact> sealed::Sealed for T {}
+
+impl<T: PlaneJwsArtifact> JwsArtifact for T {
+    const ALGORITHM: &'static str = "EdDSA";
+    const DECLARES_TYPE: bool = true;
+    const CANONICAL_HEADER: bool = true;
 }
 
 /// A JWS payload of `T`: the canonical bytes its format fixes. The Host writes the protected
@@ -4091,5 +4191,158 @@ mod tests {
                 .provide_gc_job(crate::gc::OBJECTS, Arc::new(NoJob))
                 .expect("answered")
         );
+    }
+
+    /// What the Plane `edge` signs under its own ring.
+    struct EdgeReceiptV1;
+
+    impl Artifact for EdgeReceiptV1 {
+        const TYPE: &'static str = "edge.receipt.v1";
+        const RING: RingId = RingId::new("edge.attest");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    impl PlaneJwsArtifact for EdgeReceiptV1 {}
+
+    /// A Plane's artifact on a ring it names wrongly.
+    struct Misnamed<const N: usize>;
+
+    impl Artifact for Misnamed<0> {
+        const TYPE: &'static str = "edge.misnamed.v0";
+        const RING: RingId = RingId::new("other.attest");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    impl Artifact for Misnamed<1> {
+        const TYPE: &'static str = "edge.misnamed.v1";
+        const RING: RingId = RingId::new("edge");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    impl Artifact for Misnamed<2> {
+        const TYPE: &'static str = "edge.misnamed.v2";
+        const RING: RingId = RingId::new("edge.");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    impl Artifact for Misnamed<3> {
+        const TYPE: &'static str = "edge.misnamed.v3";
+        const RING: RingId = RingId::new("edgeway.attest");
+        const TIME_SENSITIVE: bool = false;
+    }
+
+    /// HX-3: a Plane's own rings are the rings it signs under that the Host and the first-party
+    /// Planes do not name, once each.
+    #[test]
+    fn a_declaration_names_as_its_own_only_the_rings_nobody_else_names() {
+        let declaration = Declaration::new("edge")
+            .signs::<EdgeReceiptV1>()
+            .signs::<HeadStatementV1>()
+            .signs::<DecisionBatchV1>();
+        assert_eq!(declaration.own_rings(), vec![RingId::new("edge.attest")]);
+        assert!(
+            Declaration::new("control")
+                .signs::<HeadStatementV1>()
+                .own_rings()
+                .is_empty()
+        );
+    }
+
+    /// HX-3: a Plane's own ring is named under it; any other name is refused before anything is
+    /// registered.
+    #[test]
+    fn a_ring_of_its_own_is_refused_unless_it_is_named_under_the_plane() {
+        fn refused<T: Artifact>(plane: &str) -> CompositionError {
+            Host::builder()
+                .build()
+                .register(Declaration::new(plane).signs::<T>())
+                .expect_err("a ring not named under the plane")
+        }
+
+        for refusal in [
+            refused::<Misnamed<0>>("edge"),
+            refused::<Misnamed<1>>("edge"),
+            refused::<Misnamed<2>>("edge"),
+            refused::<Misnamed<3>>("edge"),
+        ] {
+            assert!(
+                matches!(&refusal, CompositionError::ForeignRing { plane, .. } if plane == "edge"),
+                "{refusal}"
+            );
+        }
+        // The Host's own names stay the Host's, whatever a Plane is called.
+        struct HostNamed;
+        impl Artifact for HostNamed {
+            const TYPE: &'static str = "host.named.v1";
+            const RING: RingId = RingId::new("host.attest");
+            const TIME_SENSITIVE: bool = false;
+        }
+        assert!(matches!(
+            refused::<HostNamed>("host"),
+            CompositionError::ForeignRing { .. }
+        ));
+        assert!(
+            refused::<Misnamed<0>>("edge")
+                .to_string()
+                .contains("a Plane's own ring is named `edge.<purpose>`")
+        );
+    }
+
+    /// HX-3: a Plane signs its own artifact under its own ring, framed by the Host: the closed JCS
+    /// header naming the ring's key and the artifact's type.
+    #[test]
+    fn a_plane_signs_its_own_artifact_under_its_own_ring() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+        use permguard_core::keys::PublicSet as _;
+
+        let registration = Host::builder()
+            .ring(RingId::new("edge.attest"), Arc::new(TaggedRing("edge-1")))
+            .build()
+            .register(
+                Declaration::new("edge")
+                    .signs::<EdgeReceiptV1>()
+                    .reads_public_keys(RingId::new("edge.attest")),
+            )
+            .expect("registers");
+        let signed = registration
+            .signer::<EdgeReceiptV1>()
+            .expect("declared")
+            .expect("composed")
+            .sign(&Jws::<EdgeReceiptV1>::new(b"{}"))
+            .expect("signs");
+        assert_eq!(
+            B64.decode(&signed.protected).expect("base64url"),
+            br#"{"alg":"EdDSA","kid":"edge-1","typ":"edge.receipt.v1"}"#
+        );
+        assert_eq!(
+            registration
+                .public_keys(RingId::new("edge.attest"))
+                .expect("declared")
+                .expect("composed")
+                .public_keys()
+                .expect("read")
+                .len(),
+            1
+        );
+    }
+
+    /// HX-3: two Planes never share a ring of their own.
+    #[test]
+    fn a_plane_cannot_sign_under_another_plane_s_ring() {
+        let host = Host::builder().build();
+        host.register(Declaration::new("edge").signs::<EdgeReceiptV1>())
+            .expect("the first registers");
+
+        struct Borrowed;
+        impl Artifact for Borrowed {
+            const TYPE: &'static str = "intruder.receipt.v1";
+            const RING: RingId = RingId::new("edge.attest");
+            const TIME_SENSITIVE: bool = false;
+        }
+        assert!(matches!(
+            host.register(Declaration::new("intruder").signs::<Borrowed>()),
+            Err(CompositionError::ForeignRing { .. })
+        ));
     }
 }

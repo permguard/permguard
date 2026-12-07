@@ -458,6 +458,43 @@ impl Composition {
         self.runs_plane(config, "data") && !self.runs_plane(config, "control")
     }
 
+    /// Opens the rings of their own the selected Planes declare a signer on (HX-3): the default
+    /// custody, the configured ring policy, Ed25519 as the first-party Planes' rings.
+    fn plane_rings(
+        &self,
+        config: &Config,
+        opener: &permguard_host::keys::registry::Opener<'_>,
+    ) -> Result<
+        Vec<(
+            permguard_host::composition::RingId,
+            Arc<permguard_host::keys::ring::Ring>,
+        )>,
+    > {
+        let mut rings: Vec<permguard_host::composition::RingId> = self
+            .plane_declarations
+            .iter()
+            .filter_map(|declare| declare(config))
+            .flat_map(|(_, _, declaration)| declaration.own_rings())
+            .collect();
+        rings.sort();
+        rings.dedup();
+
+        rings
+            .into_iter()
+            .map(|ring| {
+                let opened = opener
+                    .open(
+                        ring.as_str(),
+                        permguard_host::identity::Suite::Ed25519Sha256V1,
+                        permguard_offline::factories::ring_policy(config),
+                        None,
+                    )
+                    .with_context(|| format!("opening the {} key ring", ring.as_str()))?;
+                Ok((ring, opened))
+            })
+            .collect()
+    }
+
     fn runs_plane(&self, config: &Config, id: &str) -> bool {
         self.plane_declarations
             .iter()
@@ -2176,6 +2213,12 @@ impl Composition {
         } else {
             None
         };
+        // The rings the selected Planes sign under of their own (HX-3), each named under its Plane:
+        // opened as the Host's are, so they rotate, journal, audit and answer `/host/v1/keys` like
+        // them.
+        let plane_rings = self
+            .plane_rings(config, &opener)
+            .context("opening the Planes' own key rings")?;
         let key_registry = Arc::new(permguard_host::keys::registry::Registry::new(
             Some(Arc::clone(&host_identity)),
             [
@@ -2187,6 +2230,7 @@ impl Composition {
             .into_iter()
             .flatten()
             .cloned()
+            .chain(plane_rings.iter().map(|(_, ring)| Arc::clone(ring)))
             .collect(),
         ));
         mutations
@@ -3212,6 +3256,12 @@ impl Composition {
             let keys: Arc<dyn KeyManager> = keys;
             context = context.with_maintained_ring("control-signing", Arc::clone(&keys));
             host = host.ring(permguard_host::composition::CONTROL_ATTEST, keys);
+        }
+        // Each Plane's own rings rotate with the Host's, and sign for that Plane alone.
+        for (ring, keys) in plane_rings {
+            let keys: Arc<dyn KeyManager> = keys;
+            context = context.with_maintained_ring(ring.as_str(), Arc::clone(&keys));
+            host = host.ring(ring, keys);
         }
         if let Some(keys) = data_signing_keys {
             let keys: Arc<dyn KeyManager> = keys;
