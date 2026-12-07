@@ -17,7 +17,27 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **`authority.external: true` runs an all-in-one on an Authority Plane elsewhere.**
+  With `authority.url` naming the issuer, this binary's own Authority Plane stays dormant whatever its listeners say, and the key set and status lists are fetched from the issuer.
+  The start is refused when `authority.url` is missing, and when `runtime.planes` also selects `authority`; leave `external` out and nothing changes.
+- **A Plane built outside this repository is a Host's like the first-party ones.**
+  It reads its listeners from a configuration section of its own, signs under a key ring named after it, records audit actions named and rooted under it, and authorizes its routes with operations of its own, `<plane>.<verb>`, which apply under `plane/<plane>` alone.
+  `fixtures/external-plane` is the template, and its `README.md` the guide.
+- **`host.authz.public` may name an operation a Plane of this binary declares**, under the rules of Permguard's own: an administrative one never, a write one under `development` only, nothing under `regulated`.
+  An operation no Plane of the binary declares still stops the start.
+- **`authority.operations` lists the operations of Planes that run in other processes**, which this Authority Plane then lets an account's scopes name; the Planes beside it are known without it.
+  A name that is not `<plane>.<verb>` under a Plane of its own stops the start.
+
+### Changed
+
+- **The listener report lists the Authority Plane's listeners** beside the Control and Data Planes', as discovery always did.
+
+### Security
+
+- **`serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).**
+  A `RawValue` read from an untrusted map could carry more than one JSON value, and a crafted `RawValue` could nest past the depth limit and overflow the stack; the lockfile takes the fixed release so the advisory gate passes.
 
 ## [0.1.36] - 2026-12-07
 
