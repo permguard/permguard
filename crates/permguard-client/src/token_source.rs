@@ -20,11 +20,27 @@ use crate::tls::{Credential, TlsOptions};
 /// How long before its `exp` a token is obtained again.
 pub const REFRESH_AHEAD: Duration = Duration::from_secs(60);
 
+/// How long before its `exp` a token of `lifetime` seconds is obtained again: [`REFRESH_AHEAD`],
+/// or half its lifetime when that is shorter, so a short-lived token is still held, not obtained
+/// again for every call.
+pub fn ahead_of(lifetime: u64) -> u64 {
+    REFRESH_AHEAD.as_secs().min(lifetime / 2)
+}
+
 /// A token, and when it stops serving (seconds since the epoch).
 #[derive(Clone)]
 pub struct Issued {
     pub token: Credential,
     pub expires_at: u64,
+    /// How long before `expires_at` it is obtained again, [`ahead_of`] its lifetime.
+    pub ahead: u64,
+}
+
+impl Issued {
+    /// Whether it still serves at `now`, ahead of its end.
+    pub fn serves(&self, now: u64) -> bool {
+        self.expires_at > now.saturating_add(self.ahead)
+    }
 }
 
 impl std::fmt::Debug for Issued {
@@ -32,6 +48,7 @@ impl std::fmt::Debug for Issued {
         f.debug_struct("Issued")
             .field("token", &Credential::MASK)
             .field("expires_at", &self.expires_at)
+            .field("ahead", &self.ahead)
             .finish()
     }
 }
@@ -128,7 +145,7 @@ impl TokenSource {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(issued) = held.as_ref()
-            && issued.expires_at > permguard_core::time::unix_now() + REFRESH_AHEAD.as_secs()
+            && issued.serves(permguard_core::time::unix_now())
         {
             return Ok(issued.clone());
         }
@@ -147,7 +164,7 @@ impl TokenSource {
 
     /// Holds `issued`, a token obtained before and kept by the caller, when it still serves.
     pub fn hold(&self, issued: Issued) {
-        if issued.expires_at > permguard_core::time::unix_now() + REFRESH_AHEAD.as_secs() {
+        if issued.serves(permguard_core::time::unix_now()) {
             *self
                 .held
                 .lock()
@@ -172,9 +189,11 @@ impl TokenSource {
                 "the token endpoint issued something other than an access token",
             ));
         }
+        let now = permguard_core::time::unix_now();
         Ok(Issued {
             token: Credential::new(answer.access_token.into_bytes()),
-            expires_at: permguard_core::time::unix_now().saturating_add(answer.expires_in),
+            expires_at: now.saturating_add(answer.expires_in),
+            ahead: ahead_of(answer.expires_in),
         })
     }
 }
@@ -182,6 +201,22 @@ impl TokenSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A token is obtained again a minute before its end, or at half its life when that is shorter:
+    /// a token of a minute or less is still held between calls.
+    #[test]
+    fn a_short_lived_token_is_held_for_half_its_life() {
+        assert_eq!(ahead_of(3_600), 60);
+        assert_eq!(ahead_of(60), 30);
+        assert_eq!(ahead_of(1), 0);
+        let issued = Issued {
+            token: Credential::new(b"t".to_vec()),
+            expires_at: 1_000,
+            ahead: ahead_of(40),
+        };
+        assert!(issued.serves(979));
+        assert!(!issued.serves(980));
+    }
 
     #[test]
     fn a_source_refuses_the_clear_and_an_unverified_authority() {

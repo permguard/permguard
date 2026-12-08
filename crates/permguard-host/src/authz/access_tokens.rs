@@ -78,7 +78,8 @@ pub fn standing_in(list: Option<&HeldList>, index: u64, now: u64) -> Option<bool
     Some(entry == VALID)
 }
 
-/// Why a token was refused: always `401 invalid_token` to the caller, which learns nothing more;
+/// Why a token was refused: `401 invalid_token` to the caller, which learns nothing more, or `503`
+/// when the Plane itself is at fault ([`NO_KEY_SET`], [`LIST_EXPIRED`]);
 /// the step is for the log and the metric.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
@@ -162,6 +163,54 @@ pub fn status_list_uri_of(token: &str) -> Option<String> {
 
 /// Why step 6 refuses a token whose list this Host holds none of: not yet fetched.
 pub const LIST_NOT_HELD: &str = "no list of that issuer and uri is held";
+/// The reason of a token whose list is held but past its `exp`: the Plane's fault, not the token's.
+pub const LIST_EXPIRED: &str = "the held list has expired";
+/// The reason of a token refused while the Plane holds no key set: the Plane's fault too.
+pub const NO_KEY_SET: &str = "no key set of the Authority Plane is held yet";
+
+/// The longest text of a token's claim a log line carries.
+const LOGGED_CLAIM: usize = 128;
+
+/// What a token says of itself, read without verifying, for a log line: never the token, never its
+/// signature. Each value is cut to [`LOGGED_CLAIM`] characters: a token refused may be anybody's.
+struct Said {
+    kid: String,
+    iss: String,
+    sub: String,
+    client_id: String,
+    jti: String,
+    exp: Option<u64>,
+}
+
+fn said_of(token: &str) -> Said {
+    let decode = |part: Option<&str>| -> serde_json::Value {
+        part.filter(|_| token.len() <= MAX_TOKEN_BYTES)
+            .and_then(|part| URL_SAFE_NO_PAD.decode(part).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(serde_json::Value::Null)
+    };
+    let mut parts = token.split('.');
+    let header = decode(parts.next());
+    let claims = decode(parts.next());
+    let text = |value: &serde_json::Value, name: &str| -> String {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(LOGGED_CLAIM)
+            .collect()
+    };
+    Said {
+        kid: text(&header, "kid"),
+        iss: text(&claims, "iss"),
+        sub: text(&claims, "sub"),
+        client_id: text(&claims, "client_id"),
+        jti: text(&claims, "jti"),
+        exp: claims.get("exp").and_then(serde_json::Value::as_u64),
+    }
+}
 
 /// Reads `permguard_scopes`: at most [`MAX_TOKEN_SCOPES`] entries, each operations on a selector.
 /// An operation outside the registry is kept: it matches no route, so it allows nothing.
@@ -310,7 +359,7 @@ pub fn verify(
         .list(&anchor.issuer, uri)
         .ok_or_else(|| refused(6, LIST_NOT_HELD))?;
     if list.exp <= now {
-        return Err(refused(6, "the held list has expired"));
+        return Err(refused(6, LIST_EXPIRED));
     }
     let entry = usize::try_from(index)
         .ok()
@@ -385,7 +434,7 @@ impl permguard_core::authz::Authenticator for TokenAuthenticator {
                         self.trust.unknown_list(&uri);
                     }
                 }),
-            None => Err(refused(2, "no key set of the Authority Plane is held yet")),
+            None => Err(refused(2, NO_KEY_SET)),
         };
         match outcome {
             Ok(verified) => Ok(permguard_core::authz::Actor::Authenticated(
@@ -404,12 +453,34 @@ impl permguard_core::authz::Authenticator for TokenAuthenticator {
                     "the access token names a status list this Host is fetching: retry in a moment",
                 ))
             }
+            // The Plane's own fault, no key set held or its list expired: the token is not judged,
+            // and never answered `401`, which would have its client drop a good token and ask the
+            // token endpoint again for nothing (`2-security/8` Verifying a token).
+            Err(refused) if refused.reason == NO_KEY_SET || refused.reason == LIST_EXPIRED => {
+                tracing::warn!(
+                    event.name = "authz.token_pending",
+                    component = "host",
+                    step = refused.step,
+                    reason = refused.reason,
+                    "an access token cannot be judged: this Host's key set or status list is not current"
+                );
+                Err(permguard_core::AccessDenial::pending(
+                    "this Host cannot judge access tokens now: retry in a moment",
+                ))
+            }
             Err(refused) => {
+                let said = said_of(token);
                 tracing::info!(
                     event.name = "authz.token_refused",
                     component = "host",
                     step = refused.step,
                     reason = refused.reason,
+                    kid = %said.kid,
+                    iss = %said.iss,
+                    sub = %said.sub,
+                    client_id = %said.client_id,
+                    jti = %said.jti,
+                    exp = said.exp,
                     "an access token was refused"
                 );
                 Err(permguard_core::AccessDenial::unauthenticated(
@@ -740,7 +811,8 @@ mod tests {
         assert_eq!(status_list_uri_of(&opened).as_deref(), Some(other.as_str()));
         assert_eq!(*trust.3.lock().expect("held"), vec![other.clone()]);
 
-        // No key set held yet: every bearer refused.
+        // No key set held yet: every bearer refused, as the Host's fault, `503` and never `401`,
+        // so no client drops a good token for it.
         let empty = TokenAuthenticator {
             trust: Arc::new(Fixed(
                 None,
@@ -751,6 +823,53 @@ mod tests {
             inner: Arc::new(Inner),
             time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
         };
-        assert!(empty.authenticate(None, Some(&token)).is_err());
+        let refused = empty
+            .authenticate(None, Some(&token))
+            .expect_err("no key set");
+        assert!(refused.is_pending(), "{refused}");
+        assert_eq!(refused.http_status(), 503);
+
+        // The token's list held but expired, the Authority Plane away: refused as the Host's
+        // fault too.
+        let stale = TokenAuthenticator {
+            trust: Arc::new(Fixed(
+                Some(anchor(&pair)),
+                lists(NOW - 1),
+                Default::default(),
+                Default::default(),
+            )),
+            inner: Arc::new(Inner),
+            time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
+        };
+        let refused = stale.authenticate(None, Some(&token)).expect_err("stale");
+        assert!(refused.is_pending(), "{refused}");
+
+        // A token at fault is `401`: expired, here.
+        let expired = sign(&pair, header(), claims(json!({"exp": NOW - 3_600})));
+        let refused = authenticator
+            .authenticate(None, Some(&expired))
+            .expect_err("expired");
+        assert!(!refused.is_pending(), "{refused}");
+        assert_eq!(refused.http_status(), 401);
+    }
+
+    /// A refusal's log line names what the token says of itself, cut short, never the token.
+    #[test]
+    fn a_refused_token_is_told_by_its_claims_never_itself() {
+        let pair = pair();
+        let token = sign(
+            &pair,
+            header(),
+            claims(json!({"sub": format!("sa:{}", "x".repeat(400))})),
+        );
+        let said = said_of(&token);
+        assert_eq!(said.kid, "authority.tokens:k1");
+        assert_eq!(said.iss, ISSUER);
+        assert_eq!(said.jti, "j");
+        assert_eq!(said.client_id, "pgak_AAAAAAAAAAAAAAAAAAAA");
+        assert_eq!(said.exp, Some(NOW + 3_600));
+        assert_eq!(said.sub.chars().count(), LOGGED_CLAIM);
+        let nothing = said_of("opaque");
+        assert!(nothing.kid.is_empty() && nothing.sub.is_empty() && nothing.exp.is_none());
     }
 }

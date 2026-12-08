@@ -297,7 +297,7 @@ impl MemberTask {
 }
 
 /// What a join names.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Join {
     pub coordinator: Target,
     pub invite_id: [u8; 16],
@@ -309,6 +309,16 @@ pub struct Join {
     pub name: Option<String>,
     /// The groups to ask for; the coordinator's approval decides (WP-10.1).
     pub groups: Option<Vec<String>>,
+}
+
+/// Never the token: a `{:?}` must not put an invitation's secret in a log.
+impl std::fmt::Debug for Join {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Join")
+            .field("invite_id", &self.invite_id)
+            .field("token", &"[redacted]")
+            .finish_non_exhaustive()
+    }
 }
 
 /// The member's memberships, and what reaching their coordinators takes.

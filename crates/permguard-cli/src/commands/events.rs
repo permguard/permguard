@@ -33,6 +33,7 @@ use crate::key_documents::KeyDocument;
 use permguard_client::events::{self, EventLog, ReadError, ReadFilters, ReadScope, ReadWindow};
 
 use crate::args::{EventsAction, EventsQuery, Globals};
+use crate::commands::decisions::{Failed, Recovery, Resume};
 use crate::event_out::{ArchiveScope, EventArchive, EventReport, SignersReport};
 use crate::failure::{EXIT_READY, Failure};
 use crate::session::{open_store, render};
@@ -149,10 +150,28 @@ fn unverified(answer: &crate::event_out::EventsReport) -> Result<(), Failure> {
     }
 }
 
+/// How an event read failed, for [`Recovery`].
+fn failed_of(error: &ReadError) -> Failed<'_> {
+    match error {
+        ReadError::Refused { code, .. }
+            if code == permguard_core::codes::common::UNAUTHENTICATED =>
+        {
+            Failed::TokenRefused
+        }
+        ReadError::Refused { code, detail }
+            if code == permguard_core::codes::common::UNAVAILABLE =>
+        {
+            Failed::Unreachable(detail)
+        }
+        ReadError::Unavailable(reason) => Failed::Unreachable(reason),
+        _ => Failed::Other,
+    }
+}
+
 /// The stream, as it arrives.
 fn tail(globals: &Globals, query: &EventsQuery, follow: bool) -> Result<ExitCode, Failure> {
     let trace = Trace::new(globals.verbose);
-    let (reader, scope) = connect(globals, query, &trace)?;
+    let (mut reader, mut scope) = connect(globals, query, &trace)?;
     let keys = key_set(globals, query)?;
     // No `until`: a tail is deliberately unbounded, which is what makes it a tail.
     let mut window = window_of(query);
@@ -160,10 +179,27 @@ fn tail(globals: &Globals, query: &EventsQuery, follow: bool) -> Result<ExitCode
     // A control plane announcing `tail-wait` holds a caught-up read until the next event; another
     // is polled (iteration 04).
     let waits = follow && reader.waits();
+    let mut recovery = Recovery::new();
 
     loop {
         let asked = std::time::Instant::now();
-        let page = reader.read(&scope, &window).map_err(read_failure)?;
+        let page = match reader.read(&scope, &window) {
+            Ok(page) => {
+                recovery.read();
+                page
+            }
+            Err(error) => match recovery.after(globals, follow, failed_of(&error)) {
+                Some(Resume::Reconnect) => {
+                    (reader, scope) = connect(globals, query, &trace)?;
+                    continue;
+                }
+                Some(Resume::Wait(pause)) => {
+                    std::thread::sleep(pause);
+                    continue;
+                }
+                None => return Err(read_failure(error)),
+            },
+        };
         let more = page.more;
         crate::commands::decisions::idle_after_an_early_answer(
             window.wait_ms,

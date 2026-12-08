@@ -287,13 +287,24 @@ fn one() -> u64 {
 }
 
 /// What creating an invitation answers: the token, once.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteCreated {
     pub receipt: Receipt,
     pub invite_id: String,
     /// 256 random bits, base64url without padding: shown now and never again.
     pub token: String,
     pub expires: String,
+}
+
+/// Never the token: a `{:?}` must not put an invitation's secret in a log.
+impl std::fmt::Debug for InviteCreated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InviteCreated")
+            .field("invite_id", &self.invite_id)
+            .field("expires", &self.expires)
+            .field("token", &"[redacted]")
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the engine keeps of an invitation's issue: everything but the token.
@@ -1076,7 +1087,7 @@ pub struct RunMemberRevoke {
 }
 
 /// `POST /host/v1/memberships/join`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinMembership {
     pub request_id: String,
@@ -1091,6 +1102,17 @@ pub struct JoinMembership {
     /// The member's groups (WP-10.1), sorted, each once.
     #[serde(default)]
     pub groups: Option<Vec<String>>,
+}
+
+/// Never the token: a `{:?}` must not put an invitation's secret in a log.
+impl std::fmt::Debug for JoinMembership {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinMembership")
+            .field("request_id", &self.request_id)
+            .field("invite_id", &self.invite_id)
+            .field("token", &"[redacted]")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where and who the coordinator is: out of band, with the token.

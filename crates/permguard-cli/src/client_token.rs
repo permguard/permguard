@@ -404,6 +404,7 @@ fn read_kept(path: &Path, ahead: u64) -> Option<Issued> {
     (expires_at > now + ahead).then(|| Issued {
         token: Credential::new(token.as_bytes().to_vec()),
         expires_at,
+        ahead,
     })
 }
 

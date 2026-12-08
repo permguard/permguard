@@ -6,13 +6,13 @@
 //!
 //! | Rule        | Here                                                                                       |
 //! | ----------- | ------------------------------------------------------------------------------------------ |
-//! | key set     | `<url>/authority/v1/keys` every 5 minutes, and when a token names an unknown `kid`, at most once a minute |
+//! | key set     | `<url>/authority/v1/keys` every 5 minutes, and when a token or a list names an unknown `kid`, at most once a minute; a change of its keys logged |
 //! | lists       | `<url>/authority/v1/status-lists`, then each list, every half of the shortest `ttl`, between 15 and 30 seconds |
 //! | verified    | every list a signed `statuslist+jwt`, checked under the held key set and the issuer before it is held |
 //! | source      | `authority.endpoint`, else `authority.url`: REST at `https://`, `TokenService` over gRPC at `grpcs://` (owner decision of 2026-11-15), the same bounds on either |
 //! | transport   | TLS with the system's authorities and `authority.tls.ca`; in the clear only under `development`; no redirect; 5 s to connect, 15 s in all |
 //! | size        | a key set over 256 KiB, a list over 1 MiB, refused                                         |
-//! | failure     | counted, retried from 5 s, doubling up to the cadence; what is held serves until a list's `exp` |
+//! | failure     | counted, retried from 5 s, doubling up to the cadence; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
 //! | reported    | every 15 s: `degraded: token-status` on the Host while a held list has expired, and the metrics below |
 
 use std::sync::Arc;
@@ -166,14 +166,25 @@ async fn run(
     let mut retry = FIRST_RETRY;
     loop {
         let outcome = async {
-            if trust.anchor().is_none()
+            let keys = if trust.anchor().is_none()
                 || trust.take_keys_wanted()
                 || std::time::Instant::now() >= keys_due
             {
-                fetch_keys(&trust, &source, &tls).await?;
-                keys_due = std::time::Instant::now() + KEYS_EVERY;
+                let fetched = fetch_keys(&trust, &source, &tls).await;
+                if fetched.is_ok() {
+                    keys_due = std::time::Instant::now() + KEYS_EVERY;
+                }
+                fetched
+            } else {
+                Ok(())
+            };
+            // The lists are fetched under the key set held even when a new one could not be:
+            // a revocation still reaches this Host while the key set's endpoint fails.
+            if trust.anchor().is_none() {
+                return keys.and(Err("no key set is held to verify the lists with".to_owned()));
             }
-            fetch_lists(&trust, &source, &tls, time.now_secs()).await
+            let lists = fetch_lists(&trust, &source, &tls, time.now_secs()).await;
+            keys.and(lists)
         }
         .await;
         let pause = match outcome {
@@ -444,15 +455,38 @@ async fn fetch_keys(trust: &AuthorityTrust, source: &Source, tls: &Fetcher) -> R
     let document = tls.keys(source).await?;
     let jwks: serde_json::Value = serde_json::from_slice(&document)
         .map_err(|error| format!("the key set at {url} is not JSON: {error}"))?;
+    let before: std::collections::BTreeSet<String> =
+        trust.keys().into_iter().map(|key| key.kid).collect();
     let held = trust
         .accept_keys(&jwks)
         .map_err(|reason| format!("the key set at {url}: {reason}"))?;
-    tracing::debug!(
-        event.name = "authz.authority_keys",
-        component = "server",
-        keys = held,
-        "the Authority Plane's key set is held"
-    );
+    let after: std::collections::BTreeSet<String> =
+        trust.keys().into_iter().map(|key| key.kid).collect();
+    if before == after {
+        tracing::debug!(
+            event.name = "authz.authority_keys",
+            component = "server",
+            keys = held,
+            "the Authority Plane's key set is held"
+        );
+    } else {
+        // A key added or retired is a rotation, and worth a line: a token or a list signed by a
+        // key this Host lacks is refused until it is held.
+        let named = |kids: Vec<&String>| {
+            kids.into_iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        tracing::info!(
+            event.name = "authz.authority_keys_changed",
+            component = "server",
+            keys = held,
+            added = %named(after.difference(&before).collect()),
+            removed = %named(before.difference(&after).collect()),
+            "the Authority Plane's key set changed"
+        );
+    }
     Ok(())
 }
 
@@ -478,14 +512,36 @@ async fn fetch_lists(
         .take(permguard_host::authz::status_lists::MAX_LISTS)
         .collect();
     let mut shortest = LISTS_AT_MOST;
+    // Each list on its own: one that cannot be fetched leaves the others fetched, and is said.
+    let mut unfetched: Vec<String> = Vec::new();
     for id in &ids {
         let list_url = format!("{} {id}", tls.at(source, LISTS_PATH, "GetStatusList"));
-        let token = tls.list(source, id).await?;
-        let token =
-            String::from_utf8(token).map_err(|_| format!("the list at {list_url} is not text"))?;
+        let token = match tls.list(source, id).await.and_then(|token| {
+            String::from_utf8(token).map_err(|_| format!("the list at {list_url} is not text"))
+        }) {
+            Ok(token) => token,
+            Err(reason) => {
+                tracing::warn!(
+                    event.name = "authz.status_list_unfetched",
+                    component = "server",
+                    list = %id,
+                    reason = %reason,
+                    "a status list of the Authority Plane could not be fetched: the one held stays in use"
+                );
+                unfetched.push(reason);
+                continue;
+            }
+        };
         match trust.accept_list(token.trim(), now) {
             Ok(_) => {}
             Err(refusal) => {
+                // Signed by a key this Host does not hold: the Authority Plane may have rotated,
+                // so the key set is fetched again, as for a token (`2-security/8`).
+                if let Some(kid) = permguard_host::authz::access_tokens::key_id_of(token.trim())
+                    && !trust.keys().iter().any(|key| key.kid == kid)
+                {
+                    permguard_host::authz::access_tokens::Trust::unknown_key(trust, &kid);
+                }
                 tracing::warn!(
                     event.name = "authz.status_list_refused",
                     component = "server",
@@ -498,6 +554,13 @@ async fn fetch_lists(
         }
     }
     trust.keep_named(&ids);
+    if let Some(first) = unfetched.first() {
+        return Err(format!(
+            "{} of {} status lists could not be fetched, the first: {first}",
+            unfetched.len(),
+            ids.len()
+        ));
+    }
     for list in trust.standing(now).aging {
         tracing::debug!(
             event.name = "authz.status_list_aging",

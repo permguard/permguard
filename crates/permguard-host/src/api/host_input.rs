@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::members::{CoordinatorView, NarrowView};
 
 /// The invitation handoff printed once by `host members invite create`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvitationHandoff {
     pub version: u64,
@@ -17,6 +17,17 @@ pub struct InvitationHandoff {
     pub token: String,
     pub requested: NarrowView,
     pub expires: String,
+}
+
+/// Never the token: a `{:?}` must not put an invitation's secret in a log.
+impl std::fmt::Debug for InvitationHandoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InvitationHandoff")
+            .field("invite_id", &self.invite_id)
+            .field("expires", &self.expires)
+            .field("token", &"[redacted]")
+            .finish_non_exhaustive()
+    }
 }
 
 /// The versioned local identity-pin store.

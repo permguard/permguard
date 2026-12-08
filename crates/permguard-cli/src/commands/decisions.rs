@@ -664,10 +664,105 @@ pub(crate) fn idle_after_an_early_answer(wait_ms: u64, asked: std::time::Instant
     }
 }
 
+/// Why a followed tail's read failed, as [`Recovery`] weighs it.
+pub(crate) enum Failed<'a> {
+    /// The surface refused the token sent: expired, revoked or suspended.
+    TokenRefused,
+    /// The surface could not be reached, or answered it could not serve now.
+    Unreachable(&'a str),
+    /// Anything else, which a tail does not outlast.
+    Other,
+}
+
+/// What a followed tail does next after a read failed.
+pub(crate) enum Resume {
+    /// Drops the refused token and connects again with another.
+    Reconnect,
+    /// Waits, then reads again.
+    Wait(std::time::Duration),
+}
+
+/// How a followed tail outlasts what a long run meets (`6-command-line`, a followed tail): a token
+/// that expires or is revoked is dropped and the tail connects again once with another; a surface
+/// away is read again after a wait that doubles from a second to thirty. A second refusal in a row,
+/// or any other failure, ends the tail as before, and so does every failure of a tail not followed.
+pub(crate) struct Recovery {
+    reconnected: bool,
+    wait: std::time::Duration,
+}
+
+impl Recovery {
+    const FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(30);
+
+    pub(crate) fn new() -> Self {
+        Self {
+            reconnected: false,
+            wait: Self::FIRST,
+        }
+    }
+
+    /// A read came back: what failed before is behind.
+    pub(crate) fn read(&mut self) {
+        self.reconnected = false;
+        self.wait = Self::FIRST;
+    }
+
+    /// What to do after `failed`, or `None` to end the tail.
+    pub(crate) fn after(
+        &mut self,
+        globals: &Globals,
+        follow: bool,
+        failed: Failed<'_>,
+    ) -> Option<Resume> {
+        if !follow {
+            return None;
+        }
+        match failed {
+            Failed::TokenRefused if !self.reconnected => {
+                self.reconnected = true;
+                crate::trace::warn(
+                    "the token was refused, expired or revoked: another is obtained and the tail reads on",
+                );
+                crate::client_token::forget_refused(
+                    globals,
+                    permguard_core::codes::common::UNAUTHENTICATED,
+                );
+                Some(Resume::Reconnect)
+            }
+            Failed::Unreachable(reason) => {
+                let wait = self.wait;
+                self.wait = (self.wait * 2).min(Self::LONGEST);
+                crate::trace::warn(format!("{reason}: read again in {}s", wait.as_secs()));
+                Some(Resume::Wait(wait))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// How a decision read failed, for [`Recovery`].
+fn failed_of(error: &ReadError) -> Failed<'_> {
+    match error {
+        ReadError::Refused { code, .. }
+            if code == permguard_core::codes::common::UNAUTHENTICATED =>
+        {
+            Failed::TokenRefused
+        }
+        ReadError::Refused { code, detail, .. }
+            if code == permguard_core::codes::common::UNAVAILABLE =>
+        {
+            Failed::Unreachable(detail)
+        }
+        ReadError::Unavailable(reason) => Failed::Unreachable(reason),
+        _ => Failed::Other,
+    }
+}
+
 /// The stream, as it arrives.
 fn tail(globals: &Globals, query: &DecisionsQuery, follow: bool) -> Result<ExitCode, Failure> {
     let trace = Trace::new(globals.verbose);
-    let (reader, scope) = connect(globals, query, &trace)?;
+    let (mut reader, mut scope) = connect(globals, query, &trace)?;
     let keys = key_set(globals, query)?;
     // No `until`: a tail is deliberately unbounded, which is what makes it a tail. It reads from
     // `next`, and idles when it has caught up.
@@ -680,10 +775,27 @@ fn tail(globals: &Globals, query: &DecisionsQuery, follow: bool) -> Result<ExitC
     // A control plane announcing `tail-wait` holds a caught-up read until the next decision;
     // another is polled (iteration 04).
     let waits = follow && reader.waits();
+    let mut recovery = Recovery::new();
 
     loop {
         let asked = std::time::Instant::now();
-        let page = reader.read(&scope, &window).map_err(read_failure)?;
+        let page = match reader.read(&scope, &window) {
+            Ok(page) => {
+                recovery.read();
+                page
+            }
+            Err(error) => match recovery.after(globals, follow, failed_of(&error)) {
+                Some(Resume::Reconnect) => {
+                    (reader, scope) = connect(globals, query, &trace)?;
+                    continue;
+                }
+                Some(Resume::Wait(pause)) => {
+                    std::thread::sleep(pause);
+                    continue;
+                }
+                None => return Err(read_failure(error)),
+            },
+        };
         let more = page.more;
         idle_after_an_early_answer(window.wait_ms, asked, page.records.is_empty() && !more);
         window.from = Some(page.next.clone());
