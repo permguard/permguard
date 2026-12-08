@@ -1,6 +1,6 @@
 {
   "_comment": "TL-5b, DOGWOOD-07: the @id a Dogwood policy file declares, as this build reads it and as upstream parses it at the pinned version. Each source is the prefix below followed by the fixture policy without its own annotation; `alias` is the alias, null for none, and `refused` marks a file refused. `upstream` is what upstream's own parser answers for the same source: `parses` or `refuses`.",
-  "version": "1.1.0",
+  "version": "1.1.3",
   "cases": [
     {
       "prefix": "@id(\"read_login_not_logout\")",

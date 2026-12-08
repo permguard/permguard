@@ -19,6 +19,9 @@ use std::sync::Arc;
 
 use rustls::SupportedCipherSuite;
 use rustls::crypto::CryptoProvider;
+// rustls 0.23.48 deprecates the ring provider (no post-quantum groups); it stays until the provider
+// is chosen again.
+#[allow(deprecated)]
 use rustls::crypto::ring::{cipher_suite, default_provider, kx_group};
 
 /// The cipher suites, TLS 1.3 first, each version strongest first.
@@ -36,6 +39,7 @@ pub const CIPHER_SUITES: [SupportedCipherSuite; 9] = [
 
 /// The provider every listener and the peer client build their configuration on: the `ring`
 /// primitives, restricted to [`CIPHER_SUITES`] and the three key-exchange groups.
+#[allow(deprecated)]
 pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(CryptoProvider {
         cipher_suites: CIPHER_SUITES.to_vec(),
@@ -49,6 +53,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(deprecated)]
     fn the_provider_offers_only_the_pinned_suites_and_groups() {
         let provider = provider();
         let suites: Vec<String> = provider

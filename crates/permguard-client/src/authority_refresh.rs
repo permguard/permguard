@@ -541,6 +541,8 @@ fn connector(
                 .map_err(|error| format!("adding {}: {error}", path.display()))?;
         }
     }
+    // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+    #[allow(deprecated)]
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -676,6 +678,7 @@ mod tests {
 
     /// A private authority and a server certificate it issued for `localhost`: the authority's
     /// PEM, written into `directory`, and the server's TLS configuration.
+    #[allow(deprecated)]
     fn pki(directory: &std::path::Path) -> (std::path::PathBuf, Arc<rustls::ServerConfig>) {
         let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);

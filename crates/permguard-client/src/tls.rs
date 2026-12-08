@@ -114,6 +114,8 @@ impl TlsOptions {
         // The provider is passed in rather than installed process-wide: a CLI has one job and then
         // exits, and process-global state that has to be installed before first use is a footgun in
         // a library that a later command might link.
+        // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()

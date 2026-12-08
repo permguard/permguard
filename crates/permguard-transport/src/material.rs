@@ -45,6 +45,8 @@ pub(crate) struct Built {
 pub(crate) fn build(settings: &TlsSettings) -> Result<Built> {
     // rustls asks for a process-wide provider; installing it more than once is not an error worth
     // reporting, because the second caller wanted exactly what the first one installed.
+    // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let certificates = load_certificates(settings.certificate())?;
