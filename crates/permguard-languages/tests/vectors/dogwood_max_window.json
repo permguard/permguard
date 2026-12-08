@@ -1,6 +1,6 @@
 {
   "_comment": "TL-5b, DOGWOOD-06: the max_window directive as upstream reads it at the pinned version. Each schema is the prefix below followed by the fixture's event declarations; `seconds` is the window upstream enforces, null where upstream refuses the schema. Rerun against upstream before changing the revision.",
-  "version": "1.1.0",
+  "version": "1.1.3",
   "cases": [
     {
       "prefix": "",
