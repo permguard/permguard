@@ -33,7 +33,7 @@ jobs:
     name: Move to ${{ inputs.version }} and tag
     runs-on: ubuntu-latest
     steps:
-      # `GH_TOKEN` rather than the job's own: a tag pushed with the default `GITHUB_TOKEN` does not
+      # `GH_RELEASE_TOKEN` rather than the job's own: a tag pushed with the default `GITHUB_TOKEN` does not
       # trigger other workflows, so the release pipeline would never see it and the release would
       # silently never happen. The same token the release already uses to publish.
       # No token is left in `.git/config`: this job compiles and runs the test suite, and every
@@ -131,7 +131,7 @@ jobs:
         # A personal token, not GITHUB_TOKEN: a tag pushed with GITHUB_TOKEN does not start the
         # release pipeline.
         env:
-          PUSH_TOKEN: ${{ secrets.GH_TOKEN }}
+          PUSH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail

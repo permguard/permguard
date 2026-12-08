@@ -184,7 +184,7 @@ jobs:
       artifact-metadata: write
     uses: ./.github/workflows/release-build.yml
     secrets:
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
       GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}

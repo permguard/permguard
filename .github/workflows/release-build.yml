@@ -22,7 +22,7 @@ name: Release Build
 on:
   workflow_call:
     secrets:
-      GH_TOKEN:
+      GH_RELEASE_TOKEN:
         required: true
       GORELEASER_KEY:
         required: true
@@ -262,7 +262,7 @@ jobs:
           version: "~> v2"
           args: release --clean --prepare --config ./.goreleaser-pro.yaml
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
           GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
           MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
           MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
@@ -300,7 +300,7 @@ jobs:
           version: "~> v2"
           args: publish
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
           GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
           MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
           MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
