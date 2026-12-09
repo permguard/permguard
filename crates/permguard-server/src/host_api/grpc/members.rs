@@ -10,8 +10,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use tonic::{Request, Response, Status};
 
 use permguard_host::api::members::{
-    AppraiseMember, ApprovalView, ApproveMember, AssuranceOffer, AssuranceView, ChangeMember,
-    ChangeMemberRecord, CoordinatorView, CreateInvite, EvidenceView, JoinMembership,
+    AppraiseMember, ApprovalView, ApproveMember, AssuranceOffer, AssuranceView, AuthorityView,
+    ChangeMember, ChangeMemberRecord, CoordinatorView, CreateInvite, EvidenceView, JoinMembership,
     LeasePolicyView, LimitsView, MemberChanged, MemberView, NarrowView, PlanMemberRevoke,
     RevokeBinding, RunMemberRevoke, SyncMembership, TaskView, VerifyMember,
 };
@@ -307,6 +307,10 @@ impl MembershipService for Served {
             invite_id: created.invite_id,
             token: raw(&created.token)?,
             expires: created.expires,
+            authority: created.authority.map(|authority| v1::MembershipAuthority {
+                issuer: authority.issuer,
+                audience: authority.audience,
+            }),
         }))
     }
 
@@ -754,6 +758,10 @@ impl MembershipService for Served {
                         address: coordinator.address,
                         host_id: coordinator.host_id,
                         fingerprint: coordinator.fingerprint,
+                        authority: coordinator.authority.map(|authority| AuthorityView {
+                            issuer: authority.issuer,
+                            audience: authority.audience,
+                        }),
                     },
                     invite_id: asked.invite_id,
                     token: URL_SAFE_NO_PAD.encode(&asked.token),

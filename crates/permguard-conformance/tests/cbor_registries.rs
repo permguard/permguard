@@ -1338,6 +1338,12 @@ fn membership_samples() -> Vec<Sample> {
         identity: optional.then(|| vec![0xA0]),
         name: optional.then(|| "dp-eu-1".to_owned()),
         groups: optional.then(|| vec!["eu".to_owned()]),
+        authority: optional.then(|| {
+            permguard_host::membership::record::Authority::new(
+                Some("https://authority.acme"),
+                "permguard",
+            )
+        }),
     };
     let entry = |optional: bool| Entry {
         seq: 2,
@@ -1358,6 +1364,12 @@ fn membership_samples() -> Vec<Sample> {
         action: Action::Fetch,
         membership_id: SCOPE_ID,
         held_epoch: held,
+        authority: held.map(|_| {
+            permguard_host::membership::record::Authority::new(
+                Some("https://authority.acme"),
+                "permguard",
+            )
+        }),
     };
     let decoder =
         |decode: fn(&[u8]) -> Result<(), String>| -> Option<Decoder> { Some(Box::new(decode)) };
@@ -1914,10 +1926,19 @@ fn membership_samples() -> Vec<Sample> {
                 ring_statements: vec![statement.clone()],
                 name: Some("dp-eu-1".to_owned()),
                 groups: Some(vec!["eu".to_owned()]),
+                authority: Some(permguard_host::membership::record::Authority::new(
+                    Some("https://authority.acme"),
+                    "permguard",
+                )),
             }
             .encode()
             .expect("encodes"),
-            &["enroll_request.name", "enroll_request.groups"],
+            &[
+                "enroll_request.name",
+                "enroll_request.groups",
+                "enroll_request.authority",
+                "authority.issuer",
+            ],
             decoder(|bytes| verdict(EnrollRequest::decode(bytes))),
         ),
         sample(
@@ -1936,6 +1957,7 @@ fn membership_samples() -> Vec<Sample> {
                 ring_statements: vec![statement.clone()],
                 name: None,
                 groups: None,
+                authority: None,
             }
             .encode()
             .expect("encodes"),
@@ -1950,6 +1972,8 @@ fn membership_samples() -> Vec<Sample> {
                 "pending.identity",
                 "pending.name",
                 "pending.groups",
+                "pending.authority",
+                "authority.issuer",
             ],
             decoder(|bytes| verdict(Pending::decode(bytes))),
         ),
@@ -1973,7 +1997,11 @@ fn membership_samples() -> Vec<Sample> {
         sample(
             "membership_request",
             request(Some(1)).encode().expect("encodes"),
-            &["membership_request.held_epoch"],
+            &[
+                "membership_request.held_epoch",
+                "membership_request.authority",
+                "authority.issuer",
+            ],
             decoder(|bytes| verdict(MembershipRequest::decode(bytes))),
         ),
         sample(
@@ -1988,10 +2016,28 @@ fn membership_samples() -> Vec<Sample> {
                 status: Status::Active,
                 manifests: vec![vec![0x84]],
                 ring_statements: vec![statement.clone()],
+                authority: None,
             }
             .encode()
             .expect("encodes"),
             &[],
+            decoder(|bytes| verdict(MembershipAnswer::decode(bytes))),
+        ),
+        sample(
+            "membership_answer",
+            MembershipAnswer {
+                status: Status::Active,
+                manifests: vec![vec![0x84]],
+                ring_statements: vec![statement.clone()],
+                // A coordinator trusting no Authority Plane: the issuer left out.
+                authority: Some(permguard_host::membership::record::Authority::new(
+                    None,
+                    "permguard",
+                )),
+            }
+            .encode()
+            .expect("encodes"),
+            &["membership_answer.authority"],
             decoder(|bytes| verdict(MembershipAnswer::decode(bytes))),
         ),
         sample(

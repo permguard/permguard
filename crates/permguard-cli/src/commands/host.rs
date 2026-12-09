@@ -1099,6 +1099,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                             address,
                             host_id: permguard_host::identity::record::uuid_text(&verified.host_id),
                             fingerprint: verified.first_fingerprint().to_owned(),
+                            authority: created.authority.clone(),
                         },
                         invite_id: created.invite_id,
                         token: created.token,

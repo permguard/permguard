@@ -2533,6 +2533,9 @@ impl Composition {
             .bootstrap()
             .context("reading the bootstrap commitment")?
             .map(|held| held.principal);
+        // The Authority Plane this Host trusts, what each `control` relationship compares
+        // (iteration 05, decision C7): held before any membership session is served.
+        members.hold_authority(Arc::clone(&trust));
 
         // The Host API facade (WP-2.5), when the deployment has a Host listener: the replay
         // journal on the volume, the grant store, every ring this process composes and the

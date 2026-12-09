@@ -788,6 +788,12 @@ impl Host for GrpcHost {
             invite_id: answer.invite_id,
             token: map::b64(&answer.token),
             expires: answer.expires,
+            authority: answer.authority.map(|authority| {
+                permguard_host::api::members::AuthorityView {
+                    issuer: authority.issuer,
+                    audience: authority.audience,
+                }
+            }),
         })
     }
 
@@ -1115,6 +1121,12 @@ impl Host for GrpcHost {
                             address: request.coordinator.address.clone(),
                             host_id: request.coordinator.host_id.clone(),
                             fingerprint: request.coordinator.fingerprint.clone(),
+                            authority: request.coordinator.authority.clone().map(|authority| {
+                                proto::MembershipAuthority {
+                                    issuer: authority.issuer,
+                                    audience: authority.audience,
+                                }
+                            }),
                         }),
                         invite_id: request.invite_id.clone(),
                         token,

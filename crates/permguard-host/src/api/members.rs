@@ -72,6 +72,9 @@ const EVIDENCE_SHIPPING: &str = "evidence_shipping";
 /// The capability an ignored `control` membership degrades until its operator ends it
 /// (iteration 05, decision C6).
 const MEMBERSHIP_CONFLICT: &str = codes::host::MEMBERSHIP_CONFLICT;
+/// The capability a membership whose two Hosts trust different Authority Planes degrades, as
+/// the last pass found it (iteration 05, decision C7).
+const AUTHORITY_MISMATCH: &str = codes::host::AUTHORITY_MISMATCH;
 
 /// What the composition hands the facade for the memberships.
 pub struct MembershipService {
@@ -297,6 +300,35 @@ pub struct InviteCreated {
     /// 256 random bits, base64url without padding: shown now and never again.
     pub token: String,
     pub expires: String,
+    /// The Authority Plane this Host trusts (iteration 05, decisions C7 and I5): what the
+    /// handoff carries to the member; `null` when the Host holds no trust.
+    #[serde(default)]
+    pub authority: Option<AuthorityView>,
+}
+
+/// An Authority Plane a Host trusts (iteration 05, decision C7): its issuer, normalized, absent
+/// when it trusts none, and the audience.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorityView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    pub audience: String,
+}
+
+impl From<crate::membership::record::Authority> for AuthorityView {
+    fn from(authority: crate::membership::record::Authority) -> Self {
+        Self {
+            issuer: authority.issuer,
+            audience: authority.audience,
+        }
+    }
+}
+
+impl From<&AuthorityView> for crate::membership::record::Authority {
+    fn from(view: &AuthorityView) -> Self {
+        Self::new(view.issuer.as_deref(), &view.audience)
+    }
 }
 
 /// Never the token: a `{:?}` must not put an invitation's secret in a log.
@@ -1126,6 +1158,10 @@ pub struct CoordinatorView {
     pub address: String,
     pub host_id: String,
     pub fingerprint: String,
+    /// The Authority Plane the coordinator trusts, as its invitation named it (iteration 05,
+    /// decision C7); absent from an older coordinator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<AuthorityView>,
 }
 
 /// `POST /host/v1/memberships/{id}/sync`.
@@ -1267,6 +1303,7 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
         | MembershipError::NameTaken(_)
         | MembershipError::RecordConflict(_)
         | MembershipError::MembershipConflict(_)
+        | MembershipError::AuthorityMismatch(_)
         | MembershipError::OutOfOrder(_) => ErrorClass::Conflict,
         MembershipError::AssuranceUnavailable(_)
         | MembershipError::Ring(_)
@@ -1576,6 +1613,10 @@ impl HostApi {
             invite_id: issued.invite_id,
             token: URL_SAFE_NO_PAD.encode(token),
             expires: issued.expires,
+            // The Authority Plane this Host trusts, for the member to compare before it sends
+            // anything, and the sign that this Host reads the labels of iteration 05 (decisions
+            // C7 and I5).
+            authority: memberships.store.authority().map(Into::into),
         })
     }
 
@@ -2724,6 +2765,43 @@ impl HostApi {
             .unwrap_or_default()
     }
 
+    /// Names on the Host's readiness the memberships whose two Hosts trust different Authority
+    /// Planes, as the last pass found them (iteration 05, decision C7): `degraded:
+    /// authority_mismatch`, each membership with both pairs; restored once none differs. A
+    /// difference stops no task. Answers them.
+    pub fn check_authority(&self) -> Vec<([u8; 16], String)> {
+        let drift: Vec<([u8; 16], String)> = self
+            .memberships()
+            .map(|memberships| memberships.store.authority_drift().into_iter().collect())
+            .unwrap_or_default();
+        let lifecycle = self.health.lifecycle();
+        if drift.is_empty() {
+            lifecycle.restore(permguard_core::lifecycle::HOST, AUTHORITY_MISMATCH);
+            return drift;
+        }
+        let named: Vec<String> = drift
+            .iter()
+            .take(UNSHIPPED_NAMED)
+            .map(|(id, why)| format!("membership {}: {why}", uuid_text(id)))
+            .collect();
+        let more = drift.len().saturating_sub(UNSHIPPED_NAMED);
+        lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            AUTHORITY_MISMATCH,
+            format!(
+                "Hosts of one `control` relationship trust different Authority Planes, so a \
+                 token of one is refused by the other: {}{}",
+                named.join("; "),
+                if more > 0 {
+                    format!("; and {more} more")
+                } else {
+                    String::new()
+                }
+            ),
+        );
+        drift
+    }
+
     /// Names the `control` memberships this Host ignores on its readiness, each with its
     /// coordinator (iteration 05, decision C6): `degraded: membership_conflict` while one is
     /// held, restored once its operator ended them. Answers them.
@@ -3450,6 +3528,7 @@ impl HostApi {
                     tasks: tasks(&join.requested.tasks)?,
                     name: join.name.clone(),
                     groups: join.groups.clone(),
+                    authority: join.coordinator.authority.as_ref().map(Into::into),
                 },
             )
             .await
@@ -3576,6 +3655,7 @@ impl HostApi {
                     tasks: tasks(&handoff.requested.tasks)?,
                     name,
                     groups: (!groups.is_empty()).then_some(groups),
+                    authority: handoff.coordinator.authority.as_ref().map(Into::into),
                 },
             )
             .await

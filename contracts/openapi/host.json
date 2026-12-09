@@ -11,7 +11,7 @@
       "post": {
         "operationId": "prepareBackup",
         "summary": "Prepare an application-consistent backup",
-        "description": "Under `backup.manage` on the Host (WP-7.8). Raises the barrier: every new operation of the mutation transaction — grants, keys, memberships, the catalog, the refs, the collections — is refused `unavailable` until the backup is finalized, aborted, or its barrier expires after ten minutes; reads and decisions go on. Records `host.backup.prepared`, writes the inventory of every file below `host/`, `data/` and `operations/` and the COSE_Sign1 `permguard.snapshot.manifest.v1` under `host.operations`, flushes the roots and answers the token once. A client that disconnects before the answer leaves the backup prepared and its token unread: the barrier then holds until it expires.",
+        "description": "Under `backup.manage` on the Host (WP-7.8). Raises the barrier: every new operation of the mutation transaction \u2014 grants, keys, memberships, the catalog, the refs, the collections \u2014 is refused `unavailable` until the backup is finalized, aborted, or its barrier expires after ten minutes; reads and decisions go on. Records `host.backup.prepared`, writes the inventory of every file below `host/`, `data/` and `operations/` and the COSE_Sign1 `permguard.snapshot.manifest.v1` under `host.operations`, flushes the roots and answers the token once. A client that disconnects before the answer leaves the backup prepared and its token unread: the barrier then holds until it expires.",
         "requestBody": {
           "required": true,
           "description": "Nothing but the call.",
@@ -2443,7 +2443,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the request id was reused (`request_id_reused`).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), the request id was reused (`request_id_reused`), or the member trusts another Authority Plane than this Host does now (`authority_mismatch`, iteration 05).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3660,7 +3660,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused (`request_id_reused`); a `control` membership this Host cannot hold beside its live ones, another coordinator or a task they grant over an overlapping selector, or any remote `control` coordinator of a Host that runs a Control Plane (`membership_conflict`, iteration 05).",
+            "description": "The request id was reused (`request_id_reused`); a `control` membership this Host cannot hold beside its live ones, another coordinator or a task they grant over an overlapping selector, or any remote `control` coordinator of a Host that runs a Control Plane (`membership_conflict`, iteration 05); a `control` coordinator trusting another Authority Plane, its issuer or its audience, than this Host, refused before anything is sent or by the coordinator at enrollment (`authority_mismatch`, iteration 05).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7511,6 +7511,18 @@
             "format": "date-time",
             "description": "When the invitation expires, RFC 3339.",
             "x-grpc-field": "expires"
+          },
+          "authority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MembershipAuthority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Authority Plane this Host trusts (iteration 05): what the handoff carries to the member, compared when the membership is of the `control` kind; `null` when the Host holds no trust.",
+            "x-grpc-field": "authority"
           }
         },
         "required": [
@@ -8861,6 +8873,11 @@
             "type": "string",
             "description": "The coordinator's first fingerprint: the pin its session must prove.",
             "x-grpc-field": "fingerprint"
+          },
+          "authority": {
+            "$ref": "#/components/schemas/MembershipAuthority",
+            "x-grpc-field": "authority",
+            "description": "The Authority Plane the coordinator trusts, as its invitation named it (iteration 05); absent from an older coordinator."
           }
         },
         "required": [
@@ -8871,6 +8888,27 @@
         "additionalProperties": false,
         "description": "Where and who the coordinator is, from its operator out of band.",
         "x-grpc-message": "permguard.host.v1.MembershipCoordinator"
+      },
+      "MembershipAuthority": {
+        "type": "object",
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "description": "The issuer, normalized without a trailing slash; absent when the Host trusts no Authority Plane.",
+            "x-grpc-field": "issuer"
+          },
+          "audience": {
+            "type": "string",
+            "description": "The audience every token names.",
+            "x-grpc-field": "audience"
+          }
+        },
+        "required": [
+          "audience"
+        ],
+        "additionalProperties": false,
+        "description": "An Authority Plane a Host trusts: two Hosts of one `control` relationship trust one (iteration 05).",
+        "x-grpc-message": "permguard.host.v1.MembershipAuthority"
       },
       "JoinMembershipBody": {
         "type": "object",

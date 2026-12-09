@@ -309,6 +309,9 @@ pub struct Join {
     pub name: Option<String>,
     /// The groups to ask for; the coordinator's approval decides (WP-10.1).
     pub groups: Option<Vec<String>>,
+    /// The Authority Plane the coordinator trusts, as its invitation names it (iteration 05,
+    /// decision C7); none from an older coordinator.
+    pub authority: Option<super::record::Authority>,
 }
 
 /// Never the token: a `{:?}` must not put an invitation's secret in a log.
@@ -446,6 +449,20 @@ impl Member<'_> {
         {
             return Err(MembershipError::MembershipConflict(conflict));
         }
+        // One Authority Plane per `control` relationship (iteration 05, decision C7), before
+        // anything is sent; a membership of no kind is not compared.
+        if super::record::MembershipKind::of(&join.tasks)
+            == Some(super::record::MembershipKind::Control)
+            && let Some(why) = join
+                .authority
+                .as_ref()
+                .and_then(|theirs| self.store.authority_mismatch(theirs))
+        {
+            return Err(MembershipError::AuthorityMismatch(why));
+        }
+        // This Host's pair, shown only to a coordinator that named its own: an older one reads
+        // no such label.
+        let shown = join.authority.as_ref().and(self.store.authority());
         for task in &join.tasks {
             if !self
                 .capabilities
@@ -510,6 +527,7 @@ impl Member<'_> {
                 capabilities: request_capabilities.clone(),
                 name: request_name.clone(),
                 groups: request_groups.clone(),
+                authority: shown.clone(),
             }
             .encode()
             .map_err(|error| Refusal {
@@ -557,6 +575,7 @@ impl Member<'_> {
             capabilities,
             name,
             groups,
+            authority: join.authority,
         };
         let id = pending.membership_id;
         let outcome = self
@@ -616,10 +635,13 @@ impl Member<'_> {
                 "this Host is the coordinator of that membership".to_owned(),
             ));
         }
+        // This Host's pair, shown only to a coordinator whose own it holds (iteration 05,
+        // decision C7): an older one reads no such label.
         let request = MembershipRequest {
             action,
             membership_id: *id,
             held_epoch: Some(held.epoch()),
+            authority: held.request.authority.as_ref().and(self.store.authority()),
         }
         .encode()?;
         let exchanged = self
@@ -637,6 +659,8 @@ impl Member<'_> {
         let answer = MembershipAnswer::decode(&exchanged.answer)?;
         let now = self.time.now_secs();
         let accepted = self.store.check_sync(id, &exchanged.peer, &answer, now)?;
+        // The coordinator's pair now, compared at every pass: a difference stops no task.
+        self.store.note_authority(id, answer.authority.as_ref());
         for (manifest, envelope, digest) in accepted {
             // A restored coordinator's re-anchor is a break in the chain this Host held: said at
             // WARN and recorded as such (BUG-0199).
@@ -800,6 +824,7 @@ impl Member<'_> {
                 status: Status::Active,
                 manifests: vec![envelope],
                 ring_statements: statements.clone(),
+                authority: None,
             },
             now,
         )?;

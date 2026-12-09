@@ -136,6 +136,7 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
         ring_statements: vec![statement.clone()],
         groups: Some(vec!["eu".to_owned()]),
         name: Some("dp-eu-1".to_owned()),
+        authority: None,
     };
     let request_bytes = request.encode().expect("encodes");
     assert_eq!(request_bytes, hex(&v["request"]["bytes"]));
@@ -243,6 +244,7 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
         identity: None,
         groups: Some(vec!["eu".to_owned()]),
         name: Some("dp-eu-1".to_owned()),
+        authority: None,
     };
     assert_eq!(pending.encode().expect("encodes"), hex(&v["pending"]));
 

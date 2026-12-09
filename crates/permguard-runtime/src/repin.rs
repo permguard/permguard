@@ -119,6 +119,9 @@ pub fn drive(
             // The `control` memberships ignored, named on the readiness until their operator
             // ends them (iteration 05, decision C6).
             let _ = api.check_memberships();
+            // The Authority Planes of each relationship, as this pass found them (iteration 05,
+            // decision C7).
+            let _ = api.check_authority();
             let repinned = api.repin_due().await + api.cutover_due().await;
             // Reconciled, never shipped here: without a shipper (an embedded test composition),
             // the pass ships as it did.

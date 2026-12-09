@@ -279,6 +279,7 @@ pub(crate) async fn enrolled_requiring(
         ring_statements: vec![member.statement(DATA_ATTEST)],
         groups: None,
         name: None,
+        authority: None,
     };
     let store = &api.memberships.as_deref().expect("memberships").store;
     let pending = store
@@ -319,6 +320,65 @@ fn files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     found
+}
+
+/// Iteration 05, decisions C7 and I5: every invitation names the Authority Plane this Host
+/// trusts, for the member to compare before it sends anything when the membership is of the
+/// `control` kind; a Host holding no trust names none, `null`.
+#[tokio::test]
+async fn every_invitation_names_the_authority_plane_the_host_trusts() {
+    let root = scratch("members-invite-authority");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let none = api
+        .create_invite(&admin(), create("invite-none", None))
+        .await
+        .expect("invited");
+    assert_eq!(none.authority, None, "no trust held, nothing named");
+    let json = serde_json::to_value(&none).expect("serializes");
+    assert_eq!(json["authority"], serde_json::Value::Null, "named null");
+
+    api.memberships
+        .as_deref()
+        .expect("memberships")
+        .store
+        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
+            Some("https://authority.acme/"),
+            "permguard",
+        )));
+    let control = api
+        .create_invite(&admin(), create("invite-control", None))
+        .await
+        .expect("invited");
+    assert_eq!(
+        control.authority,
+        Some(AuthorityView {
+            issuer: Some("https://authority.acme".to_owned()),
+            audience: "permguard".to_owned(),
+        })
+    );
+    let json = serde_json::to_value(&control).expect("serializes");
+    assert_eq!(
+        json["authority"],
+        serde_json::json!({ "issuer": "https://authority.acme", "audience": "permguard" })
+    );
+
+    let audit = api
+        .create_invite(
+            &admin(),
+            CreateInvite {
+                tasks: vec![TaskView::from(&crate::membership::tests::granting(
+                    crate::membership::record::TaskType::AuditCheckpoints,
+                    "plane/data/*",
+                ))],
+                ..create("invite-audit", None)
+            },
+        )
+        .await
+        .expect("invited");
+    assert_eq!(
+        audit.authority, control.authority,
+        "an invitation of no kind names it too: it is how a member knows the labels are read"
+    );
 }
 
 #[tokio::test]
@@ -658,6 +718,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &membership_id,
             &member.identity.host_id(),
             Some(0),
+            None,
         )
         .expect("answered");
     let verified = verify_published(
@@ -776,6 +837,7 @@ async fn the_routes_are_gated_and_the_member_side_needs_a_connector() {
             address: "https://coordinator:7443".to_owned(),
             host_id: uuid_text(&[0x33; 16]),
             fingerprint: format!("sha256:{}", "ab".repeat(32)),
+            authority: None,
         },
         invite_id: uuid_text(&[0x44; 16]),
         token: URL_SAFE_NO_PAD.encode([7u8; 32]),
@@ -1858,6 +1920,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
                 ring_statements: Vec::new(),
                 groups: None,
                 name: None,
+                authority: None,
             },
             permguard_core::time::unix_now(),
         )
@@ -2065,6 +2128,7 @@ async fn shipping_events(api: &HostApi, member: &Host, request_id: &str) -> Pend
                 ring_statements: vec![member.statement(DATA_ATTEST)],
                 groups: None,
                 name: None,
+                authority: None,
             },
             permguard_core::time::unix_now(),
         )
@@ -2351,6 +2415,70 @@ async fn an_ignored_control_membership_is_named_on_health_until_none_is_held() {
     set_store(&mut api, &fresh.store);
     assert!(api.check_memberships().is_empty());
     assert!(degraded(&api).is_none(), "restored once none is held");
+}
+
+/// Iteration 05, decision C7: a membership whose two Hosts trust different Authority Planes is
+/// named on health with both pairs, `degraded: authority_mismatch`, until a pass finds them
+/// equal.
+#[tokio::test]
+async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected() {
+    let root = scratch("members-authority");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (c, member) = (
+        Host::new("members-authority-c"),
+        Host::new("members-authority-m"),
+    );
+    member
+        .store
+        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
+            Some("https://authority.acme"),
+            "permguard",
+        )));
+    member
+        .store
+        .join(
+            &Applying::for_tests(0x51),
+            &crate::membership::tests::pending_of(
+                0x51,
+                &c,
+                &member,
+                vec![decisions("plane/data/*")],
+            ),
+            permguard_core::time::unix_now(),
+        )
+        .expect("joined");
+    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        .expect("the test owns the membership service")
+        .store = Arc::clone(&member.store);
+    let degraded = |api: &HostApi| {
+        api.status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|held| held.capability == permguard_core::codes::host::AUTHORITY_MISMATCH)
+    };
+    let id = [0x51; 16];
+    assert!(api.check_authority().is_empty());
+    assert!(degraded(&api).is_none());
+
+    let other =
+        crate::membership::record::Authority::new(Some("https://authority.other"), "permguard");
+    member.store.note_authority(&id, Some(&other));
+    assert_eq!(api.check_authority().len(), 1);
+    let named = degraded(&api).expect("the membership is named");
+    assert!(
+        named.reason.contains(&uuid_text(&id))
+            && named.reason.contains("https://authority.acme")
+            && named.reason.contains("https://authority.other"),
+        "{}",
+        named.reason
+    );
+
+    let same =
+        crate::membership::record::Authority::new(Some("https://authority.acme/"), "permguard");
+    member.store.note_authority(&id, Some(&same));
+    assert!(api.check_authority().is_empty());
+    assert!(degraded(&api).is_none(), "restored once the two agree");
 }
 
 /// TS-10: a join is asked again only when nothing but the transport, or a coordinator that could

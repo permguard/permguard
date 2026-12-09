@@ -114,6 +114,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         identity: Some(vec![0xA0]),
         groups: None,
         name: None,
+        authority: None,
     };
     let request = EnrollRequest {
         capabilities: crate::membership::tests::member_capabilities(),
@@ -125,6 +126,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         ring_statements: vec![statement],
         groups: None,
         name: None,
+        authority: None,
     };
     let invitation = Invitation {
         invite_id: host(0x33).host_id,
@@ -155,11 +157,13 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         action: Action::Revoke,
         membership_id: host(0x44).host_id,
         held_epoch: Some(3),
+        authority: None,
     };
     let answer = MembershipAnswer {
         status: Status::Suspended,
         manifests: vec![vec![0x80]],
         ring_statements: Vec::new(),
+        authority: None,
     };
     let enroll_answer = EnrollAnswer {
         membership_id: host(0x44).host_id,

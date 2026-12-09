@@ -316,6 +316,15 @@ message CreateInviteResponse {
   bytes token = 3;
   // RFC 3339.
   string expires = 4;
+  // The Authority Plane this Host trusts (iteration 05), compared when the membership is of the
+  // `control` kind; absent when the Host holds no trust.
+  MembershipAuthority authority = 5;
+}
+// An Authority Plane a Host trusts (iteration 05): its normalized issuer, absent when it trusts
+// none, and the audience.
+message MembershipAuthority {
+  optional string issuer = 1;
+  string audience = 2;
 }
 // One task a membership grants.
 message MembershipTask {
@@ -754,6 +763,8 @@ message MembershipCoordinator {
   string address = 1;
   string host_id = 2;
   string fingerprint = 3;
+  // The Authority Plane the coordinator trusts, as its invitation named it (iteration 05).
+  MembershipAuthority authority = 4;
 }
 message JoinMembershipResponse {
   Member member = 1;

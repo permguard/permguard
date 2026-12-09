@@ -1469,6 +1469,64 @@ pub fn check_reason(reason: &str) -> Result<(), RecordError> {
     Ok(())
 }
 
+/// The Authority Plane a Host trusts (iteration 05, decision C7): the issuer, normalized
+/// without a trailing slash, none when the Host trusts none, and the audience. Two Hosts of one
+/// `control` relationship trust one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authority {
+    pub issuer: Option<String>,
+    pub audience: String,
+}
+
+impl Authority {
+    /// The pair `issuer` and `audience` name, the issuer normalized.
+    pub fn new(issuer: Option<&str>, audience: &str) -> Self {
+        Self {
+            issuer: issuer.map(crate::authz::authority::normalized),
+            audience: audience.to_owned(),
+        }
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        let mut pairs = Vec::new();
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(1), Value::Text(issuer.clone())));
+        }
+        pairs.push((Value::Int(2), Value::Text(self.audience.clone())));
+        Value::Map(pairs)
+    }
+
+    pub(crate) fn read(value: Value) -> Result<Self, RecordError> {
+        let mut map = Labelled::from_value(value, "an authority")?;
+        let issuer = map.optional_text(1)?;
+        let audience = map.text(2)?;
+        map.finish()?;
+        if audience.trim().is_empty()
+            || issuer
+                .as_deref()
+                .is_some_and(|issuer| issuer.trim().is_empty())
+        {
+            return Err(RecordError(
+                "an authority names an audience, and an issuer only when it has one".to_owned(),
+            ));
+        }
+        Ok(Self::new(issuer.as_deref(), &audience))
+    }
+
+    /// The pair as an operator reads it: `<issuer> (audience <audience>)`.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} (audience {})",
+            self.issuer.as_deref().unwrap_or("no Authority Plane"),
+            self.audience
+        )
+    }
+}
+
+fn optional_authority(map: &mut Labelled, label: i64) -> Result<Option<Authority>, RecordError> {
+    map.optional_value(label)?.map(Authority::read).transpose()
+}
+
 /// An invitation, as the coordinator keeps it: never the token, only its hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invitation {
@@ -1559,6 +1617,9 @@ pub struct EnrollRequest {
     pub name: Option<String>,
     /// The groups requested, or fixed by the invitation; the approval decides.
     pub groups: Option<Vec<String>>,
+    /// The Authority Plane the member trusts, when the invitation named the coordinator's
+    /// (iteration 05, decision C7).
+    pub authority: Option<Authority>,
 }
 
 impl EnrollRequest {
@@ -1578,6 +1639,9 @@ impl EnrollRequest {
         if let Some(groups) = &self.groups {
             pairs.push((Value::Int(9), groups_value(groups)));
         }
+        if let Some(authority) = &self.authority {
+            pairs.push((Value::Int(10), authority.value()));
+        }
         encode(pairs)
     }
 
@@ -1594,6 +1658,7 @@ impl EnrollRequest {
             capabilities: read_capabilities(map.array(7)?)?,
             name: map.optional_text(8)?.map(member_name).transpose()?,
             groups: map.optional_array(9)?.map(read_groups).transpose()?,
+            authority: optional_authority(&mut map, 10)?,
         };
         map.finish()?;
         Ok(request)
@@ -1630,6 +1695,9 @@ pub struct Pending {
     pub name: Option<String>,
     /// The groups requested, or fixed by the invitation; the approval decides.
     pub groups: Option<Vec<String>>,
+    /// The Authority Plane the other Host trusts (iteration 05, decision C7): the member's on
+    /// the coordinator's copy, the coordinator's on the member's.
+    pub authority: Option<Authority>,
 }
 
 impl Pending {
@@ -1661,6 +1729,9 @@ impl Pending {
         if let Some(groups) = &self.groups {
             pairs.push((Value::Int(14), groups_value(groups)));
         }
+        if let Some(authority) = &self.authority {
+            pairs.push((Value::Int(15), authority.value()));
+        }
         encode(pairs)
     }
 
@@ -1682,6 +1753,7 @@ impl Pending {
             capabilities: read_capabilities(map.array(12)?)?,
             name: map.optional_text(13)?.map(member_name).transpose()?,
             groups: map.optional_array(14)?.map(read_groups).transpose()?,
+            authority: optional_authority(&mut map, 15)?,
         };
         map.finish()?;
         Ok(pending)
@@ -1751,6 +1823,9 @@ pub struct MembershipRequest {
     pub action: Action,
     pub membership_id: [u8; 16],
     pub held_epoch: Option<u64>,
+    /// The Authority Plane the member trusts, when it holds its coordinator's (iteration 05,
+    /// decision C7).
+    pub authority: Option<Authority>,
 }
 
 impl MembershipRequest {
@@ -1762,6 +1837,9 @@ impl MembershipRequest {
         if let Some(epoch) = self.held_epoch {
             pairs.push((Value::Int(3), uint(epoch)?));
         }
+        if let Some(authority) = &self.authority {
+            pairs.push((Value::Int(4), authority.value()));
+        }
         encode(pairs)
     }
 
@@ -1772,6 +1850,7 @@ impl MembershipRequest {
             action: map.text(1)?.parse()?,
             membership_id: map.id(2)?,
             held_epoch: map.optional_uint(3)?,
+            authority: optional_authority(&mut map, 4)?,
         };
         map.finish()?;
         Ok(request)
@@ -1786,18 +1865,25 @@ pub struct MembershipAnswer {
     pub status: Status,
     pub manifests: Vec<Vec<u8>>,
     pub ring_statements: Vec<RingStatement>,
+    /// The Authority Plane the coordinator trusts, when the request carried the member's
+    /// (iteration 05, decision C7).
+    pub authority: Option<Authority>,
 }
 
 impl MembershipAnswer {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        encode(vec![
+        let mut pairs = vec![
             (Value::Int(1), Value::Text(self.status.as_str().to_owned())),
             (
                 Value::Int(2),
                 Value::Array(self.manifests.iter().cloned().map(Value::Bytes).collect()),
             ),
             (Value::Int(3), statements_value(&self.ring_statements)?),
-        ])
+        ];
+        if let Some(authority) = &self.authority {
+            pairs.push((Value::Int(4), authority.value()));
+        }
+        encode(pairs)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
@@ -1807,6 +1893,7 @@ impl MembershipAnswer {
             status: map.text(1)?.parse()?,
             manifests: map.byte_strings(2)?,
             ring_statements: read_statements(map.array(3)?)?,
+            authority: optional_authority(&mut map, 4)?,
         };
         map.finish()?;
         Ok(answer)

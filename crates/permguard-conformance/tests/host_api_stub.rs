@@ -218,6 +218,8 @@ const SHAPED: &[&str] = &[
     // An operator's acceptance of a gap in imported history (BUG-0128).
     "AcceptImportGapsRequest",
     "AcceptImportGapsResponse",
+    // The Authority Plane of a `control` relationship (iteration 05, WP-38.3).
+    "MembershipAuthority",
 ];
 
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.

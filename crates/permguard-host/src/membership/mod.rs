@@ -227,6 +227,9 @@ pub enum MembershipError {
     /// a task they grant over an overlapping selector; or a remote coordinator of a Host that runs
     /// a Control Plane (iteration 05, decisions C3 and C5).
     MembershipConflict(String),
+    /// A `control` membership whose two Hosts trust different Authority Planes (iteration 05,
+    /// decision C7).
+    AuthorityMismatch(String),
 }
 
 impl fmt::Display for MembershipError {
@@ -258,6 +261,7 @@ impl fmt::Display for MembershipError {
             Self::OutOfOrder(detail) => write!(f, "out of order: {detail}"),
             Self::RecordConflict(detail) => write!(f, "member record conflict: {detail}"),
             Self::MembershipConflict(detail) => write!(f, "membership conflict: {detail}"),
+            Self::AuthorityMismatch(detail) => write!(f, "authority mismatch: {detail}"),
             Self::NameTaken(name) => write!(
                 f,
                 "the member name `{name}` is held by another member Host: revoke its memberships \
@@ -559,6 +563,12 @@ pub struct Store {
     /// Whether this Host runs a Control Plane: its own `control` coordinator, so every remote
     /// `control` membership it holds is ignored (iteration 05, decisions C5 and C6).
     control_plane: std::sync::atomic::AtomicBool,
+    /// The Authority Plane trust of this Host: what a `control` relationship compares (iteration
+    /// 05, decision C7). None in a composition that verifies no access token.
+    authority: RwLock<Option<Arc<crate::authz::AuthorityTrust>>>,
+    /// The memberships whose other Host trusts another Authority Plane, as the last pass found
+    /// them, each with both pairs described.
+    authority_drift: Mutex<BTreeMap<[u8; 16], String>>,
     /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
     /// hold the memberships such a build left behind.
     #[cfg(test)]
@@ -1297,6 +1307,8 @@ impl Store {
             following: std::sync::atomic::AtomicBool::new(false),
             asked: Mutex::new(BTreeMap::new()),
             control_plane: std::sync::atomic::AtomicBool::new(false),
+            authority: RwLock::new(None),
+            authority_drift: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
@@ -1313,6 +1325,78 @@ impl Store {
     pub fn hold_control_plane(&self, runs: bool) {
         self.control_plane
             .store(runs, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Holds the Authority Plane trust of this Host (iteration 05, decision C7).
+    pub fn hold_authority(&self, trust: Arc<crate::authz::AuthorityTrust>) {
+        *self
+            .authority
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(trust);
+    }
+
+    /// The Authority Plane this Host trusts now, its issuer as the configuration or the Authority
+    /// Plane of this process names it; `None` when no trust is held, and nothing is compared.
+    pub fn authority(&self) -> Option<record::Authority> {
+        self.authority
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|trust| record::Authority::new(trust.issuer().as_deref(), trust.audience()))
+    }
+
+    /// Why `theirs` is not the Authority Plane this Host trusts, if it is not.
+    pub fn authority_mismatch(&self, theirs: &record::Authority) -> Option<String> {
+        let own = self.authority()?;
+        (own != *theirs).then(|| {
+            format!(
+                "this Host trusts {}, the other Host {}",
+                own.describe(),
+                theirs.describe()
+            )
+        })
+    }
+
+    /// Records what a pass found of membership `id`: the other Host's pair, when it was shown.
+    /// A difference is held until a pass finds the two equal; a membership of no kind is not
+    /// compared.
+    pub(crate) fn note_authority(&self, id: &[u8; 16], theirs: Option<&record::Authority>) {
+        let control = self.read().memberships.get(id).is_some_and(|held| {
+            record::MembershipKind::of(held.granted()) == Some(record::MembershipKind::Control)
+        });
+        let theirs = theirs.filter(|_| control);
+        let mut drift = self
+            .authority_drift
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match theirs.and_then(|theirs| self.authority_mismatch(theirs)) {
+            Some(why) => {
+                drift.insert(*id, why);
+            }
+            None => {
+                drift.remove(id);
+            }
+        }
+    }
+
+    /// The live memberships whose two Hosts trust different Authority Planes, as the last pass
+    /// found them (iteration 05, decision C7), each with both pairs described.
+    pub fn authority_drift(&self) -> BTreeMap<[u8; 16], String> {
+        let drift = self
+            .authority_drift
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let state = self.read();
+        drift
+            .into_iter()
+            .filter(|(id, _)| {
+                state
+                    .memberships
+                    .get(id)
+                    .is_some_and(|held| !held.status.is_terminal())
+            })
+            .collect()
     }
 
     /// The `control` memberships this Host holds as a member and ignores, each with its
@@ -2275,6 +2359,17 @@ impl Store {
         if let Some(name) = invitation.name.as_ref().or(request.name.as_ref()) {
             self.check_name_free(name, &peer.host_id)?;
         }
+        // One Authority Plane per `control` relationship (iteration 05, decision C7): the pair a
+        // member shows is compared; an older member shows none, and a membership of no kind is
+        // not compared.
+        if record::MembershipKind::of(&request.tasks) == Some(record::MembershipKind::Control)
+            && let Some(why) = request
+                .authority
+                .as_ref()
+                .and_then(|theirs| self.authority_mismatch(theirs))
+        {
+            return Err(MembershipError::AuthorityMismatch(why));
+        }
         Ok(Pending {
             membership_id: fresh_id(now)?,
             invite_id: request.invite_id,
@@ -2290,6 +2385,7 @@ impl Store {
             capabilities: request.capabilities.clone(),
             name: invitation.name.clone().or_else(|| request.name.clone()),
             groups: invitation.groups.clone().or_else(|| request.groups.clone()),
+            authority: request.authority.clone(),
         })
         .and_then(|pending| {
             // What the journal keeps stays within a record's bound, its entry's fields included.
@@ -2513,6 +2609,17 @@ impl Store {
             }
             None => (held.request.selector.clone(), held.request.tasks.clone()),
         };
+        // Checked again at approval, against the pair this Host trusts now, for the tasks
+        // approved (iteration 05, decision C7).
+        if record::MembershipKind::of(&tasks) == Some(record::MembershipKind::Control)
+            && let Some(why) = held
+                .request
+                .authority
+                .as_ref()
+                .and_then(|theirs| self.authority_mismatch(theirs))
+        {
+            return Err(MembershipError::AuthorityMismatch(why));
+        }
         // The task-capability invariant: the coordinator's side registered here, the member's
         // declared in its request, both at the task's exact version.
         for task in &tasks {
@@ -3044,13 +3151,16 @@ impl Store {
     }
 
     /// What a `membership` session answers its member: the status, the manifests after
-    /// `held_epoch` and the coordinator's statements of its pinned rings.
+    /// `held_epoch` and the coordinator's statements of its pinned rings. When the member showed
+    /// its Authority Plane, `shown`, it is compared and the answer shows this Host's (iteration
+    /// 05, decision C7).
     pub fn answer(
         &self,
         coordinator: &Coordinator<'_>,
         id: &[u8; 16],
         peer: &[u8; 16],
         held_epoch: Option<u64>,
+        shown: Option<&record::Authority>,
     ) -> Result<record::MembershipAnswer, MembershipError> {
         let _ = coordinator;
         // A membership another instance made a moment ago is read at once (WP-28.6).
@@ -3104,10 +3214,17 @@ impl Store {
                 }
             }
         }
+        let status = held.status;
+        drop(state);
+        let authority = shown.and_then(|theirs| {
+            self.note_authority(id, Some(theirs));
+            self.authority()
+        });
         Ok(record::MembershipAnswer {
-            status: held.status,
+            status,
             manifests,
             ring_statements: statements,
+            authority,
         })
     }
 

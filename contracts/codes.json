@@ -659,6 +659,12 @@
       "kind": "refusal",
       "class": "conflict"
     },
+    "host.AUTHORITY_MISMATCH": {
+      "code": "authority_mismatch",
+      "contract": "7-contracts/8-contract-host-api.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
     "host.TASK_BUSY": {
       "code": "task_busy",
       "contract": "7-contracts/8-contract-host-api.md",

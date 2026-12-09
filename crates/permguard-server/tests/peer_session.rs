@@ -974,6 +974,7 @@ fn join_of(
             ),
             host_id: coordinator.host.identity.host_id_text(),
             fingerprint: coordinator.host.identity.first_fingerprint().to_owned(),
+            authority: None,
         },
         invite_id: invited.invite_id.clone(),
         token: invited.token.clone(),
