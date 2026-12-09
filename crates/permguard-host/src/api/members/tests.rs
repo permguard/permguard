@@ -2284,6 +2284,75 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     assert!(degraded(&api).is_none(), "restored once it ships");
 }
 
+/// Iteration 05, decision C6: a `control` membership the Host ignores is named on health with
+/// its coordinator, `degraded: membership_conflict`, and its mirrors are said to end; a Host
+/// running a Control Plane names every remote one; restored once none is held.
+#[tokio::test]
+async fn an_ignored_control_membership_is_named_on_health_until_none_is_held() {
+    let root = scratch("members-ignored");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (c, o, member) = (
+        Host::new("members-ignored-c"),
+        Host::new("members-ignored-o"),
+        Host::new("members-ignored-m"),
+    );
+    // Two coordinators, as a build before the `control` rule held them.
+    member.store.join_as_before_the_rule();
+    for (id, coordinator) in [(0x41, &c), (0x42, &o)] {
+        member
+            .store
+            .join(
+                &Applying::for_tests(id),
+                &crate::membership::tests::pending_of(
+                    id,
+                    coordinator,
+                    &member,
+                    vec![decisions("plane/data/*")],
+                ),
+                permguard_core::time::unix_now(),
+            )
+            .expect("joined");
+    }
+    let set_store = |api: &mut HostApi, store: &Arc<crate::membership::Store>| {
+        Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+            .expect("the test owns the membership service")
+            .store = Arc::clone(store);
+    };
+    set_store(&mut api, &member.store);
+    let degraded = |api: &HostApi| {
+        api.status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|held| held.capability == MEMBERSHIP_CONFLICT)
+    };
+
+    let (oldest, newest) = ([0x41; 16], [0x42; 16]);
+    assert_eq!(
+        api.check_memberships(),
+        vec![(newest, o.identity.host_id())]
+    );
+    let named = degraded(&api).expect("the ignored membership is named");
+    assert!(
+        named.reason.contains(&uuid_text(&newest))
+            && named.reason.contains(&uuid_text(&o.identity.host_id()))
+            && !named.reason.contains(&uuid_text(&oldest)),
+        "{}",
+        named.reason
+    );
+    assert_eq!(api.ignored_memberships(), vec![uuid_text(&newest)]);
+
+    // A Host running a Control Plane is its own coordinator: both are ignored.
+    member.store.hold_control_plane(true);
+    assert_eq!(api.check_memberships().len(), 2);
+
+    // None held: restored.
+    let fresh = Host::new("members-ignored-fresh");
+    set_store(&mut api, &fresh.store);
+    assert!(api.check_memberships().is_empty());
+    assert!(degraded(&api).is_none(), "restored once none is held");
+}
+
 /// TS-10: a join is asked again only when nothing but the transport, or a coordinator that could
 /// not take it now, refused it; a refused session, a pin that does not hold or a coordinator's own
 /// refusal is final, and so is a Host with no client to reach a coordinator with.

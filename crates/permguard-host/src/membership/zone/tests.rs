@@ -883,7 +883,7 @@ fn a_contract_takes_one_handler() {
 /// handle per purpose at the highest version its receipts confirm, which MACs as the
 /// coordinator's own; a purpose received from two coordinators gets no handle.
 #[tokio::test]
-async fn the_keys_received_become_a_planes_handle_and_two_authorities_none() {
+async fn the_keys_received_become_a_planes_handle_and_an_ignored_coordinators_never_do() {
     let (c, m) = (serving("handle-c"), Side::new("handle-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
     let keys = ZoneKeys::open(m.host.volume()).expect("the store");
@@ -912,22 +912,32 @@ async fn the_keys_received_become_a_planes_handle_and_two_authorities_none() {
         "the member MACs as its coordinator"
     );
     assert!(handles[0].mac(&LEDGER, &LEDGER, &[b"alice"]).is_none());
-    // A second coordinator delivering the same purpose, as a build before the `control` rule
-    // let it (iteration 05): ambiguous, so no handle at all.
+    // A second coordinator, as a build before the `control` rule let it (iteration 05): the
+    // membership of the lower id is in force, and the other's keys are neither asked nor used.
     m.host.store.join_as_before_the_rule();
     let other = serving("handle-c2");
     let second = zoned(&other, &m, zone_task(&[PSEUDONYM])).await;
     let connector = loopback(&m, &other);
-    hosting(&m, &connector)
+    let received = hosting(&m, &connector)
         .receive_zone_keys(who(), &second, TASK, &zone_resource(), &keys)
-        .await
-        .expect("received");
-    assert!(
-        m.host
-            .store
-            .delivered_handles(&keys)
-            .expect("read")
-            .is_empty()
+        .await;
+    let handles = m.host.store.delivered_handles(&keys).expect("read");
+    assert_eq!(handles.len(), 1);
+    let in_force = if id < second {
+        assert!(
+            matches!(&received, Err(MembershipError::MembershipConflict(_))),
+            "{:?}",
+            received.as_ref().err()
+        );
+        coordinated
+    } else {
+        received.expect("in force");
+        secrets::ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator_of(&other.host))
+    };
+    assert_eq!(
+        handles[0].mac(&ZONE, &ZONE, &[b"alice"]),
+        in_force.mac(&ZONE, &ZONE, &[b"alice"]),
+        "the member MACs as the coordinator in force"
     );
 }
 

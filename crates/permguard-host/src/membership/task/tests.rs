@@ -1050,6 +1050,80 @@ async fn a_hold_committed_after_a_fence_was_checked_stops_the_fence_and_holds_on
     ));
 }
 
+/// C6: a member upgraded with `control` memberships of two coordinators runs the tasks of the
+/// one of the lowest id and opens no task session under the other, refused by the member before
+/// anything is sent; when the one in force ends, the other takes force; a Host running a
+/// Control Plane ignores every remote one (iteration 05, WP-38.2).
+#[tokio::test]
+async fn an_upgraded_member_of_two_coordinators_runs_the_tasks_of_the_oldest_alone() {
+    let (c, o, m) = (
+        Side::new("upgraded-c", true),
+        Side::new("upgraded-o", true),
+        Side::new("upgraded-m", false),
+    );
+    m.host.store.join_as_before_the_rule();
+    let first = active(&c, &m, None).await;
+    let second = active(&o, &m, None).await;
+    let ((kept, kept_by), (ignored, ignored_by)) = if first < second {
+        ((first, &c), (second, &o))
+    } else {
+        ((second, &o), (first, &c))
+    };
+    assert_eq!(
+        m.host.store.ignored(),
+        std::collections::BTreeMap::from([(ignored, ignored_by.host.identity.host_id())])
+    );
+    assert_eq!(
+        m.host
+            .store
+            .memberships_in_force()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        vec![kept]
+    );
+    let refused = member(&m, &loopback(&m, ignored_by))
+        .open_task(who(), &ignored, "decisions", RESOURCE, Vec::new())
+        .await
+        .map(|_| ())
+        .expect_err("ignored");
+    assert!(
+        matches!(&refused, MembershipError::MembershipConflict(why)
+            if why.contains(&crate::identity::record::uuid_text(&ignored))),
+        "{refused}"
+    );
+    assert!(
+        ignored_by.tasks.live.of(&ignored).is_empty(),
+        "nothing reached the ignored coordinator"
+    );
+    member(&m, &loopback(&m, kept_by))
+        .open_task(who(), &kept, "decisions", RESOURCE, Vec::new())
+        .await
+        .map(|_| ())
+        .expect("the membership in force runs its tasks");
+
+    // The one in force ended: the other takes force at the next read.
+    move_to(kept_by, &kept, Status::Revoked, 91);
+    member(&m, &loopback(&m, kept_by)).sync_due(who()).await;
+    assert!(m.host.store.ignored().is_empty());
+    member(&m, &loopback(&m, ignored_by))
+        .open_task(who(), &ignored, "decisions", RESOURCE, Vec::new())
+        .await
+        .map(|_| ())
+        .expect("in force once the oldest ended");
+
+    // A Host running a Control Plane is its own `control` coordinator.
+    m.host.store.hold_control_plane(true);
+    assert_eq!(m.host.store.ignored().len(), 1);
+    assert!(
+        m.host
+            .store
+            .memberships_in_force()
+            .into_iter()
+            .all(|(id, _)| id != ignored)
+    );
+}
+
 #[tokio::test]
 async fn a_lease_fenced_since_it_was_issued_carries_no_message_naming_the_new_epoch() {
     let (c, m) = (

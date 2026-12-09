@@ -1178,6 +1178,12 @@ pub trait MirrorTasks: Send + Sync {
         Vec::new()
     }
 
+    /// The `control` memberships this Host ignores, as UUID text (iteration 05, decision C6):
+    /// the mirrors their tasks listed end as those of an ended membership do.
+    fn ignored_memberships(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Opens a task session over `task`'s resource, its lease verified and kept.
     fn open_mirror<'a>(
         &'a self,
@@ -1200,6 +1206,10 @@ impl MirrorTasks for crate::api::HostApi {
 
     fn ended_memberships(&self) -> Vec<String> {
         crate::api::HostApi::ended_memberships(self)
+    }
+
+    fn ignored_memberships(&self) -> Vec<String> {
+        crate::api::HostApi::ignored_memberships(self)
     }
 
     fn open_mirror<'a>(

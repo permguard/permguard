@@ -116,6 +116,9 @@ pub fn drive(
             // What the coordinators decided since the last pass, adopted before anything is
             // shipped under a membership they may have suspended or revoked (BUG-0152).
             let _ = api.sync_due().await;
+            // The `control` memberships ignored, named on the readiness until their operator
+            // ends them (iteration 05, decision C6).
+            let _ = api.check_memberships();
             let repinned = api.repin_due().await + api.cutover_due().await;
             // Reconciled, never shipped here: without a shipper (an embedded test composition),
             // the pass ships as it did.

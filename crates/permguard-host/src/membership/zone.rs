@@ -609,8 +609,9 @@ impl Store {
 impl Store {
     /// The handles of the zone keys this Host received as a member, one per purpose, at the
     /// highest version its receipts confirm (owner decision, after the review): what the server
-    /// hands its Data Plane at start. A purpose received from more than one coordinator gets no
-    /// handle, which leaves it not ready rather than guessing.
+    /// hands its Data Plane at start. Only the memberships in force deliver (iteration 05,
+    /// decision C6); a purpose received from more than one coordinator still gets no handle,
+    /// which leaves it not ready rather than guessing.
     pub fn delivered_handles(
         &self,
         keys: &ZoneKeys,
@@ -619,7 +620,7 @@ impl Store {
             ZonePurpose,
             std::collections::BTreeMap<[u8; 16], u64>,
         > = std::collections::BTreeMap::new();
-        for (id, held) in self.memberships() {
+        for (id, held) in self.memberships_in_force() {
             if held.role != super::record::Role::Member
                 || held.status != super::record::Status::Active
             {
@@ -945,7 +946,8 @@ impl Member<'_> {
     /// that fails is logged and tried again at the next pass.
     pub async fn zone_due(&self, initiator: Initiator, keys: &ZoneKeys) -> usize {
         let mut done = 0;
-        for (id, held) in self.store.memberships() {
+        // An ignored `control` membership delivers no key (iteration 05, decision C6).
+        for (id, held) in self.store.memberships_in_force() {
             if held.role != super::record::Role::Member
                 || held.status != super::record::Status::Active
             {

@@ -413,6 +413,21 @@ pub struct Held {
 }
 
 impl Held {
+    /// The tasks it grants: the manifest's in force, else those the join asked.
+    pub fn granted(&self) -> &[Task] {
+        self.manifest
+            .as_ref()
+            .map_or(&self.request.tasks, |(manifest, ..)| &manifest.tasks)
+    }
+
+    /// Whether it is a live `control` membership this Host holds as a member: the ones the
+    /// `control` rule counts (iteration 05, decision C3).
+    fn live_control(&self) -> bool {
+        self.role == Role::Member
+            && !self.status.is_terminal()
+            && record::MembershipKind::of(self.granted()) == Some(record::MembershipKind::Control)
+    }
+
     pub fn epoch(&self) -> u64 {
         self.manifest
             .as_ref()
@@ -444,6 +459,26 @@ struct State {
     active_since: BTreeMap<[u8; 16], u64>,
 }
 
+/// The `control` memberships this Host ignores, each with its coordinator (iteration 05, decision
+/// C6): on a Host running a Control Plane, every live one, since that Control Plane is its
+/// coordinator; otherwise those naming another coordinator than the live `control` membership
+/// with the lowest id. Membership ids are UUIDv7, so the lowest is the oldest, at every start.
+fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], [u8; 16]> {
+    let live = state
+        .memberships
+        .iter()
+        .filter(|(_, held)| held.live_control())
+        .map(|(id, held)| (*id, held.request.coordinator.host_id));
+    let mut in_force = None;
+    live.filter(|(_, coordinator)| {
+        if runs_a_control_plane {
+            return true;
+        }
+        *in_force.get_or_insert(*coordinator) != *coordinator
+    })
+    .collect()
+}
+
 /// The live `control` membership a member's join of `coordinator` for `tasks` conflicts with
 /// (iteration 05, decision C3): one naming another coordinator Host, or one granting a task of the
 /// same type over a selector that overlaps, one containing the other's prefix. The answer names
@@ -457,16 +492,10 @@ fn control_conflict(state: &State, coordinator: &[u8; 16], tasks: &[Task]) -> Op
         left.contains(right.prefix()) || right.contains(left.prefix())
     };
     state.memberships.iter().find_map(|(id, held)| {
-        if held.role != Role::Member || held.status.is_terminal() {
+        if !held.live_control() {
             return None;
         }
-        let granted = held
-            .manifest
-            .as_ref()
-            .map_or(&held.request.tasks, |(manifest, ..)| &manifest.tasks);
-        if MembershipKind::of(granted) != Some(MembershipKind::Control) {
-            return None;
-        }
+        let granted = held.granted();
         let holder = held.request.coordinator.host_id;
         if &holder != coordinator {
             return Some(format!(
@@ -527,6 +556,9 @@ pub struct Store {
     /// When a missing membership or invitation was last asked of the store, by what was missing:
     /// a peer naming ids nobody holds is not a query each.
     asked: Mutex<BTreeMap<Vec<u8>, std::time::Instant>>,
+    /// Whether this Host runs a Control Plane: its own `control` coordinator, so every remote
+    /// `control` membership it holds is ignored (iteration 05, decisions C5 and C6).
+    control_plane: std::sync::atomic::AtomicBool,
     /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
     /// hold the memberships such a build left behind.
     #[cfg(test)]
@@ -1264,6 +1296,7 @@ impl Store {
             read_at: Mutex::new(std::time::Instant::now()),
             following: std::sync::atomic::AtomicBool::new(false),
             asked: Mutex::new(BTreeMap::new()),
+            control_plane: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
@@ -1273,6 +1306,38 @@ impl Store {
     pub fn hold_root_version(&self, version: u64) {
         self.root_version
             .store(version, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Records that this Host runs a Control Plane, its own `control` coordinator (iteration
+    /// 05, decision C6): what the memberships in force are chosen with.
+    pub fn hold_control_plane(&self, runs: bool) {
+        self.control_plane
+            .store(runs, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The `control` memberships this Host holds as a member and ignores, each with its
+    /// coordinator (iteration 05, decision C6): chosen at every read, never stored.
+    pub fn ignored(&self) -> BTreeMap<[u8; 16], [u8; 16]> {
+        ignored(
+            &self.read(),
+            self.control_plane.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    /// Every membership but the ignored ones (iteration 05, decision C6): what a task of the
+    /// `control` kind runs under.
+    pub fn memberships_in_force(&self) -> Vec<([u8; 16], Held)> {
+        let state = self.read();
+        let ignored = ignored(
+            &state,
+            self.control_plane.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        state
+            .memberships
+            .iter()
+            .filter(|(id, _)| !ignored.contains_key(*id))
+            .map(|(id, held)| (*id, held.clone()))
+            .collect()
     }
 
     /// The coordinator root's version zone keys are delivered at; `None` without a root.

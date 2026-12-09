@@ -962,10 +962,12 @@ async fn a_held_ledger_keeps_its_mirror() {
     assert!(!staging.path(&root).exists());
 }
 
-/// The held tasks of `inner`, and memberships that ended (BUG-0190).
+/// The held tasks of `inner`, memberships that ended (BUG-0190) and `control` memberships
+/// ignored (iteration 05, decision C6).
 struct Ending {
     inner: tasks::Held,
     ended: Vec<String>,
+    ignored: Vec<String>,
 }
 
 impl permguard_host::composition::MirrorTasks for Ending {
@@ -975,6 +977,10 @@ impl permguard_host::composition::MirrorTasks for Ending {
 
     fn ended_memberships(&self) -> Vec<String> {
         self.ended.clone()
+    }
+
+    fn ignored_memberships(&self) -> Vec<String> {
+        self.ignored.clone()
     }
 
     fn open_mirror<'a>(
@@ -1063,6 +1069,7 @@ async fn a_revoked_membership_stops_its_mirrors_at_once() {
         Arc::new(Ending {
             inner: held_by(&url, Vec::new(), Vec::new(), false),
             ended: vec![membership],
+            ignored: Vec::new(),
         }),
         Default::default(),
     ))
@@ -1079,6 +1086,44 @@ async fn a_revoked_membership_stops_its_mirrors_at_once() {
                 .any(|(action, _)| *action == "mirror.reaped"),
         "{outcome:?}"
     );
+    assert!(
+        permguard_data_plane::authz::store::find(&root, "acme", "main-ledger").is_none(),
+        "no longer served"
+    );
+}
+
+/// Iteration 05, decision C6: the mirrors followed under a `control` membership this Host now
+/// ignores end as those of an ended membership do, at once, whatever the grace.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ignored_membership_stops_its_mirrors_at_once() {
+    let volume = scratch("membership-ignored");
+    let plane = plane::start(&volume).await;
+    let url = plane.url.clone();
+    provision(&url, "acme", &["main-ledger"]);
+    let root = volume.join("mirrors");
+    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
+    let membership = permguard_host::identity::record::uuid_text(&[1; 16]);
+
+    round::run(ending_round(
+        &root,
+        Arc::new(held_by(&url, task(), Vec::new(), false)),
+        Default::default(),
+    ))
+    .await;
+    assert!(permguard_data_plane::authz::store::find(&root, "acme", "main-ledger").is_some());
+
+    // Ignored: its task is no longer held, and the Host says why.
+    let outcome = round::run(ending_round(
+        &root,
+        Arc::new(Ending {
+            inner: held_by(&url, Vec::new(), Vec::new(), false),
+            ended: Vec::new(),
+            ignored: vec![membership],
+        }),
+        Default::default(),
+    ))
+    .await;
+    assert_eq!(outcome.reaped, 1, "{outcome:?}");
     assert!(
         permguard_data_plane::authz::store::find(&root, "acme", "main-ledger").is_none(),
         "no longer served"

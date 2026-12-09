@@ -355,7 +355,7 @@ fn enroll(coordinator: &Host, member: &Host) -> Pending {
 
 /// The pending membership `id` of `member` with `coordinator`, granting `tasks`, as a join
 /// records it.
-fn pending_of(id: u8, coordinator: &Host, member: &Host, tasks: Vec<Task>) -> Pending {
+pub(crate) fn pending_of(id: u8, coordinator: &Host, member: &Host, tasks: Vec<Task>) -> Pending {
     Pending {
         membership_id: [id; 16],
         invite_id: [id; 16],

@@ -1064,7 +1064,8 @@ impl Member<'_> {
         let Some(engine) = self.shipping else {
             return Ok(());
         };
-        for (id, held) in self.store.memberships() {
+        // An ignored `control` membership ships nothing (iteration 05, decision C6).
+        for (id, held) in self.store.memberships_in_force() {
             if held.role != Role::Member
                 || matches!(
                     held.status,
@@ -1120,16 +1121,21 @@ impl Member<'_> {
             return round;
         };
         let mut live = std::collections::BTreeSet::new();
+        let ignored = self.store.ignored();
         for (id, held) in self.store.memberships() {
             if held.role != Role::Member {
                 continue;
             }
             // A membership that ended, a signed change, leaves its subscriptions: they stop
-            // blocking deletion (after the review). A suspended one keeps them, to resume.
-            if matches!(
-                held.status,
-                Status::Revoked | Status::Rejected | Status::Expired | Status::Orphaned
-            ) {
+            // blocking deletion (after the review). A suspended one keeps them, to resume. An
+            // ignored `control` membership leaves them as an ended one does (iteration 05,
+            // decision C6): what they had not acknowledged stays in the trail.
+            if ignored.contains_key(&id)
+                || matches!(
+                    held.status,
+                    Status::Revoked | Status::Rejected | Status::Expired | Status::Orphaned
+                )
+            {
                 if let Err(error) = engine.retain(&id, &[]) {
                     tracing::warn!(
                         event.name = "host.membership.ship_failed",
@@ -1654,6 +1660,21 @@ impl Member<'_> {
                 from: held.status,
                 to: Status::Active,
             });
+        }
+        // An ignored `control` membership runs no task of the `control` kind: refused here,
+        // before anything is sent (iteration 05, decision C6).
+        if let Some(coordinator) = self.store.ignored().get(id)
+            && held
+                .granted()
+                .iter()
+                .any(|task| task.task_id == task_id && task.task_type.kind().is_some())
+        {
+            return Err(MembershipError::MembershipConflict(format!(
+                "the `control` membership {} of the coordinator {} is ignored: this Host's \
+                 `control` coordinator is another",
+                uuid_text(id),
+                uuid_text(coordinator)
+            )));
         }
         let boot_id = self.identity.boot_id();
         let request = LeaseRequest {

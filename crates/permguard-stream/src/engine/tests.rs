@@ -8230,7 +8230,9 @@ fn decisions_before_the_first_ship_pass_ship_and_an_earlier_run_is_stated() {
 
 /// BUG-0229, DEC-0034 option A: a Host running both Planes that is a member ships every decision
 /// to its coordinator, the membership's task taking the stream's runs from the local task, and
-/// its own Control Plane still reads every run, the membership's included.
+/// its own Control Plane still reads every run, the membership's included. The engine's contract:
+/// since iteration 05 a Host running a Control Plane ignores a remote `control` membership
+/// (decision C6), so no Host composes this second shipment any more.
 #[test]
 fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};

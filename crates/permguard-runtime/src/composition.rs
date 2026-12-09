@@ -2336,6 +2336,9 @@ impl Composition {
             }
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
+        // A Host running a Control Plane is its own `control` coordinator: every remote one it
+        // holds is ignored (iteration 05, decision C6).
+        members.hold_control_plane(self.runs_plane(config, "control"));
         // The root version keys are delivered at, what the member view compares a receipt with
         // (BUG-0097).
         if let Some(coordinator) = &coordinator {

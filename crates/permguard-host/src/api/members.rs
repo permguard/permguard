@@ -69,6 +69,9 @@ const UNSHIPPED_NAMED: usize = 8;
 const AUDIT_EGRESS: &str = "audit_egress";
 /// The capability a subscription the coordinator refused degrades until it ships again (F-08).
 const EVIDENCE_SHIPPING: &str = "evidence_shipping";
+/// The capability an ignored `control` membership degrades until its operator ends it
+/// (iteration 05, decision C6).
+const MEMBERSHIP_CONFLICT: &str = codes::host::MEMBERSHIP_CONFLICT;
 
 /// What the composition hands the facade for the memberships.
 pub struct MembershipService {
@@ -2713,6 +2716,56 @@ impl HostApi {
             .await
     }
 
+    /// The `control` memberships this Host ignores (iteration 05, decision C6), as UUID text:
+    /// the mirrors their tasks listed end as those of an ended membership do.
+    pub fn ignored_memberships(&self) -> Vec<String> {
+        self.memberships()
+            .map(|memberships| memberships.store.ignored().keys().map(uuid_text).collect())
+            .unwrap_or_default()
+    }
+
+    /// Names the `control` memberships this Host ignores on its readiness, each with its
+    /// coordinator (iteration 05, decision C6): `degraded: membership_conflict` while one is
+    /// held, restored once its operator ended them. Answers them.
+    pub fn check_memberships(&self) -> Vec<([u8; 16], [u8; 16])> {
+        let ignored: Vec<([u8; 16], [u8; 16])> = self
+            .memberships()
+            .map(|memberships| memberships.store.ignored().into_iter().collect())
+            .unwrap_or_default();
+        let lifecycle = self.health.lifecycle();
+        if ignored.is_empty() {
+            lifecycle.restore(permguard_core::lifecycle::HOST, MEMBERSHIP_CONFLICT);
+            return ignored;
+        }
+        let named: Vec<String> = ignored
+            .iter()
+            .take(UNSHIPPED_NAMED)
+            .map(|(id, coordinator)| {
+                format!(
+                    "{} of the coordinator {}",
+                    uuid_text(id),
+                    uuid_text(coordinator)
+                )
+            })
+            .collect();
+        let more = ignored.len().saturating_sub(UNSHIPPED_NAMED);
+        lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            MEMBERSHIP_CONFLICT,
+            format!(
+                "`control` memberships ignored, a Host having one `control` coordinator: {}{}; \
+                 end each with `permguard host members revoke`",
+                named.join("; "),
+                if more > 0 {
+                    format!("; and {more} more")
+                } else {
+                    String::new()
+                }
+            ),
+        );
+        ignored
+    }
+
     /// Adopts what the coordinators of this Host's memberships as a member decided since the last
     /// pass, a revocation, a suspension or a resumption (BUG-0152): the server's periodic pass.
     /// Nothing without a peer client.
@@ -3062,7 +3115,8 @@ impl HostApi {
             return Vec::new();
         };
         let mut tasks = Vec::new();
-        for (membership_id, held) in memberships.store.memberships() {
+        // An ignored `control` membership follows no mirror (iteration 05, decision C6).
+        for (membership_id, held) in memberships.store.memberships_in_force() {
             if held.role != crate::membership::record::Role::Member
                 || held.status != crate::membership::record::Status::Active
             {
