@@ -137,6 +137,7 @@ pub fn connect(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Con
         },
         pool: connection.postgresql_pool(),
         wait: DATABASE_WAIT,
+        scope_wait: permguard_postgres::database::DEFAULT_SCOPE_WAIT,
     })
     .context("connecting to the database")?;
     let version = permguard_postgres::schema::migrate(&database)
