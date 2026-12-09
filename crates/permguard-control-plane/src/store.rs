@@ -219,6 +219,13 @@ pub trait TransferSessions {
 
     /// Removes the session `transfer_id`; nothing when none is kept.
     fn remove(&self, transfer_id: &[u8; 16]) -> Result<()>;
+
+    /// Whether the hold these sessions are kept under is still this holder's. A hold in this
+    /// process cannot be lost; one on a database is lost with its connection (iteration 05,
+    /// WP-37.2).
+    fn held(&self) -> bool {
+        true
+    }
 }
 
 /// The store of one ledger: the only way the Control Plane reads and writes its objects, its

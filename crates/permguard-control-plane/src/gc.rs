@@ -988,13 +988,30 @@ pub(crate) fn sweep_within(
     held: &dyn Fn() -> Result<bool>,
     plan: bool,
 ) -> Result<Swept> {
+    // Held to the end of the sweep: a negotiation that pins an object waits until the sweep has
+    // decided, so nothing it was told is present is removed after it was told.
+    let transfers = store.transfers().map_err(|error| anyhow!("{error}"))?;
+    sweep_under(store, &transfers, ledger, grace, budget, held, plan)
+}
+
+/// How many objects are removed between two checks that the transfer hold is still the
+/// sweep's (iteration 05, C13).
+const REMOVALS_PER_CHECK: usize = 64;
+
+/// [`sweep_within`], under the ledger's transfer sessions `transfers`, already held.
+fn sweep_under(
+    store: &dyn LedgerStore,
+    transfers: &crate::transfer::Transfers<'_>,
+    ledger: &str,
+    grace: Duration,
+    budget: &mut usize,
+    held: &dyn Fn() -> Result<bool>,
+    plan: bool,
+) -> Result<Swept> {
     // The transfer sessions first (WP-7.12): one past its expiry is closed before it stops
     // counting, and every session still kept pins what its transfer may touch. A session that
     // does not read stops the sweep of this ledger: what it pins is not known.
     let now = SystemTime::now();
-    // Held to the end of the sweep: a negotiation that pins an object waits until the sweep has
-    // decided, so nothing it was told is present is removed after it was told.
-    let transfers = store.transfers().map_err(|error| anyhow!("{error}"))?;
     // A held ledger is kept whole, its transfer sessions too: asked before any is closed, and
     // asked again below, right before anything is removed (after the review).
     let kept_whole = || -> Result<Swept> {
@@ -1090,6 +1107,16 @@ pub(crate) fn sweep_within(
             swept.deferred += 1;
             continue;
         }
+        // What was decided under the transfer hold is removed only while it is held: a hold lost
+        // with its connection lets a push on another instance be told an object is present, so
+        // the sweep stops before its next batch, and the next pass decides again (C13).
+        if swept.removed.is_multiple_of(REMOVALS_PER_CHECK) && !transfers.held() {
+            return Err(anyhow!(
+                "the transfer hold of the ledger {ledger} was lost: the collection stopped after \
+                 {} removals, and the next pass decides again",
+                swept.removed
+            ));
+        }
         *budget -= 1;
         let reclaimed = store
             .remove_object(&object.digest)
@@ -1097,7 +1124,6 @@ pub(crate) fn sweep_within(
         swept.removed += 1;
         swept.reclaimed += reclaimed;
     }
-    drop(transfers);
 
     Ok(swept)
 }
@@ -1261,6 +1287,88 @@ mod tests {
             .iter()
             .map(|(_, store, digest)| store.has_object(digest))
             .collect()
+    }
+
+    /// Transfer sessions whose hold is lost after `kept` answers that it is held.
+    struct Losing {
+        kept: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::store::TransferSessions for Losing {
+        fn get(&self, _: &[u8; 16]) -> crate::store::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+
+        fn list(&self) -> crate::store::Result<Vec<Vec<u8>>> {
+            Ok(Vec::new())
+        }
+
+        fn put(&self, _: &[u8; 16], _: &[u8]) -> crate::store::Result<()> {
+            Ok(())
+        }
+
+        fn remove(&self, _: &[u8; 16]) -> crate::store::Result<()> {
+            Ok(())
+        }
+
+        fn held(&self) -> bool {
+            self.kept
+                .fetch_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |left| left.checked_sub(1),
+                )
+                .is_ok()
+        }
+    }
+
+    /// C13: a sweep whose transfer hold is lost half-way removes nothing after the batch it was
+    /// held for: a push on another instance may have been told an object is there meanwhile
+    /// (iteration 05, WP-37.2).
+    #[test]
+    fn a_sweep_that_lost_its_transfer_hold_removes_nothing_more() {
+        let root = std::env::temp_dir().join(format!(
+            "permguard-gc-lost-hold-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = FileLedgers::new(root.join("zones")).file("zone", "ledger");
+        let orphans = REMOVALS_PER_CHECK + 6;
+        for n in 0..orphans {
+            let bytes = Blob {
+                media_type: "application/vnd.permguard.policy.cedar".to_owned(),
+                data: format!("permit (principal, action, resource); // {n}").into_bytes(),
+            }
+            .encode()
+            .expect("a blob");
+            store.put_object(&bytes).expect("stored");
+        }
+        let transfers = crate::transfer::Transfers::new(
+            &*store,
+            Box::new(Losing {
+                kept: std::sync::atomic::AtomicUsize::new(1),
+            }),
+        );
+        let mut budget = usize::MAX;
+        let stopped = sweep_under(
+            &*store,
+            &transfers,
+            "zone/ledger",
+            Duration::ZERO,
+            &mut budget,
+            &|| Ok(false),
+            false,
+        )
+        .expect_err("a lost hold stops the sweep");
+        assert!(stopped.to_string().contains("was lost"), "{stopped}");
+        assert_eq!(
+            store.list_objects().expect("listed").len(),
+            orphans - REMOVALS_PER_CHECK,
+            "only the batch decided under the hold is removed"
+        );
+        drop(transfers);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// BUG-0185: what a kept root reaches is never swept while its ledger exists, as a re-home's
