@@ -23,6 +23,8 @@ pub struct Deployment {
     /// Whether an import of a volume began on the database and did not complete: no start
     /// serves it, and the database is emptied before the import runs again.
     pub importing: bool,
+    /// Whether this call minted it: the database held none before (iteration 05, WP-37.4).
+    pub minted: bool,
 }
 
 fn id_of(held: Vec<u8>) -> Result<[u8; 16], DbError> {
@@ -34,18 +36,19 @@ fn id_of(held: Vec<u8>) -> Result<[u8; 16], DbError> {
 /// callers that find none together, on any instance, one writes it and every caller is answered
 /// it.
 pub fn home(database: &Database) -> Result<Deployment, DbError> {
-    let (held, importing): (Vec<u8>, bool) = database.write(|unit| {
-        unit.execute(
+    let (held, importing, minted): (Vec<u8>, bool, bool) = database.write(|unit| {
+        let minted = unit.execute(
             "INSERT INTO permguard_deployment (id) VALUES (uuid_send(gen_random_uuid()))
              ON CONFLICT (only_one) DO NOTHING",
             &[],
-        )?;
+        )? == 1;
         let row = unit.query_one("SELECT id, importing FROM permguard_deployment", &[])?;
-        Ok((row.get(0), row.get(1)))
+        Ok((row.get(0), row.get(1), minted))
     })?;
     Ok(Deployment {
         id: id_of(held)?,
         importing,
+        minted,
     })
 }
 
@@ -93,11 +96,16 @@ mod tests {
         let database = cases.next();
         let first = home(&database).expect("minted");
         assert!(!first.importing);
-        assert_eq!(home(&database).expect("read"), first);
+        assert!(first.minted, "the first call mints it");
+        let read = Deployment {
+            minted: false,
+            ..first
+        };
+        assert_eq!(home(&database).expect("read"), read);
         assert!(!begin_import(&database, &[7; 16]).expect("answered"));
         assert!(!begin_import(&database, &first.id).expect("answered"));
         assert!(!complete_import(&database, &first.id).expect("answered"));
-        assert_eq!(home(&database).expect("read"), first);
+        assert_eq!(home(&database).expect("read"), read);
     }
 
     /// An import is under way from its beginning to its completion, and the deployment is the
@@ -115,7 +123,8 @@ mod tests {
             home(&database).expect("read"),
             Deployment {
                 id: [7; 16],
-                importing: true
+                importing: true,
+                minted: false
             }
         );
         assert!(!complete_import(&database, &[8; 16]).expect("answered"));
@@ -125,7 +134,8 @@ mod tests {
             home(&database).expect("read"),
             Deployment {
                 id: [7; 16],
-                importing: false
+                importing: false,
+                minted: false
             }
         );
     }

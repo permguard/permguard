@@ -74,6 +74,8 @@ pub fn volume(
              a volume is imported into a database that holds nothing"
         );
     }
+    // The prefix is the new deployment's from its first byte (iteration 05, WP-37.4).
+    crate::backend::claim_prefix(&connected.bucket, &id, true)?;
     let mut imported = Imported {
         deployment: id,
         stores: Vec::new(),
