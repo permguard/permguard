@@ -427,7 +427,14 @@ async fn a_dormant_members_own_volume_does_not_lease_and_it_enrolls_again_only_a
             .is_err(),
         "terminal: no resume"
     );
-    // A new invitation and approval: a new membership, active on both sides.
+    // The member adopts the revocation, then a new invitation and approval: a new membership,
+    // active on both sides. Until it adopts it, its volume holds the old one live, and the
+    // `control` rule refuses a second grant of its task (iteration 05).
+    member(&m, &connector).sync_due(who()).await;
+    assert_eq!(
+        m.host.store.membership(&id).expect("held").status,
+        Status::Revoked
+    );
     let again = active(&c, &m, Some(policy())).await;
     assert_ne!(again, id);
     assert_eq!(status(&c, &again), Status::Active);

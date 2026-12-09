@@ -305,8 +305,12 @@ fn request(
     }
 }
 
-/// Enrolls `member` with `coordinator`: the pending membership on both sides.
+/// Enrolls `member` with `coordinator`: the pending membership on both sides. The member's
+/// store records it whatever it holds already, as a build before the `control` rule did: the
+/// tests calling this are the coordinator's, which approves what its operators decide
+/// (iteration 05, decision C4); the member's rule is tested apart.
 fn enroll(coordinator: &Host, member: &Host) -> Pending {
+    member.store.join_as_before_the_rule();
     let (invitation, token) = invite(
         coordinator,
         Some(member.identity.first_fingerprint().to_owned()),
@@ -347,6 +351,138 @@ fn enroll(coordinator: &Host, member: &Host) -> Pending {
         )
         .expect("joined");
     pending
+}
+
+/// The pending membership `id` of `member` with `coordinator`, granting `tasks`, as a join
+/// records it.
+fn pending_of(id: u8, coordinator: &Host, member: &Host, tasks: Vec<Task>) -> Pending {
+    Pending {
+        membership_id: [id; 16],
+        invite_id: [id; 16],
+        coordinator: coordinator.host_ref(),
+        member: member.host_ref(),
+        selector: Selector::parse("plane/data/*").expect("a selector"),
+        tasks,
+        member_assurance: AssuranceProfile::Production,
+        ring_statements: Vec::new(),
+        requested_at: permguard_core::time::unix_now(),
+        coordinator_address: Some("https://coordinator:7443".to_owned()),
+        identity: None,
+        capabilities: member_capabilities(),
+        name: None,
+        groups: None,
+    }
+}
+
+/// A task of `task_type` under `selector`, as [`decisions`] makes one.
+fn granting(task_type: TaskType, selector: &str) -> Task {
+    Task {
+        task_id: task_type.as_str().replace('.', "-"),
+        task_type,
+        ..decisions(selector)
+    }
+}
+
+/// C3: the live `control` memberships of a member name one coordinator and grant no task twice
+/// over overlapping selectors; the two memberships of one relationship and a membership of no
+/// kind stay allowed (iteration 05, WP-38.1).
+#[test]
+fn a_member_records_one_control_coordinator() {
+    let coordinator = Host::new("kind-c");
+    let other = Host::new("kind-o");
+    let member = Host::new("kind-m");
+    let joining =
+        |id: u8, coordinator: &Host, tasks: Vec<Task>| pending_of(id, coordinator, &member, tasks);
+    let join = |pending: Pending| {
+        member.store.join(
+            &Applying::for_tests(pending.membership_id[0]),
+            &pending,
+            permguard_core::time::unix_now(),
+        )
+    };
+    let first = joining(0x20, &coordinator, vec![decisions("plane/data/*")]);
+    join(first.clone()).expect("the first `control` membership");
+    let refused = join(joining(0x21, &other, vec![decisions("plane/data/*")]))
+        .expect_err("another coordinator");
+    assert!(
+        matches!(&refused, MembershipError::MembershipConflict(why)
+            if why.contains(&uuid_text(&first.membership_id))
+                && why.contains(&uuid_text(&coordinator.identity.host_id()))),
+        "{refused}"
+    );
+    assert_eq!(
+        super::service::code_of(&refused),
+        permguard_core::codes::host::MEMBERSHIP_CONFLICT
+    );
+    let refused = join(joining(
+        0x22,
+        &coordinator,
+        vec![decisions("plane/data/zone/z1/*")],
+    ))
+    .expect_err("the same task over an overlapping selector");
+    assert!(
+        matches!(&refused, MembershipError::MembershipConflict(why) if why.contains("decisions.ship")),
+        "{refused}"
+    );
+    join(joining(
+        0x23,
+        &coordinator,
+        vec![granting(TaskType::PolicyMirror, "plane/control/*")],
+    ))
+    .expect("the second membership of one relationship");
+    join(joining(
+        0x24,
+        &other,
+        vec![granting(TaskType::AuditCheckpoints, "plane/data/*")],
+    ))
+    .expect("a membership of no kind, with another Host");
+    assert!(
+        member
+            .store
+            .control_conflict(&other.identity.host_id(), &[decisions("plane/data/*")])
+            .is_some(),
+        "a second control coordinator is a conflict"
+    );
+}
+
+/// C4: of two joins of two coordinators racing on one member, one is recorded.
+#[test]
+fn two_control_joins_racing_record_one() {
+    let (left, right, member) = (
+        Host::new("race-l"),
+        Host::new("race-r"),
+        Host::new("race-m"),
+    );
+    let pending = |id: u8, coordinator: &Host| {
+        pending_of(id, coordinator, &member, vec![decisions("plane/data/*")])
+    };
+    let barrier = std::sync::Barrier::new(2);
+    let joined: Vec<bool> = std::thread::scope(|scope| {
+        [pending(0x31, &left), pending(0x32, &right)]
+            .map(|pending| {
+                let (member, barrier) = (&member, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    member
+                        .store
+                        .join(
+                            &Applying::for_tests(pending.membership_id[0]),
+                            &pending,
+                            permguard_core::time::unix_now(),
+                        )
+                        .is_ok()
+                })
+            })
+            .into_iter()
+            .map(|joining| joining.join().expect("joined"))
+            .collect()
+    });
+    assert_eq!(
+        joined.iter().filter(|recorded| **recorded).count(),
+        1,
+        "{joined:?}"
+    );
+    assert_eq!(member.store.memberships().len(), 1);
 }
 
 #[test]
@@ -1827,6 +1963,80 @@ pub(crate) mod protocol {
             groups: None,
             name: None,
         }
+    }
+
+    /// C3 and C4: a member holding a `control` membership sends a second coordinator nothing:
+    /// the join is refused before the enrollment, and that coordinator holds no membership
+    /// (iteration 05, WP-38.1).
+    #[tokio::test]
+    async fn a_second_control_coordinator_receives_no_enrollment() {
+        let (c, other, m) = (
+            Side::new("second-c", true),
+            Side::new("second-o", true),
+            Side::new("second-m", false),
+        );
+        let first = active_with(&c, &m, decisions("plane/data/*"), &[], &[]).await;
+        let (invitation, token) = invite(
+            &other.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &other,
+            tamper: false,
+        };
+        let refused = member(&m, &loopback)
+            .join(
+                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                join_of(&other, &invitation, &token),
+            )
+            .await
+            .expect_err("a second coordinator");
+        assert!(
+            matches!(&refused, MembershipError::MembershipConflict(why)
+                if why.contains(&uuid_text(&first))),
+            "{refused}"
+        );
+        assert!(
+            other.host.store.memberships().is_empty(),
+            "the second coordinator received no enrollment"
+        );
+    }
+
+    /// C5: a Host that runs a Control Plane is its own `control` coordinator and joins no
+    /// other; nothing is sent (iteration 05, WP-38.1).
+    #[tokio::test]
+    async fn a_host_running_a_control_plane_joins_no_remote_coordinator() {
+        let (c, m) = (
+            Side::new("all-in-one-c", true),
+            Side::new("all-in-one-m", false),
+        );
+        let (invitation, token) = invite(
+            &c.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let capabilities = harness(Role::Member).declare(TaskType::PolicyMirror, Role::Coordinator);
+        let refused = Member {
+            capabilities: &capabilities,
+            ..member(&m, &loopback)
+        }
+        .join(
+            Who::Principal("spiffe://acme/operators/member".to_owned()),
+            join_of(&c, &invitation, &token),
+        )
+        .await
+        .expect_err("a remote coordinator");
+        assert!(
+            matches!(&refused, MembershipError::MembershipConflict(why)
+                if why.contains("runs a Control Plane")),
+            "{refused}"
+        );
+        assert!(c.host.store.memberships().is_empty());
     }
 
     #[tokio::test]

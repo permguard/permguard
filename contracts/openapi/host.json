@@ -3660,7 +3660,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused (`request_id_reused`).",
+            "description": "The request id was reused (`request_id_reused`); a `control` membership this Host cannot hold beside its live ones, another coordinator or a task they grant over an overlapping selector, or any remote `control` coordinator of a Host that runs a Control Plane (`membership_conflict`, iteration 05).",
             "content": {
               "application/json": {
                 "schema": {

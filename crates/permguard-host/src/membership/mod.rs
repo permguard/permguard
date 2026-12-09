@@ -223,6 +223,10 @@ pub enum MembershipError {
     NameTaken(String),
     /// One member Host with two member records, or one record on two Hosts (WP-10.2).
     RecordConflict(String),
+    /// A `control` membership a member cannot hold beside its live ones: another coordinator, or
+    /// a task they grant over an overlapping selector; or a remote coordinator of a Host that runs
+    /// a Control Plane (iteration 05, decisions C3 and C5).
+    MembershipConflict(String),
 }
 
 impl fmt::Display for MembershipError {
@@ -253,6 +257,7 @@ impl fmt::Display for MembershipError {
             Self::Held(detail) => write!(f, "held for review: {detail}"),
             Self::OutOfOrder(detail) => write!(f, "out of order: {detail}"),
             Self::RecordConflict(detail) => write!(f, "member record conflict: {detail}"),
+            Self::MembershipConflict(detail) => write!(f, "membership conflict: {detail}"),
             Self::NameTaken(name) => write!(
                 f,
                 "the member name `{name}` is held by another member Host: revoke its memberships \
@@ -322,6 +327,15 @@ impl Capabilities {
             task_type: task,
             version,
             role: record::ContractRole::of(task, role),
+        })
+    }
+
+    /// Whether a Plane of this Host provides `policy.mirror`: it runs a Control Plane, which is
+    /// its own `control` coordinator (iteration 05, decision C5).
+    pub fn runs_a_control_plane(&self) -> bool {
+        self.0.iter().any(|held| {
+            held.task_type == TaskType::PolicyMirror
+                && held.role == record::ContractRole::of(TaskType::PolicyMirror, Role::Coordinator)
         })
     }
 
@@ -430,6 +444,58 @@ struct State {
     active_since: BTreeMap<[u8; 16], u64>,
 }
 
+/// The live `control` membership a member's join of `coordinator` for `tasks` conflicts with
+/// (iteration 05, decision C3): one naming another coordinator Host, or one granting a task of the
+/// same type over a selector that overlaps, one containing the other's prefix. The answer names
+/// the membership and its coordinator. A join granting no `control` task conflicts with nothing.
+fn control_conflict(state: &State, coordinator: &[u8; 16], tasks: &[Task]) -> Option<String> {
+    use record::MembershipKind;
+    if MembershipKind::of(tasks) != Some(MembershipKind::Control) {
+        return None;
+    }
+    let overlap = |left: &Selector, right: &Selector| {
+        left.contains(right.prefix()) || right.contains(left.prefix())
+    };
+    state.memberships.iter().find_map(|(id, held)| {
+        if held.role != Role::Member || held.status.is_terminal() {
+            return None;
+        }
+        let granted = held
+            .manifest
+            .as_ref()
+            .map_or(&held.request.tasks, |(manifest, ..)| &manifest.tasks);
+        if MembershipKind::of(granted) != Some(MembershipKind::Control) {
+            return None;
+        }
+        let holder = held.request.coordinator.host_id;
+        if &holder != coordinator {
+            return Some(format!(
+                "this Host is the member of the `control` membership {} of the coordinator {}: a \
+                 Host has one `control` coordinator",
+                uuid_text(id),
+                uuid_text(&holder)
+            ));
+        }
+        granted
+            .iter()
+            .find(|held| {
+                tasks.iter().any(|task| {
+                    task.task_type == held.task_type && overlap(&task.selector, &held.selector)
+                })
+            })
+            .map(|task| {
+                format!(
+                    "the `control` membership {} of the coordinator {} grants `{}` over `{}` \
+                     already",
+                    uuid_text(id),
+                    uuid_text(&holder),
+                    task.task_type.as_str(),
+                    task.selector
+                )
+            })
+    })
+}
+
 /// The membership store of one Host.
 pub struct Store {
     store: Arc<dyn MemberStore>,
@@ -461,6 +527,10 @@ pub struct Store {
     /// When a missing membership or invitation was last asked of the store, by what was missing:
     /// a peer naming ids nobody holds is not a query each.
     asked: Mutex<BTreeMap<Vec<u8>, std::time::Instant>>,
+    /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
+    /// hold the memberships such a build left behind.
+    #[cfg(test)]
+    before_the_rule: std::sync::atomic::AtomicBool,
 }
 
 /// How long a reader waits for the state's other readers before it leaves what it read of the
@@ -1194,6 +1264,8 @@ impl Store {
             read_at: Mutex::new(std::time::Instant::now()),
             following: std::sync::atomic::AtomicBool::new(false),
             asked: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -2986,11 +3058,20 @@ impl Store {
     ) -> Result<(), MembershipError> {
         let writing = self.begin();
         self.unfenced()?;
-        if self.read().memberships.contains_key(&pending.membership_id) {
+        // Under the writing lock, after every entry another instance added: of two joins racing
+        // on one Host, the second finds the first (iteration 05, decision C4).
+        self.catch_up();
+        let state = self.read();
+        if state.memberships.contains_key(&pending.membership_id) {
             return Err(MembershipError::Invalid(
                 "a membership of that id is held already".to_owned(),
             ));
         }
+        if let Some(conflict) = self.conflict(&state, &pending.coordinator.host_id, &pending.tasks)
+        {
+            return Err(MembershipError::MembershipConflict(conflict));
+        }
+        drop(state);
         self.commit(
             &writing,
             applying,
@@ -3001,6 +3082,32 @@ impl Store {
             Some(pending.encode()?),
         )?;
         Ok(())
+    }
+
+    /// Why this Host, as a member, cannot join `coordinator` for `tasks`, if it cannot: the
+    /// `control` rule of iteration 05 (decision C3) against the memberships held now.
+    pub fn control_conflict(&self, coordinator: &[u8; 16], tasks: &[Task]) -> Option<String> {
+        self.catch_up();
+        self.conflict(&self.read(), coordinator, tasks)
+    }
+
+    fn conflict(&self, state: &State, coordinator: &[u8; 16], tasks: &[Task]) -> Option<String> {
+        #[cfg(test)]
+        if self
+            .before_the_rule
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        control_conflict(state, coordinator, tasks)
+    }
+
+    /// Tests only: this store joins from now on as a build before iteration 05 did, without
+    /// the `control` rule.
+    #[cfg(test)]
+    pub(crate) fn join_as_before_the_rule(&self) {
+        self.before_the_rule
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Checks the manifests a coordinator answered against the one held: each verified in order,

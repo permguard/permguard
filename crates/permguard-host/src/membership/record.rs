@@ -160,6 +160,60 @@ impl TaskType {
             Role::Member => Role::Coordinator,
         }
     }
+
+    /// The kind of membership a grant of the task makes (iteration 05, decision C1):
+    /// `audit.checkpoints` makes none, so it may ride along in any membership.
+    pub fn kind(self) -> Option<MembershipKind> {
+        match self {
+            Self::PolicyMirror
+            | Self::DecisionsShip
+            | Self::EventsShip
+            | Self::EventsImport
+            | Self::ZoneSecrets => Some(MembershipKind::Control),
+            Self::AuditCheckpoints => None,
+        }
+    }
+}
+
+/// What a relationship between two Hosts is for (iteration 05, decisions C1 and C2): a property
+/// of task types, never a field, so a membership's kind follows from the tasks it grants and no
+/// record can state one kind and grant the tasks of another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MembershipKind {
+    /// The coordinator whose policies a member serves, whose zone keys it holds and to which it
+    /// ships its evidence: one coordinator Host per member.
+    Control,
+}
+
+impl MembershipKind {
+    pub const ALL: [Self; 1] = [Self::Control];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Control => "control",
+        }
+    }
+
+    /// How many coordinators of the kind a member holds: `unique`, one.
+    pub fn cardinality(self) -> &'static str {
+        match self {
+            Self::Control => "unique",
+        }
+    }
+
+    /// The task types of the kind, in order.
+    pub fn tasks(self) -> Vec<TaskType> {
+        TaskType::ALL
+            .into_iter()
+            .filter(|task| task.kind() == Some(self))
+            .collect()
+    }
+
+    /// The kind of a membership granting `tasks`: the kind of a task that has one; a membership
+    /// granting only tasks of no kind has none.
+    pub fn of(tasks: &[Task]) -> Option<Self> {
+        tasks.iter().find_map(|task| task.task_type.kind())
+    }
 }
 
 impl FromStr for TaskType {

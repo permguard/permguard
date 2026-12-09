@@ -428,6 +428,24 @@ impl Member<'_> {
                 "a membership grants at least one task".to_owned(),
             ));
         }
+        // One `control` coordinator (iteration 05, decisions C3 to C5), checked before anything
+        // is sent, so a second coordinator receives no enrollment, and again where the join is
+        // recorded.
+        if super::record::MembershipKind::of(&join.tasks)
+            == Some(super::record::MembershipKind::Control)
+            && self.capabilities.runs_a_control_plane()
+        {
+            return Err(MembershipError::MembershipConflict(
+                "this Host runs a Control Plane, its own `control` coordinator: it joins no other"
+                    .to_owned(),
+            ));
+        }
+        if let Some(conflict) = self
+            .store
+            .control_conflict(&join.coordinator.host_id, &join.tasks)
+        {
+            return Err(MembershipError::MembershipConflict(conflict));
+        }
         for task in &join.tasks {
             if !self
                 .capabilities

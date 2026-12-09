@@ -742,7 +742,9 @@ async fn the_coordinators_own_guards_refuse_another_peer_a_pending_or_suspended_
     move_to(&c, &id, Status::Suspended, 61);
     let refused = direct(&c, &m.host, &id, &lease_request(&m, &id, 2)).expect_err("suspended");
     assert_eq!(refused.code, codes::host::MEMBERSHIP_TRANSITION_REFUSED);
-    // Pending: refused before any epoch is read, and never held.
+    // Pending: refused before any epoch is read, and never held. The member's second grant of
+    // one task is held as a build before the `control` rule held it (iteration 05).
+    m.host.store.join_as_before_the_rule();
     let pending = {
         let (invitation, token) = crate::membership::tests::invite_for(&c.host, &m.host);
         let connector = loopback(&m, &c);
@@ -1023,10 +1025,12 @@ async fn a_hold_committed_after_a_fence_was_checked_stops_the_fence_and_holds_on
         ),
         Err(MembershipError::Held(_))
     ));
-    // A pending membership is never held.
-    let (invitation, token) = crate::membership::tests::invite_for(&c.host, &m.host);
-    let connector = loopback(&m, &c);
-    let pending = member(&m, &connector)
+    // A pending membership is never held: another member's, since this one holds its
+    // `control` coordinator's grant already (iteration 05).
+    let o = Side::new("race-o", false);
+    let (invitation, token) = crate::membership::tests::invite_for(&c.host, &o.host);
+    let connector = loopback(&o, &c);
+    let pending = member(&o, &connector)
         .join(
             who(),
             crate::membership::tests::protocol::join_of(&c, &invitation, &token),

@@ -912,7 +912,9 @@ async fn the_keys_received_become_a_planes_handle_and_two_authorities_none() {
         "the member MACs as its coordinator"
     );
     assert!(handles[0].mac(&LEDGER, &LEDGER, &[b"alice"]).is_none());
-    // A second coordinator delivering the same purpose: ambiguous, so no handle at all.
+    // A second coordinator delivering the same purpose, as a build before the `control` rule
+    // let it (iteration 05): ambiguous, so no handle at all.
+    m.host.store.join_as_before_the_rule();
     let other = serving("handle-c2");
     let second = zoned(&other, &m, zone_task(&[PSEUDONYM])).await;
     let connector = loopback(&m, &other);

@@ -280,6 +280,7 @@
     "host.INVALID_SELECTOR": "invalid_selector",
     "host.MEMBER_NAME_TAKEN": "member_name_taken",
     "host.MEMBER_RECORD_CONFLICT": "member_record_conflict",
+    "host.MEMBERSHIP_CONFLICT": "membership_conflict",
     "host.TASK_BUSY": "task_busy",
     "host.RATE_LIMITED": "rate_limited",
     "host.REPORT_OUT_OF_ORDER": "report_out_of_order",

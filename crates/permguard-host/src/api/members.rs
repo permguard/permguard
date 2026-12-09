@@ -1263,6 +1263,7 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
         | MembershipError::Held(_)
         | MembershipError::NameTaken(_)
         | MembershipError::RecordConflict(_)
+        | MembershipError::MembershipConflict(_)
         | MembershipError::OutOfOrder(_) => ErrorClass::Conflict,
         MembershipError::AssuranceUnavailable(_)
         | MembershipError::Ring(_)

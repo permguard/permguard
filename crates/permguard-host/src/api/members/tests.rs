@@ -82,6 +82,9 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
     let member = Host::new("member-verify-preflight-member");
     let (id, pending) = enrolled(&api, &member, "member-verify-enroll").await;
     let (other_id, other_pending) = enrolled(&api, &member, "member-verify-enroll-other").await;
+    // Two memberships of one coordinator granting one task, as a build before the `control`
+    // rule held them (iteration 05): what is verified here is the request, not the rule.
+    member.store.join_as_before_the_rule();
     member
         .store
         .join(
