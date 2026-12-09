@@ -2470,8 +2470,8 @@ impl Composition {
             );
         }
 
-        if let Some(catalog) = catalog {
-            context = context.with_catalog(catalog);
+        if let Some(catalog) = &catalog {
+            context = context.with_catalog(Arc::clone(catalog));
         }
 
         // Bootstrap is behind us: the volume is claimed and the configuration validated, and the
@@ -2713,6 +2713,10 @@ impl Composition {
                         permguard_host::membership::record::TaskType::DecisionsShip,
                         permguard_stream::engine::ingest::VERSION,
                         Arc::new(permguard_stream::engine::ingest::Ingest {
+                            zones: catalog.clone().map(|catalog| {
+                                Arc::new(permguard_stream::engine::ingest::CatalogZones(catalog))
+                                    as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+                            }),
                             consumer: decisions,
                             pins: Arc::clone(&members)
                                 as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
@@ -2723,6 +2727,12 @@ impl Composition {
                             permguard_host::membership::record::TaskType::EventsShip,
                             permguard_stream::engine::ingest::VERSION,
                             Arc::new(permguard_stream::engine::ingest::Ingest {
+                                zones: catalog.clone().map(|catalog| {
+                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
+                                        catalog,
+                                    ))
+                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+                                }),
                                 consumer: events,
                                 pins: Arc::clone(&members)
                                     as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
@@ -2935,11 +2945,23 @@ impl Composition {
                             Arc::clone(engine)
                                 as Arc<dyn permguard_host::composition::StreamCutovers>,
                             Arc::new(permguard_stream::engine::ingest::Ingest {
+                                zones: catalog.clone().map(|catalog| {
+                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
+                                        catalog,
+                                    ))
+                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+                                }),
                                 consumer: Arc::clone(decisions),
                                 pins: Arc::clone(&pins)
                                     as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
                             }),
                             Arc::new(permguard_stream::engine::ingest::Ingest {
+                                zones: catalog.clone().map(|catalog| {
+                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
+                                        catalog,
+                                    ))
+                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+                                }),
                                 consumer: Arc::clone(events),
                                 pins: pins as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
                             }),

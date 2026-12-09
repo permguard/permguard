@@ -780,6 +780,7 @@ async fn side_with(
     let members = permguard_host::membership::Store::open(&host.volume).expect("the memberships");
     let ship: Arc<dyn permguard_host::membership::task::TaskHandler> = match &engine {
         Some((_, consumer)) => Arc::new(permguard_stream::engine::ingest::Ingest {
+            zones: None,
             consumer: Arc::clone(consumer),
             pins: Arc::clone(&members) as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
         }),
