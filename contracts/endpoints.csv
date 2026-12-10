@@ -36,6 +36,7 @@ control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/push/commit,ac
 control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/push/negotiate,access token,policy.push,plane/control/zone/<zone_id>/ledger/<ledger_id>
 control,policy (notp),GET,/notp/v1/zones/{zone}/ledgers/{ledger}/refs/{name},access token,catalog.read,plane/control/zone/<zone_id>/ledger/<ledger_id>
 control,public keys,GET,/control-plane/v1/keys,no,,
+control,public keys,GET,/control-plane/v1/ring-statement,no,,
 authority,access keys,GET,/authority/v1/service-accounts/{name}/keys,access token,accounts.read,plane/authority
 authority,access keys,POST,/authority/v1/service-accounts/{name}/keys,access token,accounts.write,plane/authority
 authority,access keys,DELETE,/authority/v1/service-accounts/{name}/keys/{access_key},access token,accounts.write,plane/authority

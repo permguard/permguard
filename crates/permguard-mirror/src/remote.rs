@@ -33,6 +33,14 @@ pub trait Remote {
     /// The key ring verifying head statements: the JWKS document bytes.
     fn keyring(&self) -> Result<Vec<u8>, String>;
 
+    /// The Host's presentation and its `control.attest` ring statement, each the canonical CBOR
+    /// `GetRingStatement` answers (iteration 06, D9): what [`crate::verify::verify_anchor`]
+    /// verifies the key ring with under a pinned Host identity. A remote that does not read them,
+    /// a membership's task session that pins its ring already, refuses.
+    fn ring_statement(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        Err("this remote does not answer the Host's ring statement".to_owned())
+    }
+
     /// The advertised ref, when it exists.
     fn get_ref(&self, r#ref: &str) -> Result<Option<RefAnswer>, String>;
 

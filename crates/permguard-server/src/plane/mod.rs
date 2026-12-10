@@ -920,7 +920,7 @@ fn always_open(path: &str, grpc: bool) -> bool {
             )
             || matches!(
                 (service, method),
-                (services::GIT_LIKE_STORE, "GetKeyRing")
+                (services::GIT_LIKE_STORE, "GetKeyRing" | "GetRingStatement")
                     | (services::EVENT_LOG, "GetSigners" | "GetEventConfiguration")
                     | (services::DECISION_LOG, "GetSigners")
                     | (services::POLICY_DECISION_POINT, "GetConfiguration")
@@ -938,6 +938,7 @@ fn always_open(path: &str, grpc: bool) -> bool {
         "/authority/v1/status-lists",
         "/authority/v1/status-lists/*",
         "/control-plane/v1/keys",
+        "/control-plane/v1/ring-statement",
         "/data-plane/v1/keys",
         "/server-host/v1/keys",
         "/decisions/v1/streams/*/*/signers",
@@ -1095,6 +1096,7 @@ mod tests {
         }
         for path in [
             "/server-host/v1/keys",
+            "/control-plane/v1/ring-statement",
             "/events/v1alpha1/zones/z/ledgers/l/signers",
             "/temporal/v1alpha1/zones/z/ledgers/l/signers",
         ] {
@@ -1107,6 +1109,7 @@ mod tests {
         ));
         for open in [
             "/permguard.control.v1.GitLikeStore/GetKeyRing",
+            "/permguard.control.v1.GitLikeStore/GetRingStatement",
             "/permguard.control.v1.EventLog/GetSigners",
             "/permguard.control.v1.EventLog/GetEventConfiguration",
             "/permguard.control.v1.DecisionLog/GetSigners",

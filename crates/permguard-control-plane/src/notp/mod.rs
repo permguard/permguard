@@ -92,6 +92,10 @@ pub struct NotpFacade {
     /// task transport of WP-4.x carries pulls for `policy.mirror` members; the key ring stays open,
     /// being the public keys.
     pub authorization: Arc<permguard_host::composition::Authorization>,
+    /// The Host's presentation and the statement of the ring head statements verify under, which
+    /// `GetRingStatement` answers open, as the key ring (iteration 06, D9): `None` when the Host
+    /// composes no identity to present them under.
+    pub presentation: Option<permguard_host::composition::RingPresentation>,
 }
 
 /// A head statement's `signed_at` is the signing ring's time: the Host's time guard for the ring
@@ -137,6 +141,7 @@ impl NotpFacade {
             audit_refusals,
             metrics,
             authorization,
+            presentation: None,
         }
     }
 
@@ -661,6 +666,33 @@ impl NotpFacade {
                 "`{other}` is not a negotiated compression"
             ))),
         }
+    }
+
+    /// The facade presenting the Host and its ring through `presentation` (iteration 06, D9).
+    pub fn with_presentation(
+        mut self,
+        presentation: Option<permguard_host::composition::RingPresentation>,
+    ) -> Self {
+        self.presentation = presentation;
+        self
+    }
+
+    /// The Host's presentation and the statement of its `control.attest` ring, the same bytes on
+    /// both surfaces (iteration 06, D9): what a caller that pins the Host identity verifies the
+    /// key ring with before it trusts a head statement.
+    pub fn ring_statement(&self) -> Result<permguard_host::composition::Presented, ApiError> {
+        let unavailable = |detail: String| {
+            ApiError::new(
+                permguard_core::ErrorClass::Unavailable,
+                permguard_core::codes::host::IDENTITY_UNAVAILABLE,
+                detail,
+            )
+        };
+        self.presentation
+            .as_ref()
+            .ok_or_else(|| unavailable("no Host identity presents this plane's ring".to_owned()))?
+            .present()
+            .map_err(|error| unavailable(format!("the ring statement: {error}")))
     }
 
     /// The key ring, as the JWKS document both surfaces serve.

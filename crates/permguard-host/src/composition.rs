@@ -210,6 +210,7 @@ pub struct Declaration {
     reads_holds: bool,
     gc_jobs: Vec<&'static str>,
     feeds_trust: bool,
+    presented: Vec<RingId>,
 }
 
 impl Declaration {
@@ -237,6 +238,13 @@ impl Declaration {
     /// Declares that this Plane reads the public set of `ring`, to publish it or verify with it.
     pub fn reads_public_keys(mut self, ring: RingId) -> Self {
         self.public_rings.push(ring);
+        self
+    }
+
+    /// Declares that this Plane answers the Host's presentation and the statement of `ring`, a
+    /// ring it signs under, to a caller that pins the Host identity (iteration 06, D9).
+    pub fn presents_ring(mut self, ring: RingId) -> Self {
+        self.presented.push(ring);
         self
     }
 
@@ -509,6 +517,7 @@ pub struct Host {
     hub: Option<Arc<crate::membership::watch::Hub>>,
     memberships: Option<Arc<dyn ServingMembers>>,
     mirror_tasks: Option<Arc<dyn MirrorTasks>>,
+    presenter: Option<Arc<dyn Presenter>>,
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     streams: Option<Arc<dyn StreamEngine>>,
@@ -541,6 +550,7 @@ pub struct HostBuilder {
     hub: Option<Arc<crate::membership::watch::Hub>>,
     memberships: Option<Arc<dyn ServingMembers>>,
     mirror_tasks: Option<Arc<dyn MirrorTasks>>,
+    presenter: Option<Arc<dyn Presenter>>,
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     streams: Option<Arc<dyn StreamEngine>>,
@@ -668,6 +678,13 @@ impl HostBuilder {
         self
     }
 
+    /// What the Host presents of itself and of its rings (iteration 06, D9): handed to a Plane
+    /// that declared a ring it presents.
+    pub fn presenter(mut self, presenter: Arc<dyn Presenter>) -> Self {
+        self.presenter = Some(presenter);
+        self
+    }
+
     /// The volume's holds (WP-7.3c): handed to a Plane that declared it reads them.
     pub fn holds(mut self, holds: Arc<dyn crate::holds::HoldStore>) -> Self {
         self.holds = Some(holds);
@@ -695,6 +712,7 @@ impl HostBuilder {
             hub: self.hub,
             memberships: self.memberships,
             mirror_tasks: self.mirror_tasks,
+            presenter: self.presenter,
             holds: self.holds,
             gc_jobs: self.gc_jobs,
             streams: self.streams,
@@ -791,6 +809,20 @@ impl Host {
                     .strip_prefix(plane.as_str())
                     .and_then(|rest| rest.strip_prefix('.'))
                     .is_none_or(str::is_empty)
+        }) {
+            return Err(CompositionError::ForeignRing {
+                plane,
+                ring: ring.as_str().to_owned(),
+            });
+        }
+        // A Plane presents only a ring it signs under: the statement it answers is of the keys its
+        // own artifacts verify with, never another Plane's or the Host identity's (iteration 06, D9).
+        if let Some(ring) = declaration.presented.iter().find(|ring| {
+            **ring == HOST_IDENTITY
+                || !declaration
+                    .signers
+                    .iter()
+                    .any(|(_, signed)| signed == *ring)
         }) {
             return Err(CompositionError::ForeignRing {
                 plane,
@@ -1070,6 +1102,10 @@ impl Host {
                 })
                 .then(|| self.mirror_tasks.clone())
                 .flatten(),
+            presenter: (!declaration.presented.is_empty())
+                .then(|| self.presenter.clone())
+                .flatten(),
+            presented: declaration.presented.clone(),
             holds: declaration
                 .reads_holds
                 .then(|| self.holds.clone())
@@ -1116,6 +1152,8 @@ pub struct Registration {
     time: Arc<TimeGuard>,
     memberships: Option<Arc<dyn ServingMembers>>,
     mirror_tasks: Option<Arc<dyn MirrorTasks>>,
+    presenter: Option<Arc<dyn Presenter>>,
+    presented: Vec<RingId>,
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     declared_gc_jobs: Vec<&'static str>,
@@ -1263,6 +1301,69 @@ pub trait MirrorTasks: Send + Sync {
     ) -> BoxFuture<'a, Result<Box<dyn MirrorWatch>, MirrorRefusal>>;
 }
 
+/// What a Host presents to a caller that pins its identity rather than trusting a transport
+/// (iteration 06, D9): its presentation, and the statement of one of its rings.
+pub trait Presenter: Send + Sync {
+    /// The Host's presentation, as a peer session carries it: its identity document, its
+    /// successions and its first public key, the chain a pin of its first fingerprint verifies.
+    fn presentation(&self) -> Result<Vec<u8>, String>;
+
+    /// The statement of `ring`, as [`crate::membership::record::RingStatement::encode`] writes
+    /// it: its published keys and the identity-signed binding of their set at its epoch.
+    fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String>;
+}
+
+/// The Host's presentation and the statement of one ring, as `GetRingStatement` answers them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Presented {
+    pub presentation: Vec<u8>,
+    pub statement: Vec<u8>,
+}
+
+/// A Plane's handle on the ring it presents (iteration 06, D9).
+#[derive(Clone)]
+pub struct RingPresentation {
+    ring: RingId,
+    presenter: Arc<dyn Presenter>,
+}
+
+impl std::fmt::Debug for RingPresentation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RingPresentation")
+            .field("ring", &self.ring.as_str())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RingPresentation {
+    /// The ring this handle presents.
+    pub fn ring(&self) -> RingId {
+        self.ring
+    }
+
+    /// The presentation and the statement, the statement read first: an identity rotation
+    /// between the two reads leaves a presentation that still holds the epoch the binding was
+    /// signed at, never a binding under an identity key the presentation does not name.
+    pub fn present(&self) -> Result<Presented, String> {
+        let statement = self.presenter.ring_statement(self.ring)?;
+        let presentation = self.presenter.presentation()?;
+        Ok(Presented {
+            presentation,
+            statement,
+        })
+    }
+}
+
+impl Presenter for crate::api::HostApi {
+    fn presentation(&self) -> Result<Vec<u8>, String> {
+        crate::api::HostApi::presentation(self)
+    }
+
+    fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
+        crate::api::HostApi::ring_statement(self, ring.as_str())
+    }
+}
+
 impl MirrorTasks for crate::api::HostApi {
     fn mirror_tasks(&self) -> Vec<MirrorTask> {
         crate::api::HostApi::mirror_tasks(self)
@@ -1381,6 +1482,21 @@ impl Registration {
         Ok(self.public.get(&ring).map(|keys| PublicKeys {
             ring,
             keys: Arc::clone(keys),
+        }))
+    }
+
+    /// The presentation of `ring` (iteration 06, D9): `None` when the Host composes no identity
+    /// to present it under.
+    pub fn ring_presentation(
+        &self,
+        ring: RingId,
+    ) -> Result<Option<RingPresentation>, CompositionError> {
+        if !self.presented.contains(&ring) {
+            return Err(self.undeclared(format!("the presentation of `{}`", ring.as_str())));
+        }
+        Ok(self.presenter.as_ref().map(|presenter| RingPresentation {
+            ring,
+            presenter: Arc::clone(presenter),
         }))
     }
 
@@ -4725,6 +4841,83 @@ mod tests {
         assert!(matches!(
             host.register(Declaration::new("intruder").signs::<Borrowed>()),
             Err(CompositionError::ForeignRing { .. })
+        ));
+    }
+
+    struct Fixed;
+    impl Presenter for Fixed {
+        fn presentation(&self) -> Result<Vec<u8>, String> {
+            Ok(b"presentation".to_vec())
+        }
+        fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
+            Ok(ring.as_str().as_bytes().to_vec())
+        }
+    }
+
+    /// Iteration 06, D9: a Plane presents the ring it signs under, and the handle answers the
+    /// statement of that ring beside the Host's presentation.
+    #[test]
+    fn a_plane_presents_the_ring_it_signs_under() {
+        let registration = Host::builder()
+            .presenter(Arc::new(Fixed))
+            .build()
+            .register(
+                Declaration::new("control")
+                    .signs::<HeadStatementV1>()
+                    .presents_ring(CONTROL_ATTEST),
+            )
+            .expect("the declaration registers");
+        let presented = registration
+            .ring_presentation(CONTROL_ATTEST)
+            .expect("declared")
+            .expect("a presenter is composed")
+            .present()
+            .expect("presented");
+        assert_eq!(presented.presentation, b"presentation");
+        assert_eq!(presented.statement, CONTROL_ATTEST.as_str().as_bytes());
+
+        // Declared, with no presenter composed: nothing to present, not a refusal.
+        let registration = Host::builder()
+            .build()
+            .register(
+                Declaration::new("control")
+                    .signs::<HeadStatementV1>()
+                    .presents_ring(CONTROL_ATTEST),
+            )
+            .expect("the declaration registers");
+        assert!(
+            registration
+                .ring_presentation(CONTROL_ATTEST)
+                .expect("declared")
+                .is_none()
+        );
+    }
+
+    /// Iteration 06, D9: a Plane never presents another Plane's ring or the Host identity's, and
+    /// never a ring it did not declare.
+    #[test]
+    fn a_plane_presents_no_ring_it_does_not_sign_under() {
+        let host = Host::builder().presenter(Arc::new(Fixed)).build();
+        for ring in [DATA_ATTEST, HOST_IDENTITY, HOST_OPERATIONS] {
+            assert!(
+                matches!(
+                    host.register(
+                        Declaration::new("control")
+                            .signs::<HeadStatementV1>()
+                            .presents_ring(ring),
+                    ),
+                    Err(CompositionError::ForeignRing { .. })
+                ),
+                "{}",
+                ring.as_str()
+            );
+        }
+        let registration = host
+            .register(Declaration::new("control").signs::<HeadStatementV1>())
+            .expect("the declaration registers");
+        assert!(matches!(
+            registration.ring_presentation(CONTROL_ATTEST),
+            Err(CompositionError::Undeclared { .. })
         ));
     }
 }

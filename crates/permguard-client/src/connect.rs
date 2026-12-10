@@ -98,6 +98,15 @@ impl Remote for AnyRemote {
         }
     }
 
+    fn ring_statement(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        match self {
+            #[cfg(feature = "http")]
+            Self::Http(remote) => remote.ring_statement(),
+            #[cfg(feature = "grpc")]
+            Self::Grpc(remote) => remote.ring_statement(),
+        }
+    }
+
     fn get_ref(&self, r#ref: &str) -> Result<Option<RefAnswer>, String> {
         match self {
             #[cfg(feature = "http")]

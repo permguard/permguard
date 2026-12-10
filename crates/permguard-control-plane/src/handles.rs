@@ -69,6 +69,9 @@ pub fn declaration() -> Declaration {
         // The manifest of an export, signed by the Host under `host.operations` (WP-7.10).
         .signs::<LedgerExportV1>()
         .reads_public_keys(DATA_ATTEST)
+        // The Host's presentation and the statement of the ring its heads verify under, which a
+        // CLI that pins the Host identity reads before a pull (iteration 06, D9).
+        .presents_ring(permguard_host::composition::CONTROL_ATTEST)
         .audits::<ControlPlaneAudit>()
         .mutates(crate::store::REFS_DOMAIN)
         // Every catalog mutation is an operation of the transaction (WP-7.3a).
@@ -386,6 +389,17 @@ pub(crate) fn import_signer_for_tests(keys: TestRing) -> Signer<ImportCheckpoint
         .ok()
         .and_then(|registration| registration.signer::<ImportCheckpointV1>().ok().flatten())
         .unwrap_or_else(|| unreachable!("a declared signer over a composed ring"))
+}
+
+/// The Host's presentation and the statement of `control.attest` (iteration 06, D9): `None` when
+/// no Host registered the plane or none composes an identity.
+pub fn ring_presentation(
+    context: &PlaneContext<'_>,
+) -> Option<permguard_host::composition::RingPresentation> {
+    registration(context)?
+        .ring_presentation(permguard_host::composition::CONTROL_ATTEST)
+        .ok()
+        .flatten()
 }
 
 /// This plane's own public set, to publish, when its signing ring is composed.

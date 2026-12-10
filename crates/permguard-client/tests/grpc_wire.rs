@@ -400,6 +400,16 @@ impl GitLikeStore for FakePlane {
             jwks: br#"{"keys":[]}"#.to_vec(),
         }))
     }
+
+    async fn get_ring_statement(
+        &self,
+        _request: Request<proto::GetRingStatementRequest>,
+    ) -> Result<Response<proto::GetRingStatementResponse>, Status> {
+        Ok(Response::new(proto::GetRingStatementResponse {
+            presentation: b"presentation".to_vec(),
+            statement: b"statement".to_vec(),
+        }))
+    }
 }
 
 /// Starts the fake plane on an ephemeral port and answers its address.
@@ -644,6 +654,18 @@ fn the_key_ring_comes_over_the_same_channel() {
     let (url, _) = serve();
     let jwks = remote(&url).keyring().expect("the ring is served");
     assert!(String::from_utf8_lossy(&jwks).contains("keys"));
+}
+
+/// Iteration 06, D9: the presentation and the ring statement ride the same channel, each its own
+/// field, as the plane sent them.
+#[test]
+fn the_ring_statement_comes_over_the_same_channel() {
+    let (url, _) = serve();
+    let (presentation, statement) = remote(&url)
+        .ring_statement()
+        .expect("the statement is served");
+    assert_eq!(presentation, b"presentation");
+    assert_eq!(statement, b"statement");
 }
 
 #[test]

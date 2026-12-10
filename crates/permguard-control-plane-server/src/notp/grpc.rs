@@ -14,9 +14,9 @@ use super::NotpFacade;
 use crate::v1::git_like_store_server::GitLikeStore;
 use crate::v1::{
     CommitPushRequest, CommitPushResponse, FetchObjectsRequest, FetchObjectsResponse,
-    GetKeyRingRequest, GetKeyRingResponse, GetRefRequest, GetRefResponse, NegotiatePullRequest,
-    NegotiatePullResponse, NegotiatePushRequest, NegotiatePushResponse, UploadObjectsRequest,
-    UploadObjectsResponse,
+    GetKeyRingRequest, GetKeyRingResponse, GetRefRequest, GetRefResponse, GetRingStatementRequest,
+    GetRingStatementResponse, NegotiatePullRequest, NegotiatePullResponse, NegotiatePushRequest,
+    NegotiatePushResponse, UploadObjectsRequest, UploadObjectsResponse,
 };
 use crate::wire;
 
@@ -272,6 +272,19 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
     ) -> Result<Response<GetKeyRingResponse>, Status> {
         match self.0.keyring() {
             Ok(jwks) => Ok(Response::new(GetKeyRingResponse { jwks })),
+            Err(error) => Err(wire::grpc_error(&error, self.0.disclosure)),
+        }
+    }
+
+    async fn get_ring_statement(
+        &self,
+        _request: Request<GetRingStatementRequest>,
+    ) -> Result<Response<GetRingStatementResponse>, Status> {
+        match self.0.ring_statement() {
+            Ok(presented) => Ok(Response::new(GetRingStatementResponse {
+                presentation: presented.presentation,
+                statement: presented.statement,
+            })),
             Err(error) => Err(wire::grpc_error(&error, self.0.disclosure)),
         }
     }

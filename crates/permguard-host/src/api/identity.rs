@@ -223,6 +223,42 @@ impl HostApi {
         )
     }
 
+    /// The Host's presentation, as a peer session carries it (iteration 06, D9): what a caller
+    /// that pins the first fingerprint verifies with [`identity::verify_published`].
+    pub fn presentation(&self) -> Result<Vec<u8>, String> {
+        let identity = self.served_identity()?;
+        let presented = identity.presented().map_err(|error| error.to_string())?;
+        crate::session::record::Presentation {
+            document: presented.document,
+            successions: presented.successions,
+            first_public_key: identity.first_public_key().to_vec(),
+        }
+        .encode()
+        .map_err(|error| error.to_string())
+    }
+
+    /// The statement of the ring `ring` this Host composes, its keys and the identity-signed
+    /// binding of their set (iteration 06, D9): refused while the ring holds no binding of its
+    /// epoch, or under a retired identity.
+    pub fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
+        self.served_identity()?;
+        let ring = self
+            .keys
+            .ring(ring)
+            .ok_or_else(|| format!("this Host composes no ring `{ring}`"))?;
+        crate::membership::statement_of(ring)
+            .map_err(|error| error.to_string())?
+            .encode()
+            .map_err(|error| error.to_string())
+    }
+
+    /// The identity this process serves, for a presentation: none open, or one reset, presents
+    /// nothing.
+    fn served_identity(&self) -> Result<&Identity, String> {
+        self.host_identity()
+            .map_err(|_| "no Host identity is served on this process".to_owned())
+    }
+
     /// The Host identity, or the refusal a route without one answers.
     pub(super) fn host_identity(&self) -> Result<&Identity, Refusal> {
         let identity = self.open_identity()?;

@@ -273,6 +273,28 @@ impl Remote for HttpRemote {
         self.get_json(&format!("{}/control-plane/v1/keys", self.prefix))
     }
 
+    fn ring_statement(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        use base64::Engine as _;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RingStatementAnswer {
+            presentation: String,
+            statement: String,
+        }
+        let body = self.get_json(&format!("{}/control-plane/v1/ring-statement", self.prefix))?;
+        let answer = serde_json::from_slice::<RingStatementAnswer>(&body)
+            .map_err(|error| format!("the ring statement answer does not parse: {error}"))?;
+        let decode = |text: &str, what: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(text)
+                .map_err(|error| format!("the {what} is not base64url: {error}"))
+        };
+        Ok((
+            decode(&answer.presentation, "Host presentation")?,
+            decode(&answer.statement, "ring statement")?,
+        ))
+    }
+
     fn imported_head(&self, r#ref: &str) -> Result<Option<String>, String> {
         Ok(self
             .imported

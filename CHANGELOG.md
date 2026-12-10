@@ -19,6 +19,9 @@ is cut.
 
 ### Added
 
+- **The Control Plane presents its Host and its signing ring: `GET /control-plane/v1/ring-statement`, `GitLikeStore/GetRingStatement`.**
+  Open as the key ring is, both answer the Host's presentation and the statement of its `control.attest` ring, the same canonical CBOR on both transports, never cached; `503 identity_unavailable` when no Host identity presents it.
+  A client that pins the Host identity's first fingerprint verifies the key ring through them before it trusts a head statement, following an identity rotation through its chain and a ring rotation through its binding.
 - **A member holds one `control` coordinator.**
   `policy.mirror`, `decisions.ship`, `events.ship`, `events.import` and `zone.secrets` are tasks of the `control` kind: a member's live `control` memberships name one coordinator and grant no task type twice over overlapping selectors.
   A join that would break this is refused `membership_conflict` before the enrollment is sent, and a Host running a Control Plane joins no remote `control` coordinator.

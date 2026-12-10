@@ -49,6 +49,10 @@ Beside them: the manifests a reader refuses, unsorted, duplicated, empty, not pr
 `notp.py` computes them under the owner decisions of 2026-10-14, the signing key the RFC 8032 section 7.1 test 1 key; `crates/permguard-notp/tests/notp_vectors.rs` reproduces them, verifies the statement and checks the freshness verdicts over the ref digest.
 The head statement moved here from `evidence.json`: its target form replaces today's.
 
+`ring-statement.json` freezes what NOTP's `GetRingStatement` answers (iteration 06, D9): the Host's presentation, the statement of its `control.attest` ring, the REST document carrying both base64url, and the gRPC response's protobuf bytes.
+`ring_statement.py` computes them with the identity of `identity.py` rotated once, the RFC 8032 section 7.1 test 1 key at epoch 1 and the test 2 key at epoch 2, which binds a ring holding the test 3 key.
+`crates/permguard-client/tests/ring_statement_vectors.rs` reproduces the records and verifies them under the epoch-1 pin; `crates/permguard-control-plane-server/src/notp/http.rs` checks that both transports answer these bytes.
+
 `plan.json` freezes a destructive operation's plan records (WP-3.9): a key revocation's plan body and digest, the plan receipt naming it, COSE_Sign1 `permguard.operation.plan.v1`, and a second operator's approval, COSE_Sign1 `permguard.operation.approval.v1`, both under a `host.operations` key.
 `plan.py` computes them under the owner decisions of 2026-10-11, the `host.operations` key the RFC 8032 section 7.1 test 2 key; `crates/permguard-host/tests/plan_vectors.rs` reproduces them, verifies both envelopes with the published key and refuses each in the other's place.
 

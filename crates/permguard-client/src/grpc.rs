@@ -1404,6 +1404,18 @@ impl Remote for GrpcRemote {
         Ok(answer.jwks)
     }
 
+    fn ring_statement(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let mut client = self.store();
+        let answer = self
+            .channel
+            .call(
+                "GetRingStatement",
+                client.get_ring_statement(proto::GetRingStatementRequest {}),
+            )
+            .map_err(|status| self.refused(status))?;
+        Ok((answer.presentation, answer.statement))
+    }
+
     fn get_ref(&self, r#ref: &str) -> Result<Option<RefAnswer>, String> {
         let (zone, ledger) = self.bound()?;
         let mut client = self.store();

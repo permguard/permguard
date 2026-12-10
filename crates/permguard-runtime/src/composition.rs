@@ -3361,6 +3361,8 @@ impl Composition {
             host = host
                 // The garbage-collection jobs the Planes provide to the Host API (WP-7.11b).
                 .gc_jobs(api.gc_jobs())
+                // The presentation and ring statements a pinning caller reads (iteration 06, D9).
+                .presenter(Arc::clone(&api) as Arc<dyn permguard_host::composition::Presenter>)
                 .memberships(api);
         }
         let host = host.build();

@@ -25,6 +25,9 @@ service GitLikeStore {
   rpc FetchObjects(FetchObjectsRequest) returns (FetchObjectsResponse);
   // The ring that verifies head statements, as a JWKS document.
   rpc GetKeyRing(GetKeyRingRequest) returns (GetKeyRingResponse);
+  // The Host's presentation and the statement of that ring, which a caller
+  // that pins the Host identity verifies the ring with (iteration 06, D9).
+  rpc GetRingStatement(GetRingStatementRequest) returns (GetRingStatementResponse);
 }
 
 message GetRefRequest {
@@ -162,4 +165,15 @@ message GetKeyRingRequest {}
 message GetKeyRingResponse {
   // The JWKS document, as JSON — the same bytes the HTTP endpoint serves.
   bytes jwks = 1;
+}
+
+message GetRingStatementRequest {}
+
+message GetRingStatementResponse {
+  // The Host's presentation, canonical CBOR: its identity document, its
+  // successions and its first public key.
+  bytes presentation = 1;
+  // The `control.attest` ring statement, canonical CBOR: the ring, its epoch,
+  // its suite, its keys and their identity-signed binding.
+  bytes statement = 2;
 }

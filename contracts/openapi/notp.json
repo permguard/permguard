@@ -671,10 +671,75 @@
           "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
+    },
+    "/control-plane/v1/ring-statement": {
+      "get": {
+        "operationId": "getRingStatement",
+        "summary": "The Host's presentation and its control.attest ring statement",
+        "description": "Open, as the key ring is: public keys and their signatures. A caller that pins the Host identity verifies the presentation from its first fingerprint and the statement under that identity, then trusts the key ring only as the statement binds it (iteration 06, D9).",
+        "responses": {
+          "200": {
+            "description": "The presentation and the statement, never cached.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`: a rotation is followed on the next read."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RingStatement"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No Host identity presents the ring, or the ring holds no identity-signed binding of its epoch yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.control.v1.GitLikeStore/GetRingStatement",
+        "x-permguard-endpoint": {
+          "plane": "control",
+          "category": "public keys",
+          "credential": "no"
+        }
+      }
     }
   },
   "components": {
-    "schemas": {}
+    "schemas": {
+      "RingStatement": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "presentation",
+          "statement"
+        ],
+        "properties": {
+          "presentation": {
+            "type": "string",
+            "description": "The Host's presentation, canonical CBOR, base64url without padding: its identity document, its successions and its first public key.",
+            "x-grpc-field": "presentation"
+          },
+          "statement": {
+            "type": "string",
+            "description": "The `control.attest` ring statement, canonical CBOR, base64url without padding: the ring, its epoch, its suite, its keys and their identity-signed binding.",
+            "x-grpc-field": "statement"
+          }
+        },
+        "x-grpc-message": "permguard.control.v1.GetRingStatementResponse"
+      }
+    }
   },
   "x-grpc-unmapped": [
     {
@@ -688,6 +753,11 @@
       "fields": [
         "jwks"
       ]
+    },
+    {
+      "message": "permguard.control.v1.GetRingStatementRequest",
+      "note": "an empty request",
+      "fields": []
     }
   ]
 }

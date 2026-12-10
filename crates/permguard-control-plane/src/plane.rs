@@ -643,47 +643,50 @@ fn notp_facade(
         return None;
     }
 
-    Some(crate::notp::NotpFacade::new(
-        std::sync::Arc::clone(catalog),
-        ledgers,
-        keys,
-        authority,
-        crate::engine::EngineLimits {
-            max_batch_bytes: config.notp_max_batch_bytes(),
-            max_batch_objects: config.notp_max_batch_objects(),
-            max_push_objects: config.notp_max_push_objects(),
-            max_push_bytes: config.notp_max_push_bytes(),
-            ledger_quota_bytes: config.notp_ledger_quota_bytes(),
-        },
-        crate::engine::TransferPolicy {
-            ttl: config.notp_transfer_ttl(),
-            grace: config.gc_grace(),
-        },
-        mutations,
-        crate::handles::registration(context).and_then(|registration| registration.hints()),
-        // The ingest gate reads the deployment's opt-ins, not the build's: a plane that has not
-        // enabled a provisional runtime refuses the push rather than storing a ledger it would
-        // then refuse to serve.
-        // And its profile: a `regulated` deployment refuses a partition its engine warns about,
-        // here as at every plane's load (the Cedar compile gate).
-        {
-            let enabled = permguard_languages::registry::Enabled::from_names(
-                config.experimental_enabled_names(),
-            );
-            let regulated = permguard_core::assurance::AssuranceProfile::Regulated;
-            if config.assurance().profile().at_least(regulated) {
-                enabled.refusing_warnings()
-            } else {
-                enabled
-            }
-        },
-        config.notp_compression(),
-        crate::handles::audit(context),
-        config.error_detail(),
-        config.audit_refusals(),
-        context.metrics().clone(),
-        crate::handles::authorization(context),
-    ))
+    Some(
+        crate::notp::NotpFacade::new(
+            std::sync::Arc::clone(catalog),
+            ledgers,
+            keys,
+            authority,
+            crate::engine::EngineLimits {
+                max_batch_bytes: config.notp_max_batch_bytes(),
+                max_batch_objects: config.notp_max_batch_objects(),
+                max_push_objects: config.notp_max_push_objects(),
+                max_push_bytes: config.notp_max_push_bytes(),
+                ledger_quota_bytes: config.notp_ledger_quota_bytes(),
+            },
+            crate::engine::TransferPolicy {
+                ttl: config.notp_transfer_ttl(),
+                grace: config.gc_grace(),
+            },
+            mutations,
+            crate::handles::registration(context).and_then(|registration| registration.hints()),
+            // The ingest gate reads the deployment's opt-ins, not the build's: a plane that has not
+            // enabled a provisional runtime refuses the push rather than storing a ledger it would
+            // then refuse to serve.
+            // And its profile: a `regulated` deployment refuses a partition its engine warns about,
+            // here as at every plane's load (the Cedar compile gate).
+            {
+                let enabled = permguard_languages::registry::Enabled::from_names(
+                    config.experimental_enabled_names(),
+                );
+                let regulated = permguard_core::assurance::AssuranceProfile::Regulated;
+                if config.assurance().profile().at_least(regulated) {
+                    enabled.refusing_warnings()
+                } else {
+                    enabled
+                }
+            },
+            config.notp_compression(),
+            crate::handles::audit(context),
+            config.error_detail(),
+            config.audit_refusals(),
+            context.metrics().clone(),
+            crate::handles::authorization(context),
+        )
+        .with_presentation(crate::handles::ring_presentation(context)),
+    )
 }
 
 /// The catalog's facade under `context`, when this build composes a catalog: the same facade for

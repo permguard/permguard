@@ -217,3 +217,99 @@ pub fn verify_statement(
         )),
     }
 }
+
+/// A Host's `control.attest` ring, verified under the Host identity a caller pins (iteration 06,
+/// D9): what a head statement from that Host verifies under, whoever serves the key ring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Anchor {
+    /// The Host id the identity names.
+    pub host_id: [u8; 16],
+    /// The fingerprint of the identity's epoch-1 key: what a pin names.
+    pub first_fingerprint: String,
+    /// The fingerprint of the identity's current key, an identity rotation followed.
+    pub fingerprint: String,
+    /// The ring's epoch, as the binding names it.
+    pub epoch: u64,
+    /// The digest of the ring's key set, as the binding names it.
+    pub key_set_digest: Digest,
+    /// The ring's keys, as the JWKS document [`verify_statement`] reads.
+    pub jwks: Vec<u8>,
+}
+
+/// Verifies what `GetRingStatement` answers (iteration 06, D9, D10):
+///
+/// 1. the presentation's identity chain, walked from its epoch-1 key through every succession,
+///    an identity rotation followed with no prompt;
+/// 2. that epoch-1 key's fingerprint against `pin`, the fingerprint the operator pinned; `None`
+///    only on a first contact, whose [`Anchor::first_fingerprint`] the operator confirms before it
+///    is pinned, and nothing is trusted meanwhile;
+/// 3. the statement: the `control.attest` ring of the same Host, its binding signed by one of the
+///    identity's keys and valid at `now`, its keys digesting to the set the binding names, a ring
+///    rotation followed through its new binding with no prompt.
+///
+/// An identity reset starts a new chain from another epoch-1 key, and fails 2 until the operator
+/// pins the new fingerprint.
+pub fn verify_anchor(
+    presentation: &[u8],
+    statement: &[u8],
+    pin: Option<&str>,
+    now: u64,
+) -> Result<Anchor, String> {
+    use permguard_host::identity::verify_published;
+    use permguard_host::membership::record::RingStatement;
+    use permguard_host::session::record::Presentation;
+
+    let presented = Presentation::decode(presentation)
+        .map_err(|error| format!("the Host presentation does not parse: {error}"))?;
+    let verified = verify_published(
+        &presented.document,
+        &presented.successions,
+        &presented.first_public_key,
+    )
+    .map_err(|error| format!("the Host identity does not verify: {error}"))?;
+    if let Some(pin) = pin
+        && verified.first_fingerprint() != pin
+    {
+        return Err(format!(
+            "the server presents the Host identity `{}`, not the pinned `{pin}`",
+            verified.first_fingerprint()
+        ));
+    }
+
+    const RING: &str = permguard_host::keys::ring::CONTROL_ATTEST;
+    let statement = RingStatement::decode(statement)
+        .map_err(|error| format!("the ring statement does not parse: {error}"))?;
+    if statement.ring != RING {
+        return Err(format!(
+            "the ring statement is of `{}`, not `{RING}`",
+            statement.ring
+        ));
+    }
+    let binding = permguard_host::membership::verify_statement(&statement, &verified, Some(now))
+        .map_err(|error| format!("the ring statement does not verify: {error}"))?;
+
+    let keys = statement
+        .keys
+        .iter()
+        .map(|text| serde_json::from_str::<serde_json::Value>(text))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("a key of the ring statement does not parse: {error}"))?;
+    let jwks = serde_json::to_vec(&serde_json::json!({ "keys": keys }))
+        .map_err(|error| format!("the ring's keys: {error}"))?;
+    // The set as a head statement names it, read from the keys a pull will verify with: the
+    // same digest the binding vouches for, or nothing is trusted.
+    let key_set_digest = key_set_digest_of(&jwks, binding.epoch)?;
+    if key_set_digest != Digest::from_raw(binding.key_set_digest) {
+        return Err(format!(
+            "the keys of `{RING}` do not digest to the set the Host identity binds"
+        ));
+    }
+    Ok(Anchor {
+        host_id: verified.host_id,
+        first_fingerprint: verified.first_fingerprint().to_owned(),
+        fingerprint: verified.fingerprint().to_owned(),
+        epoch: binding.epoch,
+        key_set_digest,
+        jwks,
+    })
+}

@@ -50,6 +50,7 @@ pub(crate) fn routes(facade: NotpFacade) -> Router {
             "/notp/v1/zones/{zone}/ledgers/{ledger}/objects/fetch",
             post(fetch),
         )
+        .route("/control-plane/v1/ring-statement", get(ring_statement))
         .route_layer(axum::middleware::from_fn_with_state(
             facade.clone(),
             declared_notp,
@@ -133,6 +134,26 @@ async fn get_ref(
             answered.encode().map_err(|error| unencodable(error).into())
         });
     answer(&facade, outcome)
+}
+
+/// `GET /control-plane/v1/ring-statement`, open as the key ring (iteration 06, D9): the Host's
+/// presentation and the statement of `control.attest`, each the canonical CBOR `GetRingStatement`
+/// carries, base64url without padding in a JSON document. Never cached: a rotation is followed
+/// on the next read.
+async fn ring_statement(State(facade): State<NotpFacade>) -> Response {
+    use base64::Engine as _;
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    match facade.ring_statement() {
+        Ok(presented) => (
+            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            axum::Json(serde_json::json!({
+                "presentation": encode(&presented.presentation),
+                "statement": encode(&presented.statement),
+            })),
+        )
+            .into_response(),
+        Err(error) => wire::http_error(&error, facade.disclosure),
+    }
 }
 
 /// An answer that could not be encoded: a fault of this plane, never of the request.
@@ -728,6 +749,137 @@ mod tests {
                 .code,
             permguard_core::codes::notp::BODY_REJECTED
         );
+    }
+
+    /// The presentation of `contracts/vectors/ring-statement.json`, through the Host's handle as
+    /// the Control Plane declares it.
+    fn golden_presentation() -> (
+        permguard_host::composition::RingPresentation,
+        serde_json::Value,
+    ) {
+        use permguard_host::composition::{
+            CONTROL_ATTEST, Declaration, HeadStatementV1, Host, Presenter, RingId,
+        };
+
+        struct Golden {
+            presentation: Vec<u8>,
+            statement: Vec<u8>,
+        }
+        impl Presenter for Golden {
+            fn presentation(&self) -> Result<Vec<u8>, String> {
+                Ok(self.presentation.clone())
+            }
+            fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
+                assert_eq!(ring, CONTROL_ATTEST, "the Plane presents its own ring");
+                Ok(self.statement.clone())
+            }
+        }
+
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../contracts/vectors/ring-statement.json"
+        ))
+        .expect("the vectors parse");
+        let hex = |name: &str| {
+            let text = vectors[name].as_str().expect("hex text");
+            (0..text.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+                .collect::<Vec<u8>>()
+        };
+        let presentation = Host::builder()
+            .presenter(Arc::new(Golden {
+                presentation: hex("presentation"),
+                statement: hex("statement"),
+            }))
+            .build()
+            .register(
+                Declaration::new(permguard_control_plane::PLANE)
+                    .signs::<HeadStatementV1>()
+                    .presents_ring(CONTROL_ATTEST),
+            )
+            .expect("the declaration registers")
+            .ring_presentation(CONTROL_ATTEST)
+            .expect("the ring is declared")
+            .expect("a presenter is composed");
+        (presentation, vectors)
+    }
+
+    async fn ring_statement_over_rest(facade: NotpFacade) -> (StatusCode, Option<String>, Vec<u8>) {
+        let answer = routes(facade)
+            .oneshot(
+                HttpRequest::get("/control-plane/v1/ring-statement")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("the route answers");
+        let status = answer.status();
+        let cache = answer
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .expect("a body");
+        (status, cache, body.to_vec())
+    }
+
+    /// Iteration 06, D9: both transports answer the bytes the independent generator computed,
+    /// to a caller nothing authenticated, and REST never lets a cache keep them.
+    #[tokio::test]
+    async fn test_both_transports_answer_the_ring_statement_of_the_golden_vector() {
+        use crate::v1::git_like_store_server::GitLikeStore;
+
+        let (presentation, vectors) = golden_presentation();
+        let (facade, _, _) = testing_facade_with(None, None);
+        let facade = facade.with_presentation(Some(presentation));
+
+        let (status, cache, body) = ring_statement_over_rest(facade.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert_eq!(
+            String::from_utf8(body).expect("JSON text"),
+            vectors["rest"].as_str().expect("the REST document")
+        );
+
+        let answered = GitLikeStore::get_ring_statement(
+            &crate::served::Served(facade),
+            tonic::Request::new(crate::v1::GetRingStatementRequest {}),
+        )
+        .await
+        .expect("the gRPC method answers")
+        .into_inner();
+        let text = vectors["grpc"].as_str().expect("hex text");
+        let expected: Vec<u8> = (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+            .collect();
+        assert_eq!(prost::Message::encode_to_vec(&answered), expected);
+    }
+
+    /// Iteration 06, D9: a Control Plane no Host identity presents answers that it cannot, on both
+    /// transports, never an empty or a made-up statement.
+    #[tokio::test]
+    async fn test_a_plane_without_a_presented_identity_refuses_the_ring_statement() {
+        use crate::v1::git_like_store_server::GitLikeStore;
+
+        let (facade, _, _) = testing_facade_with(None, None);
+        let (status, _, body) = ring_statement_over_rest(facade.clone()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            String::from_utf8_lossy(&body)
+                .contains(permguard_core::codes::host::IDENTITY_UNAVAILABLE),
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        let refused = GitLikeStore::get_ring_statement(
+            &crate::served::Served(facade),
+            tonic::Request::new(crate::v1::GetRingStatementRequest {}),
+        )
+        .await
+        .expect_err("nothing is presented");
+        assert_eq!(refused.code(), tonic::Code::Unavailable);
     }
 
     /// WP-7.12: the other direction: negotiated and uploaded over gRPC, committed over REST.
