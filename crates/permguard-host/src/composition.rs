@@ -305,6 +305,39 @@ impl Declaration {
         &self.tasks
     }
 
+    /// The membership kinds this Plane takes part in, by side, from the task contracts it
+    /// registers (iteration 05, decision C9): what its discovery document says, never configured.
+    pub fn memberships(&self) -> PlaneMemberships {
+        use crate::membership::record::{ContractRole, MembershipKind, Role};
+        let side = |role: Role| -> Vec<KindTakenPart> {
+            MembershipKind::ALL
+                .into_iter()
+                .filter_map(|kind| {
+                    let tasks: Vec<&'static str> = kind
+                        .tasks()
+                        .into_iter()
+                        .filter(|task| {
+                            self.tasks.iter().any(|contract| {
+                                contract.task_type == *task
+                                    && contract.role == ContractRole::of(*task, role)
+                            })
+                        })
+                        .map(|task| task.as_str())
+                        .collect();
+                    (!tasks.is_empty()).then(|| KindTakenPart {
+                        kind: kind.as_str(),
+                        cardinality: (role == Role::Member).then(|| kind.cardinality()),
+                        tasks,
+                    })
+                })
+                .collect()
+        };
+        PlaneMemberships {
+            member: side(Role::Member),
+            coordinator: side(Role::Coordinator),
+        }
+    }
+
     /// Declares a domain of security mutations this Plane applies through the Host's mutation
     /// transaction (WP-3.6): its handle runs and recovers that domain's operations only.
     pub fn mutates(mut self, domain: &'static str) -> Self {
@@ -672,6 +705,36 @@ impl HostBuilder {
             claimed: std::sync::Mutex::new(Claims::default()),
         }
     }
+}
+
+/// The membership kinds a Plane takes part in, by side (iteration 05, decision C9): a
+/// description, public as the rest of discovery; a declaration is not a membership.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PlaneMemberships {
+    /// Each kind of which the Plane serves a member-side contract.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub member: Vec<KindTakenPart>,
+    /// Each kind of which the Plane serves a coordinator-side contract.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub coordinator: Vec<KindTakenPart>,
+}
+
+impl PlaneMemberships {
+    /// Whether the Plane takes part in no kind: its document then says nothing of them.
+    pub fn is_empty(&self) -> bool {
+        self.member.is_empty() && self.coordinator.is_empty()
+    }
+}
+
+/// One kind a Plane takes part in on one side.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct KindTakenPart {
+    pub kind: &'static str,
+    /// How many coordinators of the kind a member holds, on the member side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cardinality: Option<&'static str>,
+    /// The task types of the kind whose side the Plane serves, in the kind's order.
+    pub tasks: Vec<&'static str>,
 }
 
 impl Host {
@@ -3081,6 +3144,45 @@ mod tests {
 
     use super::*;
     use permguard_core::keys::Maintenance;
+
+    /// Iteration 05, decision C9: the kinds a Plane takes part in follow from the contracts it
+    /// declares, by side; a task of no kind names none, and a Plane declaring no task none.
+    #[test]
+    fn the_kinds_a_plane_takes_part_in_follow_from_its_contracts() {
+        use crate::membership::record::TaskType;
+
+        let coordinator = super::Declaration::new("control")
+            .handles_task(TaskType::PolicyMirror, 1)
+            .handles_task(TaskType::EventsImport, 1)
+            .uses_task(TaskType::DecisionsShip, 1)
+            .uses_task(TaskType::EventsShip, 1);
+        assert_eq!(
+            serde_json::to_value(coordinator.memberships()).expect("serializes"),
+            serde_json::json!({ "coordinator": [{
+                "kind": "control",
+                "tasks": ["policy.mirror", "decisions.ship", "events.ship", "events.import"]
+            }] })
+        );
+
+        let member = super::Declaration::new("data")
+            .uses_task(TaskType::PolicyMirror, 1)
+            .handles_task(TaskType::DecisionsShip, 1)
+            .handles_task(TaskType::AuditCheckpoints, 1);
+        assert_eq!(
+            serde_json::to_value(member.memberships()).expect("serializes"),
+            serde_json::json!({ "member": [{
+                "kind": "control",
+                "cardinality": "unique",
+                "tasks": ["policy.mirror", "decisions.ship"]
+            }] })
+        );
+
+        assert!(
+            super::Declaration::new("authority")
+                .memberships()
+                .is_empty()
+        );
+    }
 
     /// A batch has one framing: the one the Host's typed signer writes is the one an evidence
     /// model signs with, and the other artifacts keep the header their contract fixes.
