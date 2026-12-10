@@ -243,6 +243,8 @@
     "client.TLS_UNSUPPORTED": "tls_unsupported",
     "client.TRANSPORT_FAILED": "transport_failed",
     "client.USAGE": "usage",
+    "client.IDENTITY_UNPINNED": "identity_unpinned",
+    "client.IDENTITY_MISMATCH": "identity_mismatch",
     "common.CONFLICT": "conflict",
     "common.EXHAUSTED": "exhausted",
     "common.FORBIDDEN": "forbidden",

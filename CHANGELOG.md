@@ -56,6 +56,11 @@ is cut.
 
 ### Security
 
+- **The command line pins the Host identity a remote's ledgers are verified from.**
+  `clone`, `checkout`, `pull`, `apply` and `verify` read the key ring only through `GetRingStatement`, verified from the fingerprint the workspace pinned, and bind every pull to that ring's authority, epoch and key-set digest: a server serving keys of its own is refused before anything is fetched.
+  `remote add --identity` pins a remote, and a first contact without a pin shows the fingerprint and asks at a terminal; a script names it with the global `--accept-identity`, and a run with neither is refused `identity_unpinned`.
+  A ring rotation and an identity rotation are followed with no question; after an identity reset the remote is refused `identity_mismatch` until `remote trust <name> --identity <fingerprint>` pins it again.
+  A workspace that tracked a remote before this release is asked once, as on a first contact.
 - **A token lives one hour at most under `production`, as under `regulated`.**
   A `requested_lifetime` above 3600 seconds is refused `invalid_request` from `production` up; `development` keeps 24 hours.
   A client that asked for longer tokens under `production` asks for one hour, or none, and renews.

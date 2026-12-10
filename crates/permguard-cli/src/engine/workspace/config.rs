@@ -28,6 +28,10 @@ pub struct RemoteConfig {
         rename = "tls-ca-file"
     )]
     pub tls_ca_file: Option<String>,
+    /// The fingerprint of the Host identity's epoch-1 key the remote is pinned to (iteration 06,
+    /// D8): every key ring is verified under it before a head statement is trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
 }
 
 /// The ledger this workspace tracks.

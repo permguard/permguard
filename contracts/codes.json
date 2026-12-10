@@ -150,6 +150,18 @@
       "kind": "local",
       "class": "unavailable"
     },
+    "client.IDENTITY_UNPINNED": {
+      "code": "identity_unpinned",
+      "contract": "7-contracts/6-contract-ledger-notp.md",
+      "kind": "local",
+      "class": "validation"
+    },
+    "client.IDENTITY_MISMATCH": {
+      "code": "identity_mismatch",
+      "contract": "7-contracts/6-contract-ledger-notp.md",
+      "kind": "local",
+      "class": "conflict"
+    },
     "client.EVENT_EXPORT_MALFORMED": {
       "code": "event_export_malformed",
       "contract": "6-command-line/1-command-line.md",

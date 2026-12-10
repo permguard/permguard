@@ -1548,6 +1548,7 @@ mod archive_verify {
             access_key: None,
             secret_key_file: None,
             authority_endpoint: None,
+            accept_identity: None,
             authority_tls_ca_file: None,
             tls_ca_file: None,
             tls_cert_file: None,

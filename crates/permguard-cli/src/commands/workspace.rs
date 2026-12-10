@@ -17,6 +17,9 @@ use crate::narrator;
 use crate::session::{open_store, render, resolve_endpoint};
 use crate::trace::{self, Trace};
 use permguard_client::AnyRemote;
+use permguard_client::Remote as _;
+use permguard_client::anchored::Anchored;
+use permguard_client::verify::verify_anchor;
 
 use crate::engine::workspace::cases;
 use crate::reference;
@@ -497,6 +500,137 @@ fn remote_failed(remote: &AnyRemote, error: impl std::fmt::Display) -> Failure {
     }
 }
 
+/// `remote`, its key ring verified under the Host identity `name` is pinned to (iteration 06, D8
+/// to D10), and the fingerprint to pin when it was pinned to none and this run pinned it.
+///
+/// A pinned remote verifies from its pin, an identity rotation followed through the chain and a
+/// ring rotation through its binding, with no question; an identity reset fails until `remote
+/// trust` names the new fingerprint. An unpinned one verifies its chain, then is pinned when
+/// `--accept-identity` names its fingerprint or the person at the terminal confirms it; a run
+/// without a terminal and without the flag is refused.
+fn anchored(
+    remote: AnyRemote,
+    name: &str,
+    pinned: Option<&str>,
+    accept: Option<&str>,
+) -> Result<(Anchored<AnyRemote>, Option<String>), Failure> {
+    let (presentation, statement) = remote.ring_statement().map_err(|error| {
+        remote_failed(
+            &remote,
+            format!("the remote `{name}` does not present its Host identity: {error}"),
+        )
+    })?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let (anchor, newly) = pin(
+        &presentation,
+        &statement,
+        &Pin {
+            name,
+            pinned,
+            accept,
+        },
+        now,
+        confirmed,
+    )?;
+    Ok((Anchored::new(remote, anchor), newly))
+}
+
+/// The remote a run anchors, the fingerprint it is pinned to, and the one `--accept-identity`
+/// names.
+struct Pin<'a> {
+    name: &'a str,
+    pinned: Option<&'a str>,
+    accept: Option<&'a str>,
+}
+
+/// What [`anchored`] decides for a presentation and a ring statement at `now`, `confirm` asked
+/// only for an unpinned remote that `--accept-identity` does not name.
+fn pin(
+    presentation: &[u8],
+    statement: &[u8],
+    run: &Pin<'_>,
+    now: u64,
+    confirm: impl FnOnce(&str, &str) -> Result<bool, Failure>,
+) -> Result<(permguard_client::verify::Anchor, Option<String>), Failure> {
+    let Pin {
+        name,
+        pinned,
+        accept,
+    } = *run;
+    let mismatch = |message: String| {
+        Failure::usage(message).named("conflict", permguard_core::codes::client::IDENTITY_MISMATCH)
+    };
+    if let Some(pinned) = pinned {
+        if let Some(accept) = accept
+            && accept != pinned
+        {
+            return Err(Failure::usage(format!(
+                "the remote `{name}` is pinned to {pinned}, and --accept-identity names {accept}: \
+                 to pin it again after its Host identity was reset, run `permguard remote trust \
+                 {name} --identity <fingerprint>`"
+            )));
+        }
+        let anchor =
+            verify_anchor(presentation, statement, Some(pinned), now).map_err(|error| {
+                mismatch(format!(
+                    "the remote `{name}` is refused: {error}. If its Host identity was reset, \
+                     check the new fingerprint with its operator and run `permguard remote trust \
+                     {name} --identity <fingerprint>`"
+                ))
+            })?;
+        return Ok((anchor, None));
+    }
+    let anchor = verify_anchor(presentation, statement, None, now)
+        .map_err(|error| mismatch(format!("the remote `{name}` is refused: {error}")))?;
+    let presented = anchor.first_fingerprint.clone();
+    let pinned = match accept {
+        Some(accept) if accept == presented => true,
+        Some(accept) => {
+            return Err(mismatch(format!(
+                "the remote `{name}` presents the Host identity {presented}, not the {accept} \
+                 --accept-identity names"
+            )));
+        }
+        None => confirm(name, &presented)?,
+    };
+    if !pinned {
+        return Err(Failure::usage(format!(
+            "the remote `{name}` is pinned to no Host identity, and presents {presented}: check \
+             it with the Host's operator (`permguard host identity show` on the Host), then name it \
+             with --accept-identity {presented}, or with `permguard remote trust {name} \
+             --identity {presented}`"
+        ))
+        .named(
+            "validation",
+            permguard_core::codes::client::IDENTITY_UNPINNED,
+        ));
+    }
+    Ok((anchor, Some(presented)))
+}
+
+/// Whether the person at the terminal pins `presented` for `name`: never asked without one.
+fn confirmed(name: &str, presented: &str) -> Result<bool, Failure> {
+    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Ok(false);
+    }
+    let mut asked = std::io::stderr();
+    let _ = write!(
+        asked,
+        "The remote `{name}` presents the Host identity\n  {presented}\nCheck it with the Host's \
+         operator (`permguard host identity show` on the Host). Pin it? [y/N] "
+    );
+    let _ = asked.flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|error| Failure::usage(format!("reading the answer: {error}")))?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes"))
+}
+
 fn lock_holder() -> String {
     format!(
         "pid {} since {}",
@@ -658,7 +792,9 @@ pub fn workspace_command(
 
     // Connects to the remote the workspace tracks, pre-bound to its GUIDs; a remote the workspace
     // names no URL for falls back to the CLI's own configuration.
-    let tracked_remote = |trace: &Trace| -> Result<AnyRemote, Failure> {
+    // Anchored under the Host identity the remote is pinned to (iteration 06, D8): a first pin
+    // this run takes is kept under the remote's name, when the workspace records one.
+    let tracked_remote = |trace: &Trace| -> Result<Anchored<AnyRemote>, Failure> {
         let tracked = ws.tracked().map_err(usage)?;
         let url = match &tracked.url {
             Some(url) => {
@@ -669,6 +805,30 @@ pub fn workspace_command(
         };
         let remote = connect(&url)?;
         tracked.bind(&remote);
+        let mut config = ws.config().map_err(usage)?;
+        let pinned = config
+            .remotes
+            .get(&tracked.remote)
+            .and_then(|remote| remote.identity.clone());
+        let (remote, pin) = anchored(
+            remote,
+            &tracked.remote,
+            pinned.as_deref(),
+            globals.accept_identity.as_deref(),
+        )?;
+        if let Some(pin) = pin {
+            match config.remotes.get_mut(&tracked.remote) {
+                Some(entry) => {
+                    entry.identity = Some(pin);
+                    ws.save_config(&config).map_err(usage)?;
+                }
+                None => trace::warn(format!(
+                    "the workspace records no remote `{}`: the Host identity is not kept, and the \
+                     next run asks again",
+                    tracked.remote
+                )),
+            }
+        }
         Ok(remote)
     };
 
@@ -803,7 +963,11 @@ pub fn workspace_command(
             )?;
         }
         WorkspaceOp::Remote(action) => match action {
-            RemoteAction::Add { name, url } => {
+            RemoteAction::Add {
+                name,
+                url,
+                identity,
+            } => {
                 remote_name_valid(&name)?;
                 let mut config = ws.config().map_err(usage)?;
                 // A name already taken is refused, as `git remote add` refuses it. Replacing the
@@ -823,11 +987,17 @@ pub fn workspace_command(
                 remote
                     .verify_discovery()
                     .map_err(|error| remote_failed(&remote, error))?;
+                // A named identity is checked before it is kept: the remote presents it, and its
+                // ring verifies under it (iteration 06, D8).
+                if let Some(identity) = &identity {
+                    anchored(remote, &name, None, Some(identity))?;
+                }
                 config.remotes.insert(
                     name.clone(),
                     crate::engine::workspace::config::RemoteConfig {
                         url: url.clone(),
                         tls_ca_file: None,
+                        identity: identity.clone(),
                     },
                 );
                 ws.save_config(&config).map_err(usage)?;
@@ -836,6 +1006,32 @@ pub fn workspace_command(
                         action: "added",
                         name,
                         url: Some(url),
+                        identity,
+                    },
+                    format,
+                    trace,
+                )?;
+            }
+            RemoteAction::Trust { name, identity } => {
+                let mut config = ws.config().map_err(usage)?;
+                let Some(held) = config.remotes.get(&name) else {
+                    return Err(Failure::usage(format!("no remote `{name}`")));
+                };
+                refuse_named_control_endpoint(&held.url, &format!("the remote `{name}`"))?;
+                let remote = connect(&held.url.clone())?;
+                // The pin it replaces is not consulted: this is the operator's word that the Host
+                // identity changed, checked against what the remote presents.
+                anchored(remote, &name, None, Some(&identity))?;
+                if let Some(entry) = config.remotes.get_mut(&name) {
+                    entry.identity = Some(identity.clone());
+                }
+                ws.save_config(&config).map_err(usage)?;
+                render(
+                    &RemoteChangedReport {
+                        action: "trusted",
+                        name,
+                        url: None,
+                        identity: Some(identity),
                     },
                     format,
                     trace,
@@ -877,6 +1073,7 @@ pub fn workspace_command(
                         action: "removed",
                         name,
                         url: None,
+                        identity: None,
                     },
                     format,
                     trace,
@@ -889,9 +1086,27 @@ pub fn workspace_command(
             let target = globals.workdir.join(target);
             refuse_named_control_endpoint(&base, "the URL it clones")?;
             let remote = connect(&base)?;
+            // A clone is a first contact: its Host identity is pinned before a byte is pulled
+            // (iteration 06, D8), and kept under `origin`.
+            let (remote, pin) = anchored(
+                remote,
+                crate::engine::workspace::clone::ORIGIN,
+                None,
+                globals.accept_identity.as_deref(),
+            )?;
             let pulled =
                 crate::engine::workspace::clone::clone(&target, &base, &zone, &ledger, &remote)
                     .map_err(|error| remote_failed(&remote, error))?;
+            let cloned = FsStore::new(&target);
+            let cloned = Workspace::open(&cloned);
+            let mut config = cloned.config().map_err(usage)?;
+            if let Some(origin) = config
+                .remotes
+                .get_mut(crate::engine::workspace::clone::ORIGIN)
+            {
+                origin.identity = pin;
+            }
+            cloned.save_config(&config).map_err(usage)?;
             render(
                 &PullReport {
                     action: "clone",
@@ -916,30 +1131,41 @@ pub fn workspace_command(
             remote_name_valid(&remote_name)?;
             let config = ws.config().map_err(usage)?;
             // The fallback chain: CLI configuration, then the localhost default.
-            let (url, remembered) = match config.remotes.get(&remote_name) {
+            let (url, remembered, pinned) = match config.remotes.get(&remote_name) {
                 Some(remote) => {
                     refuse_named_control_endpoint(
                         &remote.url,
                         &format!("the remote `{remote_name}`"),
                     )?;
-                    (remote.url.clone(), true)
+                    (remote.url.clone(), true, remote.identity.clone())
                 }
-                None => (fallback_url(trace)?, false),
+                None => (fallback_url(trace)?, false, None),
             };
             let remote = connect(&url)?;
+            let (remote, pin) = anchored(
+                remote,
+                &remote_name,
+                pinned.as_deref(),
+                globals.accept_identity.as_deref(),
+            )?;
             let pulled = ws
                 .checkout(&remote, &remote_name, &zone, &ledger, &r#ref)
                 .map_err(|error| remote_failed(&remote, error))?;
             // The resolved URL is remembered under the name, so the next command finds it, once
             // the checkout succeeded: a failed one leaves the configuration as it was (BUG-0111).
-            if !remembered {
+            // So is the Host identity this run pinned (iteration 06, D8).
+            if !remembered || pin.is_some() {
                 let mut config = ws.config().map_err(usage)?;
-                config.remotes.entry(remote_name.clone()).or_insert(
+                let entry = config.remotes.entry(remote_name.clone()).or_insert(
                     crate::engine::workspace::config::RemoteConfig {
                         url: url.clone(),
                         tls_ca_file: None,
+                        identity: None,
                     },
                 );
+                if pin.is_some() {
+                    entry.identity = pin;
+                }
                 ws.save_config(&config).map_err(usage)?;
             }
             render(
@@ -1472,4 +1698,197 @@ fn inside_workspace(root: &std::path::Path, path: &str) -> Result<String, Failur
         return Err(outside());
     }
     Ok(relative.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::panic)]
+
+    use super::{Failure, Pin, pin};
+    use permguard_core::codes::client::{IDENTITY_MISMATCH, IDENTITY_UNPINNED};
+
+    /// The golden `GetRingStatement` records (iteration 06, D9), the fingerprint they pin to and
+    /// the time they verify at.
+    fn vectors() -> (Vec<u8>, Vec<u8>, String, u64) {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../contracts/vectors/ring-statement.json"
+        ))
+        .expect("the vectors read");
+        let vectors: serde_json::Value = serde_json::from_str(&text).expect("the vectors parse");
+        let hex = |name: &str| {
+            let text = vectors[name].as_str().expect("hex text");
+            (0..text.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+                .collect::<Vec<u8>>()
+        };
+        (
+            hex("presentation"),
+            hex("statement"),
+            vectors["pin"].as_str().expect("the pin").to_owned(),
+            vectors["verify_at"].as_u64().expect("the time"),
+        )
+    }
+
+    fn accepted<T>(result: Result<T, Failure>, what: &str) -> T {
+        match result {
+            Ok(value) => value,
+            Err(failure) => panic!("{what}: {} {}", failure.code, failure.message),
+        }
+    }
+
+    fn refused<T>(result: Result<T, Failure>, what: &str) -> Failure {
+        match result {
+            Ok(_) => panic!("{what}: accepted"),
+            Err(failure) => failure,
+        }
+    }
+
+    fn never(_: &str, _: &str) -> Result<bool, Failure> {
+        panic!("nobody is asked")
+    }
+
+    fn run<'a>(pinned: Option<&'a str>, accept: Option<&'a str>) -> Pin<'a> {
+        Pin {
+            name: "origin",
+            pinned,
+            accept,
+        }
+    }
+
+    /// D8: a pinned remote verifies from its pin with no question, and pins nothing new.
+    #[test]
+    fn a_pinned_remote_verifies_from_its_pin_without_asking() {
+        let (presentation, statement, fingerprint, now) = vectors();
+        let pinned = run(Some(&fingerprint), None);
+        let (anchor, newly) = accepted(
+            pin(&presentation, &statement, &pinned, now, never),
+            "the pin verifies",
+        );
+        assert_eq!(anchor.first_fingerprint, fingerprint);
+        assert_ne!(
+            anchor.fingerprint, fingerprint,
+            "the identity rotation is followed through the chain"
+        );
+        assert_eq!(newly, None);
+        let named = run(Some(&fingerprint), Some(&fingerprint));
+        let (_, newly) = accepted(
+            pin(&presentation, &statement, &named, now, never),
+            "the flag naming the pin is the pin",
+        );
+        assert_eq!(newly, None);
+    }
+
+    /// D8: a remote presenting another identity than its pin, a reset, is refused as a mismatch
+    /// that names `remote trust`; a flag naming another fingerprint than the pin never re-pins.
+    #[test]
+    fn a_remote_presenting_another_identity_is_refused() {
+        let (presentation, statement, fingerprint, now) = vectors();
+        let other = format!("sha256:{}", "00".repeat(32));
+        let failure = refused(
+            pin(
+                &presentation,
+                &statement,
+                &run(Some(&other), None),
+                now,
+                never,
+            ),
+            "another identity",
+        );
+        assert_eq!(failure.code, IDENTITY_MISMATCH);
+        assert!(
+            failure.message.contains("remote trust origin"),
+            "{}",
+            failure.message
+        );
+
+        let overriding = run(Some(&other), Some(&fingerprint));
+        let failure = refused(
+            pin(&presentation, &statement, &overriding, now, never),
+            "--accept-identity never overrides a pin",
+        );
+        assert!(
+            failure.message.contains("remote trust origin"),
+            "{}",
+            failure.message
+        );
+        assert_ne!(failure.code, IDENTITY_MISMATCH);
+    }
+
+    /// D9: a statement altered in transit is refused, pinned or not.
+    #[test]
+    fn an_altered_statement_is_refused() {
+        let (presentation, mut statement, fingerprint, now) = vectors();
+        let last = statement.len() - 1;
+        statement[last] ^= 0x01;
+        for pinned in [Some(fingerprint.as_str()), None] {
+            let failure = refused(
+                pin(
+                    &presentation,
+                    &statement,
+                    &run(pinned, Some(&fingerprint)),
+                    now,
+                    never,
+                ),
+                "an altered statement",
+            );
+            assert_eq!(failure.code, IDENTITY_MISMATCH, "{}", failure.message);
+        }
+    }
+
+    /// D10: an unpinned remote is pinned when the flag names what it presents or the person at
+    /// the terminal confirms it; a flag naming something else is a mismatch, and a run nobody
+    /// confirms is refused with the fingerprint to check.
+    #[test]
+    fn an_unpinned_remote_is_pinned_only_when_named_or_confirmed() {
+        let (presentation, statement, fingerprint, now) = vectors();
+        let named = run(None, Some(&fingerprint));
+        let (_, newly) = accepted(
+            pin(&presentation, &statement, &named, now, never),
+            "the flag names it",
+        );
+        assert_eq!(newly.as_deref(), Some(fingerprint.as_str()));
+
+        let asked = |name: &str, shown: &str| {
+            assert_eq!((name, shown), ("origin", fingerprint.as_str()));
+            Ok(true)
+        };
+        let (_, newly) = accepted(
+            pin(&presentation, &statement, &run(None, None), now, asked),
+            "confirmed at the terminal",
+        );
+        assert_eq!(newly.as_deref(), Some(fingerprint.as_str()));
+
+        let other = format!("sha256:{}", "00".repeat(32));
+        let failure = refused(
+            pin(
+                &presentation,
+                &statement,
+                &run(None, Some(&other)),
+                now,
+                never,
+            ),
+            "the flag names another",
+        );
+        assert_eq!(failure.code, IDENTITY_MISMATCH);
+
+        let failure = refused(
+            pin(&presentation, &statement, &run(None, None), now, |_, _| {
+                Ok(false)
+            }),
+            "nobody confirmed",
+        );
+        assert_eq!(failure.code, IDENTITY_UNPINNED);
+        assert!(
+            failure.message.contains(&fingerprint),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("--accept-identity"),
+            "{}",
+            failure.message
+        );
+    }
 }

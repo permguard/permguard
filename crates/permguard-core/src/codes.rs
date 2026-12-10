@@ -337,6 +337,12 @@ pub mod client {
     pub const OBJECT_CORRUPT: &str = "object_corrupt";
     /// Another live permguard command holds the workspace's lock (BUG-0212).
     pub const WORKSPACE_LOCKED: &str = "workspace_locked";
+    /// A remote pinned to no Host identity, on a run that neither asks nor names one with
+    /// `--accept-identity` (iteration 06, D8).
+    pub const IDENTITY_UNPINNED: &str = "identity_unpinned";
+    /// A remote that presents another Host identity than the one pinned, or one whose ring does not
+    /// verify under it (iteration 06, D8 to D10).
+    pub const IDENTITY_MISMATCH: &str = "identity_mismatch";
     pub const EVENT_EXPORT_MALFORMED: &str = "event_export_malformed";
     pub const EVENT_EXPORT_TRUNCATED: &str = "event_export_truncated";
     pub const EVENT_EXPORT_TYPE_UNSUPPORTED: &str = "event_export_type_unsupported";
@@ -819,6 +825,8 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         client::DECISION_EXPORT_TYPE_UNSUPPORTED,
         client::DECISION_EXPORT_UNREADABLE,
         client::WORKSPACE_LOCKED,
+        client::IDENTITY_UNPINNED,
+        client::IDENTITY_MISMATCH,
         client::OBJECT_CORRUPT,
         client::EVENT_EXPORT_MALFORMED,
         client::EVENT_EXPORT_TRUNCATED,

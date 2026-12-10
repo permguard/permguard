@@ -41,6 +41,13 @@ pub trait Remote {
         Err("this remote does not answer the Host's ring statement".to_owned())
     }
 
+    /// What every head statement from this remote must name, when the remote was anchored under a
+    /// pinned Host identity (iteration 06, D9): the authority, and the epoch and digest of the
+    /// `control.attest` set verified under it. [`crate::pull::fetch_closure`] binds a pull to it.
+    fn bound(&self) -> Option<crate::pull::Expected> {
+        None
+    }
+
     /// The advertised ref, when it exists.
     fn get_ref(&self, r#ref: &str) -> Result<Option<RefAnswer>, String>;
 

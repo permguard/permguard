@@ -331,6 +331,7 @@ fn seeded(tag: &str, remote: &EngineRemote) -> (FsStore, u64) {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws.save_config(&config).unwrap();
@@ -583,4 +584,88 @@ fn a_corrupt_local_checkpoint_stops_the_sync_instead_of_trusting_it() {
         "{}",
         error.message
     );
+}
+
+// ---- the pinned Host identity (iteration 06, D9) ----
+
+/// What `verify_anchor` answers for `remote`'s own `control.attest` set: its authority, epoch 1,
+/// the set's digest and the set itself.
+fn anchor_of(remote: &EngineRemote, epoch: u64) -> permguard_client::verify::Anchor {
+    let jwks = published(&remote.key);
+    permguard_client::verify::Anchor {
+        host_id: [0x11; 16],
+        first_fingerprint: "sha256:pinned".to_owned(),
+        fingerprint: "sha256:pinned".to_owned(),
+        epoch,
+        key_set_digest: permguard_client::verify::key_set_digest_of(&jwks, epoch)
+            .expect("the test set digests"),
+        jwks,
+    }
+}
+
+/// D9: through the pin, the honest remote still pulls; a server that took over the endpoint
+/// with keys of its own, its key ring serving them, is refused before anything moves, because
+/// the key ring read is the one the pinned identity attested, never the one the server serves.
+#[test]
+fn a_server_signing_with_keys_of_its_own_is_refused_through_the_pin() {
+    let honest = EngineRemote::new("pinned-honest");
+    let (store, _) = seeded("pinned-honest", &honest);
+    advance_remote(&honest);
+    let anchor = anchor_of(&honest, 1);
+
+    // The impostor holds a ledger of the same name, every head signed with its own key.
+    let impostor = EngineRemote::new("pinned-impostor");
+    let _ = seeded("pinned-impostor", &impostor);
+    advance_remote(&impostor);
+    let impostor = permguard_client::anchored::Anchored::new(impostor, anchor.clone());
+    let before = checkpoint_of(&store);
+    let ws = Workspace::open(&store);
+    let error = ws
+        .pull(&impostor, false)
+        .expect_err("a head signed with the impostor's keys must be refused");
+    assert!(
+        error.message.contains("the ring has no key"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        checkpoint_of(&store),
+        before,
+        "the checkpoint must not move"
+    );
+
+    let pinned = permguard_client::anchored::Anchored::new(honest, anchor);
+    ws.pull(&pinned, false)
+        .expect("the honest remote pulls through the pin");
+    assert!(
+        checkpoint_of(&store).counter > before.counter,
+        "the honest pull advances the checkpoint"
+    );
+}
+
+/// D9: a pull through the pin is bound to the ring the pinned identity attested; a head signed
+/// under another epoch of it is refused before anything is fetched.
+#[test]
+fn a_head_signed_under_a_ring_the_pin_does_not_name_is_refused() {
+    let honest = EngineRemote::new("pinned-epoch");
+    let (store, _) = seeded("pinned-epoch", &honest);
+    advance_remote(&honest);
+    let before = checkpoint_of(&store);
+
+    let pinned = permguard_client::anchored::Anchored::new(honest, anchor_of_epoch_two());
+    let error = Workspace::open(&store)
+        .pull(&pinned, false)
+        .expect_err("a head signed under epoch 1 is refused when the pin names epoch 2");
+    assert!(!error.message.is_empty());
+    assert_eq!(
+        checkpoint_of(&store),
+        before,
+        "the checkpoint must not move"
+    );
+}
+
+/// The honest test key's set, as an anchor naming epoch 2 of it.
+fn anchor_of_epoch_two() -> permguard_client::verify::Anchor {
+    let other = EngineRemote::new("epoch-two");
+    anchor_of(&other, 2)
 }

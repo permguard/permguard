@@ -127,7 +127,7 @@ pub mod token_source;
 
 // The verified local mirror is `permguard-mirror`'s; its modules stay reachable from here, where the
 // command line and Permguard Admin already name them.
-pub use permguard_mirror::{checkpoint, objects, pull, remote, store, verify};
+pub use permguard_mirror::{anchored, checkpoint, objects, pull, remote, store, verify};
 
 #[cfg(feature = "notp")]
 pub use connect::AnyRemote;

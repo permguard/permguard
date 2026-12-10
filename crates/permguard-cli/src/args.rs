@@ -301,6 +301,11 @@ pub struct Globals {
     #[arg(long, global = true, value_name = "URL")]
     pub authority_endpoint: Option<String>,
 
+    /// The Host identity to pin on a first contact with a remote that has none, as `permguard host
+    /// identity provision` printed its fingerprint: what a run without a terminal names to pin.
+    #[arg(long, global = true, value_name = "FINGERPRINT")]
+    pub accept_identity: Option<String>,
+
     /// The authority the Authority Plane's certificate is checked against, when it is not the
     /// planes' [env: PERMGUARD_AUTHORITY_TLS_CA_FILE]
     #[arg(long, global = true, value_name = "FILE")]
@@ -990,13 +995,29 @@ pub struct DecisionsQuery {
 pub enum RemoteAction {
     /// Add (or replace) a named remote.
     #[command(
-        after_help = "Examples:\n  permguard remote add origin https://permguard.internal:6443\n  permguard remote add origin https://permguard.internal:6443 -o json"
+        after_help = "Examples:\n  permguard remote add origin https://permguard.internal:6443 --identity sha256:21fe…\n  permguard remote add origin https://permguard.internal:6443 -o json"
     )]
     Add {
         /// The name this remote is known by.
         name: String,
         /// Where it is reached, as `https://host[:port][/prefix]`.
         url: String,
+        /// The fingerprint of the Host identity to pin, as `permguard host identity provision`
+        /// printed it: the remote is added only if it presents that identity. Left out, the first
+        /// pull shows the fingerprint and asks.
+        #[arg(long, value_name = "FINGERPRINT")]
+        identity: Option<String>,
+    },
+    /// Pin a remote to a Host identity again, after its operator reset it.
+    #[command(
+        after_help = "A ring rotation and an identity rotation are followed with no question; an identity reset starts a new chain, and the remote is refused until it is pinned again here, with the fingerprint its operator gives.\n\nExamples:\n  permguard remote trust origin --identity sha256:21fe…\n  permguard remote trust origin --identity sha256:21fe… -o json"
+    )]
+    Trust {
+        /// The remote to pin, by name.
+        name: String,
+        /// The fingerprint of the Host identity's first key, from its operator.
+        #[arg(long, value_name = "FINGERPRINT")]
+        identity: String,
     },
     /// List the remotes.
     #[command(

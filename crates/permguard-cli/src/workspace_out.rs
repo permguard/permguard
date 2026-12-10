@@ -321,26 +321,45 @@ impl Report for RemoteListReport {
     }
 }
 
-/// `remote add` / `remote remove`.
+/// `remote add` / `remote trust` / `remote remove`.
 #[derive(Debug, Serialize)]
 pub struct RemoteChangedReport {
     pub action: &'static str,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The Host identity the remote is pinned to, its first key's fingerprint (iteration 06, D8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
 }
 
 impl Report for RemoteChangedReport {
     fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
-        match &self.url {
-            Some(url) => writeln!(
+        match (self.action, &self.url) {
+            ("trusted", _) => writeln!(
                 out,
-                "{} `{}` -> {} (discovery verified)",
-                style::ok(&style::bold("Remote added.")),
+                "{} `{}` -> {}",
+                style::ok(&style::bold("Remote pinned.")),
                 self.name,
-                style::id(url)
+                style::id(self.identity.as_deref().unwrap_or_default())
             ),
-            None => writeln!(out, "{} `{}`", style::bold("Remote removed."), self.name),
+            (_, Some(url)) => {
+                writeln!(
+                    out,
+                    "{} `{}` -> {} (discovery verified)",
+                    style::ok(&style::bold("Remote added.")),
+                    self.name,
+                    style::id(url)
+                )?;
+                match &self.identity {
+                    Some(identity) => writeln!(out, "  pinned to {}", style::id(identity)),
+                    None => writeln!(
+                        out,
+                        "  pinned to no Host identity yet: the first pull shows it and asks"
+                    ),
+                }
+            }
+            (_, None) => writeln!(out, "{} `{}`", style::bold("Remote removed."), self.name),
         }
     }
 }
@@ -1361,12 +1380,22 @@ mod tests {
             action: "added",
             name: "origin".into(),
             url: Some("https://x".into()),
+            identity: Some("sha256:21fe".into()),
         });
         assert!(added.contains("discovery verified"), "{added}");
+        assert!(added.contains("pinned to sha256:21fe"), "{added}");
+        let trusted = terminal(&RemoteChangedReport {
+            action: "trusted",
+            name: "origin".into(),
+            url: None,
+            identity: Some("sha256:21fe".into()),
+        });
+        assert!(trusted.contains("Remote pinned."), "{trusted}");
         let removed = terminal(&RemoteChangedReport {
             action: "removed",
             name: "origin".into(),
             url: None,
+            identity: None,
         });
         assert!(removed.contains("Remote removed."), "{removed}");
     }

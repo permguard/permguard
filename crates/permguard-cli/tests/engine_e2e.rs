@@ -255,6 +255,7 @@ fn the_whole_developer_flow() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws_a.save_config(&config).unwrap();
@@ -392,6 +393,7 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws.save_config(&config).unwrap();
@@ -489,6 +491,7 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws.save_config(&config).unwrap();
@@ -559,6 +562,7 @@ fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws_b.save_config(&config_b).unwrap();
@@ -590,6 +594,7 @@ fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws.save_config(&config).unwrap();
@@ -876,6 +881,7 @@ fn bind(store: &FsStore) -> Workspace<'_> {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws.save_config(&config).unwrap();
@@ -1468,6 +1474,7 @@ fn nested_folders_and_schemas() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws.save_config(&config).unwrap();
@@ -1533,6 +1540,7 @@ fn nested_folders_and_schemas() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws_b.save_config(&config).unwrap();
@@ -1606,6 +1614,7 @@ fn a_dogwood_bundle_the_cli_builds_is_accepted_by_the_control_plane() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     workspace.save_config(&config).unwrap();
@@ -1668,6 +1677,7 @@ fn a_plane_that_has_not_enabled_dogwood_refuses_the_push() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     workspace.save_config(&config).unwrap();
@@ -1708,6 +1718,7 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws_a.save_config(&config).unwrap();
@@ -2303,6 +2314,7 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     ws.save_config(&config).unwrap();
@@ -2348,6 +2360,7 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
         permguard_cli::engine::workspace::config::RemoteConfig {
             url: "test://".into(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     target_ws.save_config(&config).unwrap();

@@ -66,7 +66,8 @@ pub struct Expected {
     pub key_set_digest: Digest,
 }
 
-/// Negotiate, verify, fetch, prove — everything except the checkpoint.
+/// Negotiate, verify, fetch, prove — everything except the checkpoint, bound to what the remote
+/// was anchored to when it was ([`Remote::bound`], iteration 06, D9).
 ///
 /// Objects persist incrementally (immutable, reusable on retry); the caller
 /// decides when the checkpoint moves by calling [`commit_checkpoint`].
@@ -77,7 +78,15 @@ pub fn fetch_closure(
     remote: &dyn Remote,
     tracked: &TrackedRef,
 ) -> Result<VerifiedHead, String> {
-    fetch_closure_expecting(store, objects_root, checkpoint_path, remote, tracked, None)
+    let bound = remote.bound();
+    fetch_closure_expecting(
+        store,
+        objects_root,
+        checkpoint_path,
+        remote,
+        tracked,
+        bound.as_ref(),
+    )
 }
 
 /// [`fetch_closure`], refusing before any object is fetched a statement that does not name

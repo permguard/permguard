@@ -24,6 +24,7 @@ The **State** cell is one of:
 | `remote add`    | —                   | present |     |
 | `remote list`   | —                   | present |     |
 | `remote remove` | —                   | present |     |
+| `remote trust`  | —                   | present |     |
 | `clone`         | —                   | present |     |
 | `checkout`      | —                   | present |     |
 | `pull`          | —                   | present |     |

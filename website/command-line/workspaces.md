@@ -71,17 +71,36 @@ Manages the named Control Planes a workspace knows.
 permguard remote add [OPTIONS] <NAME> <URL>
 permguard remote list [OPTIONS]
 permguard remote remove [OPTIONS] <NAME>
+permguard remote trust [OPTIONS] --identity <FINGERPRINT> <NAME>
 ```
 
-| Command         | What it does                                                          |
-| --------------- | --------------------------------------------------------------------- |
-| `remote add`    | adds, or replaces, a remote reached at `https://host[:port][/prefix]` |
-| `remote list`   | lists the remotes                                                     |
-| `remote remove` | removes a remote by name                                              |
+| Command         | What it does                                                                     |
+| --------------- | -------------------------------------------------------------------------------- |
+| `remote add`    | adds, or replaces, a remote reached at `https://host[:port][/prefix]`            |
+| `remote list`   | lists the remotes                                                                |
+| `remote remove` | removes a remote by name                                                         |
+| `remote trust`  | pins a remote again to its Host identity, after its operator reset that identity |
 
 ```sh
-permguard remote add origin https://permguard.internal:6443
+permguard remote add origin https://permguard.internal:6443 --identity sha256:21fe…
 permguard remote list -o json | jq '.remotes[].name'
+```
+
+### The Host identity a remote is pinned to
+
+A ledger is trusted only through the Host identity that signs for its Control Plane.
+`--identity` pins it: the fingerprint `permguard host identity provision` printed, which the Host's operator reads with `permguard host identity show`.
+Every `clone`, `checkout`, `pull`, `apply` and `verify` then checks what the remote presents against the pin, and verifies the ledger only with the keys that identity vouches for.
+A remote serving keys of its own is refused before anything is fetched.
+
+The first contact with a remote that has no pin shows its fingerprint and asks, at a terminal.
+A script names the fingerprint with the global `--accept-identity`, and a run with neither is refused `identity_unpinned`.
+The Host rotating its keys, or its identity, needs no question.
+An identity reset starts a new chain: the remote is refused `identity_mismatch` until `remote trust` pins the fingerprint its operator gives.
+
+```sh
+permguard --accept-identity sha256:21fe… clone https://permguard.internal:6443/delivery/release-pipeline
+permguard remote trust origin --identity sha256:9c04…
 ```
 
 `pull`, `apply` and `verify` go to the remote the tracked ledger names.

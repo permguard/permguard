@@ -11,6 +11,7 @@
 //! | [`checkpoint`]                       | the commit a mirror stands at, moved atomically                         |
 //! | [`verify`]                           | the proof discipline: a signed head, its freshness, its closure         |
 //! | [`remote`]                           | what a mirror asks of whoever holds the ledger: the pull verbs of NOTP  |
+//! | [`anchored`]                         | a remote whose key ring was verified under a pinned Host identity       |
 //! | [`pull`]                             | the fetch cycle that respects the proof: fetch, prove, then checkpoint  |
 //! | [`layout`], [`held`]                 | where the mirrors of a volume live, and which one a request names       |
 //! | [`state`]                            | a mirror's verified state, switched through one journal and recovered   |
@@ -22,6 +23,7 @@
 //! caller hands in: a network client's, or a Host's task session. Nothing here opens a connection,
 //! so a Data Plane that mirrors over its Host's sessions links no transport.
 
+pub mod anchored;
 pub mod block;
 pub mod checkpoint;
 pub mod held;

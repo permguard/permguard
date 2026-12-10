@@ -118,6 +118,7 @@ fn clone_into(
         RemoteConfig {
             url: base.to_owned(),
             tls_ca_file: None,
+            identity: None,
         },
     );
     workspace.save_config(&config)?;
@@ -214,6 +215,7 @@ mod tests {
             RemoteConfig {
                 url: "https://plane.example:9443".to_owned(),
                 tls_ca_file: None,
+                identity: None,
             },
         );
         config.ledger = Some(super::super::config::LedgerConfig {
