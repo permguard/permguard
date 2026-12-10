@@ -17,6 +17,10 @@ is cut.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.1.39] - 2026-12-10
+
 ### Added
 
 - **The Control Plane presents its Host and its signing ring: `GET /control-plane/v1/ring-statement`, `GitLikeStore/GetRingStatement`.**
