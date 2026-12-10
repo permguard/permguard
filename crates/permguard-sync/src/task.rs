@@ -330,13 +330,29 @@ mod tests {
 
     const COORDINATOR: [u8; 16] = [0x11; 16];
 
-    /// The membership's pin: `key` at epoch 2.
+    /// The `kid` `key` is published under in the `control.attest` ring.
+    fn kid_of(key: &Ed25519KeyPair) -> String {
+        permguard_objects::crypto::thumbprint::kid(
+            "control.attest",
+            &permguard_objects::crypto::thumbprint::jwk_thumbprint(
+                permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+                key.public_key().as_ref(),
+            )
+            .expect("a thumbprint"),
+        )
+    }
+
+    /// The membership's pin: `key` at epoch 2, the set it digests to.
     fn pinned(key: &Ed25519KeyPair) -> PinnedRing {
+        let published = jwk(&kid_of(key), key);
+        let set = format!(r#"{{"keys":[{published}]}}"#);
         PinnedRing {
             epoch: 2,
-            key_set_digest: *Digest::compute(b"the pinned set").raw(),
+            key_set_digest: *permguard_mirror::verify::key_set_digest_of(set.as_bytes(), 2)
+                .expect("the pinned set digests")
+                .raw(),
             binding: b"the binding".to_vec(),
-            keys: vec![jwk("pinned", key)],
+            keys: vec![published],
         }
     }
 
@@ -532,7 +548,7 @@ mod tests {
         assert_eq!(fetched.objects, vec![b"object".to_vec()]);
         let keys: serde_json::Value =
             serde_json::from_slice(&remote.keyring().expect("the ring")).expect("a JWKS");
-        assert_eq!(keys["keys"][0]["kid"], serde_json::json!("pinned"));
+        assert_eq!(keys["keys"][0]["kid"], serde_json::json!(kid_of(&keypair(1))));
 
         let carried = carried.lock().expect("the log").clone();
         assert_eq!(
@@ -632,7 +648,7 @@ mod tests {
         let (objects, head) = closure();
         let set = Digest::from_raw(ring.key_set_digest);
         let statement = statement(&head, COORDINATOR, ring.epoch, &set);
-        let signed = SignedHead::sign(&statement, &key, b"pinned")
+        let signed = SignedHead::sign(&statement, &key, kid_of(&key).as_bytes())
             .expect("signed")
             .encode()
             .expect("encoded");
@@ -683,17 +699,17 @@ mod tests {
                 "another epoch",
                 &key,
                 statement(&head, COORDINATOR, ring.epoch + 1, &set),
-                "another `control.attest` set",
+                "`control.attest` set",
             ),
             (
                 "another set",
                 &key,
                 statement(&head, COORDINATOR, ring.epoch, &Digest::compute(b"other")),
-                "another `control.attest` set",
+                "`control.attest` set",
             ),
         ];
         for (case, signer, statement, says) in cases {
-            let signed = SignedHead::sign(&statement, signer, b"pinned")
+            let signed = SignedHead::sign(&statement, signer, kid_of(&key).as_bytes())
                 .expect("signed")
                 .encode()
                 .expect("encoded");
@@ -873,7 +889,7 @@ mod tests {
         let (objects, head) = closure();
         let set = Digest::from_raw(ring.key_set_digest);
         let statement = statement(&head, COORDINATOR, ring.epoch, &set);
-        let signed = SignedHead::sign(&statement, &key, b"pinned")
+        let signed = SignedHead::sign(&statement, &key, kid_of(&key).as_bytes())
             .expect("signed")
             .encode()
             .expect("encoded");

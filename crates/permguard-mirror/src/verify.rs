@@ -33,13 +33,66 @@ struct Jwk {
     alg: String,
 }
 
+/// The digest of the `control.attest` set the JWKS document `jwks` publishes, at `epoch`: what a
+/// head statement signed under that set names as its `key_set_digest`.
+pub fn key_set_digest_of(jwks: &[u8], epoch: u64) -> Result<Digest, String> {
+    let ring: JwkSet = serde_json::from_slice(jwks)
+        .map_err(|error| format!("the key ring does not parse: {error}"))?;
+    key_set_digest(&ring, epoch)
+}
+
+/// The digest of the `control.attest` set `ring` publishes at `epoch`: every key published under
+/// `control.attest:<its RFC 7638 thumbprint>`, all of one suite, as the Host digests a ring.
+fn key_set_digest(ring: &JwkSet, epoch: u64) -> Result<Digest, String> {
+    use permguard_objects::crypto::thumbprint::{KeySet, jwk_thumbprint_of};
+    const RING: &str = permguard_host::keys::ring::CONTROL_ATTEST;
+    let mut suite = None;
+    let mut thumbprints = Vec::with_capacity(ring.keys.len());
+    for key in &ring.keys {
+        let published = permguard_core::keys::Jwk {
+            kid: key.kid.clone(),
+            kty: key.kty.clone(),
+            crv: key.crv.clone(),
+            x: key.x.clone(),
+            y: key.y.clone(),
+            alg: key.alg.clone(),
+            usage: "sig".to_owned(),
+        };
+        let thumbprint = jwk_thumbprint_of(&published)
+            .ok_or_else(|| format!("key `{}` is not a key of a pinned profile", key.kid))?;
+        if key.kid != format!("{RING}:{thumbprint}") {
+            return Err(format!(
+                "key `{}` is not published under its thumbprint in `{RING}`",
+                key.kid
+            ));
+        }
+        let of = Suite::from_jws_alg(&key.alg)
+            .filter(|of| key.kty == of.kty() && key.crv.as_deref() == Some(of.crv()))
+            .ok_or_else(|| format!("key `{}` is not a pinned profile", key.kid))?;
+        if suite.is_some_and(|held| held != of) {
+            return Err(format!("the `{RING}` set mixes two suites"));
+        }
+        suite = Some(of);
+        thumbprints.push(thumbprint);
+    }
+    let suite = suite.ok_or_else(|| format!("the `{RING}` set is empty"))?;
+    let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
+    KeySet::new(RING, epoch, suite, &refs)
+        .and_then(|set| set.digest())
+        .map(Digest::from_raw)
+        .map_err(|error| format!("the `{RING}` set: {error}"))
+}
+
 /// Verifies one envelope end to end and returns the statement it attests:
 ///
 /// 1. the `kid` must name a ring key of a pinned profile, its `alg`, `kty` and `crv` one suite's:
 ///    `EdDSA`/`OKP`/`Ed25519` or `ES256`/`EC`/`P-256`, nothing else verifies;
 /// 2. the signature must verify under that suite;
-/// 3. the statement must name the expected zone, ledger and ref;
-/// 4. the `(counter, ref_digest)` table must not answer rollback or equivocation; a checkpoint
+/// 3. the ring must be the `control.attest` set the statement names, its epoch and key-set
+///    digest, and that ring must neither go back nor fork at one epoch against the checkpoint
+///    (iteration 06, D7);
+/// 4. the statement must name the expected zone, ledger and ref;
+/// 5. the `(counter, ref_digest)` table must not answer rollback or equivocation; a checkpoint
 ///    written before the ref digest falls back to `(counter, head)`.
 pub fn verify_statement(
     jwks: &[u8],
@@ -105,6 +158,18 @@ pub fn verify_statement(
     let statement = signed
         .verify(suite, &public_key)
         .map_err(|error| format!("the head statement does not verify: {error}"))?;
+    // The set that verified it is the set it names (iteration 06, D7): a ring that is not the
+    // `control.attest` set at the statement's epoch vouches for nothing, whoever serves it.
+    if key_set_digest(&ring, statement.ring_epoch)? != statement.key_set_digest {
+        return Err(
+            "the key ring is not the `control.attest` set the head statement names".to_owned(),
+        );
+    }
+    crate::pull::ring_continuity(
+        checkpoint,
+        statement.ring_epoch,
+        &statement.key_set_digest,
+    )?;
 
     if statement.zone != expected_zone || statement.ledger != expected_ledger {
         return Err(format!(

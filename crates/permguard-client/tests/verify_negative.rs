@@ -29,12 +29,33 @@ fn keypair() -> Ed25519KeyPair {
     Ed25519KeyPair::from_pkcs8(doc.as_ref()).expect("the key loads")
 }
 
-fn jwks_for(kid: &str, key: &Ed25519KeyPair) -> Vec<u8> {
+/// The `kid` `key` is published under in the `control.attest` ring: its thumbprint.
+fn kid(key: &Ed25519KeyPair) -> String {
+    let thumbprint = permguard_objects::crypto::thumbprint::jwk_thumbprint(
+        permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+        key.public_key().as_ref(),
+    )
+    .expect("a thumbprint");
+    format!("control.attest:{thumbprint}")
+}
+
+/// The JWK of `key` as the `control.attest` ring publishes it.
+fn jwk(key: &Ed25519KeyPair) -> String {
     let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.public_key().as_ref());
     format!(
-        r#"{{"keys":[{{"kid":"{kid}","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"EdDSA","use":"sig"}}]}}"#
+        r#"{{"kid":"{}","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"EdDSA","use":"sig"}}"#,
+        kid(key)
     )
-    .into_bytes()
+}
+
+/// The `control.attest` set of the one key `key`.
+fn jwks_for(key: &Ed25519KeyPair) -> Vec<u8> {
+    format!(r#"{{"keys":[{}]}}"#, jwk(key)).into_bytes()
+}
+
+/// The digest the set of `key` takes at `epoch`: what a statement signed under it names.
+fn set_of(key: &Ed25519KeyPair, epoch: u64) -> Digest {
+    permguard_client::verify::key_set_digest_of(&jwks_for(key), epoch).expect("the set digests")
 }
 
 /// The ref digest of the state at `counter` whose head is `content`'s; the client never computes
@@ -58,8 +79,14 @@ fn statement(counter: u64, content: &[u8]) -> HeadStatement {
     }
 }
 
+/// `statement` signed by `key` under `kid`, naming the set of `key` at its epoch when it names
+/// no set of its own: the statement an honest Control Plane holding `key` signs.
 fn signed(statement: &HeadStatement, kid: &[u8], key: &Ed25519KeyPair) -> Vec<u8> {
-    SignedHead::sign(statement, key, kid)
+    let mut statement = statement.clone();
+    if statement.key_set_digest == Digest::compute(b"key set") {
+        statement.key_set_digest = set_of(key, statement.ring_epoch);
+    }
+    SignedHead::sign(&statement, key, kid)
         .expect("the statement signs")
         .encode()
         .expect("it encodes")
@@ -91,10 +118,10 @@ fn refused(jwks: &[u8], envelope: &[u8], checkpoint: Option<&Checkpoint>) -> Str
 #[test]
 fn the_honest_case_verifies_and_advances() {
     let key = keypair();
-    let envelope = signed(&statement(2, b"new"), b"k1", &key);
+    let envelope = signed(&statement(2, b"new"), kid(&key).as_bytes(), &key);
 
     let verified = verify_statement(
-        &jwks_for("k1", &key),
+        &jwks_for(&key),
         &envelope,
         ZONE,
         LEDGER,
@@ -112,10 +139,10 @@ fn seeing_the_same_head_again_is_not_an_attack() {
     // A retried pull presents the counter the checkpoint already holds, with
     // the same digest: idempotence, not equivocation.
     let key = keypair();
-    let envelope = signed(&statement(2, b"same"), b"k1", &key);
+    let envelope = signed(&statement(2, b"same"), kid(&key).as_bytes(), &key);
 
     verify_statement(
-        &jwks_for("k1", &key),
+        &jwks_for(&key),
         &envelope,
         ZONE,
         LEDGER,
@@ -130,7 +157,7 @@ fn a_kid_the_ring_never_published_is_refused() {
     let key = keypair();
     let envelope = signed(&statement(1, b"x"), b"rogue-key", &key);
 
-    let error = refused(&jwks_for("k1", &key), &envelope, None);
+    let error = refused(&jwks_for(&key), &envelope, None);
     assert!(error.contains("no key `rogue-key`"), "{error}");
 }
 
@@ -140,27 +167,28 @@ fn a_signature_from_the_wrong_key_is_refused_even_under_the_right_kid() {
     // private half, so they sign with their own key and borrow the name.
     let ring_key = keypair();
     let attacker = keypair();
-    let envelope = signed(&statement(1, b"x"), b"k1", &attacker);
+    let envelope = signed(&statement(1, b"x"), kid(&ring_key).as_bytes(), &attacker);
 
-    let error = refused(&jwks_for("k1", &ring_key), &envelope, None);
+    let error = refused(&jwks_for(&ring_key), &envelope, None);
     assert!(error.contains("does not verify"), "{error}");
 }
 
 #[test]
 fn a_key_outside_the_pinned_profile_is_refused_before_any_crypto_runs() {
     let key = keypair();
-    let envelope = signed(&statement(1, b"x"), b"k1", &key);
+    let envelope = signed(&statement(1, b"x"), kid(&key).as_bytes(), &key);
     let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.public_key().as_ref());
+    let k1 = kid(&key);
 
     // The right key material presented under the wrong profile: refused on
     // the profile, so nothing downstream ever depends on a lax ring.
     for wrong in [
-        format!(r#"{{"keys":[{{"kid":"k1","kty":"RSA","x":"{x}","alg":"EdDSA"}}]}}"#),
+        format!(r#"{{"keys":[{{"kid":"{k1}","kty":"RSA","x":"{x}","alg":"EdDSA"}}]}}"#),
         format!(
-            r#"{{"keys":[{{"kid":"k1","kty":"OKP","crv":"X25519","x":"{x}","alg":"EdDSA"}}]}}"#
+            r#"{{"keys":[{{"kid":"{k1}","kty":"OKP","crv":"X25519","x":"{x}","alg":"EdDSA"}}]}}"#
         ),
         format!(
-            r#"{{"keys":[{{"kid":"k1","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"none"}}]}}"#
+            r#"{{"keys":[{{"kid":"{k1}","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"none"}}]}}"#
         ),
     ] {
         let error = refused(wrong.as_bytes(), &envelope, None);
@@ -171,13 +199,13 @@ fn a_key_outside_the_pinned_profile_is_refused_before_any_crypto_runs() {
 #[test]
 fn a_tampered_envelope_is_refused() {
     let key = keypair();
-    let mut envelope = signed(&statement(1, b"x"), b"k1", &key);
+    let mut envelope = signed(&statement(1, b"x"), kid(&key).as_bytes(), &key);
     // Flip one bit near the end — inside the signature or the payload,
     // either way the envelope no longer attests what it claims.
     let last = envelope.len() - 1;
     envelope[last] ^= 0x01;
 
-    let error = refused(&jwks_for("k1", &key), &envelope, None);
+    let error = refused(&jwks_for(&key), &envelope, None);
     assert!(
         error.contains("does not verify") || error.contains("does not parse"),
         "{error}"
@@ -187,16 +215,16 @@ fn a_tampered_envelope_is_refused() {
 #[test]
 fn a_statement_for_somebody_elses_ledger_is_refused() {
     let key = keypair();
-    let jwks = jwks_for("k1", &key);
+    let jwks = jwks_for(&key);
 
     let mut foreign = statement(1, b"x");
     foreign.ledger = "other-ledger".into();
-    let error = refused(&jwks, &signed(&foreign, b"k1", &key), None);
+    let error = refused(&jwks, &signed(&foreign, kid(&key).as_bytes(), &key), None);
     assert!(error.contains("not the tracked ledger"), "{error}");
 
     let mut foreign = statement(1, b"x");
     foreign.zone = "other-zone".into();
-    let error = refused(&jwks, &signed(&foreign, b"k1", &key), None);
+    let error = refused(&jwks, &signed(&foreign, kid(&key).as_bytes(), &key), None);
     assert!(error.contains("not the tracked ledger"), "{error}");
 }
 
@@ -206,7 +234,7 @@ fn a_statement_for_another_ref_is_refused() {
     let mut foreign = statement(1, b"x");
     foreign.r#ref = "feature/other".into();
 
-    let error = refused(&jwks_for("k1", &key), &signed(&foreign, b"k1", &key), None);
+    let error = refused(&jwks_for(&key), &signed(&foreign, kid(&key).as_bytes(), &key), None);
     assert!(error.contains("attests the ref `feature/other`"), "{error}");
 }
 
@@ -215,10 +243,10 @@ fn a_replayed_older_head_is_rollback() {
     // The signature is genuine — an old statement replayed by a compromised
     // server is exactly the attack the counter exists to catch.
     let key = keypair();
-    let envelope = signed(&statement(3, b"old"), b"k1", &key);
+    let envelope = signed(&statement(3, b"old"), kid(&key).as_bytes(), &key);
 
     let error = refused(
-        &jwks_for("k1", &key),
+        &jwks_for(&key),
         &envelope,
         Some(&checkpoint(5, b"accepted")),
     );
@@ -229,10 +257,10 @@ fn a_replayed_older_head_is_rollback() {
 #[test]
 fn two_heads_for_one_counter_is_equivocation() {
     let key = keypair();
-    let envelope = signed(&statement(5, b"forked"), b"k1", &key);
+    let envelope = signed(&statement(5, b"forked"), kid(&key).as_bytes(), &key);
 
     let error = refused(
-        &jwks_for("k1", &key),
+        &jwks_for(&key),
         &envelope,
         Some(&checkpoint(5, b"accepted")),
     );
@@ -247,8 +275,8 @@ fn another_ref_state_at_one_counter_is_equivocation_even_with_the_same_head() {
     let mut forked = statement(5, b"accepted");
     forked.ref_digest = Digest::compute(b"another history");
     let error = refused(
-        &jwks_for("k1", &key),
-        &signed(&forked, b"k1", &key),
+        &jwks_for(&key),
+        &signed(&forked, kid(&key).as_bytes(), &key),
         Some(&checkpoint(5, b"accepted")),
     );
     assert!(error.contains("equivocation"), "{error}");
@@ -259,10 +287,10 @@ fn another_ref_state_at_one_counter_is_equivocation_even_with_the_same_head() {
 #[test]
 fn a_checkpoint_without_a_ref_digest_is_judged_on_its_head() {
     let key = keypair();
-    let jwks = jwks_for("k1", &key);
+    let jwks = jwks_for(&key);
     verify_statement(
         &jwks,
-        &signed(&statement(5, b"accepted"), b"k1", &key),
+        &signed(&statement(5, b"accepted"), kid(&key).as_bytes(), &key),
         ZONE,
         LEDGER,
         REF,
@@ -271,13 +299,13 @@ fn a_checkpoint_without_a_ref_digest_is_judged_on_its_head() {
     .expect("the head it holds is a retry");
     let error = refused(
         &jwks,
-        &signed(&statement(5, b"forked"), b"k1", &key),
+        &signed(&statement(5, b"forked"), kid(&key).as_bytes(), &key),
         Some(&legacy_checkpoint(5, b"accepted")),
     );
     assert!(error.contains("equivocation"), "{error}");
     let error = refused(
         &jwks,
-        &signed(&statement(4, b"old"), b"k1", &key),
+        &signed(&statement(4, b"old"), kid(&key).as_bytes(), &key),
         Some(&legacy_checkpoint(5, b"accepted")),
     );
     assert!(error.contains("rollback"), "{error}");
@@ -286,17 +314,18 @@ fn a_checkpoint_without_a_ref_digest_is_judged_on_its_head() {
 #[test]
 fn malformed_inputs_are_parse_errors_never_panics() {
     let key = keypair();
-    let envelope = signed(&statement(1, b"x"), b"k1", &key);
+    let envelope = signed(&statement(1, b"x"), kid(&key).as_bytes(), &key);
 
     let error = refused(b"not json", &envelope, None);
     assert!(error.contains("key ring does not parse"), "{error}");
 
-    let error = refused(&jwks_for("k1", &key), b"not cose", None);
+    let error = refused(&jwks_for(&key), b"not cose", None);
     assert!(error.contains("does not parse"), "{error}");
 
     let x = "@@not-base64@@";
+    let k1 = kid(&key);
     let bad_x = format!(
-        r#"{{"keys":[{{"kid":"k1","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"EdDSA"}}]}}"#
+        r#"{{"keys":[{{"kid":"{k1}","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"EdDSA"}}]}}"#
     );
     let error = refused(bad_x.as_bytes(), &envelope, None);
     assert!(error.contains("does not decode"), "{error}");
@@ -307,13 +336,13 @@ fn malformed_inputs_are_parse_errors_never_panics() {
         ref_digest: None,
         ..Checkpoint::default()
     };
-    let error = refused(&jwks_for("k1", &key), &envelope, Some(&corrupt));
+    let error = refused(&jwks_for(&key), &envelope, Some(&corrupt));
     assert!(error.contains("checkpoint is corrupt"), "{error}");
     let corrupt = Checkpoint {
         ref_digest: Some("not-a-digest".into()),
         ..checkpoint(1, b"x")
     };
-    let error = refused(&jwks_for("k1", &key), &envelope, Some(&corrupt));
+    let error = refused(&jwks_for(&key), &envelope, Some(&corrupt));
     assert!(error.contains("checkpoint is corrupt"), "{error}");
 }
 
@@ -328,9 +357,8 @@ fn a_bare_thumbprint_kid_selects_only_the_key_it_is_the_thumbprint_of() {
     )
     .expect("a thumbprint");
     let envelope = signed(&statement(1, b"new"), thumbprint.as_bytes(), &key);
-    let prefixed = format!("control.attest:{thumbprint}");
     verify_statement(
-        &jwks_for(&prefixed, &key),
+        &jwks_for(&key),
         &envelope,
         ZONE,
         LEDGER,
@@ -340,7 +368,7 @@ fn a_bare_thumbprint_kid_selects_only_the_key_it_is_the_thumbprint_of() {
     .expect("the legacy kid selects its key");
 
     let other = keypair();
-    let error = refused(&jwks_for(&prefixed, &other), &envelope, None);
+    let error = refused(&jwks_for(&other), &envelope, None);
     assert!(error.contains("has no key"), "{error}");
 }
 
@@ -355,8 +383,19 @@ fn a_p256_ring_statement_verifies_against_its_ec_key() {
     let point = key.public_key().to_vec();
     let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     let (x, y) = (encode(&point[1..33]), encode(&point[33..]));
+    let p1 = format!(
+        "control.attest:{}",
+        permguard_objects::crypto::thumbprint::jwk_thumbprint(Suite::P256Sha256V1, &point)
+            .expect("a thumbprint")
+    );
+    let jwks = format!(
+        r#"{{"keys":[{{"kid":"{p1}","kty":"EC","crv":"P-256","x":"{x}","y":"{y}","alg":"ES256"}}]}}"#
+    );
+    let mut named = statement(1, b"x");
+    named.key_set_digest = permguard_client::verify::key_set_digest_of(jwks.as_bytes(), 1)
+        .expect("the P-256 set digests");
     let envelope =
-        SignedHead::sign_with(&statement(1, b"x"), Suite::P256Sha256V1, b"p1", |bytes| {
+        SignedHead::sign_with(&named, Suite::P256Sha256V1, p1.as_bytes(), |bytes| {
             key.sign(bytes)
                 .map(|signature| signature.to_vec())
                 .map_err(|error| {
@@ -367,15 +406,94 @@ fn a_p256_ring_statement_verifies_against_its_ec_key() {
         .encode()
         .expect("encodes");
 
-    let jwks = format!(
-        r#"{{"keys":[{{"kid":"p1","kty":"EC","crv":"P-256","x":"{x}","y":"{y}","alg":"ES256"}}]}}"#
-    );
     verify_statement(jwks.as_bytes(), &envelope, ZONE, LEDGER, REF, None)
         .expect("the P-256 statement verifies");
 
     let mislabelled = format!(
-        r#"{{"keys":[{{"kid":"p1","kty":"EC","crv":"P-256","x":"{x}","y":"{y}","alg":"EdDSA"}}]}}"#
+        r#"{{"keys":[{{"kid":"{p1}","kty":"EC","crv":"P-256","x":"{x}","y":"{y}","alg":"EdDSA"}}]}}"#
     );
     let error = refused(mislabelled.as_bytes(), &envelope, None);
     assert!(error.contains("not a pinned profile"), "{error}");
+}
+
+/// Iteration 06, D7: a server that serves a ring of its own beside the honest key, and signs a
+/// statement naming the honest set, is refused: the ring that verifies is never the named set.
+#[test]
+fn a_ring_that_is_not_the_named_set_is_refused() {
+    let key = keypair();
+    let extra = keypair();
+    let envelope = signed(&statement(1, b"x"), kid(&key).as_bytes(), &key);
+    let widened = format!(r#"{{"keys":[{},{}]}}"#, jwk(&key), jwk(&extra));
+
+    let error = refused(widened.as_bytes(), &envelope, None);
+    assert!(
+        error.contains("not the `control.attest` set the head statement names"),
+        "{error}"
+    );
+
+    // And a statement naming the widened set is refused when only the honest key is served.
+    let mut claimed = statement(1, b"x");
+    claimed.key_set_digest = permguard_client::verify::key_set_digest_of(widened.as_bytes(), 1)
+        .expect("the widened set digests");
+    let error = refused(
+        &jwks_for(&key),
+        &signed(&claimed, kid(&key).as_bytes(), &key),
+        None,
+    );
+    assert!(error.contains("not the `control.attest` set"), "{error}");
+}
+
+/// D7: a ring key published under another name than its thumbprint is no key of the set.
+#[test]
+fn a_key_not_published_under_its_thumbprint_is_refused() {
+    let key = keypair();
+    let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.public_key().as_ref());
+    let envelope = signed(&statement(1, b"x"), b"k1", &key);
+    let jwks = format!(
+        r#"{{"keys":[{{"kid":"k1","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"EdDSA"}}]}}"#
+    );
+    let error = refused(jwks.as_bytes(), &envelope, None);
+    assert!(error.contains("not published under its thumbprint"), "{error}");
+}
+
+/// D7: the ring never goes back, nor forks at one epoch, against the checkpoint, on every
+/// verification and not only under a pinned expectation.
+#[test]
+fn a_ring_older_than_the_checkpoint_or_forked_at_its_epoch_is_refused() {
+    let key = keypair();
+    let held = Checkpoint {
+        ring_epoch: Some(2),
+        key_set_digest: Some(set_of(&key, 2).to_string()),
+        ..checkpoint(1, b"old")
+    };
+    let error = refused(
+        &jwks_for(&key),
+        &signed(&statement(2, b"new"), kid(&key).as_bytes(), &key),
+        Some(&held),
+    );
+    assert!(error.contains("ring rollback"), "{error}");
+
+    let forked = Checkpoint {
+        ring_epoch: Some(1),
+        key_set_digest: Some(Digest::compute(b"another set").to_string()),
+        ..checkpoint(1, b"old")
+    };
+    let error = refused(
+        &jwks_for(&key),
+        &signed(&statement(2, b"new"), kid(&key).as_bytes(), &key),
+        Some(&forked),
+    );
+    assert!(error.contains("ring equivocation"), "{error}");
+
+    let mut next = statement(2, b"new");
+    next.ring_epoch = 3;
+    verify_statement(
+        &jwks_for(&key),
+        &signed(&next, kid(&key).as_bytes(), &key),
+        ZONE,
+        LEDGER,
+        REF,
+        Some(&held),
+    )
+    .expect("a later epoch follows");
 }

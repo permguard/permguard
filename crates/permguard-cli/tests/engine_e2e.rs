@@ -70,8 +70,12 @@ impl EngineRemote {
         Engine {
             store: &self.store,
             authority: [0x11; 16],
-            // A test signer binds no ring: the engine names none.
-            ring: (0, permguard_objects::Digest::from_raw([0; 32])),
+            // The test key is the `control.attest` set at epoch 1, the set its statements name.
+            ring: (
+                1,
+                permguard_client::verify::key_set_digest_of(&published(&self.key), 1)
+                    .expect("the test set digests"),
+            ),
             caller: "tester".into(),
             mutations: &self.mutations,
             transfer: permguard_control_plane::engine::TransferPolicy {
@@ -96,13 +100,35 @@ impl EngineRemote {
     ) -> impl Fn(&permguard_objects::statement::HeadStatement) -> Result<Vec<u8>, EngineError> + '_
     {
         move |statement| {
-            SignedHead::sign(statement, &self.key, b"test-key")
+            SignedHead::sign(statement, &self.key, kid_of(&self.key).as_bytes())
                 .map(|signed| signed.encode().expect("it encodes"))
                 .map_err(|error| EngineError::Internal {
                     detail: error.to_string(),
                 })
         }
     }
+}
+
+/// The `kid` `key` is published under in the `control.attest` ring.
+fn kid_of(key: &Ed25519KeyPair) -> String {
+    use permguard_objects::crypto::{suite::Suite, thumbprint};
+    thumbprint::kid(
+        "control.attest",
+        &thumbprint::jwk_thumbprint(Suite::Ed25519Sha256V1, key.public_key().as_ref())
+            .expect("a thumbprint"),
+    )
+}
+
+/// `key` published as the one key of the `control.attest` set, under its thumbprint, as a
+/// Control Plane publishes its ring.
+fn published(key: &Ed25519KeyPair) -> Vec<u8> {
+    let kid = kid_of(key);
+    let public = key.public_key().as_ref();
+    let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public);
+    format!(
+        r#"{{"keys":[{{"kid":"{kid}","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"EdDSA","use":"sig"}}]}}"#
+    )
+    .into_bytes()
 }
 
 impl Remote for EngineRemote {
@@ -114,12 +140,7 @@ impl Remote for EngineRemote {
     }
 
     fn keyring(&self) -> Result<Vec<u8>, String> {
-        let x =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.key.public_key().as_ref());
-        Ok(format!(
-            r#"{{"keys":[{{"kid":"test-key","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"EdDSA","use":"sig"}}]}}"#
-        )
-        .into_bytes())
+        Ok(published(&self.key))
     }
 
     fn get_ref(&self, r#ref: &str) -> Result<Option<RefAnswer>, String> {
