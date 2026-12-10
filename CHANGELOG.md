@@ -33,6 +33,8 @@ is cut.
 - **A member reports where it is reached.**
   It sends its Host API and telemetry URLs at enrollment and at every fetch, as its own discovery publishes them: the advertised URL, else the bound address, and none for a wildcard bind; the coordinator keeps them in memory, labelled member-reported, and never dials them.
   The membership view gains `kind`, `control_state`, `coordinator_address`, `authority`, `authority_mismatch` and `member_endpoints`.
+- **Documentation: Refusals & SIEM, under the Authority Plane.**
+  How to send `authority.token_refused` and `authz.token_refused` to a SIEM from JSON logs on standard output, their fields, and the alerts worth raising; the Authority Plane's questions now say that people's second factor comes from the organization's identity provider and that a copied certificate-bound token is refused.
 - **Discovery names the membership kinds.**
   Each plane document carries `memberships`, the kinds the plane takes part in as member and as coordinator, and the process document carries `local_memberships` for the planes enabled in it.
 

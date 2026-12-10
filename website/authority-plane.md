@@ -171,6 +171,9 @@ permguard --authority-endpoint https://localhost:8443 \
       <details><summary>How long does a token last?</summary><p>A short time, by design: it is renewed with the key. A token is an access token in the standard JSON Web Token format for OAuth 2.0 (RFC 9068).</p></details>
       <details><summary>How fast does a revocation reach every plane?</summary><p>At each plane's next refresh of the revocation lists the Authority Plane publishes.</p></details>
       <details><summary>Do I need it to get started?</summary><p>No. The development configurations let anyone call, so the first steps need no credential. Production declares no such grant: every caller has a token.</p></details>
+      <details><summary>Does it give people a second factor?</summary><p>No. People sign in with your Identity Provider, and its multi-factor authentication is what protects them. The Authority Plane authenticates programs by their access key, and can bind their tokens to a client certificate: it carries no one-time-password factor.</p></details>
+      <details><summary>What if a token is copied?</summary><p>A token asked over a connection that presents a client certificate is bound to that certificate (RFC 8705): a copy used without it is refused. The <code>regulated</code> profile issues bound tokens only.</p></details>
+      <details><summary>Can my SIEM see the refusals?</summary><p>Yes. Every refused token request and every refused token is one JSON line on standard output, with its reason and the caller's address. See <a :href="withBase('/authority-plane/refusals')">Refusals &amp; SIEM</a>.</p></details>
       <details><summary>Where does it run?</summary><p>On port <code>8443</code>, one per cluster: in the all-in-one image beside the other planes, or on its own. See <a :href="withBase('/how-it-works/container-images')">Containers</a>.</p></details>
     </div>
   </section>

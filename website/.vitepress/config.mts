@@ -41,7 +41,7 @@ const section = (title: string, base: string, pages: [string, string][]) => [
 
 // For now each plane is its overview alone, explained as How it works explains Permguard; the
 // detail pages return one by one, each added to its plane's list here.
-const authoritySidebar = section('Authority Plane', '/authority-plane', [])
+const authoritySidebar = section('Authority Plane', '/authority-plane', [['Refusals & SIEM', 'refusals']])
 
 const controlSidebar = section('Control Plane', '/control-plane', [])
 
