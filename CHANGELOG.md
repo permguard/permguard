@@ -63,6 +63,11 @@ is cut.
   The key ring a server answers must digest to the statement's `key_set_digest` at its epoch, and the ring may neither go back nor fork at one epoch against the checkpoint, on every pull, `push` and `verify`, not only a member's.
 - **The token endpoint spends no Argon2id work on an access key it does not hold, and logs every refusal with its source.**
   `authority.token_refused` names the reason, the access key the request named and the source address, so a refusing source can be blocked at the network; the audit record still names no address.
+- **Behind an ingress or a sidecar, a public listener reads its client from the proxies the deployment names.**
+  `public.trusted_proxies` (`PERMGUARD_PUBLIC_TRUSTED_PROXIES`, CIDR networks) lists them: a connection from one of them has its client read from `Forwarded` or `X-Forwarded-For`, the right-most hop the list does not name, and from any other peer those headers are ignored.
+  The two headers are read on their own, and a request whose two name different clients is the proxy's own.
+  A cleartext connection now carries its address too, so every per-source bound and log sees one client per client, not one per proxy.
+  From `production` up, `tls.terminated_upstream` without the list refuses to start, and the chart refuses `terminatedUpstream` without `tls.trustedProxies`; a sidecar sets `127.0.0.1/32` and `::1/128`.
 
 ## [0.1.37] - 2026-12-07
 

@@ -36,11 +36,42 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 
 use permguard_core::{ChannelBinding, PeerIdentity};
 
-/// The address a connection came from, on every request of it: what a per-source bound keys on
-/// (WP-8.1). Only a TLS connection carries it; a cleartext surface is reached from loopback or
-/// through a terminator, whose address says nothing about the client.
+/// The address of the client a request came from, on every request: what a per-source bound keys on
+/// (WP-8.1). The connection's own address, on TLS and in the clear alike, unless the connection
+/// comes from one of the deployment's trusted proxies: then the client those proxies name
+/// (Iteration 06, D12), resolved once by the listener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerAddress(pub std::net::IpAddr);
+
+/// Accepts a cleartext connection and remembers the address it came from.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClearPeerAcceptor;
+
+impl<I, S> Accept<I, S> for ClearPeerAcceptor
+where
+    I: AsyncRead + AsyncWrite + crate::guard::PeerIp + Unpin + Send + 'static,
+    S: Send + 'static,
+{
+    type Stream = I;
+    type Service = WithPeer<S>;
+    type Future = std::future::Ready<io::Result<(Self::Stream, Self::Service)>>;
+
+    fn accept(&self, stream: I, service: S) -> Self::Future {
+        let address = stream
+            .peer_ip()
+            .map(|ip| Arc::new(PeerAddress(ip.to_canonical())));
+
+        std::future::ready(Ok((
+            stream,
+            WithPeer {
+                inner: service,
+                address,
+                identity: None,
+                binding: None,
+            },
+        )))
+    }
+}
 
 /// Terminates TLS and remembers who was on the other end.
 #[derive(Clone)]
@@ -76,7 +107,9 @@ where
     type Future = Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send>>;
 
     fn accept(&self, stream: I, service: S) -> Self::Future {
-        let address = stream.peer_ip().map(|ip| Arc::new(PeerAddress(ip)));
+        let address = stream
+            .peer_ip()
+            .map(|ip| Arc::new(PeerAddress(ip.to_canonical())));
         let handshake = self.inner.accept(stream, service);
         let held = Arc::clone(&self.held);
 

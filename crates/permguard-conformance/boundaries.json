@@ -1408,6 +1408,16 @@
       "reason": "a configuration value the operator sets"
     },
     {
+      "source": "crates/permguard-core/src/proxies.rs",
+      "item": "ProxyNetwork::from_str",
+      "reason": "a configuration value the operator sets"
+    },
+    {
+      "source": "crates/permguard-core/src/proxies.rs",
+      "item": "TrustedProxies::parse",
+      "reason": "a configuration value the operator sets"
+    },
+    {
       "source": "crates/permguard-core/src/secrets.rs",
       "item": "SecretProvider::from_str",
       "reason": "a configuration value the operator sets"

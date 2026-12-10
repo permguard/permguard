@@ -297,6 +297,9 @@ the `production` profile up. Said here, at render, rather than as a pod that nev
 {{- if and $plane.tls.secretName $plane.tls.terminatedUpstream }}
 {{- fail (printf "%s.tls names a Secret to serve TLS with and says TLS is terminated upstream: state one of them." $component) }}
 {{- end }}
+{{- if and $plane.tls.terminatedUpstream (empty $plane.tls.trustedProxies) }}
+{{- fail (printf "%s.tls says an ingress or a mesh sidecar terminates TLS in front of it and names no trusted proxy (%s.tls.trustedProxies, CIDR networks; [127.0.0.1/32, ::1/128] for a sidecar): every client would share the proxy's address, and outside developmentMode the process refuses to start." $component $component) }}
+{{- end }}
 {{- if not (or $plane.tls.secretName $plane.tls.terminatedUpstream) }}
 {{- fail (printf "%s serves its public listener on every interface and %s.tls states neither a Secret (%s.tls.secretName, a kubernetes.io/tls Secret) nor that an ingress or a mesh sidecar terminates TLS in front of it (%s.tls.terminatedUpstream=true): outside developmentMode the process refuses a public listener in the clear." $component $component $component $component) }}
 {{- end }}

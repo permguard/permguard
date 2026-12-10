@@ -197,6 +197,13 @@ pub const SETTING_PUBLIC_TLS_ALLOW: &str = "PERMGUARD_PUBLIC_TLS_ALLOW";
 /// is the relaxation `tls.terminated_upstream`, which `regulated` refuses, and is published as
 /// the listener's `upstream_tls` authentication. Never beside TLS the process serves itself.
 pub const SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM: &str = "PERMGUARD_PUBLIC_TLS_TERMINATED_UPSTREAM";
+/// The proxies in front of the public listeners, as networks in CIDR notation separated by commas
+/// (Iteration 06, D12 to D14). A connection from one of them has its client read from `Forwarded`,
+/// or `X-Forwarded-For` without it: the right-most hop the list does not name. A connection from
+/// anywhere else is its own client, whatever it forwards. From `production` up, a declared
+/// upstream TLS termination without this list is refused at Bootstrap: every client would share
+/// the proxy's address. A sidecar on the same pod is `127.0.0.1/32,::1/128`.
+pub const SETTING_PUBLIC_TRUSTED_PROXIES: &str = "PERMGUARD_PUBLIC_TRUSTED_PROXIES";
 /// Whether the public surface discloses the build it is: version and commit on `/version` and in
 /// gRPC `GetInfo`. On by default — `permguard inspect` is built on it — and a deployment that would
 /// rather not hand fingerprinting material to whoever can open a socket turns it off; the plane and
@@ -1552,6 +1559,7 @@ pub struct Config {
     admin_allow: Vec<AllowedPeer>,
     disclose_build: bool,
     public_tls_terminated_upstream: bool,
+    public_trusted_proxies: crate::proxies::TrustedProxies,
     error_detail: Option<Disclosure>,
     log_level: LogLevel,
     log_format: LogFormat,
@@ -1791,6 +1799,7 @@ impl Default for Config {
             admin_allow: Vec::new(),
             disclose_build: true,
             public_tls_terminated_upstream: false,
+            public_trusted_proxies: crate::proxies::TrustedProxies::default(),
             error_detail: None,
             log_level: LogLevel::default(),
             log_format: LogFormat::default(),
@@ -2525,6 +2534,23 @@ produce: use `EdDSA` or `ES256`"
         assurance
             .check(&self.relaxations_in_force())
             .map_err(|refusal| anyhow!(refusal))?;
+        // Behind a terminator every connection comes from the proxy: without the list that says
+        // which peers name their client, every client shares one source, and a per-source bound
+        // either locks everybody out or nobody (Iteration 06, D13).
+        if assurance
+            .profile()
+            .at_least(crate::assurance::AssuranceProfile::Production)
+            && self.terminated_upstream_declared()
+            && self.public_trusted_proxies.is_empty()
+        {
+            bail!(
+                "an ingress or a sidecar terminates TLS in front of a public listener \
+                 (`tls.terminated_upstream`), and the `{}` profile needs the proxies it reads the \
+                 client from: set `public.trusted_proxies` ({SETTING_PUBLIC_TRUSTED_PROXIES}), \
+                 `127.0.0.1/32,::1/128` for a sidecar",
+                assurance.profile()
+            );
+        }
         if assurance.requires(Control::RuntimeExperimentalForbidden)
             && let Some(name) = self.experimental_enabled_names().next()
         {
@@ -3687,6 +3713,21 @@ produce: use `EdDSA` or `ES256`"
         self.public_tls_terminated_upstream
     }
 
+    /// The proxies a public listener reads a forwarded client from (Iteration 06, D12).
+    pub fn public_trusted_proxies(&self) -> &crate::proxies::TrustedProxies {
+        &self.public_trusted_proxies
+    }
+
+    /// Whether an upstream TLS termination is declared, the process's or a Plane endpoint's
+    /// (WP-2.11): stated, so in force whether or not its listener is bound.
+    fn terminated_upstream_declared(&self) -> bool {
+        self.public_tls_terminated_upstream
+            || self.declared_values.iter().any(|(key, value)| {
+                // A value that does not read as false counts: erring toward publishing and refusing.
+                key.ends_with("_TLS_TERMINATED_UPSTREAM") && !matches!(parse_bool(value), Ok(false))
+            })
+    }
+
     /// Returns the TLS material of the public surface, with its paths already resolved.
     pub fn public_tls(&self) -> Option<TlsSettings> {
         self.resolved_tls(self.public_tls.as_ref())
@@ -3756,14 +3797,7 @@ produce: use `EdDSA` or `ES256`"
         if core_tls || declared_tls {
             in_force.push(Relaxation::Tls12Compat);
         }
-        // A declared upstream termination, the process's or a Plane endpoint's (WP-2.11): stated,
-        // so in force whether or not its listener is bound.
-        let terminated = self.public_tls_terminated_upstream
-            || self.declared_values.iter().any(|(key, value)| {
-                // A value that does not read as false counts: erring toward publishing and refusing.
-                key.ends_with("_TLS_TERMINATED_UPSTREAM") && !matches!(parse_bool(value), Ok(false))
-            });
-        if terminated {
+        if self.terminated_upstream_declared() {
             in_force.push(Relaxation::TlsTerminatedUpstream);
         }
         // Every ring this build can configure: the operations ring, the two Plane signing rings,
@@ -5076,6 +5110,8 @@ produce: use `EdDSA` or `ES256`"
             SETTING_ADMIN_ALLOW => lines(self.admin_allow.iter().map(ToString::to_string)),
             SETTING_PUBLIC_DISCLOSE_BUILD => b(self.disclose_build),
             SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM => b(self.public_tls_terminated_upstream),
+            SETTING_PUBLIC_TRUSTED_PROXIES => (!self.public_trusted_proxies.is_empty())
+                .then(|| self.public_trusted_proxies.to_string()),
             SETTING_PUBLIC_ERROR_DETAIL => Some(self.error_detail().as_str().to_owned()),
             SETTING_LOG_LEVEL => Some(self.log_level.as_str().to_owned()),
             SETTING_LOG_FORMAT => Some(self.log_format.as_str().to_owned()),
@@ -5699,6 +5735,12 @@ produce: use `EdDSA` or `ES256`"
         if let Some(value) = settings.get(SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM) {
             self.public_tls_terminated_upstream = parse_bool(value)
                 .with_context(|| format!("reading {SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM}"))?;
+        }
+
+        if let Some(value) = settings.get(SETTING_PUBLIC_TRUSTED_PROXIES) {
+            self.public_trusted_proxies = crate::proxies::TrustedProxies::parse(value)
+                .map_err(|error| anyhow!(error))
+                .with_context(|| format!("reading {SETTING_PUBLIC_TRUSTED_PROXIES}"))?;
         }
 
         if let Some(value) = settings.get(SETTING_PUBLIC_ERROR_DETAIL) {
@@ -7560,6 +7602,7 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_PUBLIC_TLS_KEY,
     SETTING_PUBLIC_TLS_MIN_VERSION,
     SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
+    SETTING_PUBLIC_TRUSTED_PROXIES,
     SETTING_SECRETS_DIRECTORY,
     SETTING_SECRETS_ENV_PREFIX,
     SETTING_SECRETS_COORDINATOR_ROOT_REF,

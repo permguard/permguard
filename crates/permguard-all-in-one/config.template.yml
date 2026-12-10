@@ -546,6 +546,9 @@ dataPlane:
 #   disclose_build: "true"     # "false": /version stops naming the version and commit
 #   error_detail: "minimal"    # how much an error says about the inside: "full" or "minimal".
 #                              # Unset, development_mode decides — minimal everywhere real.
+#   trusted_proxies:           # behind `terminated_upstream`, the networks of what terminates TLS:
+#     - 127.0.0.1/32           #   a connection from them has its client read from `Forwarded` or
+#     - ::1/128                #   `X-Forwarded-For`; required from `production` up (a sidecar: these)
 
 # What one surface — and one client — may spend. Every value has a bounded default; this block exists
 # to move them, not to enable them.

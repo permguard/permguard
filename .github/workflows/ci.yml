@@ -432,7 +432,7 @@ jobs:
         run: |
           set -euo pipefail
           # From `production` every Host declares its storage, backups and objectives (TS-5).
-          tls="--values charts/permguard/ci/production-controls.yaml --set controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,allInOne.tls.secretName=permguard-all-in-one-tls"
+          tls="--values charts/permguard/ci/production-controls.yaml --set controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls"
           for values in \
             "${tls}" \
             "--values charts/permguard/values-production.yaml --values charts/permguard/ci/image-verification.yaml --values charts/permguard/ci/production-controls.yaml" \
@@ -452,7 +452,7 @@ jobs:
         run: |
           set -euo pipefail
           # The TS-5 declarations in, so each shape below is refused for its own reason.
-          tls="--values charts/permguard/ci/production-controls.yaml --set controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,allInOne.tls.secretName=permguard-all-in-one-tls"
+          tls="--values charts/permguard/ci/production-controls.yaml --set controlPlane.tls.secretName=permguard-control-plane-tls,dataPlane.tls.terminatedUpstream=true,dataPlane.tls.trustedProxies={10.0.0.0/8},allInOne.tls.secretName=permguard-all-in-one-tls"
           # A public listener secured by nothing, outside developmentMode, is refused at render
           # (WP-2.11), and so is one stating both ways at once.
           if helm template permguard charts/permguard > /dev/null 2>&1; then

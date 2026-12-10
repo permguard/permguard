@@ -59,6 +59,9 @@ spec:
 {{- $_ := set $grpc "tls" $tls }}
 {{- end }}
 {{- $_ := set $config "dataPlane" (dict "public" (dict "http" $http "grpc" $grpc)) }}
+{{- with $dp.tls.trustedProxies }}
+{{- $_ := set $config "public" (dict "trusted_proxies" .) }}
+{{- end }}
 {{- /* The cluster's Authority Plane, whose keys and status lists the group fetches itself. */ -}}
 {{- $authority := dict "url" (include "permguard.authorityUrl" $) }}
 {{- if $dp.tls.secretName }}

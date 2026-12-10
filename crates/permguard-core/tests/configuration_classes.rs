@@ -140,6 +140,8 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_PUBLIC_TLS_CRL,
             SETTING_PUBLIC_TLS_KEY,
             SETTING_PUBLIC_TLS_MIN_VERSION,
+            // Empty is the default: no proxy names a client (Iteration 06, D12).
+            SETTING_PUBLIC_TRUSTED_PROXIES,
             SETTING_SECRETS_COORDINATOR_ROOT_REF,
             permguard_core::config::SETTING_STORAGE_POSTGRESQL_CA,
             permguard_core::config::SETTING_STORAGE_POSTGRESQL_DATABASE,

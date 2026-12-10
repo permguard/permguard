@@ -482,6 +482,9 @@ impl PlaneService {
             // A TLS terminator declared for this listener, in its own block, or for every one
             // (BUG-0322): the bearer rule reads the declaration the start check accepted.
             .upstream_tls(terminated_upstream || context.config().public_tls_terminated_upstream())
+            // The client a proxy of the deployment names, in place of the proxy (Iteration 06,
+            // D12): every Plane listener reads the one list.
+            .trusted_proxies(context.config().public_trusted_proxies().clone())
             .start()
             .await
             .with_context(|| format!("starting the {} surface", self.module.description()))?;

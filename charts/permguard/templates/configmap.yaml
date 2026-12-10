@@ -37,6 +37,9 @@ data:
     {{- end }}
     {{- $public := dict "public" (dict "http" $http "grpc" $grpc) }}
     {{- $_ := set $config $section $public }}
+    {{- with $plane.tls.trustedProxies }}
+    {{- $_ := set $config "public" (dict "trusted_proxies" .) }}
+    {{- end }}
     {{- if $plane.authority.enabled }}
     {{- /* The Authority Plane beside the control plane, under the public listener's TLS. */ -}}
     {{- $authority := include "permguard.authorityListener" (dict "port" $plane.ports.authority "tls" (include "permguard.publicTls" $plane.tls | fromYaml) "advertised" (include "permguard.authorityUrl" $)) | fromYaml }}
@@ -85,6 +88,9 @@ data:
     {{- $_ := set $grpc "tls" $tls }}
     {{- end }}
     {{- $_ := set $config $section (dict "public" (dict "http" $http "grpc" $grpc)) }}
+    {{- end }}
+    {{- with .Values.allInOne.tls.trustedProxies }}
+    {{- $_ := set $config "public" (dict "trusted_proxies" .) }}
     {{- end }}
     {{- $_ := set $config "authorityPlane" (include "permguard.authorityListener" (dict "port" .Values.allInOne.ports.authority "tls" $tls "advertised" (include "permguard.authorityUrl" .)) | fromYaml) }}
     {{- $_ := set $config "authority" (dict "url" (include "permguard.authorityUrl" .)) }}

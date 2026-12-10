@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::error_handling::HandleErrorLayer;
 use axum::extract::DefaultBodyLimit;
 use axum_server::Handle;
-use axum_server::accept::{Accept, DefaultAcceptor};
+use axum_server::accept::Accept;
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use http::StatusCode;
 use hyper_util::rt::TokioTimer;
@@ -30,7 +30,7 @@ use permguard_core::{Limits, Metrics, TlsSettings};
 use crate::drain;
 use crate::gate::PeerGateLayer;
 use crate::guard::LimitedAcceptor;
-use crate::identity::PeerAcceptor;
+use crate::identity::{ClearPeerAcceptor, PeerAcceptor};
 use crate::material::server_config;
 use crate::measure;
 use crate::reload;
@@ -80,6 +80,8 @@ pub struct Listener<'a> {
     client_authentication: Vec<String>,
     /// An ingress or a sidecar terminates TLS in front of this listener (`upstream_tls`).
     upstream_tls: bool,
+    /// The proxies whose forwarding header names the client (Iteration 06, D12).
+    trusted_proxies: permguard_core::proxies::TrustedProxies,
 }
 
 impl<'a> Listener<'a> {
@@ -141,6 +143,14 @@ impl<'a> Listener<'a> {
         self
     }
 
+    /// The proxies in front of this listener: a connection from one of them has its client read
+    /// from the forwarding header they write, as far back as the hops they name (Iteration 06, D12).
+    pub fn trusted_proxies(mut self, proxies: permguard_core::proxies::TrustedProxies) -> Self {
+        self.trusted_proxies = proxies;
+
+        self
+    }
+
     /// Binds the address and starts serving.
     ///
     /// Returns once the socket is bound and the server is running, so a caller that got a [`Surface`]
@@ -157,6 +167,7 @@ impl<'a> Listener<'a> {
             streaming,
             client_authentication,
             upstream_tls,
+            trusted_proxies,
         } = self;
 
         let parsed: SocketAddr = address
@@ -269,6 +280,16 @@ impl<'a> Listener<'a> {
                 router
             } else {
                 router.layer(PeerGateLayer::new(allow))
+            };
+            // The client a trusted proxy names, in place of the proxy, before anything reads it:
+            // a handler sees one address and never a forwarding header (Iteration 06, D12).
+            let router = if trusted_proxies.is_empty() {
+                router
+            } else {
+                let proxies = Arc::new(trusted_proxies);
+                router.layer(axum::middleware::from_fn(move |request, next| {
+                    crate::client::resolve(Arc::clone(&proxies), request, next)
+                }))
             };
 
             // The probes answer whatever the requests in flight hold: a pod whose budget slow or
@@ -395,7 +416,7 @@ impl<'a> Listener<'a> {
 
                         server
                             .acceptor(NoDelay(
-                                LimitedAcceptor::new(DefaultAcceptor::new(), limits.clone())
+                                LimitedAcceptor::new(ClearPeerAcceptor, limits.clone())
                                     .measured(surface, measuring.clone()),
                             ))
                             .handle(serving)
@@ -467,6 +488,7 @@ impl Surface {
             streaming: Vec::new(),
             client_authentication: Vec::new(),
             upstream_tls: false,
+            trusted_proxies: permguard_core::proxies::TrustedProxies::default(),
         }
     }
 

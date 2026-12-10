@@ -339,6 +339,7 @@ fn test_an_upstream_termination_is_a_relaxation_regulated_refuses() {
         let relaxed = config(&[
             (SETTING_ASSURANCE_PROFILE, "production"),
             (declared, "true"),
+            (SETTING_PUBLIC_TRUSTED_PROXIES, "127.0.0.1/32,::1/128"),
         ]);
         relaxed.validate().expect("permitted under production");
         assert_eq!(
@@ -377,6 +378,54 @@ fn test_an_upstream_termination_is_a_relaxation_regulated_refuses() {
             unreadable.relaxations_in_force(),
             vec![Relaxation::TlsTerminatedUpstream]
         );
+    }
+}
+
+/// Iteration 06, D13: behind a terminator every connection comes from the proxy, so from
+/// `production` up a declared termination needs the proxies the client is read from. Development
+/// is not asked, and a list that cannot be read, or that trusts every address, is refused.
+#[test]
+fn test_an_upstream_termination_without_trusted_proxies_is_refused_from_production() {
+    for declared in [
+        SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
+        "PERMGUARD_DATA_HTTP_TLS_TERMINATED_UPSTREAM",
+    ] {
+        let why = refusal(&config(&[
+            (SETTING_ASSURANCE_PROFILE, "production"),
+            (declared, "true"),
+        ]));
+        assert!(
+            why.contains("public.trusted_proxies") && why.contains(SETTING_PUBLIC_TRUSTED_PROXIES),
+            "{why}"
+        );
+        config(&[
+            (SETTING_ASSURANCE_PROFILE, "development"),
+            (declared, "true"),
+        ])
+        .validate()
+        .expect("development is not asked for the list");
+        let listed = config(&[
+            (SETTING_ASSURANCE_PROFILE, "production"),
+            (declared, "true"),
+            (SETTING_PUBLIC_TRUSTED_PROXIES, "10.0.0.0/8"),
+        ]);
+        listed.validate().expect("the list is stated");
+        assert!(
+            listed
+                .public_trusted_proxies()
+                .trusts("10.1.2.3".parse().expect("ip"))
+        );
+    }
+    for unreadable in ["10.0.0.0/33", "ingress.internal", "0.0.0.0/0"] {
+        let refused = Config::from_layers(
+            BuildSettings::new("1.2.3", "2026", "Build Holder"),
+            std::iter::empty::<&str>(),
+            Layers::new().with_file(vec![(
+                SETTING_PUBLIC_TRUSTED_PROXIES.to_owned(),
+                unreadable.to_owned(),
+            )]),
+        );
+        assert!(refused.is_err(), "{unreadable}");
     }
 }
 

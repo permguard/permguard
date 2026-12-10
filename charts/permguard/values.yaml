@@ -140,9 +140,14 @@ controlPlane:
   #   terminatedUpstream: true renders `tls.terminated_upstream`: the listener serves in the clear
   #     behind what terminates TLS, published as `upstream_tls` and the relaxation
   #     `tls.terminated_upstream`, which the `regulated` profile refuses.
+  #   trustedProxies: the networks of what terminates TLS, in CIDR notation, rendered as
+  #     `public.trusted_proxies`: a connection from one of them has its client read from the
+  #     forwarding header it writes. Required beside `terminatedUpstream` outside `developmentMode`;
+  #     `[127.0.0.1/32, ::1/128]` for a sidecar on the same pod (Iteration 06, D13).
   tls:
     secretName: ""
     terminatedUpstream: false
+    trustedProxies: []
   # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the
@@ -384,9 +389,14 @@ dataPlane:
   #   terminatedUpstream: true renders `tls.terminated_upstream`: the listener serves in the clear
   #     behind what terminates TLS, published as `upstream_tls` and the relaxation
   #     `tls.terminated_upstream`, which the `regulated` profile refuses.
+  #   trustedProxies: the networks of what terminates TLS, in CIDR notation, rendered as
+  #     `public.trusted_proxies`: a connection from one of them has its client read from the
+  #     forwarding header it writes. Required beside `terminatedUpstream` outside `developmentMode`;
+  #     `[127.0.0.1/32, ::1/128]` for a sidecar on the same pod (Iteration 06, D13).
   tls:
     secretName: ""
     terminatedUpstream: false
+    trustedProxies: []
   # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
   # Off by default, and shared by every group; a Host without it holds no membership, ships no
   # evidence and issues no drain receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose
@@ -517,9 +527,14 @@ allInOne:
   #   terminatedUpstream: true renders `tls.terminated_upstream`: the listener serves in the clear
   #     behind what terminates TLS, published as `upstream_tls` and the relaxation
   #     `tls.terminated_upstream`, which the `regulated` profile refuses.
+  #   trustedProxies: the networks of what terminates TLS, in CIDR notation, rendered as
+  #     `public.trusted_proxies`: a connection from one of them has its client read from the
+  #     forwarding header it writes. Required beside `terminatedUpstream` outside `developmentMode`;
+  #     `[127.0.0.1/32, ::1/128]` for a sidecar on the same pod (Iteration 06, D13).
   tls:
     secretName: ""
     terminatedUpstream: false
+    trustedProxies: []
   # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the

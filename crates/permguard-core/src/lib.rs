@@ -50,6 +50,7 @@ pub mod objectives;
 pub mod peer;
 pub mod plane;
 pub mod planes;
+pub mod proxies;
 pub mod pseudonym;
 pub mod realm;
 pub mod redact;

@@ -46,6 +46,7 @@
 
 mod actor;
 mod admission;
+mod client;
 mod digest;
 mod drain;
 mod gate;

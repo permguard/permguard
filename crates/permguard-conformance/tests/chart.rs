@@ -1404,7 +1404,7 @@ dataPlane: { enabled: false }
 fn a_regulated_group_refuses_tls_relaxations_and_lesser_evidence() {
     let regulated = |extra: &str| {
         let tls = if extra.contains("TERMINATED") {
-            "  tls: { secretName: \"\", terminatedUpstream: true }\n"
+            "  tls: { secretName: \"\", terminatedUpstream: true, trustedProxies: [10.0.0.0/8] }\n"
         } else {
             ""
         };
@@ -2953,4 +2953,30 @@ fn a_control_plane_on_postgresql_s3_runs_several_replicas() {
         "each instance would mint its own secrets",
     );
     render(&format!("autogenerate: true\n{SHARED_BACKEND}"));
+}
+
+/// Iteration 06, D13: behind a terminator the chart names the proxies the client is read from,
+/// rendered as `public.trusted_proxies`, and refuses `terminatedUpstream` without them, as the
+/// process does at start.
+#[test]
+fn an_upstream_termination_names_its_trusted_proxies() {
+    refused(
+        "dataPlane:\n  tls: { secretName: \"\", terminatedUpstream: true }\n",
+        "dataPlane.tls.trustedProxies",
+    );
+    let rendered = render(
+        "dataPlane:\n  tls: { secretName: \"\", terminatedUpstream: true, trustedProxies: [10.0.0.0/8, \"::1/128\"] }\n",
+    );
+    let config = rendered.config("permguard-data-plane-default");
+    assert_eq!(
+        config["public"]["trusted_proxies"],
+        json!(["10.0.0.0/8", "::1/128"]),
+        "{config}"
+    );
+    assert_eq!(
+        config["dataPlane"]["public"]["http"]["tls"]["terminated_upstream"],
+        json!(true)
+    );
+    let control = rendered.config("permguard-control-plane");
+    assert!(control.get("public").is_none(), "{control}");
 }

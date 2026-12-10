@@ -58,8 +58,9 @@ use crate::config::{
     SETTING_PUBLIC_PATH_PREFIX, SETTING_PUBLIC_TLS_ALLOW, SETTING_PUBLIC_TLS_CERT,
     SETTING_PUBLIC_TLS_CLIENT_AUTH, SETTING_PUBLIC_TLS_CLIENT_CA, SETTING_PUBLIC_TLS_CRL,
     SETTING_PUBLIC_TLS_KEY, SETTING_PUBLIC_TLS_MIN_VERSION, SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
-    SETTING_SECRETS_COORDINATOR_ROOT_REF, SETTING_SECRETS_DIRECTORY, SETTING_SECRETS_ENV_PREFIX,
-    SETTING_SECRETS_PROVIDER, SETTING_SECRETS_ZONE_KEY_VERSION, SETTING_SHUTDOWN_DEREGISTER_DELAY,
+    SETTING_PUBLIC_TRUSTED_PROXIES, SETTING_SECRETS_COORDINATOR_ROOT_REF,
+    SETTING_SECRETS_DIRECTORY, SETTING_SECRETS_ENV_PREFIX, SETTING_SECRETS_PROVIDER,
+    SETTING_SECRETS_ZONE_KEY_VERSION, SETTING_SHUTDOWN_DEREGISTER_DELAY,
     SETTING_SHUTDOWN_DRAIN_TIMEOUT, SETTING_SHUTDOWN_RECOVER_DRAIN, SETTING_SHUTDOWN_TIMEOUT,
     SETTING_STREAM_ACKNOWLEDGED_RETENTION, SETTING_STREAM_CURSOR_TTL, SETTING_STREAM_SHIP_LINGER,
     SETTING_TELEMETRY_ADDR, SETTING_TELEMETRY_ADVERTISED_URL, SETTING_TELEMETRY_TLS_CERT,
@@ -621,6 +622,10 @@ struct PublicSection {
     /// Where the surface is mounted. Empty — the root — unless a proxy forwards a path unstripped.
     #[serde(default)]
     path_prefix: Option<String>,
+    /// The proxies a public listener reads a forwarded client from, in CIDR notation
+    /// (Iteration 06, D12).
+    #[serde(default)]
+    trusted_proxies: Option<Vec<String>>,
     #[serde(default)]
     tls: TlsSection,
 }
@@ -1427,6 +1432,12 @@ impl ConfigFile {
             .as_ref()
             .filter(|entries| !entries.is_empty())
             .map(|entries| entries.join("\n"));
+        let trusted_proxies = self
+            .public
+            .trusted_proxies
+            .as_ref()
+            .filter(|entries| !entries.is_empty())
+            .map(|entries| entries.join(","));
         let exempt_peers = self
             .limits
             .peer_exempt
@@ -1521,6 +1532,7 @@ impl ConfigFile {
                 self.public.tls.terminated_upstream.as_ref(),
             ),
             (SETTING_PUBLIC_TLS_ALLOW, public_allow.as_ref()),
+            (SETTING_PUBLIC_TRUSTED_PROXIES, trusted_proxies.as_ref()),
             (
                 SETTING_PUBLIC_DISCLOSE_BUILD,
                 self.public.disclose_build.as_ref(),
