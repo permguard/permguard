@@ -547,6 +547,113 @@ fn the_bench_issues_a_token_and_a_suspension_suspends_it() {
     assert_eq!(tokens::DOMAIN, "authority.tokens");
 }
 
+/// `2-security/8` Token endpoint: an access key the Authority Plane does not hold is refused
+/// before any hashing, so a caller without a held key cannot make the endpoint spend Argon2id
+/// work. Both refusals read `invalid_client`; the unknown key's costs no hash, which shows as a
+/// refusal at least ten times quicker than a held key's with a wrong secret, each timed at its
+/// quickest of three.
+#[test]
+fn an_unknown_access_key_is_refused_without_hashing() {
+    let bench = bench("unknown-key");
+    let (access_key, _) = account_with_key(&bench, "billing", 1);
+    let wrong = access_keys::draw_secret_key().expect("a secret");
+    let stranger = access_keys::draw_access_key().expect("an access key");
+    let quickest = |access_key: &str| {
+        (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let refused = bench
+                    .authority
+                    .issue_token(&request(access_key, &wrong), "192.0.2.1");
+                assert!(
+                    matches!(refused, Err(TokenRefusal::InvalidClient)),
+                    "{refused:?}"
+                );
+                started.elapsed()
+            })
+            .min()
+            .expect("three refusals")
+    };
+    let unknown = quickest(&stranger);
+    let held = quickest(&access_key);
+    assert!(
+        unknown * 10 < held,
+        "an unknown key took {unknown:?}, a held key with a wrong secret {held:?}"
+    );
+}
+
+/// The log lines written while `work` runs, at `INFO` and above, as text.
+fn logged(work: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, work);
+    let bytes = lines.0.lock().expect("lock").clone();
+    String::from_utf8(bytes).expect("text")
+}
+
+/// `2-security/8` Token endpoint: every refusal is logged as `authority.token_refused` with its
+/// reason class, the access key it names and the source address, so a refusing source can be
+/// found and blocked at the network; never the secret it was sent with.
+#[test]
+fn a_refused_token_request_is_logged_with_its_source() {
+    let bench = bench("refused-log");
+    let (access_key, _) = account_with_key(&bench, "billing", 1);
+    let wrong = access_keys::draw_secret_key().expect("a secret");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let said = logged(|| {
+        let refusal = bench
+            .authority
+            .issue_token(&request(&access_key, &wrong), "198.51.100.7")
+            .expect_err("a wrong secret");
+        runtime.block_on(
+            bench
+                .authority
+                .record_refused(&access_key, "198.51.100.7", &refusal),
+        );
+        runtime.block_on(bench.authority.record_refused(
+            "not-a-key",
+            "2001:db8::1",
+            &TokenRefusal::InvalidClient,
+        ));
+    });
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("authority.token_refused"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    for (line, (client, source)) in lines.iter().zip([
+        (access_key.as_str(), "198.51.100.7"),
+        ("unknown", "2001:db8::1"),
+    ]) {
+        assert!(line.contains("reason=\"invalid_client\""), "{line}");
+        assert!(line.contains(&format!("client_id=\"{client}\"")), "{line}");
+        assert!(line.contains(&format!("source=\"{source}\"")), "{line}");
+    }
+    assert!(!said.contains(wrong.as_str()), "{said}");
+    assert!(!said.contains("not-a-key"), "{said}");
+}
+
 /// A token's issue reads its account, and before the token is written the account is
 /// suspended: the read is held, and the suspension is asked for while it is. Under the gate the
 /// suspension waits for the issue, then suspends the token it wrote; without it the suspension

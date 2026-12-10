@@ -44,3 +44,5 @@ permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # A ring that signs, for the whole Authority the tests compose.
 permguard-std = { workspace = true, features = ["keys"] }
+# The log lines the token endpoint writes, read back.
+tracing-subscriber.workspace = true

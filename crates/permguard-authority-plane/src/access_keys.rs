@@ -9,8 +9,6 @@
 //! | access key | `pgak_` and 20 uppercase base32 characters (100 random bits) |
 //! | secret key | `pgsk_` and 43 base64url characters (32 random bytes)        |
 
-use std::sync::OnceLock;
-
 use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, PasswordVerifier as _, Version};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -108,20 +106,6 @@ pub fn verify(secret: &str, phc: &str) -> bool {
     hasher().is_ok_and(|hasher| hasher.verify_password(secret.as_bytes(), phc).is_ok())
 }
 
-/// Spends what a verification spends, against nothing: an unknown access key takes as long as a
-/// known one with the wrong secret, so the time of a refusal says nothing of which it was.
-pub fn burn(secret: &str) {
-    static DUMMY: OnceLock<Option<String>> = OnceLock::new();
-    let dummy = DUMMY.get_or_init(|| {
-        draw_secret_key()
-            .ok()
-            .and_then(|secret| hash(secret.as_str()).ok())
-    });
-    if let Some(phc) = dummy {
-        let _ = verify(secret, phc);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -158,6 +142,5 @@ mod tests {
         );
         assert!(!verify("not a secret", &phc));
         assert!(hash("not a secret").is_err());
-        burn(&other);
     }
 }

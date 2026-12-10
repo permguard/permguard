@@ -319,7 +319,7 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
     let parsed = match token_request(pairs, basic) {
         Ok(parsed) => parsed,
         Err(refusal) => {
-            served.authority.record_refused("", &refusal).await;
+            served.authority.record_refused("", &source, &refusal).await;
             return token_refused(&refusal);
         }
     };
@@ -339,11 +339,13 @@ pub(crate) async fn issue(
     let client_id = request.client_id.clone();
     let Ok(_slot) = Arc::clone(&authority.hashing).try_acquire_owned() else {
         let refusal = TokenRefusal::SlowDown(1);
-        authority.record_refused(&client_id, &refusal).await;
+        authority
+            .record_refused(&client_id, &source, &refusal)
+            .await;
         return Err(refusal);
     };
-    let issuing = Arc::clone(authority);
-    let answered = tokio::task::spawn_blocking(move || issuing.issue_token(&request, &source))
+    let (issuing, from) = (Arc::clone(authority), source.clone());
+    let answered = tokio::task::spawn_blocking(move || issuing.issue_token(&request, &from))
         .await
         .unwrap_or_else(|_| {
             Err(TokenRefusal::Unavailable(
@@ -356,7 +358,9 @@ pub(crate) async fn issue(
             Ok(issued.answer)
         }
         Err(refusal) => {
-            authority.record_refused(&client_id, &refusal).await;
+            authority
+                .record_refused(&client_id, &source, &refusal)
+                .await;
             Err(refusal)
         }
     }

@@ -967,19 +967,16 @@ impl Authority {
         if !access_keys::is_access_key(&request.client_id)
             || !access_keys::is_secret_key(&request.client_secret)
         {
-            access_keys::burn(&request.client_secret);
             return Err(TokenRefusal::InvalidClient);
         }
-        let found = match self.accounts.by_access_key(&request.client_id) {
-            Ok(found) => found,
-            Err(error) => {
-                // The same work as a refusal costs, whatever the store could not answer.
-                access_keys::burn(&request.client_secret);
-                return Err(TokenRefusal::Unavailable(error.to_string()));
-            }
-        };
+        // An access key not held is refused before any hashing (`2-security/8` Token endpoint):
+        // only a caller who names a held key makes the endpoint spend Argon2id work, and the
+        // quicker answer tells only what the access key, no secret, already tells.
+        let found = self
+            .accounts
+            .by_access_key(&request.client_id)
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
         let Some((account, key)) = found else {
-            access_keys::burn(&request.client_secret);
             return Err(TokenRefusal::InvalidClient);
         };
         if !access_keys::verify(&request.client_secret, &key.secret_hash) {
@@ -1137,16 +1134,26 @@ impl Authority {
         }
     }
 
-    /// Records a token request refused, by the reason's class.
-    pub async fn record_refused(&self, client_id: &str, refusal: &TokenRefusal) {
-        let Some(audit) = &self.audit else {
-            return;
-        };
-        // What a caller claims is recorded only when it has the form of an access key.
+    /// Records a token request refused, by the reason's class: in the log with the source address,
+    /// so a refusing source can be found and blocked at the network, and in the audit trail
+    /// without it (`2-security/8` Token endpoint).
+    pub async fn record_refused(&self, client_id: &str, source: &str, refusal: &TokenRefusal) {
+        // What a caller claims is said only when it has the form of an access key.
         let claimed = if access_keys::is_access_key(client_id) {
             client_id
         } else {
             "unknown"
+        };
+        tracing::info!(
+            event.name = "authority.token_refused",
+            component = crate::COMPONENT,
+            reason = refusal.error(),
+            client_id = claimed,
+            source = source,
+            "a token request was refused"
+        );
+        let Some(audit) = &self.audit else {
+            return;
         };
         let facts = [
             ("client_id", Fact::Text(claimed)),
