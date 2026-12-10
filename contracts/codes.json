@@ -665,6 +665,12 @@
       "kind": "refusal",
       "class": "conflict"
     },
+    "host.CONTROL_NOT_DRAINED": {
+      "code": "control_not_drained",
+      "contract": "7-contracts/8-contract-host-api.md",
+      "kind": "refusal",
+      "class": "unavailable"
+    },
     "host.TASK_BUSY": {
       "code": "task_busy",
       "contract": "7-contracts/8-contract-host-api.md",

@@ -30,7 +30,7 @@ use permguard_host::storage::volume::Volume;
 
 use crate::args::{
     Globals, HoldsAction, HostAction, IdentityAction, InviteAction, MemberChangeArgs,
-    MemberRevokeAction, MembersAction, PinAction, ResetAction,
+    MemberControlAction, MemberRevokeAction, MembersAction, PinAction, ResetAction,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::output::Report;
@@ -1031,7 +1031,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
     use permguard_client::host::Change;
     use permguard_host::api::members::{
         ApproveMember, AssuranceOffer, ChangeMemberRecord, CreateInvite, JoinMembership,
-        PlanMemberRevoke, RunMemberRevoke, TaskView, VerifyMember,
+        PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, TaskView, VerifyMember,
     };
 
     match action {
@@ -1155,23 +1155,8 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                     "the coordinator URL differs from the invitation handoff",
                 ));
             }
-            let fingerprint = match pin_fingerprint {
-                Some(fingerprint) => fingerprint,
-                None => {
-                    let pins = read_pin_store(&pin_store_path(&store))?;
-                    let url = canonical_url(&coordinator_url)?;
-                    pins.pins
-                        .iter()
-                        .find(|pin| pin.url == url && pin.host_id == handoff.coordinator.host_id)
-                        .map(|pin| pin.fingerprint.clone())
-                        .ok_or_else(|| {
-                            Failure::usage(
-                                "host members join needs --pin-fingerprint or an exact local pin \
-                                 for the coordinator URL and Host id",
-                            )
-                        })?
-                }
-            };
+            let fingerprint =
+                pinned_fingerprint(&store, &handoff, pin_fingerprint, "host members join")?;
             if handoff.coordinator.fingerprint != fingerprint {
                 // A pin is the coordinator's epoch-1 fingerprint, which `host identity show`
                 // prints as `first_fingerprint` after a rotation as before it (BUG-0224).
@@ -1193,6 +1178,73 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
+        MembersAction::Control { action } => match action {
+            MemberControlAction::Replace {
+                invitation,
+                pin_fingerprint,
+                reason,
+                drain_timeout,
+                abandon_unshipped,
+                name,
+                groups,
+            } => {
+                // Both channels resolved and classified before the secret handoff is opened, as a
+                // join does.
+                let store = crate::session::open_store(globals, trace)?;
+                let member_url = crate::session::resolve_endpoint_url(
+                    "host.endpoint",
+                    globals.host_endpoint.as_deref(),
+                    &store,
+                    trace,
+                )?;
+                let skipping = crate::target::skip_verify(globals)?;
+                require_verified_tls_endpoint(&member_url, skipping)?;
+                let handoff: InvitationHandoff =
+                    read_json(&rooted_file(globals, &invitation), "invitation handoff")?;
+                if handoff.version != 1 {
+                    return Err(Failure::usage("the invitation handoff version is not 1"));
+                }
+                require_verified_tls_endpoint(&handoff.coordinator.address, skipping)?;
+                let fingerprint = pinned_fingerprint(
+                    &store,
+                    &handoff,
+                    pin_fingerprint,
+                    "host members control replace",
+                )?;
+                if handoff.coordinator.fingerprint != fingerprint {
+                    return Err(Failure::usage(format!(
+                        "the coordinator fingerprint differs from the invitation handoff, which \
+                         pins {}: pass the coordinator's first fingerprint (`host identity show` \
+                         prints it as `first_fingerprint`), not the current one",
+                        handoff.coordinator.fingerprint
+                    )));
+                }
+                let answer = online_host_with_store(globals, trace, &member_url, &store, true)?
+                    .replace_control(&ReplaceControl {
+                        request_id: request_id(),
+                        reason,
+                        coordinator: handoff.coordinator,
+                        invite_id: handoff.invite_id,
+                        token: handoff.token,
+                        requested: handoff.requested,
+                        name,
+                        groups: (!groups.is_empty()).then_some(groups),
+                        drain_timeout_seconds: drain_timeout,
+                        abandon_unshipped,
+                    })
+                    .map_err(|failure| Failure::from_client(&failure))?;
+                render_json(&answer, globals, trace)?;
+            }
+            MemberControlAction::Release { reason } => {
+                let answer = online_host(globals, trace, false)?
+                    .release_control(&ReleaseControl {
+                        request_id: request_id(),
+                        reason,
+                    })
+                    .map_err(|failure| Failure::from_client(&failure))?;
+                render_json(&answer, globals, trace)?;
+            }
+        },
         MembersAction::Pending => {
             let answer = online_host(globals, trace, false)?
                 .members(Some("pending"))
@@ -1383,6 +1435,31 @@ fn canonical_url(url: &str) -> Result<String, Failure> {
         "{scheme}://{}",
         endpoint.authority().to_lowercase()
     ))
+}
+
+/// The coordinator fingerprint `command` pins for `handoff`: `pin` when given, else the exact
+/// local pin of its coordinator's URL and Host id.
+fn pinned_fingerprint(
+    store: &crate::settings::Store,
+    handoff: &InvitationHandoff,
+    pin: Option<String>,
+    command: &str,
+) -> Result<String, Failure> {
+    if let Some(fingerprint) = pin {
+        return Ok(fingerprint);
+    }
+    let pins = read_pin_store(&pin_store_path(store))?;
+    let url = canonical_url(&handoff.coordinator.address)?;
+    pins.pins
+        .iter()
+        .find(|pin| pin.url == url && pin.host_id == handoff.coordinator.host_id)
+        .map(|pin| pin.fingerprint.clone())
+        .ok_or_else(|| {
+            Failure::usage(format!(
+                "{command} needs --pin-fingerprint or an exact local pin for the coordinator URL \
+                 and Host id"
+            ))
+        })
 }
 
 fn pin_store_path(store: &crate::settings::Store) -> std::path::PathBuf {

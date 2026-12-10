@@ -149,6 +149,13 @@ const SHAPED: &[&str] = &[
     "JoinMembershipResponse",
     "SyncMembershipRequest",
     "SyncMembershipResponse",
+    // The `control` coordinator replaced or released (iteration 05, decision C10).
+    "ReplaceControlRequest",
+    "ReplaceControlResponse",
+    "ReleaseControlRequest",
+    "ReleaseControlResponse",
+    "ControlEnded",
+    "StreamAbandoned",
     // The identity reset (WP-4.1).
     "PlanIdentityResetRequest",
     "PlanIdentityResetResponse",

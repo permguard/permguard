@@ -81,6 +81,12 @@ service MembershipService {
   rpc JoinMembership(JoinMembershipRequest) returns (JoinMembershipResponse);
   // `POST /host/v1/memberships/{id}/sync`: this Host, as a member, fetches its manifests (WP-4.1).
   rpc SyncMembership(SyncMembershipRequest) returns (SyncMembershipResponse);
+  // `POST /host/v1/memberships/control/replace`: this Host, as a member, moves to another
+  // `control` coordinator (iteration 05, C10).
+  rpc ReplaceControl(ReplaceControlRequest) returns (ReplaceControlResponse);
+  // `POST /host/v1/memberships/control/release`: this Host, as a member, ends every `control`
+  // membership (iteration 05, C10).
+  rpc ReleaseControl(ReleaseControlRequest) returns (ReleaseControlResponse);
 }
 
 // REST group: keys and secrets.
@@ -795,6 +801,50 @@ message SyncMembershipRequest {
 }
 message SyncMembershipResponse {
   Member member = 1;
+}
+// `POST /host/v1/memberships/control/replace` (iteration 05, C10), under `membership.admin`.
+message ReplaceControlRequest {
+  string request_id = 1;
+  // Why, recorded with each revocation.
+  string reason = 2;
+  MembershipCoordinator coordinator = 3;
+  string invite_id = 4;
+  // Never kept.
+  bytes token = 5;
+  MembershipScope requested = 6;
+  optional string name = 7;
+  optional MemberGroups groups = 8;
+  // 60 unless given, at most 3600.
+  optional uint64 drain_timeout_seconds = 9;
+  bool abandon_unshipped = 10;
+}
+message ReplaceControlResponse {
+  repeated ControlEnded ended = 1;
+  repeated StreamAbandoned abandoned = 2;
+  Member joined = 3;
+}
+// `POST /host/v1/memberships/control/release` (iteration 05, C10), under `membership.admin`.
+message ReleaseControlRequest {
+  string request_id = 1;
+  string reason = 2;
+}
+message ReleaseControlResponse {
+  repeated ControlEnded ended = 1;
+}
+// A `control` membership a replace or a release ended.
+message ControlEnded {
+  string membership_id = 1;
+  string coordinator = 2;
+  // `revoked` or `orphaned`.
+  string status = 3;
+  Receipt receipt = 4;
+}
+// A stream a replace left behind its subscriptions.
+message StreamAbandoned {
+  string stream = 1;
+  string resource = 2;
+  uint64 tail = 3;
+  uint64 acknowledged_through = 4;
 }
 // `POST /host/v1/members/{id}/verify` (WP-4.8), under `membership.admin`.
 message VerifyMemberRequest {

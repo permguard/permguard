@@ -11,9 +11,10 @@ use tonic::{Request, Response, Status};
 
 use permguard_host::api::members::{
     AppraiseMember, ApprovalView, ApproveMember, AssuranceOffer, AssuranceView, AuthorityView,
-    ChangeMember, ChangeMemberRecord, CoordinatorView, CreateInvite, EvidenceView, JoinMembership,
-    LeasePolicyView, LimitsView, MemberChanged, MemberView, NarrowView, PlanMemberRevoke,
-    RevokeBinding, RunMemberRevoke, SyncMembership, TaskView, VerifyMember,
+    ChangeMember, ChangeMemberRecord, ControlEnded, CoordinatorView, CreateInvite, EvidenceView,
+    JoinMembership, LeasePolicyView, LimitsView, MemberChanged, MemberView, NarrowView,
+    PlanMemberRevoke, ReleaseControl, ReplaceControl, RevokeBinding, RunMemberRevoke,
+    SyncMembership, TaskView, VerifyMember,
 };
 
 use super::super::v1;
@@ -278,6 +279,15 @@ struct Changed {
     status: String,
     epoch: u64,
     manifest: Vec<u8>,
+}
+
+fn ended_out(ended: ControlEnded) -> v1::ControlEnded {
+    v1::ControlEnded {
+        membership_id: ended.membership_id,
+        coordinator: ended.coordinator,
+        status: ended.status,
+        receipt: Some(receipt(ended.receipt)),
+    }
 }
 
 fn changed(changed: MemberChanged) -> Result<Changed, Status> {
@@ -751,6 +761,78 @@ impl MembershipService for Served {
                     expires_at: session.expires_at,
                 })
                 .collect(),
+        }))
+    }
+
+    async fn replace_control(
+        &self,
+        request: Request<v1::ReplaceControlRequest>,
+    ) -> Answer<v1::ReplaceControlResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let coordinator = asked.coordinator.unwrap_or_default();
+        let replaced = self
+            .api
+            .replace_control(
+                &actor,
+                ReplaceControl {
+                    request_id: asked.request_id,
+                    reason: asked.reason,
+                    coordinator: CoordinatorView {
+                        address: coordinator.address,
+                        host_id: coordinator.host_id,
+                        fingerprint: coordinator.fingerprint,
+                        authority: coordinator.authority.map(|authority| AuthorityView {
+                            issuer: authority.issuer,
+                            audience: authority.audience,
+                        }),
+                    },
+                    invite_id: asked.invite_id,
+                    token: URL_SAFE_NO_PAD.encode(&asked.token),
+                    requested: scope_in(asked.requested.unwrap_or_default()),
+                    name: asked.name,
+                    groups: asked.groups.map(|groups| groups.names),
+                    drain_timeout_seconds: asked.drain_timeout_seconds,
+                    abandon_unshipped: asked.abandon_unshipped,
+                },
+            )
+            .await
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::ReplaceControlResponse {
+            ended: replaced.ended.into_iter().map(ended_out).collect(),
+            abandoned: replaced
+                .abandoned
+                .into_iter()
+                .map(|stream| v1::StreamAbandoned {
+                    stream: stream.stream,
+                    resource: stream.resource,
+                    tail: stream.tail,
+                    acknowledged_through: stream.acknowledged_through,
+                })
+                .collect(),
+            joined: Some(member_out(replaced.joined)?),
+        }))
+    }
+
+    async fn release_control(
+        &self,
+        request: Request<v1::ReleaseControlRequest>,
+    ) -> Answer<v1::ReleaseControlResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let released = self
+            .api
+            .release_control(
+                &actor,
+                ReleaseControl {
+                    request_id: asked.request_id,
+                    reason: asked.reason,
+                },
+            )
+            .await
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::ReleaseControlResponse {
+            ended: released.ended.into_iter().map(ended_out).collect(),
         }))
     }
 

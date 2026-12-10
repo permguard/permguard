@@ -536,6 +536,9 @@ pub mod host {
     /// issuer or audience, at join, enrollment or approval (iteration 05, One Authority Plane per
     /// relationship).
     pub const AUTHORITY_MISMATCH: &str = "authority_mismatch";
+    /// A `control` replace whose streams are still behind their subscriptions at its deadline:
+    /// nothing was revoked (iteration 05, Replace and release).
+    pub const CONTROL_NOT_DRAINED: &str = "control_not_drained";
     /// The task already holds as many open sessions as its signed `max_concurrency`: no lease until one closes (WP-4.4).
     pub const TASK_BUSY: &str = "task_busy";
     /// A grant whose selector contains no resource one of its operations applies to (iteration 02, WP-11.6, `2-security/6` Grant coherence).
@@ -913,6 +916,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         host::MEMBER_RECORD_CONFLICT,
         host::MEMBERSHIP_CONFLICT,
         host::AUTHORITY_MISMATCH,
+        host::CONTROL_NOT_DRAINED,
         host::TASK_BUSY,
         host::INVALID_SELECTOR,
         host::RATE_LIMITED,

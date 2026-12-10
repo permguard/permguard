@@ -16,6 +16,8 @@
 //! | `POST …/{id}/verify`                           | `membership.admin` | proof now, or a durable scheduled proof  |
 //! | `POST …/{id}/revoke/plan`, `…/revoke/run`      | `membership.admin` | a plan; a receipt and the manifest       |
 //! | `POST /host/v1/memberships/join`, `…/{id}/sync`| `membership.admin` | the member's view of the membership      |
+//! | `POST /host/v1/memberships/control/replace`    | `membership.admin` | the memberships ended, the one joined    |
+//! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended                    |
 //!
 //! `POST /host/v1/members/enroll` and `POST /host/v1/tasks/{task}/session` run only inside a
 //! proven peer session (the `PeerChannel`); a listing never carries a token, a proof, a key or a
@@ -58,6 +60,12 @@ use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Applying, Failure};
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
 use permguard_objects::cose::Sign1;
+
+mod control;
+pub use control::{
+    ControlEnded, ControlReleased, ControlReplaced, DRAIN_TIMEOUT_DEFAULT, DRAIN_TIMEOUT_MAX,
+    ReleaseControl, ReplaceControl, StreamAbandoned,
+};
 
 /// The revocation a plan names.
 const REVOKE: &str = "members.revoke";
@@ -3212,6 +3220,12 @@ impl HostApi {
     /// Registers the shipper the runtime drives, once: what [`HostApi::wake_shipping`] wakes.
     pub fn set_shipper(&self, wake: Arc<dyn Fn(bool) + Send + Sync>) {
         let _ = self.shipper.set(wake);
+    }
+
+    /// Registers how this facade waits between the shipping passes of a drain it runs itself,
+    /// once (iteration 05, decision C10): without it, a drain judges after one pass.
+    pub fn set_pause(&self, pause: super::Pause) {
+        let _ = self.pause.set(pause);
     }
 
     /// Wakes the shipper, asking it to reconcile when `reconcile` is set (iteration 04,

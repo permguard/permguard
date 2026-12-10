@@ -487,7 +487,12 @@ fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], [u8;
 /// (iteration 05, decision C3): one naming another coordinator Host, or one granting a task of the
 /// same type over a selector that overlaps, one containing the other's prefix. The answer names
 /// the membership and its coordinator. A join granting no `control` task conflicts with nothing.
-fn control_conflict(state: &State, coordinator: &[u8; 16], tasks: &[Task]) -> Option<String> {
+fn control_conflict(
+    state: &State,
+    coordinator: &[u8; 16],
+    tasks: &[Task],
+    ending: &std::collections::BTreeSet<[u8; 16]>,
+) -> Option<String> {
     use record::MembershipKind;
     if MembershipKind::of(tasks) != Some(MembershipKind::Control) {
         return None;
@@ -496,7 +501,7 @@ fn control_conflict(state: &State, coordinator: &[u8; 16], tasks: &[Task]) -> Op
         left.contains(right.prefix()) || right.contains(left.prefix())
     };
     state.memberships.iter().find_map(|(id, held)| {
-        if !held.live_control() {
+        if !held.live_control() || ending.contains(id) {
             return None;
         }
         let granted = held.granted();
@@ -1460,6 +1465,17 @@ impl Store {
             &self.read(),
             self.control_plane.load(std::sync::atomic::Ordering::SeqCst),
         )
+    }
+
+    /// The `control` memberships this Host holds as a member and that have not ended, each with
+    /// its coordinator, the ignored ones included: what a release ends (iteration 05, C10).
+    pub fn live_control(&self) -> BTreeMap<[u8; 16], [u8; 16]> {
+        self.read()
+            .memberships
+            .iter()
+            .filter(|(_, held)| held.live_control())
+            .map(|(id, held)| (*id, held.request.coordinator.host_id))
+            .collect()
     }
 
     /// Every membership but the ignored ones (iteration 05, decision C6): what a task of the
@@ -3303,8 +3319,12 @@ impl Store {
                 "a membership of that id is held already".to_owned(),
             ));
         }
-        if let Some(conflict) = self.conflict(&state, &pending.coordinator.host_id, &pending.tasks)
-        {
+        if let Some(conflict) = self.conflict(
+            &state,
+            &pending.coordinator.host_id,
+            &pending.tasks,
+            &std::collections::BTreeSet::new(),
+        ) {
             return Err(MembershipError::MembershipConflict(conflict));
         }
         drop(state);
@@ -3323,11 +3343,28 @@ impl Store {
     /// Why this Host, as a member, cannot join `coordinator` for `tasks`, if it cannot: the
     /// `control` rule of iteration 05 (decision C3) against the memberships held now.
     pub fn control_conflict(&self, coordinator: &[u8; 16], tasks: &[Task]) -> Option<String> {
-        self.catch_up();
-        self.conflict(&self.read(), coordinator, tasks)
+        self.control_conflict_ending(coordinator, tasks, &std::collections::BTreeSet::new())
     }
 
-    fn conflict(&self, state: &State, coordinator: &[u8; 16], tasks: &[Task]) -> Option<String> {
+    /// [`Self::control_conflict`] once the memberships `ending` have ended: what a replace checks
+    /// before it ends them (iteration 05, decision C10).
+    pub fn control_conflict_ending(
+        &self,
+        coordinator: &[u8; 16],
+        tasks: &[Task],
+        ending: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> Option<String> {
+        self.catch_up();
+        self.conflict(&self.read(), coordinator, tasks, ending)
+    }
+
+    fn conflict(
+        &self,
+        state: &State,
+        coordinator: &[u8; 16],
+        tasks: &[Task],
+        ending: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> Option<String> {
         #[cfg(test)]
         if self
             .before_the_rule
@@ -3335,7 +3372,7 @@ impl Store {
         {
             return None;
         }
-        control_conflict(state, coordinator, tasks)
+        control_conflict(state, coordinator, tasks, ending)
     }
 
     /// Tests only: this store joins from now on as a build before iteration 05 did, without

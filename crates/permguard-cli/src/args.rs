@@ -2645,6 +2645,11 @@ pub enum MembersAction {
         #[command(subcommand)]
         action: MemberRevokeAction,
     },
+    /// Replace or release this Host's `control` coordinator, as a member.
+    Control {
+        #[command(subcommand)]
+        action: MemberControlAction,
+    },
     /// List live task sessions for one member, or for all members.
     #[command(
         after_help = "Examples:\n  permguard host members sessions\n  permguard host members sessions 0198f2aa-0000-7000-8000-000000000002"
@@ -2757,6 +2762,56 @@ pub enum MemberRevokeAction {
         /// The private plan file written by `revoke plan`.
         #[arg(long, value_name = "FILE")]
         confirm_file: PathBuf,
+    },
+}
+
+/// A member's `control` coordinator (iteration 05): the one Control Plane whose policies it
+/// serves, whose zone keys it holds and to which it ships its evidence.
+#[derive(Debug, Subcommand)]
+pub enum MemberControlAction {
+    /// Move this Host to another `control` coordinator once its streams have drained.
+    ///
+    /// The new invitation is checked first, as a join would; every stream then ships until its
+    /// subscriptions acknowledged it, the coordinator in force is revoked and the new one joined.
+    #[command(
+        after_help = "Examples:\n  permguard host members control replace --invitation invitation.json --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --reason \"moved to eu-2\"\n  permguard host members control replace --invitation invitation.json --reason \"moved to eu-2\" --drain-timeout 300 -o json"
+    )]
+    Replace {
+        /// The new coordinator's private invitation handoff file.
+        #[arg(long, value_name = "FILE")]
+        invitation: PathBuf,
+        /// The new coordinator's epoch-1 fingerprint received out of band; without it an exact
+        /// local pin for its URL and Host id is required.
+        #[arg(long)]
+        pin_fingerprint: Option<String>,
+        /// The accountable reason, recorded with each revocation.
+        #[arg(long)]
+        reason: String,
+        /// Seconds the subscriptions may take to acknowledge every stream: 60 unless given, at
+        /// most 3600.
+        #[arg(long, value_name = "SECONDS")]
+        drain_timeout: Option<u64>,
+        /// Revoke even with a stream still behind, its records kept in the trail.
+        #[arg(long)]
+        abandon_unshipped: bool,
+        /// The member name: lowercase letters, digits, `-`, `_`, `.`.
+        #[arg(long)]
+        name: Option<String>,
+        /// A group of the member; repeat for several.
+        #[arg(long = "group", value_name = "GROUP")]
+        groups: Vec<String>,
+    },
+    /// End every `control` membership this Host holds, its coordinator asked.
+    ///
+    /// A membership whose coordinator does not acknowledge ends here as `orphaned`; nothing
+    /// recorded is deleted.
+    #[command(
+        after_help = "Examples:\n  permguard host members control release --reason decommissioned\n  permguard host members control release --reason decommissioned -o json"
+    )]
+    Release {
+        /// The accountable reason, recorded with each revocation.
+        #[arg(long)]
+        reason: String,
     },
 }
 

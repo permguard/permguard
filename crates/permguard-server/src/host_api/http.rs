@@ -20,7 +20,8 @@ use permguard_host::api::audit::{
 };
 use permguard_host::api::members::{
     AppraiseMember, ApproveMember, ChangeMember, ChangeMemberRecord, CreateInvite, JoinMembership,
-    PlanMemberRevoke, RunMemberRevoke, SyncMembership, VerifyMember,
+    PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, SyncMembership,
+    VerifyMember,
 };
 use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
 use permguard_host::api::streams::StreamQuery;
@@ -95,6 +96,14 @@ fn host_routes() -> Router<Served> {
         )
         .route("/host/v1/members/{id}/revoke/run", post(run_member_revoke))
         .route("/host/v1/memberships/join", post(join_membership))
+        .route(
+            "/host/v1/memberships/control/replace",
+            post(replace_control),
+        )
+        .route(
+            "/host/v1/memberships/control/release",
+            post(release_control),
+        )
         .route("/host/v1/memberships/{id}/sync", post(sync_membership))
         .route("/host/v1/audit/{class}/records", get(audit_records))
         .route(
@@ -918,6 +927,30 @@ async fn join_membership(
         &served,
         StatusCode::CREATED,
         served.api.join_membership(&actor, join).await,
+    )
+}
+
+async fn replace_control(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Closed(replace): Closed<ReplaceControl>,
+) -> Response {
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.replace_control(&actor, replace).await,
+    )
+}
+
+async fn release_control(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Closed(release): Closed<ReleaseControl>,
+) -> Response {
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.release_control(&actor, release).await,
     )
 }
 

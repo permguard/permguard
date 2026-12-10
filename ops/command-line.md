@@ -100,26 +100,28 @@ The **State** cell is one of:
 
 ## Membership
 
-| Command                      | Grant              | State   | Why |
-| ---------------------------- | ------------------ | ------- | --- |
-| `host members invite create` | `membership.admin` | present |     |
-| `host members invite list`   | `membership.admin` | present |     |
-| `host members invite revoke` | `membership.admin` | present |     |
-| `host members join`          | `membership.admin` | present |     |
-| `host members pending`       | `membership.read`  | present |     |
-| `host members approve`       | `membership.admin` | present |     |
-| `host members reject`        | `membership.admin` | present |     |
-| `host members list`          | `membership.read`  | present |     |
-| `host members get`           | `membership.read`  | present |     |
-| `host members sync`          | `membership.admin` | present |     |
-| `host members suspend`       | `membership.admin` | present |     |
-| `host members resume`        | `membership.admin` | present |     |
-| `host members fence`         | `membership.admin` | present |     |
-| `host members record`        | `membership.admin` | present |     |
-| `host members revoke plan`   | `membership.admin` | present |     |
-| `host members revoke run`    | `membership.admin` | present |     |
-| `host members sessions`      | `membership.read`  | present |     |
-| `host members verify`        | `membership.read`  | present |     |
+| Command                        | Grant              | State   | Why |
+| ------------------------------ | ------------------ | ------- | --- |
+| `host members invite create`   | `membership.admin` | present |     |
+| `host members invite list`     | `membership.admin` | present |     |
+| `host members invite revoke`   | `membership.admin` | present |     |
+| `host members join`            | `membership.admin` | present |     |
+| `host members pending`         | `membership.read`  | present |     |
+| `host members approve`         | `membership.admin` | present |     |
+| `host members reject`          | `membership.admin` | present |     |
+| `host members list`            | `membership.read`  | present |     |
+| `host members get`             | `membership.read`  | present |     |
+| `host members sync`            | `membership.admin` | present |     |
+| `host members suspend`         | `membership.admin` | present |     |
+| `host members resume`          | `membership.admin` | present |     |
+| `host members fence`           | `membership.admin` | present |     |
+| `host members record`          | `membership.admin` | present |     |
+| `host members revoke plan`     | `membership.admin` | present |     |
+| `host members revoke run`      | `membership.admin` | present |     |
+| `host members control replace` | `membership.admin` | present |     |
+| `host members control release` | `membership.admin` | present |     |
+| `host members sessions`        | `membership.read`  | present |     |
+| `host members verify`          | `membership.read`  | present |     |
 
 ## Keys and secrets
 

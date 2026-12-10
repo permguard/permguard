@@ -403,6 +403,67 @@ impl Member<'_> {
     }
 
     /// Joins a coordinator: enrolls on a session to it, then records the membership `pending`.
+    /// What this Host checks of `join` before anything is sent, as if the memberships `ending`
+    /// had ended: tasks, the one `control` coordinator (iteration 05, decisions C3 to C5, checked
+    /// again where the join is recorded), the Authority Plane (decision C7), the Planes acting in
+    /// each task and the rings they need. A replace checks its invitation so before it ends
+    /// anything (decision C10).
+    pub fn admissible(
+        &self,
+        join: &Join,
+        ending: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> Result<(), MembershipError> {
+        if join.tasks.is_empty() {
+            return Err(MembershipError::Invalid(
+                "a membership grants at least one task".to_owned(),
+            ));
+        }
+        let control = super::record::MembershipKind::of(&join.tasks)
+            == Some(super::record::MembershipKind::Control);
+        if control && self.capabilities.runs_a_control_plane() {
+            return Err(MembershipError::MembershipConflict(
+                "this Host runs a Control Plane, its own `control` coordinator: it joins no other"
+                    .to_owned(),
+            ));
+        }
+        if let Some(conflict) =
+            self.store
+                .control_conflict_ending(&join.coordinator.host_id, &join.tasks, ending)
+        {
+            return Err(MembershipError::MembershipConflict(conflict));
+        }
+        // A membership of no kind is not compared.
+        if control
+            && let Some(why) = join
+                .authority
+                .as_ref()
+                .and_then(|theirs| self.store.authority_mismatch(theirs))
+        {
+            return Err(MembershipError::AuthorityMismatch(why));
+        }
+        for task in &join.tasks {
+            if !self
+                .capabilities
+                .acts(task.task_type, task.version, Role::Member)
+            {
+                return Err(MembershipError::TaskUnserved(format!(
+                    "no Plane of this Host registered the {} of `{}` version {}",
+                    super::record::ContractRole::of(task.task_type, Role::Member).as_str(),
+                    task.task_type.as_str(),
+                    task.version
+                )));
+            }
+        }
+        for (owner, ring) in rings_needed(&join.tasks) {
+            if owner == Role::Member && !self.rings.iter().any(|held| held.id() == ring) {
+                return Err(MembershipError::Ring(format!(
+                    "this Host composes no ring `{ring}`"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub async fn join(&self, initiator: Initiator, join: Join) -> Result<Held, MembershipError> {
         // A join retried after it was recorded answers what it recorded: the token is spent, and
         // the coordinator would refuse it. Only this identity's: after a reset the membership an
@@ -426,59 +487,13 @@ impl Member<'_> {
             }
             return Ok(held);
         }
-        if join.tasks.is_empty() {
-            return Err(MembershipError::Invalid(
-                "a membership grants at least one task".to_owned(),
-            ));
-        }
-        // One `control` coordinator (iteration 05, decisions C3 to C5), checked before anything
-        // is sent, so a second coordinator receives no enrollment, and again where the join is
-        // recorded.
-        if super::record::MembershipKind::of(&join.tasks)
-            == Some(super::record::MembershipKind::Control)
-            && self.capabilities.runs_a_control_plane()
-        {
-            return Err(MembershipError::MembershipConflict(
-                "this Host runs a Control Plane, its own `control` coordinator: it joins no other"
-                    .to_owned(),
-            ));
-        }
-        if let Some(conflict) = self
-            .store
-            .control_conflict(&join.coordinator.host_id, &join.tasks)
-        {
-            return Err(MembershipError::MembershipConflict(conflict));
-        }
-        // One Authority Plane per `control` relationship (iteration 05, decision C7), before
-        // anything is sent; a membership of no kind is not compared.
-        if super::record::MembershipKind::of(&join.tasks)
-            == Some(super::record::MembershipKind::Control)
-            && let Some(why) = join
-                .authority
-                .as_ref()
-                .and_then(|theirs| self.store.authority_mismatch(theirs))
-        {
-            return Err(MembershipError::AuthorityMismatch(why));
-        }
+        self.admissible(&join, &std::collections::BTreeSet::new())?;
         // This Host's pair, shown only to a coordinator that named its own: an older one reads
         // no such label.
         let shown = join.authority.as_ref().and(self.store.authority());
         // Where this Host is reached, reported only to a coordinator that named its pair: one
         // that reads the label (iteration 05, decisions C8 and I5).
         let endpoints = join.authority.as_ref().map(|_| self.store.endpoints());
-        for task in &join.tasks {
-            if !self
-                .capabilities
-                .acts(task.task_type, task.version, Role::Member)
-            {
-                return Err(MembershipError::TaskUnserved(format!(
-                    "no Plane of this Host registered the {} of `{}` version {}",
-                    super::record::ContractRole::of(task.task_type, Role::Member).as_str(),
-                    task.task_type.as_str(),
-                    task.version
-                )));
-            }
-        }
         // The rings the member's tasks need pinned, presented with their bindings.
         let mut statements = Vec::new();
         for (owner, ring) in rings_needed(&join.tasks) {

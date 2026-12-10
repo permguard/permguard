@@ -96,6 +96,8 @@ host,membership,POST,/host/v1/members/{id}/revoke/run,access token,membership.ad
 host,membership,GET,/host/v1/members/{id}/sessions,access token,membership.read,host
 host,membership,POST,/host/v1/members/{id}/suspend,access token,membership.admin,host
 host,membership,POST,/host/v1/members/{id}/verify,access token,membership.admin,host
+host,membership,POST,/host/v1/memberships/control/release,access token,membership.admin,host
+host,membership,POST,/host/v1/memberships/control/replace,access token,membership.admin,host
 host,membership,POST,/host/v1/memberships/join,access token,membership.admin,host
 host,membership,POST,/host/v1/memberships/{id}/sync,access token,membership.admin,host
 host,peer,POST,/host/v1/members/enroll,peer session,peer session only,host

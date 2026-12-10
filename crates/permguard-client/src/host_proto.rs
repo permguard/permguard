@@ -278,6 +278,16 @@ pub(crate) fn invite_in(invite: proto::Invite) -> InviteView {
 }
 
 /// What every transition answers.
+/// A `control` membership a replace or a release ended, as the facade answers it.
+pub(crate) fn ended_in(ended: proto::ControlEnded) -> permguard_host::api::members::ControlEnded {
+    permguard_host::api::members::ControlEnded {
+        membership_id: ended.membership_id,
+        coordinator: ended.coordinator,
+        status: ended.status,
+        receipt: receipt(ended.receipt),
+    }
+}
+
 pub(crate) fn changed(
     receipt_of: Option<proto::Receipt>,
     status: String,
