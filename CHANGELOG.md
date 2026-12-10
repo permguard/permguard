@@ -49,6 +49,8 @@ is cut.
 
 ### Fixed
 
+- **A token is asked over gRPC on a listener with optional mutual TLS.**
+  `TokenService/IssueToken` was refused as anonymous there, as only the REST token path was exempt; both now are.
 - **A scope holder that vanished no longer holds its scope for hours on PostgreSQL.**
   Its connection keeps server-side keepalives (10 s idle, 5 s interval, 3 probes) and, from PostgreSQL 14, a connection check every 5 s; a wait for a scope is bounded at 60 s, 30 s behind a queue, and its refusal names the server process holding it.
 - **The collection of a ledger's objects stops when it lost its transfer hold**, asking for it before every batch of at most 64 removals; the next pass decides again.
@@ -56,6 +58,10 @@ is cut.
 
 ### Security
 
+- **A token asked with a client certificate is bound to it (RFC 8705).**
+  The Authority Plane writes the certificate's `x5t#S256` into the token's `cnf`, from the certificate its own TLS handshake verified, never from a proxy's header; a Plane admits the token only on a connection presenting the same certificate, else `401 invalid_token`, on REST and gRPC alike.
+  Under `regulated` a token request without a client certificate is refused `invalid_client`, and a token without `cnf` is refused; `development` and `production` still admit unbound tokens.
+  The command line keeps a token apart for every certificate it is asked with, and so does Permguard Admin.
 - **The command line pins the Host identity a remote's ledgers are verified from.**
   `clone`, `checkout`, `pull`, `apply` and `verify` read the key ring only through `GetRingStatement`, verified from the fingerprint the workspace pinned, and bind every pull to that ring's authority, epoch and key-set digest: a server serving keys of its own is refused before anything is fetched.
   `remote add --identity` pins a remote, and a first contact without a pin shows the fingerprint and asks at a terminal; a script names it with the global `--accept-identity`, and a run with neither is refused `identity_unpinned`.

@@ -385,6 +385,7 @@ fn request(access_key: &str, secret: &Zeroizing<String>) -> TokenRequest {
         client_secret: secret.clone(),
         scope: None,
         requested_lifetime: None,
+        certificate: None,
     }
 }
 
@@ -552,6 +553,48 @@ fn the_bench_issues_a_token_and_a_suspension_suspends_it() {
     assert_eq!(tokens::DOMAIN, "authority.tokens");
 }
 
+/// Iteration 06, D16 and D17: a token asked over a connection presenting a client certificate is
+/// bound to it, `cnf.x5t#S256`; one asked without is unbound under `development` and
+/// `production`, and refused `invalid_client` under `regulated`, which binds every token.
+#[test]
+fn a_token_is_bound_to_the_certificate_it_was_asked_with() {
+    let cnf = |issued: &crate::authority::Issued| {
+        permguard_host::authz::access_tokens::claims_of(&issued.answer.access_token)
+            .expect("the claims read")
+            .get("cnf")
+            .cloned()
+    };
+    for profile in [
+        AssuranceProfile::Development,
+        AssuranceProfile::Production,
+        AssuranceProfile::Regulated,
+    ] {
+        let bench = bench_under(&format!("bound-{}", profile.as_str()), profile);
+        let (access_key, secret) = account_with_key(&bench, "billing", 1);
+        let mut asked = request(&access_key, &secret);
+        let unbound = bench.authority.issue_token(&asked, "192.0.2.1");
+        if profile == AssuranceProfile::Regulated {
+            assert!(
+                matches!(unbound, Err(TokenRefusal::InvalidClient)),
+                "regulated refuses a request without a certificate"
+            );
+        } else {
+            let issued = unbound.expect("an unbound token");
+            assert_eq!(cnf(&issued), None, "{profile:?}");
+        }
+        asked.certificate = Some("q83vEjRWeJA".to_owned());
+        let issued = bench
+            .authority
+            .issue_token(&asked, "192.0.2.1")
+            .expect("a bound token");
+        assert_eq!(
+            cnf(&issued),
+            Some(serde_json::json!({"x5t#S256": "q83vEjRWeJA"})),
+            "{profile:?}"
+        );
+    }
+}
+
 /// Iteration 06, D15: the longest lifetime a token is issued for is one hour under `production`
 /// as under `regulated`, and 24 hours under `development`; an hour is issued under each.
 #[test]
@@ -564,6 +607,8 @@ fn a_token_longer_than_an_hour_is_refused_from_production_up() {
         let bench = bench_under(&format!("lifetime-{}", profile.as_str()), profile);
         let (access_key, secret) = account_with_key(&bench, "billing", 1);
         let mut asked = request(&access_key, &secret);
+        // `regulated` binds every token: the request presents a certificate (D17).
+        asked.certificate = Some("q83vEjRWeJA".to_owned());
         asked.requested_lifetime = Some(3_601);
         let answer = bench.authority.issue_token(&asked, "192.0.2.1");
         if admitted {

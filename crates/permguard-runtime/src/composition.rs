@@ -1561,12 +1561,12 @@ impl Composition {
             .map(str::trim)
             .filter(|audience| !audience.is_empty())
             .unwrap_or(permguard_host::authz::authority::DEFAULT_AUDIENCE);
-        let trust = Arc::new(AuthorityTrust::kept_in(
-            kept,
-            issuer,
-            audience,
-            time.now_secs(),
-        ));
+        let trust = Arc::new(
+            AuthorityTrust::kept_in(kept, issuer, audience, time.now_secs()).bound_only(
+                config.assurance().profile()
+                    == permguard_core::assurance::AssuranceProfile::Regulated,
+            ),
+        );
         tracing::info!(
             event.name = "authz.opened",
             component = "server",

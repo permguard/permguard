@@ -150,8 +150,14 @@ impl PlaneModule for AuthorityPlaneModule {
         domain::dormant(config)
     }
 
+    /// The token endpoint on both transports: the caller authenticates in the request itself, so
+    /// a listener that refuses anonymous callers (optional mutual TLS) still lets it ask, with a
+    /// certificate to bind its token to or without one (iteration 06, D16).
     fn client_authentication_paths(&self) -> Vec<String> {
-        vec![crate::http::TOKEN_PATH.to_owned()]
+        vec![
+            crate::http::TOKEN_PATH.to_owned(),
+            crate::grpc::ISSUE_TOKEN_PATH.to_owned(),
+        ]
     }
 
     fn startup_check(&self, config: &permguard_core::Config) -> anyhow::Result<()> {

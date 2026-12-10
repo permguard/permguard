@@ -32,6 +32,8 @@ pub struct AuthorityTrust {
     /// in this process announces.
     issuer: RwLock<Option<String>>,
     audience: String,
+    /// Whether only tokens bound to a certificate are admitted: `regulated` (D17).
+    bound_only: bool,
     keys: RwLock<Vec<PinnedKey>>,
     lists: HeldLists,
     store: Option<Arc<dyn HeldStore>>,
@@ -72,6 +74,7 @@ impl AuthorityTrust {
         Self {
             issuer: RwLock::new(issuer.map(normalized)),
             audience: audience.to_owned(),
+            bound_only: false,
             keys: RwLock::default(),
             lists: HeldLists::in_memory(),
             store: None,
@@ -80,6 +83,14 @@ impl AuthorityTrust {
             lists_wanted: AtomicBool::new(false),
             lists_asked: Mutex::default(),
         }
+    }
+
+    /// The same trust, admitting only tokens bound to a certificate when `bound_only`: what the
+    /// `regulated` profile requires (iteration 06, D17).
+    #[must_use]
+    pub fn bound_only(mut self, bound_only: bool) -> Self {
+        self.bound_only = bound_only;
+        self
     }
 
     /// A trust kept in `store`, what it held restored: the key set kept for the same issuer,
@@ -94,6 +105,7 @@ impl AuthorityTrust {
         let trust = Self {
             issuer: RwLock::new(issuer.map(normalized)),
             audience: audience.to_owned(),
+            bound_only: false,
             keys: RwLock::default(),
             lists: HeldLists::kept_in(Arc::clone(&store)),
             store: Some(Arc::clone(&store)),
@@ -289,6 +301,7 @@ impl Trust for AuthorityTrust {
             issuer,
             audience: self.audience.clone(),
             keys,
+            bound_only: self.bound_only,
         })
     }
 

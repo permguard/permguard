@@ -44,6 +44,23 @@ pub struct Anchor {
     pub audience: String,
     /// The held `authority.tokens` set: the current keys, and those retiring while they overlap.
     pub keys: Vec<PinnedKey>,
+    /// Whether only tokens bound to a certificate are admitted: `regulated` (iteration 06, D17).
+    pub bound_only: bool,
+}
+
+/// The `x5t#S256` thumbprint of the certificate `peer` presented (RFC 8705 §3.1): the SHA-256 of
+/// its DER, in unpadded base64url. Only the certificate the TLS handshake verified is a peer: one a
+/// proxy asserted in a header never reaches here.
+pub fn thumbprint_of(peer: &permguard_core::PeerIdentity) -> Option<String> {
+    let hex = peer.fingerprint();
+    if hex.len() != 64 {
+        return None;
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    Some(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// Where a token's status is read: the lists the Host holds, by issuer and `uri`.
@@ -248,12 +265,25 @@ pub fn scopes_of(value: Option<&serde_json::Value>) -> Option<Vec<TokenScope>> {
 }
 
 /// Verifies `token` in the order of `2-security/8` Verifying a token, under `anchor`, its status
-/// read from `lists`.
+/// read from `lists`, on a connection that presented no client certificate.
 pub fn verify(
     token: &str,
     anchor: &Anchor,
     lists: &dyn StatusLists,
     now: u64,
+) -> Result<Verified, Refused> {
+    verify_presented(token, anchor, lists, now, None)
+}
+
+/// [`verify`], on a connection that presented the certificate whose `x5t#S256` thumbprint is
+/// `certificate` ([`thumbprint_of`]): a token bound to a certificate is admitted only with that
+/// one (step 7, RFC 8705 §3).
+pub fn verify_presented(
+    token: &str,
+    anchor: &Anchor,
+    lists: &dyn StatusLists,
+    now: u64,
+    certificate: Option<&str>,
 ) -> Result<Verified, Refused> {
     // 1. Shape and size.
     if token.len() > MAX_TOKEN_BYTES {
@@ -368,6 +398,35 @@ pub fn verify(
     if entry != VALID {
         return Err(refused(6, "revoked or suspended"));
     }
+    // 7. The certificate the token is bound to (RFC 8705): a copied token is worth nothing
+    // without the certificate's key.
+    match claims.get("cnf") {
+        None if anchor.bound_only => {
+            return Err(refused(
+                7,
+                "not bound to a certificate, which `regulated` requires",
+            ));
+        }
+        None => {}
+        Some(confirmation) => {
+            let bound = confirmation
+                .as_object()
+                .filter(|members| members.len() == 1)
+                .and_then(|members| members.get("x5t#S256"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| refused(7, "a confirmation other than a certificate thumbprint"))?;
+            match certificate {
+                Some(presented) if presented == bound => {}
+                Some(_) => return Err(refused(7, "bound to another certificate")),
+                None => {
+                    return Err(refused(
+                        7,
+                        "bound to a certificate the connection does not present",
+                    ));
+                }
+            }
+        }
+    }
     Ok(Verified {
         subject,
         client_id: text(&claims, "client_id").unwrap_or_default(),
@@ -420,20 +479,26 @@ impl permguard_core::authz::Authenticator for TokenAuthenticator {
             return self.inner.authenticate(peer, None);
         };
         let outcome = match self.trust.anchor() {
-            Some(anchor) => verify(token, &anchor, self.trust.lists(), self.time.now_secs())
-                .inspect_err(|refused| {
-                    if refused.step == 2
-                        && let Some(kid) = key_id_of(token)
-                    {
-                        self.trust.unknown_key(&kid);
-                    }
-                    if refused.step == 6
-                        && refused.reason == LIST_NOT_HELD
-                        && let Some(uri) = status_list_uri_of(token)
-                    {
-                        self.trust.unknown_list(&uri);
-                    }
-                }),
+            Some(anchor) => verify_presented(
+                token,
+                &anchor,
+                self.trust.lists(),
+                self.time.now_secs(),
+                peer.and_then(thumbprint_of).as_deref(),
+            )
+            .inspect_err(|refused| {
+                if refused.step == 2
+                    && let Some(kid) = key_id_of(token)
+                {
+                    self.trust.unknown_key(&kid);
+                }
+                if refused.step == 6
+                    && refused.reason == LIST_NOT_HELD
+                    && let Some(uri) = status_list_uri_of(token)
+                {
+                    self.trust.unknown_list(&uri);
+                }
+            }),
             None => Err(refused(2, NO_KEY_SET)),
         };
         match outcome {
@@ -518,7 +583,91 @@ mod tests {
                 algorithm: "EdDSA",
                 public_key: pair.public_key().as_ref().to_vec(),
             }],
+            bound_only: false,
         }
+    }
+
+    /// A peer whose certificate's SHA-256 is 32 bytes of `byte`, and its `x5t#S256`.
+    fn peer(byte: u8) -> (permguard_core::PeerIdentity, String) {
+        let hex: String = std::iter::repeat_n(format!("{byte:02x}"), 32).collect();
+        (
+            permguard_core::PeerIdentity::new("CN=client", Some("client".to_owned()), hex, "01"),
+            URL_SAFE_NO_PAD.encode([byte; 32]),
+        )
+    }
+
+    /// D16: a token bound to a certificate verifies only on a connection presenting it: another
+    /// certificate, none, or a confirmation other than a thumbprint is refused at step 7.
+    #[test]
+    fn a_bound_token_verifies_only_with_its_certificate() {
+        let pair = pair();
+        let held = lists(NOW + 60);
+        let (one, thumbprint) = peer(0xab);
+        let (other, _) = peer(0xcd);
+        assert_eq!(thumbprint_of(&one).as_deref(), Some(thumbprint.as_str()));
+        let bound = sign(
+            &pair,
+            header(),
+            claims(json!({"cnf": {"x5t#S256": thumbprint}})),
+        );
+        let at = |certificate: Option<&permguard_core::PeerIdentity>| {
+            verify_presented(
+                &bound,
+                &anchor(&pair),
+                &held,
+                NOW,
+                certificate.and_then(thumbprint_of).as_deref(),
+            )
+        };
+        at(Some(&one)).expect("its own certificate");
+        assert_eq!(at(Some(&other)).expect_err("another").step, 7);
+        assert_eq!(at(None).expect_err("none").step, 7);
+        assert_eq!(
+            verify(&bound, &anchor(&pair), &held, NOW)
+                .expect_err("no certificate")
+                .step,
+            7
+        );
+        for confirmation in [
+            json!({"jkt": "abc"}),
+            json!({"x5t#S256": thumbprint, "jkt": "abc"}),
+            json!("x5t"),
+        ] {
+            let token = sign(&pair, header(), claims(json!({"cnf": confirmation})));
+            let refused = verify_presented(&token, &anchor(&pair), &held, NOW, Some(&thumbprint))
+                .expect_err("not a thumbprint alone");
+            assert_eq!(refused.step, 7, "{confirmation}");
+        }
+    }
+
+    /// D17: under `regulated` an unbound token is refused at step 7; under the other profiles it
+    /// is admitted, with a certificate or without.
+    #[test]
+    fn regulated_admits_bound_tokens_only() {
+        let pair = pair();
+        let held = lists(NOW + 60);
+        let (_, thumbprint) = peer(0xab);
+        let unbound = sign(&pair, header(), claims(json!({})));
+        verify_presented(&unbound, &anchor(&pair), &held, NOW, Some(&thumbprint))
+            .expect("unbound, with a certificate");
+        verify(&unbound, &anchor(&pair), &held, NOW).expect("unbound, without");
+        let regulated = Anchor {
+            bound_only: true,
+            ..anchor(&pair)
+        };
+        assert_eq!(
+            verify_presented(&unbound, &regulated, &held, NOW, Some(&thumbprint))
+                .expect_err("unbound under regulated")
+                .step,
+            7
+        );
+        let bound = sign(
+            &pair,
+            header(),
+            claims(json!({"cnf": {"x5t#S256": thumbprint}})),
+        );
+        verify_presented(&bound, &regulated, &held, NOW, Some(&thumbprint))
+            .expect("bound under regulated");
     }
 
     /// The issuer's list holding entry 1 revoked and entry 2 suspended, `exp` as given.

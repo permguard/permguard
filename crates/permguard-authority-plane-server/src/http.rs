@@ -298,6 +298,11 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
         .extensions()
         .get::<Arc<permguard_transport::PeerAddress>>()
         .map_or_else(|| "unknown".to_owned(), |address| address.0.to_string());
+    let certificate = presented(
+        request
+            .extensions()
+            .get::<Arc<permguard_core::PeerIdentity>>(),
+    );
     let Ok(bytes) = axum::body::to_bytes(request.into_body(), MAX_TOKEN_FORM_BYTES).await else {
         return token_refused(&TokenRefusal::InvalidRequest(format!(
             "the form is at most {MAX_TOKEN_FORM_BYTES} bytes"
@@ -317,7 +322,10 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
         })
         .collect();
     let parsed = match token_request(pairs, basic) {
-        Ok(parsed) => parsed,
+        Ok(parsed) => TokenRequest {
+            certificate,
+            ..parsed
+        },
         Err(refusal) => {
             served.authority.record_refused("", &source, &refusal).await;
             return token_refused(&refusal);
@@ -327,6 +335,13 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
         Ok(answer) => no_store((StatusCode::OK, Json(answer)).into_response()),
         Err(refusal) => token_refused(&refusal),
     }
+}
+
+/// The `x5t#S256` thumbprint of the client certificate the connection's TLS handshake verified,
+/// on either transport: what a token is bound to (D16). A certificate a proxy asserted in a header
+/// is never read: behind `terminated_upstream` a token is unbound.
+pub(crate) fn presented(peer: Option<&Arc<permguard_core::PeerIdentity>>) -> Option<String> {
+    peer.and_then(|peer| permguard_host::authz::access_tokens::thumbprint_of(peer))
 }
 
 /// Issues a token off the async workers, within the bound every Argon2id verification shares:

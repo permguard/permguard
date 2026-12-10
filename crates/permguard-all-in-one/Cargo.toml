@@ -49,3 +49,7 @@ serde_json.workspace = true
 base64.workspace = true
 permguard-core.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
+# Certificate-bound tokens (iteration 06, D16): a PKI of the test's own, and the certificate's
+# thumbprint the token must name.
+rcgen.workspace = true
+ring.workspace = true

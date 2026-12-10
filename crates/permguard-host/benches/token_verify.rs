@@ -53,6 +53,7 @@ fn main() {
             algorithm: "EdDSA",
             public_key: pair.public_key().as_ref().to_vec(),
         }],
+        bound_only: false,
     };
     // A list as large as the Authority Plane opens one, the token's entry in its middle.
     let lists = HeldLists::in_memory();

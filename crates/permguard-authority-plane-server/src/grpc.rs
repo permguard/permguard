@@ -17,6 +17,9 @@ use crate::authority::{
 use crate::v1;
 use crate::wire;
 
+/// The gRPC path of the token endpoint, which a caller asks without being authenticated first.
+pub(crate) const ISSUE_TOKEN_PATH: &str = "/permguard.authority.v1.TokenService/IssueToken";
+
 type Answer<T> = Result<Response<T>, Status>;
 
 /// What every rpc reaches.
@@ -194,6 +197,11 @@ impl v1::token_service_server::TokenService for Served {
             .extensions()
             .get::<Arc<permguard_transport::PeerAddress>>()
             .map_or_else(|| "unknown".to_owned(), |address| address.0.to_string());
+        let certificate = crate::http::presented(
+            request
+                .extensions()
+                .get::<Arc<permguard_core::PeerIdentity>>(),
+        );
         let asked = request.into_inner();
         let parsed = crate::authority::TokenRequest {
             grant_type: asked.grant_type,
@@ -201,6 +209,7 @@ impl v1::token_service_server::TokenService for Served {
             client_secret: zeroize::Zeroizing::new(asked.client_secret),
             scope: (!asked.scope.trim().is_empty()).then_some(asked.scope),
             requested_lifetime: asked.requested_lifetime,
+            certificate,
         };
         match crate::http::issue(&self.authority, parsed, source).await {
             Ok(answer) => Ok(Response::new(v1::IssueTokenResponse {

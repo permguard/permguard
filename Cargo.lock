@@ -2514,6 +2514,8 @@ dependencies = [
  "permguard-languages",
  "permguard-s3",
  "permguard-server",
+ "rcgen",
+ "ring",
  "serde_json",
  "tikv-jemallocator",
  "tokio",

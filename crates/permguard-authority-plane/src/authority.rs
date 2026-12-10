@@ -133,6 +133,9 @@ pub struct TokenRequest {
     /// Operations, space separated, narrowing the account's.
     pub scope: Option<String>,
     pub requested_lifetime: Option<u64>,
+    /// The `x5t#S256` thumbprint of the client certificate the request's TLS connection
+    /// presented, as the handshake verified it; never one a proxy asserted (iteration 06, D16).
+    pub certificate: Option<String>,
 }
 
 impl std::fmt::Debug for TokenRequest {
@@ -142,6 +145,7 @@ impl std::fmt::Debug for TokenRequest {
             .field("client_id", &self.client_id)
             .field("scope", &self.scope)
             .field("requested_lifetime", &self.requested_lifetime)
+            .field("certificate", &self.certificate)
             .finish_non_exhaustive()
     }
 }
@@ -965,6 +969,11 @@ impl Authority {
         }
         self.limiter
             .admit(&source_key(source), SOURCE_REQUESTS_PER_MINUTE, now)?;
+        // Under `regulated` every token is bound, so a request with no certificate to bind it to
+        // is refused before any hashing (iteration 06, D17).
+        if self.profile == AssuranceProfile::Regulated && request.certificate.is_none() {
+            return Err(TokenRefusal::InvalidClient);
+        }
         if !access_keys::is_access_key(&request.client_id)
             || !access_keys::is_secret_key(&request.client_secret)
         {
@@ -1059,7 +1068,7 @@ impl Authority {
             None => record(),
         }?;
         let scope = scope_words(&scopes);
-        let claims = serde_json::json!({
+        let mut claims = serde_json::json!({
             "iss": self.issuer,
             "sub": accounts::principal_of(&account.name),
             "client_id": key.access_key,
@@ -1072,6 +1081,10 @@ impl Authority {
             "jti": issued.jti_text(),
             "status": {"status_list": {"idx": issued.index, "uri": self.list_uri(&issued.list_id)}},
         });
+        // Bound to the certificate the request presented (RFC 8705 §3.1, D16).
+        if let Some(certificate) = &request.certificate {
+            claims["cnf"] = serde_json::json!({ "x5t#S256": certificate });
+        }
         let bytes = serde_json::to_vec(&claims)
             .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
         let parts = signer

@@ -26,6 +26,7 @@ fn anchor() -> &'static Anchor {
                 0xf7, 0x07, 0x51, 0x1a,
             ],
         }],
+        bound_only: false,
     })
 }
 

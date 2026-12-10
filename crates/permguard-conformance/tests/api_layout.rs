@@ -65,9 +65,35 @@ fn is_version(segment: &str) -> bool {
         })
 }
 
+/// Whether `path` is a gRPC method's, which the REST rule does not govern and which is held to its
+/// own: `/permguard.<name>.<version>.<Service>/<Method>`, the package versioned as a REST prefix is.
+fn is_grpc_method(path: &str) -> bool {
+    let Some((service, method)) = path
+        .strip_prefix("/permguard.")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = service.split('.').collect();
+    let named = |part: &str, upper: bool| {
+        part.chars().next().is_some_and(|first| {
+            if upper {
+                first.is_ascii_uppercase()
+            } else {
+                first.is_ascii_lowercase()
+            }
+        }) && part.chars().all(|c| c.is_ascii_alphanumeric())
+    };
+    parts.len() == 3
+        && named(parts[0], false)
+        && is_version(parts[1])
+        && named(parts[2], true)
+        && named(method, true)
+}
+
 /// Whether `path` is at its place in the layout, or one of the named exceptions.
 fn on_layout(path: &str) -> bool {
-    if EXCEPTIONS.contains(&path) || path.starts_with("/.well-known/") {
+    if EXCEPTIONS.contains(&path) || path.starts_with("/.well-known/") || is_grpc_method(path) {
         return true;
     }
     let mut segments = path.trim_start_matches('/').split('/');
@@ -87,6 +113,8 @@ fn the_layout_rule_reads_paths_as_the_contract_says() {
         "/access/v1/evaluation",
         "/.well-known/server-configuration",
         "/health",
+        "/permguard.authority.v1.TokenService/IssueToken",
+        "/permguard.data.v1alpha1.TemporalPolicyDecisionPoint/SubmitEvent",
     ] {
         assert!(on_layout(held), "{held}");
     }
@@ -99,6 +127,11 @@ fn the_layout_rule_reads_paths_as_the_contract_says() {
         "/v1/streams",
         "/access/v2/evaluation",
         "/unknown/v1/things",
+        "/permguard.authority.TokenService/IssueToken",
+        "/permguard.authority.latest.TokenService/IssueToken",
+        "/other.authority.v1.TokenService/IssueToken",
+        "/permguard.authority.v1.TokenService/IssueToken/more",
+        "/permguard.authority.v1.tokens/issue",
     ] {
         assert!(!on_layout(held), "{held}");
     }
