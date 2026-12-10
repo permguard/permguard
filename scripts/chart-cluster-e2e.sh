@@ -334,6 +334,8 @@ pg() {
 host_api=https://localhost:15444
 control=https://localhost:16443
 pin="$(pg --host-endpoint "${host_api}" host identity show | jq -er '.fingerprint')"
+# What every workspace pins its remote to: the coordinator's first fingerprint, which a rotation keeps.
+identity="$(pg --host-endpoint "${host_api}" host identity show | jq -er '.first_fingerprint')"
 log "the coordinator is ${pin}"
 
 step "the catalog holds a ledger in each group's zone, its policies applied"
@@ -364,7 +366,7 @@ profiles:
 MANIFEST
     # The manifest written above is adopted as it is: `init` refuses a name that contradicts it.
     pg -w "${workspace}" init >/dev/null
-    pg -w "${workspace}" remote add origin "${control}" >/dev/null
+    pg -w "${workspace}" remote add origin "${control}" --identity "${identity}" >/dev/null
     pg -w "${workspace}" checkout "origin/${name}/main" >/dev/null
     pg -w "${workspace}" apply -m "the e2e's basics policies" >/dev/null
 done

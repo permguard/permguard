@@ -434,6 +434,12 @@ ledger_id() {
         jq -er --arg name "$3" '.ledgers[] | select(.name == $name) | .id'
 }
 
+# The Host identity a workspace pins its remote to, asked of the Host over the operator's own
+# channel: its first fingerprint, which a rotation keeps (WP-42.3).
+pinned_identity() {
+    pg --host-endpoint "$(host_endpoint "$1")" host identity show | jq -er '.first_fingerprint'
+}
+
 # A zone, a ledger in it, and an example's policies applied to it.
 ledger_with() {
     local coordinator="$1" zone="$2" ledger="$3" example="$4" languages="$5"
@@ -453,7 +459,8 @@ ledger_with() {
     else
         pg -w "${workspace}" init "${ledger}" --language "${languages}" >/dev/null
     fi
-    pg -w "${workspace}" remote add origin "${endpoint}" >/dev/null
+    pg -w "${workspace}" remote add origin "${endpoint}" \
+        --identity "$(pinned_identity "${coordinator}")" >/dev/null
     pg -w "${workspace}" checkout "origin/${zone}/${ledger}" >/dev/null
     pg -w "${workspace}" apply -m "the lab's ${example} policies" >/dev/null
     rm -rf "${workspace}"
@@ -1431,7 +1438,8 @@ drill_push() { # ledger
     else
         pg -w "${workspace}" init "$1" --language cedar,rego >/dev/null 2>&1 || status=1
     fi
-    [ "${status}" = 0 ] && pg -w "${workspace}" remote add origin "${endpoint}" >/dev/null 2>&1 || status=1
+    [ "${status}" = 0 ] && pg -w "${workspace}" remote add origin "${endpoint}" \
+        --identity "$(pinned_identity control-plane-1)" >/dev/null 2>&1 || status=1
     [ "${status}" = 0 ] && pg -w "${workspace}" checkout "origin/acme/$1" >/dev/null 2>&1 || status=1
     [ "${status}" = 0 ] && { pg -w "${workspace}" apply -m "a drill's push" 2>&1 || status=1; }
     rm -rf "${workspace}"
