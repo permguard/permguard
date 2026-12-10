@@ -1364,6 +1364,28 @@ impl Presenter for crate::api::HostApi {
     }
 }
 
+/// The key registry presents as the Host API does, from the identity and the rings it holds: a
+/// Server whose Host API has no listener still presents its Host, or a workspace pinning it could
+/// pull nothing from its Control Plane (iteration 06, D9).
+impl Presenter for crate::keys::registry::Registry {
+    fn presentation(&self) -> Result<Vec<u8>, String> {
+        crate::api::identity::presentation_of(served(self)?)
+    }
+
+    fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
+        served(self)?;
+        crate::api::identity::ring_statement_of(self, ring.as_str())
+    }
+}
+
+/// The identity `keys` serves: none open, or one reset, presents nothing.
+fn served(keys: &crate::keys::registry::Registry) -> Result<&crate::identity::Identity, String> {
+    keys.identity()
+        .filter(|identity| !identity.is_retired())
+        .map(AsRef::as_ref)
+        .ok_or_else(|| "no Host identity is served on this process".to_owned())
+}
+
 impl MirrorTasks for crate::api::HostApi {
     fn mirror_tasks(&self) -> Vec<MirrorTask> {
         crate::api::HostApi::mirror_tasks(self)

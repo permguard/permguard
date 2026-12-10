@@ -3364,6 +3364,12 @@ impl Composition {
                 // The presentation and ring statements a pinning caller reads (iteration 06, D9).
                 .presenter(Arc::clone(&api) as Arc<dyn permguard_host::composition::Presenter>)
                 .memberships(api);
+        } else {
+            // No Host API listener: the Host is still presented, from the identity and the rings
+            // the key registry holds, or no workspace pinning it could pull from this Server.
+            host = host.presenter(
+                Arc::clone(&key_registry) as Arc<dyn permguard_host::composition::Presenter>
+            );
         }
         let host = host.build();
         // On a member its bootstrap principal is watched, whatever surface it reaches: every use

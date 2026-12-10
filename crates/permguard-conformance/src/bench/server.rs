@@ -40,6 +40,9 @@ pub struct Server {
     pub control: String,
     pub host: String,
     pub directory: PathBuf,
+    /// The Host identity's first fingerprint, as its provisioning printed it: what the workspace
+    /// pins its remote to (iteration 06, D8).
+    pub identity: String,
     log: PathBuf,
 }
 
@@ -175,6 +178,7 @@ pub fn start(
     );
     let config = directory.join("config.yml");
     std::fs::write(&config, configuration(ports, evidence)).map_err(|error| error.to_string())?;
+    let identity = provision(binaries, directory)?;
     let log = directory.join("server.log");
     let stdout = std::fs::File::create(&log).map_err(|error| error.to_string())?;
     let stderr = stdout.try_clone().map_err(|error| error.to_string())?;
@@ -194,6 +198,7 @@ pub fn start(
         control: format!("http://127.0.0.1:{}", ports.1),
         host: format!("127.0.0.1:{}", ports.0),
         directory: directory.to_path_buf(),
+        identity,
         log,
     };
     wait_ready(&mut server, Duration::from_secs(120))?;
@@ -268,6 +273,33 @@ fn get_status(address: &str, path: &str) -> std::io::Result<u16> {
         .ok_or_else(|| std::io::Error::other("no status line"))
 }
 
+/// Provisions the Host identity on the run's volume before the server's first start, as an
+/// operator does, and answers its first fingerprint: the server serves that identity, and the
+/// workspace pins its remote to it.
+fn provision(binaries: &Binaries, directory: &Path) -> Result<String, String> {
+    let volume = directory.join("volume");
+    let volume = volume.to_string_lossy();
+    let report = cli(
+        binaries,
+        directory,
+        &[
+            "-o",
+            "json",
+            "--volume",
+            &volume,
+            "host",
+            "identity",
+            "provision",
+        ],
+    )?;
+    let report: serde_json::Value = serde_json::from_str(&report)
+        .map_err(|error| format!("the identity provisioning's report: {error}"))?;
+    report["first_fingerprint"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("the identity provisioning named no first fingerprint: {report}"))
+}
+
 /// Runs the CLI, with its configuration in the run's directory rather than the user's.
 fn cli(binaries: &Binaries, directory: &Path, args: &[&str]) -> Result<String, String> {
     let output = command(&binaries.cli)
@@ -332,7 +364,14 @@ pub fn apply(
     };
     for args in [
         init,
-        w(&["remote", "add", "origin", &endpoint]),
+        w(&[
+            "remote",
+            "add",
+            "origin",
+            &endpoint,
+            "--identity",
+            &server.identity,
+        ]),
         w(&["checkout", &format!("origin/{ZONE}/{LEDGER}")]),
         w(&["apply", "-m", "the benchmark's dataset"]),
     ] {

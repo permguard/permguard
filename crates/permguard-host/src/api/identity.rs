@@ -226,15 +226,7 @@ impl HostApi {
     /// The Host's presentation, as a peer session carries it (iteration 06, D9): what a caller
     /// that pins the first fingerprint verifies with [`identity::verify_published`].
     pub fn presentation(&self) -> Result<Vec<u8>, String> {
-        let identity = self.served_identity()?;
-        let presented = identity.presented().map_err(|error| error.to_string())?;
-        crate::session::record::Presentation {
-            document: presented.document,
-            successions: presented.successions,
-            first_public_key: identity.first_public_key().to_vec(),
-        }
-        .encode()
-        .map_err(|error| error.to_string())
+        presentation_of(self.served_identity()?)
     }
 
     /// The statement of the ring `ring` this Host composes, its keys and the identity-signed
@@ -242,14 +234,7 @@ impl HostApi {
     /// epoch, or under a retired identity.
     pub fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
         self.served_identity()?;
-        let ring = self
-            .keys
-            .ring(ring)
-            .ok_or_else(|| format!("this Host composes no ring `{ring}`"))?;
-        crate::membership::statement_of(ring)
-            .map_err(|error| error.to_string())?
-            .encode()
-            .map_err(|error| error.to_string())
+        ring_statement_of(&self.keys, ring)
     }
 
     /// The identity this process serves, for a presentation: none open, or one reset, presents
@@ -282,6 +267,34 @@ impl HostApi {
             )
         })
     }
+}
+
+/// The presentation of `identity`, as a peer session carries it: its document, its successions
+/// and its first public key (iteration 06, D9). The Host API's and the key registry's, one encoding.
+pub(crate) fn presentation_of(identity: &Identity) -> Result<Vec<u8>, String> {
+    let presented = identity.presented().map_err(|error| error.to_string())?;
+    crate::session::record::Presentation {
+        document: presented.document,
+        successions: presented.successions,
+        first_public_key: identity.first_public_key().to_vec(),
+    }
+    .encode()
+    .map_err(|error| error.to_string())
+}
+
+/// The statement of the ring `ring` in `keys`: its published keys and the identity-signed binding
+/// of their set (iteration 06, D9).
+pub(crate) fn ring_statement_of(
+    keys: &crate::keys::registry::Registry,
+    ring: &str,
+) -> Result<Vec<u8>, String> {
+    let ring = keys
+        .ring(ring)
+        .ok_or_else(|| format!("this Host composes no ring `{ring}`"))?;
+    crate::membership::statement_of(ring)
+        .map_err(|error| error.to_string())?
+        .encode()
+        .map_err(|error| error.to_string())
 }
 
 fn host_id(text: &str) -> Result<[u8; 16], Refusal> {
