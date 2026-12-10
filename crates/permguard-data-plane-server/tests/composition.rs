@@ -23,7 +23,9 @@ use permguard_host::composition::{
     CONTROL_ATTEST, CompositionError, DATA_ATTEST, DecisionBatchV1, EventBatchV1, HeadStatementV1,
     Host,
 };
-use permguard_host::secrets::{Coordinator, KeyVersion, Root, ZoneHandle, ZonePurpose};
+use permguard_host::secrets::{
+    Coordinator, KeyVersion, Root, ZoneHandle, ZoneKeyring, ZonePurpose,
+};
 
 struct Ring(&'static str);
 
@@ -219,6 +221,63 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
             .expect("declared")
             .is_none()
     );
+}
+
+/// Iteration 05, decision C11: the Plane reads its zone keys from the Host's keyring at each use,
+/// so keys held after it registered, a zone received or a coordinator replaced, serve at once,
+/// and keys no longer held serve no more: no restart.
+#[test]
+fn a_zone_key_held_after_registration_serves_without_a_restart() {
+    let logging = config(&[
+        (SETTING_LOG_ENABLED, "true"),
+        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
+        (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
+        (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
+    ]);
+    let keyring = Arc::new(ZoneKeyring::default());
+    let registration = Host::builder()
+        .ring(DATA_ATTEST, Arc::new(Ring("data")))
+        .zone_keyring(Arc::clone(&keyring))
+        .build()
+        .register(permguard_data_plane_server::module().declaration(&logging))
+        .expect("registers");
+    let held = |purpose| registration.zone_key(purpose).expect("declared");
+    for purpose in [ZonePurpose::DecisionCommitment, ZonePurpose::AuditPseudonym] {
+        assert!(held(purpose).is_none(), "nothing held yet");
+    }
+
+    let coordinator = Coordinator::new(
+        Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
+        [1; 16],
+    );
+    let coordinated = |purpose| ZoneHandle::coordinated(purpose, coordinator.clone());
+    keyring.replace(vec![
+        coordinated(ZonePurpose::DecisionCommitment),
+        coordinated(ZonePurpose::AuditPseudonym),
+    ]);
+    let (zone, ledger) = ([2u8; 16], [3u8; 16]);
+    let tag = held(ZonePurpose::DecisionCommitment)
+        .expect("held now")
+        .mac(&zone, &ledger, &[b"input"]);
+    assert!(tag.is_some());
+    assert_eq!(
+        tag,
+        coordinated(ZonePurpose::DecisionCommitment).mac(&zone, &ledger, &[b"input"]),
+        "the registered Plane signs under the key held after it registered"
+    );
+    let pseudonym = held(ZonePurpose::AuditPseudonym)
+        .expect("held now")
+        .pseudonym(&zone, "user", "alice");
+    assert!(pseudonym.is_some());
+    assert_eq!(
+        pseudonym,
+        coordinated(ZonePurpose::AuditPseudonym).pseudonym(&zone, "user", "alice")
+    );
+
+    keyring.replace(Vec::new());
+    for purpose in [ZonePurpose::DecisionCommitment, ZonePurpose::AuditPseudonym] {
+        assert!(held(purpose).is_none(), "no longer held, no longer used");
+    }
 }
 
 /// WP-2.12: with the Host's clock in anomaly the data plane's evidence keeps signing — decision and

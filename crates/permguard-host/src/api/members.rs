@@ -2876,34 +2876,37 @@ impl HostApi {
     }
 
     /// Names the `control` memberships this Host ignores on its readiness, each with its
-    /// coordinator (iteration 05, decision C6): `degraded: membership_conflict` while one is
-    /// held, restored once its operator ended them. Answers them.
+    /// coordinator (iteration 05, decision C6), and the zone keys of one purpose last found
+    /// received from several coordinators (decision C11): `degraded: membership_conflict` while
+    /// either is held, restored once neither is. Answers the memberships ignored.
     pub fn check_memberships(&self) -> Vec<([u8; 16], [u8; 16])> {
-        let ignored: Vec<([u8; 16], [u8; 16])> = self
-            .memberships()
+        let memberships = self.memberships().ok();
+        let ignored: Vec<([u8; 16], [u8; 16])> = memberships
             .map(|memberships| memberships.store.ignored().into_iter().collect())
             .unwrap_or_default();
+        let ambiguous = memberships
+            .map(|memberships| memberships.store.zone_keys_ambiguous())
+            .unwrap_or_default();
         let lifecycle = self.health.lifecycle();
-        if ignored.is_empty() {
+        if ignored.is_empty() && ambiguous.is_empty() {
             lifecycle.restore(permguard_core::lifecycle::HOST, MEMBERSHIP_CONFLICT);
             return ignored;
         }
-        let named: Vec<String> = ignored
-            .iter()
-            .take(UNSHIPPED_NAMED)
-            .map(|(id, coordinator)| {
-                format!(
-                    "{} of the coordinator {}",
-                    uuid_text(id),
-                    uuid_text(coordinator)
-                )
-            })
-            .collect();
-        let more = ignored.len().saturating_sub(UNSHIPPED_NAMED);
-        lifecycle.degrade(
-            permguard_core::lifecycle::HOST,
-            MEMBERSHIP_CONFLICT,
-            format!(
+        let mut said = Vec::new();
+        if !ignored.is_empty() {
+            let named: Vec<String> = ignored
+                .iter()
+                .take(UNSHIPPED_NAMED)
+                .map(|(id, coordinator)| {
+                    format!(
+                        "{} of the coordinator {}",
+                        uuid_text(id),
+                        uuid_text(coordinator)
+                    )
+                })
+                .collect();
+            let more = ignored.len().saturating_sub(UNSHIPPED_NAMED);
+            said.push(format!(
                 "`control` memberships ignored, a Host having one `control` coordinator: {}{}; \
                  end each with `permguard host members revoke`",
                 named.join("; "),
@@ -2912,7 +2915,32 @@ impl HostApi {
                 } else {
                     String::new()
                 }
-            ),
+            ));
+        }
+        if !ambiguous.is_empty() {
+            let named: Vec<String> = ambiguous
+                .iter()
+                .map(|(purpose, coordinators)| {
+                    format!(
+                        "`{}` from the coordinators {}",
+                        purpose.as_str(),
+                        coordinators
+                            .iter()
+                            .map(uuid_text)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })
+                .collect();
+            said.push(format!(
+                "zone keys received from several coordinators, so none is used: {}",
+                named.join("; ")
+            ));
+        }
+        lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            MEMBERSHIP_CONFLICT,
+            said.join(". "),
         );
         ignored
     }
@@ -2932,6 +2960,32 @@ impl HostApi {
                 "host".to_owned(),
             ))
             .await
+    }
+
+    /// Holds in `keyring` the zone keys this Host's receipts as a member hold now (iteration 05,
+    /// decision C11): the server's zone pass, after it received. A keyring is left as it was,
+    /// and the failure logged, when the receipts cannot be read. Answers whether it reloaded.
+    pub fn reload_zone_keys(
+        &self,
+        keys: &crate::secrets::ZoneKeys,
+        keyring: &crate::secrets::ZoneKeyring,
+    ) -> bool {
+        let Ok(memberships) = self.memberships() else {
+            return false;
+        };
+        match memberships.store.reload_zone_keys(keys, keyring) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "host.membership.zone_keys_unread",
+                    component = "host",
+                    error = %error,
+                    "the zone keys received could not be read: the Planes keep the ones they hold \
+                     until the next pass"
+                );
+                false
+            }
+        }
     }
 
     /// Receives the zone keys every `zone.secrets` task of this Host's memberships as a member

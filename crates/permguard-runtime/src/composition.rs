@@ -3136,9 +3136,16 @@ impl Composition {
             }
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         });
-        let _receiving = serving
-            .as_ref()
-            .map(|api| crate::zone::drive(Arc::clone(api), Arc::clone(&zone_keys)));
+        // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): a
+        // coordinator's derived from its root, or else a member's, reloaded at every zone pass.
+        let zone_keyring = Arc::new(permguard_host::secrets::ZoneKeyring::default());
+        let _receiving = serving.as_ref().map(|api| {
+            crate::zone::drive(
+                Arc::clone(api),
+                Arc::clone(&zone_keys),
+                coordinator.is_none().then(|| Arc::clone(&zone_keyring)),
+            )
+        });
         // A member joins the coordinator its configured invitation names, by itself (TD-5).
         let _joining = match (config.host_join(), serving.as_ref()) {
             (Some(join), Some(api)) => Some(crate::join::drive(
@@ -3257,28 +3264,26 @@ impl Composition {
         if let Some(streams) = streams {
             host = host.streams(streams);
         }
-        // The zone keys this Host holds as coordinator, or else those it received as a member, as
-        // they stood at start (WP-4.7, owner decision): a key received later serves from the next.
+        // The zone keys this Host holds as coordinator, or else those it received as a member as
+        // its receipts stand now; the zone pass reloads a member's at every change (iteration 05,
+        // decision C11), so a key received later serves at once.
         if coordinator.is_none() {
-            for handle in members
-                .delivered_handles(&zone_keys)
-                .context("reading the delivered zone keys")?
-            {
-                host = host.zone_key(handle);
-            }
+            members
+                .reload_zone_keys(&zone_keys, &zone_keyring)
+                .context("reading the delivered zone keys")?;
         }
         if let Some(coordinator) = coordinator {
             use permguard_host::secrets::{ZoneHandle, ZonePurpose};
-            host = host
-                .zone_key(ZoneHandle::coordinated(
-                    ZonePurpose::DecisionCommitment,
-                    coordinator.clone(),
-                ))
-                .zone_key(ZoneHandle::coordinated(
-                    ZonePurpose::AuditPseudonym,
-                    coordinator,
-                ));
+            zone_keyring.hold(ZoneHandle::coordinated(
+                ZonePurpose::DecisionCommitment,
+                coordinator.clone(),
+            ));
+            zone_keyring.hold(ZoneHandle::coordinated(
+                ZonePurpose::AuditPseudonym,
+                coordinator,
+            ));
         }
+        host = host.zone_keyring(Arc::clone(&zone_keyring));
         // The Host's own ring, for the one Plane artifact on it whose payload the Host writes, an
         // export manifest (WP-7.10): the composition refuses any other.
         if let Some(keys) = operations_ring {

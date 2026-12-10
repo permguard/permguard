@@ -2420,6 +2420,59 @@ async fn an_ignored_control_membership_is_named_on_health_until_none_is_held() {
     assert!(degraded(&api).is_none(), "restored once none is held");
 }
 
+/// Iteration 05, decision C11: zone keys of one purpose last found received from several
+/// coordinators, an invariant failure of the `control` rule, are named on health with the purpose
+/// and the coordinators, `degraded: membership_conflict`, until a reading finds one.
+#[tokio::test]
+async fn zone_keys_received_from_several_coordinators_are_named_on_health() {
+    let root = scratch("members-zone-ambiguous");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let member = Host::new("members-zone-ambiguous-m");
+    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        .expect("the test owns the membership service")
+        .store = Arc::clone(&member.store);
+    let degraded = |api: &HostApi| {
+        api.status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|held| held.capability == MEMBERSHIP_CONFLICT)
+    };
+    assert!(api.check_memberships().is_empty());
+    assert!(degraded(&api).is_none());
+
+    let (one, two) = ([0x61; 16], [0x62; 16]);
+    member
+        .store
+        .note_zone_ambiguity(std::collections::BTreeMap::from([(
+            crate::secrets::ZonePurpose::AuditPseudonym,
+            vec![one, two],
+        )]));
+    assert!(
+        api.check_memberships().is_empty(),
+        "no membership is ignored"
+    );
+    let named = degraded(&api).expect("the purpose is named");
+    assert!(
+        named
+            .reason
+            .contains(crate::secrets::ZonePurpose::AuditPseudonym.as_str())
+            && named.reason.contains(&uuid_text(&one))
+            && named.reason.contains(&uuid_text(&two)),
+        "{}",
+        named.reason
+    );
+
+    member
+        .store
+        .note_zone_ambiguity(std::collections::BTreeMap::new());
+    assert!(api.check_memberships().is_empty());
+    assert!(
+        degraded(&api).is_none(),
+        "restored once one coordinator delivers"
+    );
+}
+
 /// Iteration 05, decision C7: a membership whose two Hosts trust different Authority Planes is
 /// named on health with both pairs, `degraded: authority_mismatch`, until a pass finds them
 /// equal.

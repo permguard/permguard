@@ -516,7 +516,7 @@ pub struct Host {
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Arc<TimeGuard>,
-    zone_keys: BTreeMap<crate::secrets::ZonePurpose, Arc<crate::secrets::ZoneHandle>>,
+    zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<[u8; 16]>,
     layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
@@ -548,7 +548,7 @@ pub struct HostBuilder {
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Option<Arc<TimeGuard>>,
-    zone_keys: BTreeMap<crate::secrets::ZonePurpose, Arc<crate::secrets::ZoneHandle>>,
+    zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<[u8; 16]>,
     layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
@@ -601,8 +601,17 @@ impl HostBuilder {
     }
 
     /// The zone keys of one purpose this Host holds, as coordinator or as a member (WP-3.3).
-    pub fn zone_key(mut self, handle: crate::secrets::ZoneHandle) -> Self {
-        self.zone_keys.insert(handle.purpose(), Arc::new(handle));
+    pub fn zone_key(self, handle: crate::secrets::ZoneHandle) -> Self {
+        self.zone_keys.hold(handle);
+        self
+    }
+
+    /// The keyring this Host's Planes read their zone keys from at each use, which its owner
+    /// keeps current (iteration 05, decision C11): a handle given before with
+    /// [`Self::zone_key`] is held in it.
+    pub fn zone_keyring(mut self, keyring: Arc<crate::secrets::ZoneKeyring>) -> Self {
+        keyring.hold_all(&self.zone_keys);
+        self.zone_keys = keyring;
         self
     }
 
@@ -1023,15 +1032,7 @@ impl Host {
             declared_public: declaration.public_rings.clone(),
             audit: declaration.audit.iter().map(|(name, _)| *name).collect(),
             recorder: self.recorder.clone(),
-            zone_keys: declaration
-                .zone_keys
-                .iter()
-                .filter_map(|purpose| {
-                    self.zone_keys
-                        .get(purpose)
-                        .map(|handle| (*purpose, Arc::clone(handle)))
-                })
-                .collect(),
+            zone_keys: Arc::clone(&self.zone_keys),
             declared_zone_keys: declaration.zone_keys.clone(),
             producers,
             declared_streams: declaration.streams.clone(),
@@ -1103,7 +1104,7 @@ pub struct Registration {
     declared_public: Vec<RingId>,
     audit: Vec<&'static str>,
     recorder: Option<AuditRecorder>,
-    zone_keys: BTreeMap<crate::secrets::ZonePurpose, Arc<crate::secrets::ZoneHandle>>,
+    zone_keys: Arc<crate::secrets::ZoneKeyring>,
     declared_zone_keys: Vec<crate::secrets::ZonePurpose>,
     producers: BTreeMap<String, Arc<dyn StreamAppender>>,
     declared_streams: Vec<String>,
@@ -1421,8 +1422,9 @@ impl Registration {
         Arc::clone(&self.authorization)
     }
 
-    /// The zone keys of `purpose`: `None` when this Host holds none (no coordinator root and
-    /// nothing delivered), never another purpose's.
+    /// The zone keys of `purpose` as this Host holds them now: `None` when it holds none (no
+    /// coordinator root and nothing delivered), never another purpose's. A member's follow its
+    /// receipts (iteration 05, decision C11), so a Plane asks at each use rather than keeping one.
     pub fn zone_key(
         &self,
         purpose: crate::secrets::ZonePurpose,
@@ -1430,7 +1432,7 @@ impl Registration {
         if !self.declared_zone_keys.contains(&purpose) {
             return Err(self.undeclared(format!("the zone keys of `{}`", purpose.as_str())));
         }
-        Ok(self.zone_keys.get(&purpose).cloned())
+        Ok(self.zone_keys.get(purpose))
     }
 
     /// Serves `task` at `version`, which the Plane declared it provides, with `handler`: the

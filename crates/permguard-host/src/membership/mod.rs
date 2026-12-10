@@ -569,6 +569,9 @@ pub struct Store {
     /// The memberships whose other Host trusts another Authority Plane, as the last pass found
     /// them, each with both pairs described.
     authority_drift: Mutex<BTreeMap<[u8; 16], String>>,
+    /// The purposes whose zone keys came from more than one coordinator, each with them, as
+    /// the last reading of the receipts found them (iteration 05, decision C11): none is used.
+    zone_ambiguity: Mutex<BTreeMap<crate::secrets::ZonePurpose, Vec<[u8; 16]>>>,
     /// Where this Host is reached, what it reports to its coordinators (iteration 05, decision
     /// C8).
     endpoints: RwLock<record::Endpoints>,
@@ -1315,6 +1318,7 @@ impl Store {
             control_plane: std::sync::atomic::AtomicBool::new(false),
             authority: RwLock::new(None),
             authority_drift: Mutex::new(BTreeMap::new()),
+            zone_ambiguity: Mutex::new(BTreeMap::new()),
             endpoints: RwLock::new(record::Endpoints::default()),
             reported: Mutex::new(BTreeMap::new()),
             #[cfg(test)]

@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The zone keys pass (WP-4.7): every minute, this Host receives, as a member, the keys each of its
-//! `zone.secrets` tasks grants whose receipt is not of its manifest's epoch.
+//! `zone.secrets` tasks grants whose receipt is not of its manifest's epoch, then reloads the
+//! keyring its Planes read, so the keys they use follow the receipts (iteration 05, decision C11).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_host::api::HostApi;
-use permguard_host::secrets::ZoneKeys;
+use permguard_host::secrets::{ZoneKeyring, ZoneKeys};
 
 /// How often the pass runs.
 pub const PASS: Duration = Duration::from_secs(60);
@@ -22,8 +23,13 @@ impl Drop for Receiving {
     }
 }
 
-/// Runs the pass now and every [`PASS`] until the handle is dropped.
-pub fn drive(api: Arc<HostApi>, keys: Arc<ZoneKeys>) -> Receiving {
+/// Runs the pass now and every [`PASS`] until the handle is dropped, reloading `keyring` after
+/// each when this Host is a member (a coordinator's keys are derived, never delivered).
+pub fn drive(
+    api: Arc<HostApi>,
+    keys: Arc<ZoneKeys>,
+    keyring: Option<Arc<ZoneKeyring>>,
+) -> Receiving {
     Receiving(tokio::spawn(async move {
         let mut interval = tokio::time::interval(PASS);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -37,6 +43,9 @@ pub fn drive(api: Arc<HostApi>, keys: Arc<ZoneKeys>) -> Receiving {
                     tasks = received,
                     "zone keys are received and confirmed"
                 );
+            }
+            if let Some(keyring) = &keyring {
+                api.reload_zone_keys(&keys, keyring);
             }
         }
     }))
