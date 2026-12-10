@@ -101,11 +101,12 @@ impl ListTiming {
 /// A token's lifetime when none is asked.
 pub const DEFAULT_LIFETIME: u64 = 3_600;
 
-/// The longest lifetime a token may be issued for under `profile`.
+/// The longest lifetime a token may be issued for under `profile`: an hour from `production` up
+/// (iteration 06, D15), so a copied bearer token is worth an hour at most.
 pub fn max_lifetime(profile: AssuranceProfile) -> u64 {
     match profile {
-        AssuranceProfile::Regulated => 3_600,
-        _ => 24 * 3_600,
+        AssuranceProfile::Development => 24 * 3_600,
+        AssuranceProfile::Production | AssuranceProfile::Regulated => 3_600,
     }
 }
 

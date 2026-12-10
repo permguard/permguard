@@ -51,6 +51,16 @@ is cut.
 - **The collection of a ledger's objects stops when it lost its transfer hold**, asking for it before every batch of at most 64 removals; the next pass decides again.
 - **The coordinator answers `gone` to evidence of a zone its catalog never created**, keeps nothing of it, and logs `stream.ingest_zone_unknown`.
 
+### Security
+
+- **A token lives one hour at most under `production`, as under `regulated`.**
+  A `requested_lifetime` above 3600 seconds is refused `invalid_request` from `production` up; `development` keeps 24 hours.
+  A client that asked for longer tokens under `production` asks for one hour, or none, and renews.
+- **A pull verifies a head statement only under the `control.attest` set it names.**
+  The key ring a server answers must digest to the statement's `key_set_digest` at its epoch, and the ring may neither go back nor fork at one epoch against the checkpoint, on every pull, `push` and `verify`, not only a member's.
+- **The token endpoint spends no Argon2id work on an access key it does not hold, and logs every refusal with its source.**
+  `authority.token_refused` names the reason, the access key the request named and the source address, so a refusing source can be blocked at the network; the audit record still names no address.
+
 ## [0.1.37] - 2026-12-07
 
 ### Added

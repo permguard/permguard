@@ -277,6 +277,11 @@ impl Drop for Bench {
 }
 
 fn bench(tag: &str) -> Bench {
+    bench_under(tag, AssuranceProfile::Development)
+}
+
+/// A bench whose Authority Plane runs under `profile`.
+fn bench_under(tag: &str, profile: AssuranceProfile) -> Bench {
     let root =
         std::env::temp_dir().join(format!("pg-authority-bench-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -319,7 +324,7 @@ fn bench(tag: &str) -> Bench {
         lists: None,
         issuer: "https://authority.example:8443".to_owned(),
         audience: "permguard".to_owned(),
-        profile: AssuranceProfile::Development,
+        profile,
         authorization: Arc::new(Authorization::permissive()),
         // As the plane composes it: both domains in one subsystem.
         mutations: Some(MutationHandle::new(engine, accounts::DOMAIN).in_subsystem(PLANE)),
@@ -545,6 +550,36 @@ fn the_bench_issues_a_token_and_a_suspension_suspends_it() {
     let held = bench.accounts.get("billing").expect("read").expect("held");
     assert_eq!(held.status, Status::Suspended);
     assert_eq!(tokens::DOMAIN, "authority.tokens");
+}
+
+/// Iteration 06, D15: the longest lifetime a token is issued for is one hour under `production`
+/// as under `regulated`, and 24 hours under `development`; an hour is issued under each.
+#[test]
+fn a_token_longer_than_an_hour_is_refused_from_production_up() {
+    for (profile, admitted) in [
+        (AssuranceProfile::Development, true),
+        (AssuranceProfile::Production, false),
+        (AssuranceProfile::Regulated, false),
+    ] {
+        let bench = bench_under(&format!("lifetime-{}", profile.as_str()), profile);
+        let (access_key, secret) = account_with_key(&bench, "billing", 1);
+        let mut asked = request(&access_key, &secret);
+        asked.requested_lifetime = Some(3_601);
+        let answer = bench.authority.issue_token(&asked, "192.0.2.1");
+        if admitted {
+            answer.expect("24 hours are the bound under development");
+        } else {
+            let Err(TokenRefusal::InvalidRequest(detail)) = answer else {
+                panic!("{profile:?}: a 3601-second token is refused");
+            };
+            assert!(detail.contains("at most 3600 seconds"), "{detail}");
+        }
+        asked.requested_lifetime = Some(3_600);
+        bench
+            .authority
+            .issue_token(&asked, "192.0.2.1")
+            .expect("an hour is issued under every profile");
+    }
 }
 
 /// `2-security/8` Token endpoint: an access key the Authority Plane does not hold is refused
