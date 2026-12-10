@@ -3110,7 +3110,9 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         .stop(Duration::from_secs(5))
         .await
         .expect("stops");
-    // The drain waits between its passes on the runtime's timer, here a counted one.
+    // The drain waits between its passes on the runtime's timer, here a counted one. Its deadline
+    // leaves room for a pass: on Windows a dial to a closed loopback port is refused only after
+    // its SYN retries, about two seconds, and a pass that outlives the deadline judges unpaused.
     let paused = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     {
         let paused = Arc::clone(&paused);
@@ -3124,7 +3126,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         .api
         .replace_control(
             &admin(),
-            replace_of(&new, &invited, "replace-1", Some(1), false),
+            replace_of(&new, &invited, "replace-1", Some(5), false),
         )
         .await
         .expect_err("refused");
@@ -3134,7 +3136,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         "the drain waited before it judged"
     );
     assert!(
-        started.elapsed() >= Duration::from_secs(1),
+        started.elapsed() >= Duration::from_secs(5),
         "the whole deadline was given to the drain"
     );
     assert!(format!("{refused:?}").contains("ledger-1"), "{refused:?}");
