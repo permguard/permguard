@@ -607,10 +607,45 @@ impl Store {
 }
 
 impl Store {
+    /// Holds in `keyring` exactly the zone keys this Host's receipts as a member hold now
+    /// (iteration 05, decision C11): at start, and at every pass of the zone keys, so a zone
+    /// added or a coordinator replaced takes effect without a restart. A keyring is left as it
+    /// was when the receipts cannot be read.
+    pub fn reload_zone_keys(
+        &self,
+        keys: &ZoneKeys,
+        keyring: &secrets::ZoneKeyring,
+    ) -> Result<(), MembershipError> {
+        keyring.replace(self.delivered_handles(keys)?);
+        Ok(())
+    }
+
+    /// The purposes whose zone keys came from more than one coordinator, each with them, as the
+    /// last reading of the receipts found them: an invariant failure of the `control` rule
+    /// (iteration 05, decision C11), which leaves those purposes without a handle.
+    pub fn zone_keys_ambiguous(&self) -> std::collections::BTreeMap<ZonePurpose, Vec<[u8; 16]>> {
+        self.zone_ambiguity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Records the purposes found received from more than one coordinator.
+    pub(crate) fn note_zone_ambiguity(
+        &self,
+        found: std::collections::BTreeMap<ZonePurpose, Vec<[u8; 16]>>,
+    ) {
+        *self
+            .zone_ambiguity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = found;
+    }
+
     /// The handles of the zone keys this Host received as a member, one per purpose, at the
-    /// highest version its receipts confirm (owner decision, after the review): what the server
-    /// hands its Data Plane at start. A purpose received from more than one coordinator gets no
-    /// handle, which leaves it not ready rather than guessing.
+    /// highest version its receipts confirm (owner decision, after the review). Only the
+    /// memberships in force deliver (iteration 05, decision C6); a purpose received from more
+    /// than one coordinator gets no handle, which leaves it not ready rather than guessing, and
+    /// is recorded for the Host's readiness (decision C11).
     pub fn delivered_handles(
         &self,
         keys: &ZoneKeys,
@@ -619,7 +654,7 @@ impl Store {
             ZonePurpose,
             std::collections::BTreeMap<[u8; 16], u64>,
         > = std::collections::BTreeMap::new();
-        for (id, held) in self.memberships() {
+        for (id, held) in self.memberships_in_force() {
             if held.role != super::record::Role::Member
                 || held.status != super::record::Status::Active
             {
@@ -646,16 +681,25 @@ impl Store {
             }
         }
         let mut handles = Vec::new();
+        let mut ambiguous = std::collections::BTreeMap::new();
         for (purpose, authorities) in by_purpose {
-            let mut authorities = authorities.into_iter();
-            let (Some((authority, version)), None) = (authorities.next(), authorities.next())
-            else {
-                tracing::warn!(
+            if authorities.len() > 1 {
+                let coordinators: Vec<[u8; 16]> = authorities.into_keys().collect();
+                tracing::error!(
                     event.name = "host.membership.zone_keys_ambiguous",
                     component = "host",
                     purpose = purpose.as_str(),
+                    coordinators = %coordinators
+                        .iter()
+                        .map(uuid_text)
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     "zone keys of one purpose were received from several coordinators: none is used"
                 );
+                ambiguous.insert(purpose, coordinators);
+                continue;
+            }
+            let Some((authority, version)) = authorities.into_iter().next() else {
                 continue;
             };
             let version = KeyVersion::new(version).ok_or_else(|| {
@@ -666,6 +710,7 @@ impl Store {
                     .map_err(|error| MembershipError::Storage(error.to_string()))?,
             );
         }
+        self.note_zone_ambiguity(ambiguous);
         Ok(handles)
     }
 }
@@ -945,7 +990,8 @@ impl Member<'_> {
     /// that fails is logged and tried again at the next pass.
     pub async fn zone_due(&self, initiator: Initiator, keys: &ZoneKeys) -> usize {
         let mut done = 0;
-        for (id, held) in self.store.memberships() {
+        // An ignored `control` membership delivers no key (iteration 05, decision C6).
+        for (id, held) in self.store.memberships_in_force() {
             if held.role != super::record::Role::Member
                 || held.status != super::record::Status::Active
             {

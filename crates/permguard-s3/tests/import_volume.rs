@@ -259,6 +259,14 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     )
     .expect("imported");
     assert_eq!(imported.deployment, volume.id());
+    // The prefix is the imported deployment's (iteration 05, WP-37.4).
+    assert_eq!(
+        connected
+            .bucket
+            .get(permguard_s3::backend::DEPLOYMENT_MARKER, 64)
+            .expect("answered"),
+        Some(permguard_core::encoding::hex(&volume.id()).into_bytes())
+    );
     let carried: BTreeMap<_, _> = imported.stores.iter().copied().collect();
     for (store, records) in [
         ("identity", 1),

@@ -70,6 +70,11 @@ pub const DEFAULT_POOL: usize = 16;
 /// unavailable.
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(10);
 
+/// How long a scope another holds is waited for before the wait is refused (iteration 05, C12):
+/// a holder at work longer, or one whose host is gone, is the caller's to hear about, never a
+/// wait without end. Work queued behind a domain's scope waits half of it.
+pub const DEFAULT_SCOPE_WAIT: Duration = Duration::from_secs(60);
+
 /// How the connection to PostgreSQL is protected.
 #[derive(Clone)]
 pub enum Tls {
@@ -103,6 +108,8 @@ pub struct Config {
     pub pool: usize,
     /// How long a connection is waited for.
     pub wait: Duration,
+    /// How long a scope another holds is waited for.
+    pub scope_wait: Duration,
 }
 
 impl std::fmt::Debug for Config {
@@ -288,6 +295,10 @@ const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5
 const KEEPALIVE_RETRIES: u32 = 3;
 /// How long what was sent may stay unacknowledged before the connection is closed.
 const TCP_USER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often a statement waiting on the server checks its client is still connected.
+const CONNECTION_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+/// The first server version, as `server_version_num`, that checks it: PostgreSQL 14.
+const CONNECTION_CHECK_SINCE: i32 = 140_000;
 
 /// What [`apart`] answers when the work was not run to its end.
 fn no_thread() -> DbError {
@@ -696,6 +707,63 @@ impl Hold {
         )
         .is_ok_and(|held| held > 0)
     }
+
+    /// Asks the server to keep the connection alive as the client does: a holder or a waiter
+    /// whose host died is told apart within half a minute, rather than after the kernel's own
+    /// keepalive, two hours on Linux (iteration 03, X171; iteration 05, C12). From PostgreSQL
+    /// 14, a statement waiting on the server also checks that its client is still there.
+    fn keep_alive(&self) -> Result<(), SqlError> {
+        self.with(|client| {
+            client.batch_execute(&format!(
+                "SET tcp_keepalives_idle = {}; SET tcp_keepalives_interval = {}; \
+                 SET tcp_keepalives_count = {KEEPALIVE_RETRIES}",
+                KEEPALIVE_IDLE.as_secs(),
+                KEEPALIVE_INTERVAL.as_secs(),
+            ))?;
+            let version: i32 = client
+                .query_one("SELECT current_setting('server_version_num')::int", &[])?
+                .get(0);
+            if version >= CONNECTION_CHECK_SINCE {
+                client.batch_execute(&format!(
+                    "SET client_connection_check_interval = {}",
+                    CONNECTION_CHECK.as_millis()
+                ))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Who holds the advisory lock `key` names, as the server says it: its process, its
+    /// application, its address and since when; or that the server does not say.
+    fn holder_of(&self, key: &str) -> String {
+        let holder = self.query_opt(
+            "SELECT a.pid, a.application_name, host(a.client_addr), a.backend_start::text
+             FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+             WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+               AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended($1, 0)
+             LIMIT 1",
+            &[&key],
+        );
+        match holder {
+            Ok(Some(row)) => {
+                let pid: i32 = row.get(0);
+                let application: Option<String> = row.get(1);
+                let address: Option<String> = row.get(2);
+                let since: Option<String> = row.get(3);
+                format!(
+                    "the server process {pid} of `{}` from {}, connected since {}",
+                    application
+                        .filter(|name| !name.is_empty())
+                        .as_deref()
+                        .unwrap_or("an unnamed client"),
+                    address.as_deref().unwrap_or("a local socket"),
+                    since.as_deref().unwrap_or("an unknown time"),
+                )
+            }
+            // Let go meanwhile, or not shown to this role: the wait was still past its bound.
+            Ok(None) | Err(_) => "a server process this role is not shown".to_owned(),
+        }
+    }
 }
 
 impl Drop for Hold {
@@ -1010,16 +1078,36 @@ impl Database {
 
     /// Takes the scope `scope` on a connection of its own and holds it until the answer is
     /// dropped, waiting for the holder before it: for work that spans more than one unit of
-    /// work and must be one holder's at a time, on whatever instance.
+    /// work and must be one holder's at a time, on whatever instance. The wait is bounded by
+    /// the configuration's `scope_wait`: past it the answer is unavailable, naming the scope and
+    /// the process that holds it.
     pub fn hold(&self, scope: &str) -> Result<Hold, DbError> {
+        self.hold_within(scope, self.pool.config.scope_wait)
+    }
+
+    fn hold_within(&self, scope: &str, wait: Duration) -> Result<Hold, DbError> {
         let hold = Hold {
             held: Mutex::new(self.take()?),
         };
-        hold.execute(
-            "SELECT pg_advisory_lock(hashtextextended($1, 0))",
-            &[&self.scope_key(scope)],
-        )?;
-        Ok(hold)
+        hold.keep_alive()?;
+        let key = self.scope_key(scope);
+        // The bound is the wait's alone: what the holder then does on the connection waits as
+        // any statement does.
+        hold.with(|client| {
+            client.batch_execute(&format!("SET lock_timeout = {}", wait.as_millis().max(1)))
+        })?;
+        let taken = hold.execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", &[&key]);
+        hold.with(|client| client.batch_execute("RESET lock_timeout"))?;
+        match taken {
+            Ok(_) => Ok(hold),
+            Err(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
+                Err(DbError::Unavailable(format!(
+                    "the scope `{scope}` stayed held for {wait:?} by {}",
+                    hold.holder_of(&key)
+                )))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// [`Database::hold`] taken alone and waited for `wait` at most: `None` when another holder,
@@ -1030,12 +1118,7 @@ impl Database {
         let hold = Hold {
             held: Mutex::new(self.take()?),
         };
-        hold.with(|client| {
-            client.batch_execute(
-                "SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; \
-                 SET tcp_keepalives_count = 3",
-            )
-        })?;
+        hold.keep_alive()?;
         let deadline = Instant::now() + wait;
         let key = self.scope_key(scope);
         loop {
@@ -1063,7 +1146,7 @@ impl Database {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         Ok(Queued {
-            _hold: self.hold(scope)?,
+            _hold: self.hold_within(scope, self.pool.config.scope_wait / 2)?,
             _turn: turn,
         })
     }
@@ -1178,10 +1261,25 @@ impl Database {
                         isolation,
                     )?);
                     if let Some(scope) = scope {
-                        unit.execute(
+                        // Waited for within the bound, which then lets the work's own
+                        // statements wait as any statement does.
+                        unit.batch_execute(&format!(
+                            "SET LOCAL lock_timeout = {}",
+                            self.pool.config.scope_wait.as_millis().max(1)
+                        ))?;
+                        match unit.execute(
                             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                             &[&self.scope_key(scope)],
-                        )?;
+                        ) {
+                            Err(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
+                                return Err(Failure::Refused(Err(DbError::Unavailable(format!(
+                                    "the scope `{scope}` stayed held for {:?}",
+                                    self.pool.config.scope_wait
+                                )))));
+                            }
+                            taken => taken?,
+                        };
+                        unit.batch_execute("SET LOCAL lock_timeout = 0")?;
                     }
                     // Under a lease, the unit is written only while the lease is this holding.
                     self.fence(&unit)

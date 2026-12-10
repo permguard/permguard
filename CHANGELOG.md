@@ -17,7 +17,39 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **A member holds one `control` coordinator.**
+  `policy.mirror`, `decisions.ship`, `events.ship`, `events.import` and `zone.secrets` are tasks of the `control` kind: a member's live `control` memberships name one coordinator and grant no task type twice over overlapping selectors.
+  A join that would break this is refused `membership_conflict` before the enrollment is sent, and a Host running a Control Plane joins no remote `control` coordinator.
+- **`permguard host members control replace` moves a member to another coordinator, and `control release` ends its `control` memberships.**
+  A replace checks the new invitation as a join would (`--invitation`, `--pin-fingerprint`), ships until every stream is acknowledged, revokes the coordinator in force, then joins the new one; one that cannot drain within `--drain-timeout` is refused `control_not_drained` and changes nothing, unless `--abandon-unshipped` is given, which keeps the records in the trail and audits their count.
+  Both take `--reason`, run over REST and gRPC under `membership.admin`, and a release ends a membership whose coordinator does not acknowledge as `orphaned`.
+- **One Authority Plane per `control` relationship.**
+  Every invitation carries the coordinator's issuer and audience; a `control` membership whose member trusts another is refused `authority_mismatch` at join, enrollment and approval, and a difference found later reports `degraded: authority_mismatch` on both Hosts without stopping any task.
+- **A member reports where it is reached.**
+  It sends its Host API and telemetry URLs at enrollment and at every fetch, as its own discovery publishes them: the advertised URL, else the bound address, and none for a wildcard bind; the coordinator keeps them in memory, labelled member-reported, and never dials them.
+  The membership view gains `kind`, `control_state`, `coordinator_address`, `authority`, `authority_mismatch` and `member_endpoints`.
+- **Discovery names the membership kinds.**
+  Each plane document carries `memberships`, the kinds the plane takes part in as member and as coordinator, and the process document carries `local_memberships` for the planes enabled in it.
+
+### Changed
+
+- **A member enrolled before with several `control` coordinators follows one of them.**
+  The coordinator in force is the Host's own Control Plane, else that of the live `control` membership with the lowest id; the others are ignored, taking no mirrors, shipping, zone keys or imports, and the Host reports `degraded: membership_conflict` naming each until its operator ends it, with `control release` or a revocation.
+  Its decisions and events are no longer shipped twice.
+- **Zone keys follow the membership receipts without a restart.**
+  A zone added after the start, or a coordinator replaced, takes effect at the next zone pass; keys of one purpose from several coordinators are reported as `membership_conflict`.
+- **A bucket prefix belongs to one deployment.**
+  The prefix holds a `deployment` object naming the deployment's id, and a start that finds another id is refused.
+  A deployment kept from an earlier build adopts its prefix, logged `storage.prefix_adopted`; a new deployment refuses a prefix that already holds objects without that object.
+
+### Fixed
+
+- **A scope holder that vanished no longer holds its scope for hours on PostgreSQL.**
+  Its connection keeps server-side keepalives (10 s idle, 5 s interval, 3 probes) and, from PostgreSQL 14, a connection check every 5 s; a wait for a scope is bounded at 60 s, 30 s behind a queue, and its refusal names the server process holding it.
+- **The collection of a ledger's objects stops when it lost its transfer hold**, asking for it before every batch of at most 64 removals; the next pass decides again.
+- **The coordinator answers `gone` to evidence of a zone its catalog never created**, keeps nothing of it, and logs `stream.ingest_zone_unknown`.
 
 ## [0.1.37] - 2026-12-07
 

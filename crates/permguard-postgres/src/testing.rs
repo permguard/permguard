@@ -16,7 +16,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::database::DEFAULT_WAIT;
+use crate::database::{DEFAULT_SCOPE_WAIT, DEFAULT_WAIT};
 use crate::{Config, Database, Tls, schema};
 
 pub const VARIABLE: &str = "PERMGUARD_TEST_POSTGRES";
@@ -72,6 +72,7 @@ pub fn config(server: &Server, schema: Option<String>, pool: usize) -> Config {
         tls: Tls::Disabled,
         pool,
         wait: DEFAULT_WAIT,
+        scope_wait: DEFAULT_SCOPE_WAIT,
     }
 }
 

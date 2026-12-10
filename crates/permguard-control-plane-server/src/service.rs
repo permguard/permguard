@@ -367,13 +367,19 @@ fn control_configuration_document(
             "}},",
             "\"zones_endpoint\":\"{base}/catalog/v1/zones\",",
             "\"ledgers_endpoint\":\"{base}/catalog/v1/zones/{{zone}}/ledgers\",",
-            "\"streams_endpoint\":\"{base}/streams/v1\"",
+            "\"streams_endpoint\":\"{base}/streams/v1\",",
+            "\"memberships\":{memberships}",
             "{interfaces}",
             "}}"
         ),
         base = base,
         ledger = ledger,
         interfaces = interfaces(events_composed, decisions_composed, &base),
+        // The membership kinds it takes part in, from the contracts it declares (iteration 05,
+        // C9); a map of strings cannot fail to serialize.
+        memberships =
+            serde_json::to_string(&permguard_control_plane::handles::declaration().memberships())
+                .unwrap_or_else(|_| String::from("{}")),
         http = transport_enabled(
             context,
             permguard_server::plane::SETTING_CONTROL_HTTP_ENABLED
@@ -835,6 +841,14 @@ mod tests {
                 serde_json::from_str(&text).expect("the control plane's document is JSON");
             // WP-7.4a: its phase, and every interface with its stage.
             assert_eq!(json["state"], "serving");
+            // Iteration 05, C9: the kinds it takes part in, from the contracts it declares.
+            assert_eq!(
+                json["memberships"],
+                serde_json::json!({ "coordinator": [{
+                    "kind": "control",
+                    "tasks": ["policy.mirror", "decisions.ship", "events.ship", "events.import"]
+                }] })
+            );
             if decisions_composed {
                 assert_eq!(
                     json["interfaces"][crate::decisions::read::API]["stage"],
@@ -876,6 +890,15 @@ mod tests {
             streams_endpoint: None,
             interfaces: std::collections::BTreeMap::new(),
             languages: Vec::new(),
+            // The member side of `control`, as a Data Plane declares it (iteration 05, C9).
+            memberships: permguard_host::composition::PlaneMemberships {
+                member: vec![permguard_host::composition::KindTakenPart {
+                    kind: "control",
+                    cardinality: Some("unique"),
+                    tasks: vec!["policy.mirror", "decisions.ship", "events.ship"],
+                }],
+                coordinator: Vec::new(),
+            },
         };
         doc.check("DataPlaneConfiguration", &data);
         // Each runtime with its gate (TL-6): every member present.
@@ -944,6 +967,12 @@ mod tests {
                 host_id: Some("01a00000-0000-7000-8000-000000000001".to_owned()),
                 state: "serving".to_owned(),
                 planes,
+                // A process running both Planes (iteration 05, C9).
+                local_memberships: vec![permguard_server::plane::discovery::LocalMembership {
+                    kind: "control",
+                    coordinator: "control-plane",
+                    member: "data-plane",
+                }],
                 jwks_uri: Some("http://a/server-host/v1/keys".to_owned()),
                 storage: None,
                 objectives: None,
@@ -1004,6 +1033,7 @@ mod tests {
                 host_id: None,
                 state: "bootstrap".to_owned(),
                 planes: std::collections::BTreeMap::new(),
+                local_memberships: Vec::new(),
                 jwks_uri: None,
                 assurance: permguard_core::assurance::Assurance::new(
                     permguard_core::assurance::AssuranceProfile::Regulated,

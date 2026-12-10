@@ -118,6 +118,10 @@ pub struct PlaneConfiguration {
     /// Where this plane lists the evidence streams it declares, enabled or not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub streams_endpoint: Option<String>,
+    /// The membership kinds this plane takes part in, from the task contracts it declares
+    /// (iteration 05, decision C9); absent when it takes part in none.
+    #[serde(skip_serializing_if = "permguard_host::composition::PlaneMemberships::is_empty")]
+    pub memberships: permguard_host::composition::PlaneMemberships,
     /// The interfaces this plane exposes, each pointing at its own configuration. Absent when a
     /// plane exposes none, rather than present and empty: nothing to follow is not an empty list
     /// of things to follow.
@@ -159,6 +163,7 @@ pub fn plane_configuration(config: &Config, plane: PlaneId) -> PlaneConfiguratio
             .to_owned(),
         jwks_uri,
         streams_endpoint,
+        memberships: permguard_host::composition::PlaneMemberships::default(),
         interfaces: std::collections::BTreeMap::new(),
         languages: Vec::new(),
     }
@@ -246,6 +251,7 @@ pub fn server_configuration_document(
         listeners: super::listeners::listeners(config),
         storage: config.storage_report().cloned(),
         objectives: config.objectives_report().cloned(),
+        local_memberships: local_memberships(config),
     };
 
     // A document assembled from values cannot be malformed by one of them; a document assembled
@@ -307,6 +313,41 @@ pub struct ServerConfiguration {
     /// The service objectives Bootstrap validated and their validation state (TS-5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub objectives: Option<permguard_core::objectives::ObjectivesReport>,
+    /// The memberships this process's local member stands for, when it runs a Control Plane and
+    /// a Data Plane together (iteration 05, decision C9): a reader draws the in-process flows
+    /// from here, never from the planes it hosts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub local_memberships: Vec<LocalMembership>,
+}
+
+/// A membership a process's local member stands for: the kind, and the planes on each side, by
+/// the names `planes` lists them under.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LocalMembership {
+    pub kind: &'static str,
+    pub coordinator: &'static str,
+    pub member: &'static str,
+}
+
+/// The memberships the local member of `config` stands for: a `control` one when the process
+/// runs a Control Plane and a Data Plane, the condition the runtime composes its local member
+/// on.
+pub fn local_memberships(config: &Config) -> Vec<LocalMembership> {
+    let selected: Vec<PlaneId> = config
+        .planes()
+        .iter()
+        .map(permguard_core::planes::discovery::PlaneDescriptor::id)
+        .filter(|plane| plane_enabled(config, plane.as_str()))
+        .collect();
+    if selected.contains(&PlaneId::CONTROL) && selected.contains(&PlaneId::DATA) {
+        vec![LocalMembership {
+            kind: permguard_host::membership::record::MembershipKind::Control.as_str(),
+            coordinator: PlaneId::CONTROL.public_name(),
+            member: PlaneId::DATA.public_name(),
+        }]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The public keys a Plane signs with, as a verifier reads them.
@@ -500,6 +541,32 @@ mod document_tests {
             document.contains("http://127.0.0.1:6443/control-plane/v1/keys"),
             "{document}"
         );
+    }
+
+    /// Iteration 05, decision C9: a process running a Control Plane and a Data Plane names the
+    /// `control` membership its local member stands for, by the names `planes` lists; a process
+    /// running one of them names none.
+    #[test]
+    fn the_registry_names_the_local_membership_of_a_process_running_both_planes() {
+        let both = config_with(&[
+            (SETTING_RUNTIME_PLANES, "control,data"),
+            (SETTING_CONTROL_HTTP_ADDR, "127.0.0.1:6443"),
+            (SETTING_DATA_HTTP_ADDR, "127.0.0.1:7443"),
+        ]);
+        let document: serde_json::Value = serde_json::from_str(&document_of(&both)).expect("JSON");
+        assert_eq!(
+            document["local_memberships"],
+            serde_json::json!([{ "kind": "control", "coordinator": "control-plane", "member": "data-plane" }])
+        );
+        assert!(document["planes"]["control-plane"].is_object());
+        assert!(document["planes"]["data-plane"].is_object());
+
+        let data = config_with(&[
+            (SETTING_RUNTIME_PLANES, "data"),
+            (SETTING_DATA_HTTP_ADDR, "127.0.0.1:7443"),
+        ]);
+        let document: serde_json::Value = serde_json::from_str(&document_of(&data)).expect("JSON");
+        assert!(document.get("local_memberships").is_none(), "{document}");
     }
 
     #[test]

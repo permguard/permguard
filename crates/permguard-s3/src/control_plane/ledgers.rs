@@ -517,6 +517,10 @@ struct Sessions<'a> {
 }
 
 impl TransferSessions for Sessions<'_> {
+    fn held(&self) -> bool {
+        self.hold.held()
+    }
+
     fn get(&self, transfer_id: &[u8; 16]) -> Result<Option<Vec<u8>>> {
         Ok(self
             .hold

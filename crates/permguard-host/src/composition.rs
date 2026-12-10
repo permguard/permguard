@@ -305,6 +305,39 @@ impl Declaration {
         &self.tasks
     }
 
+    /// The membership kinds this Plane takes part in, by side, from the task contracts it
+    /// registers (iteration 05, decision C9): what its discovery document says, never configured.
+    pub fn memberships(&self) -> PlaneMemberships {
+        use crate::membership::record::{ContractRole, MembershipKind, Role};
+        let side = |role: Role| -> Vec<KindTakenPart> {
+            MembershipKind::ALL
+                .into_iter()
+                .filter_map(|kind| {
+                    let tasks: Vec<&'static str> = kind
+                        .tasks()
+                        .into_iter()
+                        .filter(|task| {
+                            self.tasks.iter().any(|contract| {
+                                contract.task_type == *task
+                                    && contract.role == ContractRole::of(*task, role)
+                            })
+                        })
+                        .map(|task| task.as_str())
+                        .collect();
+                    (!tasks.is_empty()).then(|| KindTakenPart {
+                        kind: kind.as_str(),
+                        cardinality: (role == Role::Member).then(|| kind.cardinality()),
+                        tasks,
+                    })
+                })
+                .collect()
+        };
+        PlaneMemberships {
+            member: side(Role::Member),
+            coordinator: side(Role::Coordinator),
+        }
+    }
+
     /// Declares a domain of security mutations this Plane applies through the Host's mutation
     /// transaction (WP-3.6): its handle runs and recovers that domain's operations only.
     pub fn mutates(mut self, domain: &'static str) -> Self {
@@ -483,7 +516,7 @@ pub struct Host {
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Arc<TimeGuard>,
-    zone_keys: BTreeMap<crate::secrets::ZonePurpose, Arc<crate::secrets::ZoneHandle>>,
+    zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<[u8; 16]>,
     layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
@@ -515,7 +548,7 @@ pub struct HostBuilder {
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Option<Arc<TimeGuard>>,
-    zone_keys: BTreeMap<crate::secrets::ZonePurpose, Arc<crate::secrets::ZoneHandle>>,
+    zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<[u8; 16]>,
     layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
@@ -568,8 +601,17 @@ impl HostBuilder {
     }
 
     /// The zone keys of one purpose this Host holds, as coordinator or as a member (WP-3.3).
-    pub fn zone_key(mut self, handle: crate::secrets::ZoneHandle) -> Self {
-        self.zone_keys.insert(handle.purpose(), Arc::new(handle));
+    pub fn zone_key(self, handle: crate::secrets::ZoneHandle) -> Self {
+        self.zone_keys.hold(handle);
+        self
+    }
+
+    /// The keyring this Host's Planes read their zone keys from at each use, which its owner
+    /// keeps current (iteration 05, decision C11): a handle given before with
+    /// [`Self::zone_key`] is held in it.
+    pub fn zone_keyring(mut self, keyring: Arc<crate::secrets::ZoneKeyring>) -> Self {
+        keyring.hold_all(&self.zone_keys);
+        self.zone_keys = keyring;
         self
     }
 
@@ -672,6 +714,36 @@ impl HostBuilder {
             claimed: std::sync::Mutex::new(Claims::default()),
         }
     }
+}
+
+/// The membership kinds a Plane takes part in, by side (iteration 05, decision C9): a
+/// description, public as the rest of discovery; a declaration is not a membership.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PlaneMemberships {
+    /// Each kind of which the Plane serves a member-side contract.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub member: Vec<KindTakenPart>,
+    /// Each kind of which the Plane serves a coordinator-side contract.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub coordinator: Vec<KindTakenPart>,
+}
+
+impl PlaneMemberships {
+    /// Whether the Plane takes part in no kind: its document then says nothing of them.
+    pub fn is_empty(&self) -> bool {
+        self.member.is_empty() && self.coordinator.is_empty()
+    }
+}
+
+/// One kind a Plane takes part in on one side.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct KindTakenPart {
+    pub kind: &'static str,
+    /// How many coordinators of the kind a member holds, on the member side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cardinality: Option<&'static str>,
+    /// The task types of the kind whose side the Plane serves, in the kind's order.
+    pub tasks: Vec<&'static str>,
 }
 
 impl Host {
@@ -960,15 +1032,7 @@ impl Host {
             declared_public: declaration.public_rings.clone(),
             audit: declaration.audit.iter().map(|(name, _)| *name).collect(),
             recorder: self.recorder.clone(),
-            zone_keys: declaration
-                .zone_keys
-                .iter()
-                .filter_map(|purpose| {
-                    self.zone_keys
-                        .get(purpose)
-                        .map(|handle| (*purpose, Arc::clone(handle)))
-                })
-                .collect(),
+            zone_keys: Arc::clone(&self.zone_keys),
             declared_zone_keys: declaration.zone_keys.clone(),
             producers,
             declared_streams: declaration.streams.clone(),
@@ -1040,7 +1104,7 @@ pub struct Registration {
     declared_public: Vec<RingId>,
     audit: Vec<&'static str>,
     recorder: Option<AuditRecorder>,
-    zone_keys: BTreeMap<crate::secrets::ZonePurpose, Arc<crate::secrets::ZoneHandle>>,
+    zone_keys: Arc<crate::secrets::ZoneKeyring>,
     declared_zone_keys: Vec<crate::secrets::ZonePurpose>,
     producers: BTreeMap<String, Arc<dyn StreamAppender>>,
     declared_streams: Vec<String>,
@@ -1178,6 +1242,12 @@ pub trait MirrorTasks: Send + Sync {
         Vec::new()
     }
 
+    /// The `control` memberships this Host ignores, as UUID text (iteration 05, decision C6):
+    /// the mirrors their tasks listed end as those of an ended membership do.
+    fn ignored_memberships(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Opens a task session over `task`'s resource, its lease verified and kept.
     fn open_mirror<'a>(
         &'a self,
@@ -1200,6 +1270,10 @@ impl MirrorTasks for crate::api::HostApi {
 
     fn ended_memberships(&self) -> Vec<String> {
         crate::api::HostApi::ended_memberships(self)
+    }
+
+    fn ignored_memberships(&self) -> Vec<String> {
+        crate::api::HostApi::ignored_memberships(self)
     }
 
     fn open_mirror<'a>(
@@ -1348,8 +1422,9 @@ impl Registration {
         Arc::clone(&self.authorization)
     }
 
-    /// The zone keys of `purpose`: `None` when this Host holds none (no coordinator root and
-    /// nothing delivered), never another purpose's.
+    /// The zone keys of `purpose` as this Host holds them now: `None` when it holds none (no
+    /// coordinator root and nothing delivered), never another purpose's. A member's follow its
+    /// receipts (iteration 05, decision C11), so a Plane asks at each use rather than keeping one.
     pub fn zone_key(
         &self,
         purpose: crate::secrets::ZonePurpose,
@@ -1357,7 +1432,7 @@ impl Registration {
         if !self.declared_zone_keys.contains(&purpose) {
             return Err(self.undeclared(format!("the zone keys of `{}`", purpose.as_str())));
         }
-        Ok(self.zone_keys.get(&purpose).cloned())
+        Ok(self.zone_keys.get(purpose))
     }
 
     /// Serves `task` at `version`, which the Plane declared it provides, with `handler`: the
@@ -3071,6 +3146,45 @@ mod tests {
 
     use super::*;
     use permguard_core::keys::Maintenance;
+
+    /// Iteration 05, decision C9: the kinds a Plane takes part in follow from the contracts it
+    /// declares, by side; a task of no kind names none, and a Plane declaring no task none.
+    #[test]
+    fn the_kinds_a_plane_takes_part_in_follow_from_its_contracts() {
+        use crate::membership::record::TaskType;
+
+        let coordinator = super::Declaration::new("control")
+            .handles_task(TaskType::PolicyMirror, 1)
+            .handles_task(TaskType::EventsImport, 1)
+            .uses_task(TaskType::DecisionsShip, 1)
+            .uses_task(TaskType::EventsShip, 1);
+        assert_eq!(
+            serde_json::to_value(coordinator.memberships()).expect("serializes"),
+            serde_json::json!({ "coordinator": [{
+                "kind": "control",
+                "tasks": ["policy.mirror", "decisions.ship", "events.ship", "events.import"]
+            }] })
+        );
+
+        let member = super::Declaration::new("data")
+            .uses_task(TaskType::PolicyMirror, 1)
+            .handles_task(TaskType::DecisionsShip, 1)
+            .handles_task(TaskType::AuditCheckpoints, 1);
+        assert_eq!(
+            serde_json::to_value(member.memberships()).expect("serializes"),
+            serde_json::json!({ "member": [{
+                "kind": "control",
+                "cardinality": "unique",
+                "tasks": ["policy.mirror", "decisions.ship"]
+            }] })
+        );
+
+        assert!(
+            super::Declaration::new("authority")
+                .memberships()
+                .is_empty()
+        );
+    }
 
     /// A batch has one framing: the one the Host's typed signer writes is the one an evidence
     /// model signs with, and the other artifacts keep the header their contract fixes.

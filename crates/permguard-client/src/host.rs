@@ -22,9 +22,10 @@ use permguard_host::api::identity::{
     IdentityRotated, IdentityVerified, IdentityView, RotateIdentity, VerifyIdentity,
 };
 use permguard_host::api::members::{
-    ApproveMember, ChangeMember, ChangeMemberRecord, CreateInvite, InviteCreated, InviteDeleted,
-    Invites, JoinMembership, MemberChanged, MemberSessions, MemberVerification, MemberView,
-    Members, PlanMemberRevoke, RunMemberRevoke, SyncMembership, VerifyMember,
+    ApproveMember, ChangeMember, ChangeMemberRecord, ControlReleased, ControlReplaced,
+    CreateInvite, InviteCreated, InviteDeleted, Invites, JoinMembership, MemberChanged,
+    MemberSessions, MemberVerification, MemberView, Members, PlanMemberRevoke, ReleaseControl,
+    ReplaceControl, RunMemberRevoke, StreamAbandoned, SyncMembership, VerifyMember,
 };
 use permguard_host::api::sessions::PeerSessionsView;
 use permguard_host::api::status::{
@@ -162,6 +163,10 @@ pub trait Host: Operations {
         membership_id: &str,
         request: &SyncMembership,
     ) -> Result<MemberView, Failure>;
+    /// `POST /host/v1/memberships/control/replace`, `MembershipService.ReplaceControl`.
+    fn replace_control(&self, request: &ReplaceControl) -> Result<ControlReplaced, Failure>;
+    /// `POST /host/v1/memberships/control/release`, `MembershipService.ReleaseControl`.
+    fn release_control(&self, request: &ReleaseControl) -> Result<ControlReleased, Failure>;
     /// `POST /host/v1/members/{id}/verify`, `MembershipService.VerifyMember`.
     fn verify_member(
         &self,
@@ -428,6 +433,14 @@ impl Host for RestHost {
 
     fn join(&self, request: &JoinMembership) -> Result<MemberView, Failure> {
         self.post("/host/v1/memberships/join", &json(request)?)
+    }
+
+    fn replace_control(&self, request: &ReplaceControl) -> Result<ControlReplaced, Failure> {
+        self.post("/host/v1/memberships/control/replace", &json(request)?)
+    }
+
+    fn release_control(&self, request: &ReleaseControl) -> Result<ControlReleased, Failure> {
+        self.post("/host/v1/memberships/control/release", &json(request)?)
     }
 
     fn sync_membership(
@@ -788,6 +801,12 @@ impl Host for GrpcHost {
             invite_id: answer.invite_id,
             token: map::b64(&answer.token),
             expires: answer.expires,
+            authority: answer.authority.map(|authority| {
+                permguard_host::api::members::AuthorityView {
+                    issuer: authority.issuer,
+                    audience: authority.audience,
+                }
+            }),
         })
     }
 
@@ -1115,6 +1134,12 @@ impl Host for GrpcHost {
                             address: request.coordinator.address.clone(),
                             host_id: request.coordinator.host_id.clone(),
                             fingerprint: request.coordinator.fingerprint.clone(),
+                            authority: request.coordinator.authority.clone().map(|authority| {
+                                proto::MembershipAuthority {
+                                    issuer: authority.issuer,
+                                    audience: authority.audience,
+                                }
+                            }),
                         }),
                         invite_id: request.invite_id.clone(),
                         token,
@@ -1128,6 +1153,73 @@ impl Host for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(map::member_in(answer.member.unwrap_or_default()))
+    }
+
+    fn replace_control(&self, request: &ReplaceControl) -> Result<ControlReplaced, Failure> {
+        let token = map::raw(&request.token).map_err(usage)?;
+        let answer = self
+            .0
+            .run(
+                "ReplaceControl",
+                self.members_client()
+                    .replace_control(proto::ReplaceControlRequest {
+                        request_id: request.request_id.clone(),
+                        reason: request.reason.clone(),
+                        coordinator: Some(proto::MembershipCoordinator {
+                            address: request.coordinator.address.clone(),
+                            host_id: request.coordinator.host_id.clone(),
+                            fingerprint: request.coordinator.fingerprint.clone(),
+                            authority: request.coordinator.authority.clone().map(|authority| {
+                                proto::MembershipAuthority {
+                                    issuer: authority.issuer,
+                                    audience: authority.audience,
+                                }
+                            }),
+                        }),
+                        invite_id: request.invite_id.clone(),
+                        token,
+                        requested: Some(map::scope_out(&request.requested)),
+                        name: request.name.clone(),
+                        groups: request
+                            .groups
+                            .clone()
+                            .map(|names| proto::MemberGroups { names }),
+                        drain_timeout_seconds: request.drain_timeout_seconds,
+                        abandon_unshipped: request.abandon_unshipped,
+                    }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(ControlReplaced {
+            ended: answer.ended.into_iter().map(map::ended_in).collect(),
+            abandoned: answer
+                .abandoned
+                .into_iter()
+                .map(|stream| StreamAbandoned {
+                    stream: stream.stream,
+                    resource: stream.resource,
+                    tail: stream.tail,
+                    acknowledged_through: stream.acknowledged_through,
+                })
+                .collect(),
+            joined: map::member_in(answer.joined.unwrap_or_default()),
+        })
+    }
+
+    fn release_control(&self, request: &ReleaseControl) -> Result<ControlReleased, Failure> {
+        let answer = self
+            .0
+            .run(
+                "ReleaseControl",
+                self.members_client()
+                    .release_control(proto::ReleaseControlRequest {
+                        request_id: request.request_id.clone(),
+                        reason: request.reason.clone(),
+                    }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(ControlReleased {
+            ended: answer.ended.into_iter().map(map::ended_in).collect(),
+        })
     }
 
     fn sync_membership(

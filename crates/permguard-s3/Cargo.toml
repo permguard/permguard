@@ -109,3 +109,7 @@ required-features = ["control-plane", "streams"]
 [[test]]
 name = "import_volume"
 required-features = ["backend"]
+
+[[test]]
+name = "prefix"
+required-features = ["backend"]

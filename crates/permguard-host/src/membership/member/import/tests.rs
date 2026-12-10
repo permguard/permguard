@@ -659,9 +659,11 @@ async fn a_pass_is_bounded_and_an_answer_behind_the_ask_stops_the_run() {
 #[tokio::test]
 async fn a_ledger_two_memberships_import_or_full_of_gaps_is_not_imported() {
     let world = world_of("import-twice").await;
-    let second = Side::new("import-twice-c2", true);
+    // Two memberships of one coordinator importing one ledger, as a build before the `control`
+    // rule held them (iteration 05).
+    world.m.host.store.join_as_before_the_rule();
     active_with(
-        &second,
+        &world.c,
         &world.m,
         task(TaskType::EventsImport, "import"),
         &[],

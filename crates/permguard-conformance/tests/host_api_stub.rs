@@ -149,6 +149,13 @@ const SHAPED: &[&str] = &[
     "JoinMembershipResponse",
     "SyncMembershipRequest",
     "SyncMembershipResponse",
+    // The `control` coordinator replaced or released (iteration 05, decision C10).
+    "ReplaceControlRequest",
+    "ReplaceControlResponse",
+    "ReleaseControlRequest",
+    "ReleaseControlResponse",
+    "ControlEnded",
+    "StreamAbandoned",
     // The identity reset (WP-4.1).
     "PlanIdentityResetRequest",
     "PlanIdentityResetResponse",
@@ -218,6 +225,10 @@ const SHAPED: &[&str] = &[
     // An operator's acceptance of a gap in imported history (BUG-0128).
     "AcceptImportGapsRequest",
     "AcceptImportGapsResponse",
+    // The Authority Plane of a `control` relationship (iteration 05, WP-38.3).
+    "MembershipAuthority",
+    // Where a member said it is reached (iteration 05, WP-38.4).
+    "MemberEndpoints",
 ];
 
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.

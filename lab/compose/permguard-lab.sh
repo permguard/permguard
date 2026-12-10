@@ -1158,7 +1158,8 @@ ship_report() {
 }
 
 # Both ends of every membership of `member` name the exact fingerprints the enrollment approved and
-# pinned: the coordinator holds the member's, the member pins the coordinator's.
+# pinned: the coordinator holds the member's, the member pins the coordinator's. Both are `control`,
+# in force on the member, under one Authority Plane on both sides (iteration 05, C3 and C7).
 assert_enrolled() {
     local member="$1" member_fp coordinator_fp
     member_fp="$(fingerprint "${member}")"
@@ -1168,12 +1169,16 @@ assert_enrolled() {
             '[.members[] | select(.role == "member")] | length == 2 and
              all(.status == "active" and .coordinator.fingerprint == $fp)' >/dev/null ||
         fail "${member}: its memberships do not pin ${coordinator_fp}"
+    pg --host-endpoint "$(host_endpoint "${member}")" host members list |
+        jq -e '[.members[] | select(.role == "member")] |
+             all(.kind == "control" and .control_state == "in_force" and .authority_mismatch == null)' >/dev/null ||
+        fail "${member}: its memberships are not one control coordinator in force under one Authority Plane"
     pg --host-endpoint "$(host_endpoint control-plane)" host members list |
         jq -e --arg fp "${member_fp}" \
             '[.members[] | select(.role == "coordinator" and .member.fingerprint == $fp)] | length == 2 and
-             all(.status == "active")' >/dev/null ||
-        fail "the coordinator holds no two active memberships of ${member} (${member_fp})"
-    log "${member}: two active memberships; the coordinator holds ${member_fp}, the member pins ${coordinator_fp}"
+             all(.status == "active" and .kind == "control" and .authority_mismatch == null)' >/dev/null ||
+        fail "the coordinator holds no two active control memberships of ${member} (${member_fp}) under one Authority Plane"
+    log "${member}: two active control memberships, in force; the coordinator holds ${member_fp}, the member pins ${coordinator_fp}"
 }
 
 assert_split_plane() {

@@ -286,6 +286,9 @@ pub struct HostApi {
     shipper: std::sync::OnceLock<Arc<dyn Fn(bool) + Send + Sync>>,
     /// Called when an operator's revocation committed (BUG-0223).
     rings_moved: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    /// How this facade waits between the shipping passes of a drain it runs itself, once the
+    /// runtime gives one (iteration 05, decision C10): this library holds no timer of its own.
+    pause: std::sync::OnceLock<Pause>,
     /// How long an approval of a plan stands (BUG-0099).
     approval_ttl: std::time::Duration,
     /// Where an approver's access token stands now; without it an approval made with a token
@@ -294,6 +297,10 @@ pub struct HostApi {
     /// The member's imported history, whose gaps an operator accepts (BUG-0128).
     imports: Option<Arc<dyn crate::composition::StreamImport>>,
 }
+
+/// A wait of the given length, which the runtime's timer completes (iteration 05, decision C10).
+pub type Pause =
+    Arc<dyn Fn(std::time::Duration) -> permguard_core::BoxFuture<'static, ()> + Send + Sync>;
 
 impl std::fmt::Debug for HostApi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -337,6 +344,7 @@ impl HostApi {
             ship_sessions: Arc::default(),
             shipper: std::sync::OnceLock::new(),
             rings_moved: std::sync::OnceLock::new(),
+            pause: std::sync::OnceLock::new(),
             approval_ttl: plans::DEFAULT_APPROVAL_TTL,
             token_standing: None,
             imports: None,

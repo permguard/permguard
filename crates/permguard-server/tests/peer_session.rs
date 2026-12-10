@@ -780,6 +780,7 @@ async fn side_with(
     let members = permguard_host::membership::Store::open(&host.volume).expect("the memberships");
     let ship: Arc<dyn permguard_host::membership::task::TaskHandler> = match &engine {
         Some((_, consumer)) => Arc::new(permguard_stream::engine::ingest::Ingest {
+            zones: None,
             consumer: Arc::clone(consumer),
             pins: Arc::clone(&members) as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
         }),
@@ -973,6 +974,7 @@ fn join_of(
             ),
             host_id: coordinator.host.identity.host_id_text(),
             fingerprint: coordinator.host.identity.first_fingerprint().to_owned(),
+            authority: None,
         },
         invite_id: invited.invite_id.clone(),
         token: invited.token.clone(),
@@ -1566,6 +1568,14 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
 
 /// The actions of `side`'s security trail on the Host, as its volume holds them.
 fn security_actions(side: &Side) -> Vec<String> {
+    security_records(side)
+        .into_iter()
+        .map(|record| record.action)
+        .collect()
+}
+
+/// `side`'s security trail on the Host, as its volume holds it.
+fn security_records(side: &Side) -> Vec<permguard_host::audit::record::AuditRecord> {
     use permguard_host::audit::{Class, Engine, HOST, Stamp, query::Query};
     let engine = Engine::open(
         &side.host.volume,
@@ -1590,9 +1600,6 @@ fn security_actions(side: &Side) -> Vec<String> {
         )
         .expect("read")
         .records
-        .into_iter()
-        .map(|record| record.action)
-        .collect()
 }
 
 /// The one membership `side` holds.
@@ -2954,6 +2961,404 @@ async fn a_host_shipping_no_stream_drains_complete() {
         .stop(Duration::from_secs(5))
         .await
         .expect("stops");
+}
+
+/// A `control` replace of `member`'s coordinator for `coordinator`'s invitation `invited`.
+fn replace_of(
+    coordinator: &Side,
+    invited: &permguard_host::api::members::InviteCreated,
+    request_id: &str,
+    drain_timeout_seconds: Option<u64>,
+    abandon_unshipped: bool,
+) -> permguard_host::api::members::ReplaceControl {
+    let join = join_of(coordinator, invited, request_id);
+    permguard_host::api::members::ReplaceControl {
+        request_id: request_id.to_owned(),
+        reason: "moved to another Control Plane".to_owned(),
+        coordinator: join.coordinator,
+        invite_id: join.invite_id,
+        token: join.token,
+        requested: join.requested,
+        name: None,
+        groups: None,
+        drain_timeout_seconds,
+        abandon_unshipped,
+    }
+}
+
+/// An invitation of `coordinator` for the `decisions.ship` task.
+async fn decisions_invited(
+    coordinator: &Side,
+    request_id: &str,
+) -> permguard_host::api::members::InviteCreated {
+    coordinator
+        .api
+        .create_invite(
+            &admin(),
+            permguard_host::api::members::CreateInvite {
+                request_id: request_id.to_owned(),
+                selector: "plane/data/*".to_owned(),
+                tasks: vec![decisions()],
+                expires: None,
+                expected_fingerprint: None,
+                min_assurance: None,
+                max_uses: 1,
+                groups: None,
+                name: None,
+            },
+        )
+        .await
+        .expect("invited")
+}
+
+/// The reasons `side` recorded with its membership revocations.
+fn revocation_reasons(side: &Side) -> Vec<String> {
+    security_records(side)
+        .into_iter()
+        .filter(|record| record.action == permguard_host::membership::AUDIT_REVOKED)
+        .filter_map(|record| {
+            record
+                .facts
+                .get("reason")
+                .map(|reason| format!("{reason:?}"))
+        })
+        .collect()
+}
+
+/// Iteration 05, decision C10: a replace changes nothing while its invitation fails the checks a
+/// join makes, or while a stream is still behind its subscriptions at the deadline; the operator
+/// abandoning the unshipped records, the coordinator in force is ended, `orphaned` when it does
+/// not answer, the records stay in the trail, their count audited, and the new one is joined.
+#[tokio::test]
+async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_streams_drain() {
+    use permguard_host::membership::Capabilities;
+    use permguard_host::membership::record::{Role, TaskType};
+
+    let root = scratch("control-replace");
+    let pki = Pki::new(&root);
+    let coordinating =
+        || Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator);
+    let old = streaming_side(
+        &root.join("old"),
+        &pki,
+        "old",
+        "host.operations",
+        coordinating(),
+    )
+    .await;
+    let new = side(
+        &root.join("new"),
+        &pki,
+        "new",
+        "host.operations",
+        coordinating(),
+    )
+    .await;
+    let member = streaming_side(
+        &root.join("member"),
+        &pki,
+        "member",
+        "data.attest",
+        Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+    )
+    .await;
+    let id = approved_pair(&old, &member).await;
+    let membership_id = only_membership(&old);
+    let epoch = member.api.member(&admin(), &id).expect("read").epoch;
+    let resource = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-1");
+    let producer = member.producer.clone().expect("a producer");
+    let run = producer
+        .open_run(
+            &resource,
+            Some(permguard_stream::engine::Fence {
+                membership_id,
+                task_id: "decisions".to_owned(),
+                epoch,
+            }),
+        )
+        .expect("the run opens")
+        .run_id;
+    for seq in 1..=10 {
+        producer
+            .append(&resource, &decision_record(seq))
+            .expect("appended");
+    }
+    let invited = decisions_invited(&new, "invite-new").await;
+    let unchanged = |member: &Side| {
+        assert_eq!(
+            member.api.member(&admin(), &id).expect("read").status,
+            "active",
+            "the coordinator in force stays"
+        );
+        assert!(new.members.memberships().is_empty(), "nobody joined");
+    };
+
+    // An invitation granting no `control` task is refused before anything ends.
+    let mut no_control = replace_of(&new, &invited, "replace-audit", None, false);
+    no_control.requested.selector = "host/*".to_owned();
+    no_control.requested.tasks = vec![audit_task()];
+    let refused = member
+        .api
+        .replace_control(&admin(), no_control)
+        .await
+        .expect_err("refused");
+    assert_eq!(code(&refused), "invalid_argument", "{refused:?}");
+    unchanged(&member);
+
+    // The coordinator in force no longer answers: the stream cannot drain, so nothing ends.
+    old.listener
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("stops");
+    // The drain waits between its passes on the runtime's timer, here a counted one.
+    let paused = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let paused = Arc::clone(&paused);
+        member.api.set_pause(Arc::new(move |wait| {
+            paused.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(tokio::time::sleep(wait))
+        }));
+    }
+    let started = std::time::Instant::now();
+    let refused = member
+        .api
+        .replace_control(
+            &admin(),
+            replace_of(&new, &invited, "replace-1", Some(1), false),
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(code(&refused), "control_not_drained", "{refused:?}");
+    assert!(
+        paused.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "the drain waited before it judged"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "the whole deadline was given to the drain"
+    );
+    assert!(format!("{refused:?}").contains("ledger-1"), "{refused:?}");
+    unchanged(&member);
+
+    // Abandoned: the old membership is ended here alone, the records stay, the new one joined.
+    let replaced = member
+        .api
+        .replace_control(
+            &admin(),
+            replace_of(&new, &invited, "replace-2", Some(1), true),
+        )
+        .await
+        .expect("replaced");
+    assert_eq!(replaced.ended.len(), 1);
+    assert_eq!(replaced.ended[0].membership_id, id);
+    assert_eq!(replaced.ended[0].status, "orphaned");
+    assert_eq!(
+        replaced.ended[0].coordinator,
+        old.host.identity.host_id_text()
+    );
+    assert_eq!(replaced.abandoned.len(), 1);
+    assert_eq!(replaced.abandoned[0].tail, 10);
+    assert_eq!(replaced.abandoned[0].acknowledged_through, 0);
+    assert_eq!(replaced.joined.status, "pending");
+    assert_eq!(new.members.memberships().len(), 1, "joined");
+    assert_eq!(
+        producer.truncate_safe(&resource, &run).expect("safe"),
+        Some(0),
+        "the orphaned membership's subscription still holds every record: none may be truncated"
+    );
+    let reasons = revocation_reasons(&member);
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("abandoning 10 unshipped record(s) of 1 stream(s)")),
+        "{reasons:?}"
+    );
+
+    // Asked again, the replace finds the new coordinator in force and ends nothing more.
+    let again = member
+        .api
+        .replace_control(
+            &admin(),
+            replace_of(&new, &invited, "replace-2", Some(1), true),
+        )
+        .await
+        .expect_err("the new coordinator is in force already");
+    assert_eq!(
+        again.error().map(|error| error.code()),
+        Some("membership_conflict"),
+        "{again:?}"
+    );
+    let joined = member
+        .members
+        .memberships()
+        .into_iter()
+        .find(|(_, held)| held.request.coordinator.host_id == new.host.identity.host_id())
+        .expect("the new membership is held");
+    assert_eq!(joined.1.status.as_str(), "pending", "and is not ended");
+    for side in [new, member] {
+        side.listener
+            .stop(Duration::from_secs(5))
+            .await
+            .expect("stops");
+    }
+}
+
+/// Iteration 05, decision C10: a replace whose streams drain ships every record before it ends
+/// the coordinator in force, which acknowledges the revocation; a release then ends the new one,
+/// and nothing recorded is deleted.
+#[tokio::test]
+async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
+    use permguard_host::api::members::{ApproveMember, ReleaseControl, SyncMembership};
+    use permguard_host::membership::Capabilities;
+    use permguard_host::membership::record::{Role, TaskType};
+
+    let root = scratch("control-release");
+    let pki = Pki::new(&root);
+    let coordinating =
+        || Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator);
+    let old = streaming_side(
+        &root.join("old"),
+        &pki,
+        "old",
+        "host.operations",
+        coordinating(),
+    )
+    .await;
+    let new = side(
+        &root.join("new"),
+        &pki,
+        "new",
+        "host.operations",
+        coordinating(),
+    )
+    .await;
+    let member = streaming_side(
+        &root.join("member"),
+        &pki,
+        "member",
+        "data.attest",
+        Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+    )
+    .await;
+    let id = approved_pair(&old, &member).await;
+    let membership_id = only_membership(&old);
+    let epoch = member.api.member(&admin(), &id).expect("read").epoch;
+    let resource = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-1");
+    let producer = member.producer.clone().expect("a producer");
+    let run = producer
+        .open_run(
+            &resource,
+            Some(permguard_stream::engine::Fence {
+                membership_id,
+                task_id: "decisions".to_owned(),
+                epoch,
+            }),
+        )
+        .expect("the run opens")
+        .run_id;
+    for seq in 1..=10 {
+        producer
+            .append(&resource, &decision_record(seq))
+            .expect("appended");
+    }
+
+    let invited = decisions_invited(&new, "invite-new").await;
+    let replaced = member
+        .api
+        .replace_control(&admin(), replace_of(&new, &invited, "replace", None, false))
+        .await
+        .expect("replaced");
+    assert!(replaced.abandoned.is_empty());
+    assert_eq!(
+        producer.truncate_safe(&resource, &run).expect("safe"),
+        Some(10),
+        "every record shipped before the revocation"
+    );
+    assert_eq!(replaced.ended.len(), 1);
+    assert_eq!(replaced.ended[0].status, "revoked");
+    assert_eq!(
+        old.api.member(&admin(), &id).expect("read").status,
+        "revoked",
+        "the old coordinator acknowledged"
+    );
+
+    // The new coordinator approves; the member then releases it.
+    let joined = replaced.joined.membership_id.clone();
+    let pending = new.api.member(&admin(), &joined).expect("enrolled");
+    new.api
+        .approve_member(
+            &admin(),
+            &joined,
+            ApproveMember {
+                request_id: "approve".to_owned(),
+                expected_revision: pending.revision,
+                narrow: None,
+                lease_policy: None,
+                assurance: None,
+                groups: None,
+                name: None,
+            },
+        )
+        .await
+        .expect("approved");
+    member
+        .api
+        .sync_membership(
+            &admin(),
+            &joined,
+            SyncMembership {
+                request_id: "sync".to_owned(),
+            },
+        )
+        .await
+        .expect("synced");
+    let release = ReleaseControl {
+        request_id: "release".to_owned(),
+        reason: "decommissioned".to_owned(),
+    };
+    let released = member
+        .api
+        .release_control(&admin(), release.clone())
+        .await
+        .expect("released");
+    assert_eq!(released.ended.len(), 1);
+    assert_eq!(released.ended[0].membership_id, joined);
+    assert_eq!(released.ended[0].status, "revoked");
+    assert_eq!(
+        new.api.member(&admin(), &joined).expect("read").status,
+        "revoked"
+    );
+    // The trail is whole: both memberships still held, both revocations recorded with why.
+    assert_eq!(member.members.memberships().len(), 2);
+    let reasons = revocation_reasons(&member);
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("moved to another Control Plane"))
+            && reasons
+                .iter()
+                .any(|reason| reason.contains("decommissioned")),
+        "{reasons:?}"
+    );
+    // Nothing left to release.
+    let again = member
+        .api
+        .release_control(
+            &admin(),
+            ReleaseControl {
+                request_id: "release-again".to_owned(),
+                ..release
+            },
+        )
+        .await
+        .expect("released");
+    assert!(again.ended.is_empty());
+    for side in [old, new, member] {
+        side.listener
+            .stop(Duration::from_secs(5))
+            .await
+            .expect("stops");
+    }
 }
 
 /// The `audit.checkpoints` task: every checkpoint of the Host's own trails, required.

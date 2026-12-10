@@ -11,7 +11,7 @@
       "post": {
         "operationId": "prepareBackup",
         "summary": "Prepare an application-consistent backup",
-        "description": "Under `backup.manage` on the Host (WP-7.8). Raises the barrier: every new operation of the mutation transaction — grants, keys, memberships, the catalog, the refs, the collections — is refused `unavailable` until the backup is finalized, aborted, or its barrier expires after ten minutes; reads and decisions go on. Records `host.backup.prepared`, writes the inventory of every file below `host/`, `data/` and `operations/` and the COSE_Sign1 `permguard.snapshot.manifest.v1` under `host.operations`, flushes the roots and answers the token once. A client that disconnects before the answer leaves the backup prepared and its token unread: the barrier then holds until it expires.",
+        "description": "Under `backup.manage` on the Host (WP-7.8). Raises the barrier: every new operation of the mutation transaction \u2014 grants, keys, memberships, the catalog, the refs, the collections \u2014 is refused `unavailable` until the backup is finalized, aborted, or its barrier expires after ten minutes; reads and decisions go on. Records `host.backup.prepared`, writes the inventory of every file below `host/`, `data/` and `operations/` and the COSE_Sign1 `permguard.snapshot.manifest.v1` under `host.operations`, flushes the roots and answers the token once. A client that disconnects before the answer leaves the backup prepared and its token unread: the barrier then holds until it expires.",
         "requestBody": {
           "required": true,
           "description": "Nothing but the call.",
@@ -2443,7 +2443,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the request id was reused (`request_id_reused`).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), the request id was reused (`request_id_reused`), or the member trusts another Authority Plane than this Host does now (`authority_mismatch`, iteration 05).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3660,7 +3660,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused (`request_id_reused`).",
+            "description": "The request id was reused (`request_id_reused`); a `control` membership this Host cannot hold beside its live ones, another coordinator or a task they grant over an overlapping selector, or any remote `control` coordinator of a Host that runs a Control Plane (`membership_conflict`, iteration 05); a `control` coordinator trusting another Authority Plane, its issuer or its audience, than this Host, refused before anything is sent or by the coordinator at enrollment (`authority_mismatch`, iteration 05).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5706,6 +5706,216 @@
           "target": "plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
         }
       }
+    },
+    "/host/v1/memberships/control/replace": {
+      "post": {
+        "operationId": "replaceControl",
+        "summary": "Replace the control coordinator",
+        "description": "Under `membership.admin` on the Host (iteration 05, C10). This Host, as a member, checks the new invitation as a join would, waits until every stream is acknowledged by its subscriptions, revokes each `control` membership of the coordinator in force, asking it and recording `orphaned` when it does not acknowledge, then joins the new coordinator. Each revocation is audited as `revoke/run` is, with the reason; a check that fails or a drain that does not complete changes nothing.",
+        "requestBody": {
+          "required": true,
+          "description": "The envelope's request id, the reason, the new coordinator's invitation as a join takes it, and how long to drain.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceControlBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The memberships ended, the streams abandoned and the membership joined, pending.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlReplaced"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason, the coordinator, invitation, token or scope is malformed, the drain timeout is out of 1 to 3600, or the invitation grants no `control` membership (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request id was reused (`request_id_reused`); this Host has no `control` coordinator to replace, the invitation conflicts with a live `control` membership it does not end, or this Host runs a Control Plane (`membership_conflict`); the new coordinator trusts another Authority Plane than this Host (`authority_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A stream is still behind its subscriptions at the drain's deadline, and nothing was revoked (`control_not_drained`); this Host has no outbound peer client (`peer_client_unconfigured`); or the new coordinator refused or could not be reached after the revocations (`enrollment_refused`, `unavailable`), the message naming the memberships ended. The same request id is in flight (`request_in_flight`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.MembershipService/ReplaceControl",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "membership",
+          "credential": "access token",
+          "operation": "membership.admin",
+          "target": "host"
+        }
+      }
+    },
+    "/host/v1/memberships/control/release": {
+      "post": {
+        "operationId": "releaseControl",
+        "summary": "Release every control coordinator",
+        "description": "Under `membership.admin` on the Host (iteration 05, C10). This Host, as a member, ends every `control` membership it holds, asking each coordinator and recording `orphaned` when it does not acknowledge, as `revoke/run` does. Nothing recorded is deleted; a Host holding none answers an empty list.",
+        "requestBody": {
+          "required": true,
+          "description": "The envelope's request id and the reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseControlBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The memberships ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlReleased"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason is not printable text of 1 to 256 bytes (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request id was reused (`request_id_reused`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No membership store is open on this process (`unavailable`). The same request id is in flight (`request_in_flight`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.MembershipService/ReleaseControl",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "membership",
+          "credential": "access token",
+          "operation": "membership.admin",
+          "target": "host"
+        }
+      }
     }
   },
   "components": {
@@ -7511,6 +7721,18 @@
             "format": "date-time",
             "description": "When the invitation expires, RFC 3339.",
             "x-grpc-field": "expires"
+          },
+          "authority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MembershipAuthority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Authority Plane this Host trusts (iteration 05): what the handoff carries to the member, compared when the membership is of the `control` kind; `null` when the Host holds no trust.",
+            "x-grpc-field": "authority"
           }
         },
         "required": [
@@ -7888,6 +8110,71 @@
             },
             "description": "The member's groups: the manifest's, or while pending the ones requested.",
             "x-grpc-field": "groups"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`control`, or `null` for a membership of no kind (iteration 05).",
+            "x-grpc-field": "kind",
+            "enum": [
+              "control",
+              null
+            ]
+          },
+          "control_state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "On a member, for a live `control` membership: `in_force`, or `ignored` when another coordinator is in force (iteration 05); `null` otherwise.",
+            "x-grpc-field": "control_state",
+            "enum": [
+              "in_force",
+              "ignored",
+              null
+            ]
+          },
+          "coordinator_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "On a member, the address it dials its coordinator at (iteration 05); `null` on a coordinator.",
+            "x-grpc-field": "coordinator_address"
+          },
+          "authority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MembershipAuthority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The other Host's Authority Plane, as the enrollment carried it (iteration 05); `null` for a membership enrolled before.",
+            "x-grpc-field": "authority"
+          },
+          "authority_mismatch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The difference the last pass found between the two Hosts' Authority Planes, both named (iteration 05); `null` when none.",
+            "x-grpc-field": "authority_mismatch"
+          },
+          "member_endpoints": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberEndpoints"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a coordinator, where the member last said it is reached, labelled member-reported (iteration 05); `null` on a member and before the first report.",
+            "x-grpc-field": "member_endpoints"
           }
         },
         "required": [
@@ -7915,6 +8202,39 @@
         "additionalProperties": false,
         "description": "One membership, as an operator reads it: per task, the coordinator's last session and the member-reported progress (WP-4.4); dormancy arrives with WP-4.6.",
         "x-grpc-message": "permguard.host.v1.Member"
+      },
+      "MemberEndpoints": {
+        "type": "object",
+        "properties": {
+          "admin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its Host listener; `null` when it reports none.",
+            "x-grpc-field": "admin"
+          },
+          "telemetry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its Server Host; `null` when it reports none.",
+            "x-grpc-field": "telemetry"
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the coordinator received them.",
+            "x-grpc-field": "reported_at"
+          }
+        },
+        "required": [
+          "reported_at"
+        ],
+        "additionalProperties": false,
+        "description": "Where a member said it is reached: informative, never dialed by the coordinator (iteration 05).",
+        "x-grpc-message": "permguard.host.v1.MemberEndpoints"
       },
       "ProgressResource": {
         "type": "object",
@@ -8861,6 +9181,11 @@
             "type": "string",
             "description": "The coordinator's first fingerprint: the pin its session must prove.",
             "x-grpc-field": "fingerprint"
+          },
+          "authority": {
+            "$ref": "#/components/schemas/MembershipAuthority",
+            "x-grpc-field": "authority",
+            "description": "The Authority Plane the coordinator trusts, as its invitation named it (iteration 05); absent from an older coordinator."
           }
         },
         "required": [
@@ -8871,6 +9196,27 @@
         "additionalProperties": false,
         "description": "Where and who the coordinator is, from its operator out of band.",
         "x-grpc-message": "permguard.host.v1.MembershipCoordinator"
+      },
+      "MembershipAuthority": {
+        "type": "object",
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "description": "The issuer, normalized without a trailing slash; absent when the Host trusts no Authority Plane.",
+            "x-grpc-field": "issuer"
+          },
+          "audience": {
+            "type": "string",
+            "description": "The audience every token names.",
+            "x-grpc-field": "audience"
+          }
+        },
+        "required": [
+          "audience"
+        ],
+        "additionalProperties": false,
+        "description": "An Authority Plane a Host trusts: two Hosts of one `control` relationship trust one (iteration 05).",
+        "x-grpc-message": "permguard.host.v1.MembershipAuthority"
       },
       "JoinMembershipBody": {
         "type": "object",
@@ -11513,6 +11859,250 @@
         "additionalProperties": false,
         "description": "What an acceptance of gaps answers.",
         "x-grpc-message": "permguard.host.v1.AcceptImportGapsResponse"
+      },
+      "ReplaceControlBody": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The caller's name for this mutation; a retry answers what each step recorded.",
+            "x-grpc-field": "request_id"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Why, printable: recorded with each revocation.",
+            "x-grpc-field": "reason"
+          },
+          "coordinator": {
+            "$ref": "#/components/schemas/MembershipCoordinator",
+            "description": "The new coordinator.",
+            "x-grpc-field": "coordinator"
+          },
+          "invite_id": {
+            "type": "string",
+            "minLength": 36,
+            "maxLength": 36,
+            "description": "The invitation's id.",
+            "x-grpc-field": "invite_id"
+          },
+          "token": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "description": "The invitation's token, base64url without padding: proven on the session, never sent and never kept.",
+            "x-grpc-field": "token"
+          },
+          "requested": {
+            "$ref": "#/components/schemas/MembershipScope",
+            "description": "What this Host asks for, inside the invitation.",
+            "x-grpc-field": "requested"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The member name asked for (WP-10.1); the coordinator's approval decides. Optional; `null` is absent.",
+            "x-grpc-field": "name"
+          },
+          "groups": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "description": "The groups asked for (WP-10.1); the coordinator's approval decides. Each 1 to 63 of `a-z`, `0-9`, `-`, `_`, `.`; sorted, each once, at most 16. Optional; `null` is absent.",
+            "x-grpc-field": "groups"
+          },
+          "drain_timeout_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 3600,
+            "description": "How long the subscriptions may take to acknowledge every stream before nothing is revoked: 60 unless given. Optional; `null` is absent.",
+            "x-grpc-field": "drain_timeout_seconds"
+          },
+          "abandon_unshipped": {
+            "type": "boolean",
+            "description": "Revokes even with a stream still behind, its records kept in the trail and their count audited; false when absent.",
+            "x-grpc-field": "abandon_unshipped"
+          }
+        },
+        "required": [
+          "request_id",
+          "reason",
+          "coordinator",
+          "invite_id",
+          "token",
+          "requested"
+        ],
+        "additionalProperties": false,
+        "description": "What `POST /host/v1/memberships/control/replace` carries. A closed body.",
+        "x-grpc-message": "permguard.host.v1.ReplaceControlRequest"
+      },
+      "ReleaseControlBody": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The caller's name for this mutation; a retry answers what each step recorded.",
+            "x-grpc-field": "request_id"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Why, printable: recorded with each revocation.",
+            "x-grpc-field": "reason"
+          }
+        },
+        "required": [
+          "request_id",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "description": "What `POST /host/v1/memberships/control/release` carries. A closed body.",
+        "x-grpc-message": "permguard.host.v1.ReleaseControlRequest"
+      },
+      "ControlEnded": {
+        "type": "object",
+        "properties": {
+          "membership_id": {
+            "type": "string",
+            "minLength": 36,
+            "maxLength": 36,
+            "description": "The membership ended.",
+            "x-grpc-field": "membership_id"
+          },
+          "coordinator": {
+            "type": "string",
+            "description": "Its coordinator's `host_id`.",
+            "x-grpc-field": "coordinator"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "revoked",
+              "orphaned"
+            ],
+            "description": "`revoked`, its coordinator acknowledging, or `orphaned`, ended on this Host alone.",
+            "x-grpc-field": "status"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/Receipt",
+            "description": "The receipt of its revocation.",
+            "x-grpc-field": "receipt"
+          }
+        },
+        "required": [
+          "membership_id",
+          "coordinator",
+          "status",
+          "receipt"
+        ],
+        "additionalProperties": false,
+        "description": "A `control` membership a replace or a release ended.",
+        "x-grpc-message": "permguard.host.v1.ControlEnded"
+      },
+      "StreamAbandoned": {
+        "type": "object",
+        "properties": {
+          "stream": {
+            "type": "string",
+            "description": "`<plane>/<type>`, as the Plane declared it.",
+            "x-grpc-field": "stream"
+          },
+          "resource": {
+            "type": "string",
+            "description": "The resource the stream is of.",
+            "x-grpc-field": "resource"
+          },
+          "tail": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The last record appended.",
+            "x-grpc-field": "tail"
+          },
+          "acknowledged_through": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "What its subscriptions acknowledged through.",
+            "x-grpc-field": "acknowledged_through"
+          }
+        },
+        "required": [
+          "stream",
+          "resource",
+          "tail",
+          "acknowledged_through"
+        ],
+        "additionalProperties": false,
+        "description": "A stream a replace left behind its subscriptions, `abandon_unshipped` asked: its records stay in the trail.",
+        "x-grpc-message": "permguard.host.v1.StreamAbandoned"
+      },
+      "ControlReplaced": {
+        "type": "object",
+        "properties": {
+          "ended": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ControlEnded"
+            },
+            "description": "The `control` memberships of the coordinator replaced.",
+            "x-grpc-field": "ended"
+          },
+          "abandoned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamAbandoned"
+            },
+            "description": "The streams left behind, empty unless `abandon_unshipped` was asked.",
+            "x-grpc-field": "abandoned"
+          },
+          "joined": {
+            "$ref": "#/components/schemas/Member",
+            "description": "The membership joined with the new coordinator, pending its approval.",
+            "x-grpc-field": "joined"
+          }
+        },
+        "required": [
+          "ended",
+          "abandoned",
+          "joined"
+        ],
+        "additionalProperties": false,
+        "description": "What a replace did.",
+        "x-grpc-message": "permguard.host.v1.ReplaceControlResponse"
+      },
+      "ControlReleased": {
+        "type": "object",
+        "properties": {
+          "ended": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ControlEnded"
+            },
+            "description": "The `control` memberships ended.",
+            "x-grpc-field": "ended"
+          }
+        },
+        "required": [
+          "ended"
+        ],
+        "additionalProperties": false,
+        "description": "What a release did.",
+        "x-grpc-message": "permguard.host.v1.ReleaseControlResponse"
       }
     }
   },

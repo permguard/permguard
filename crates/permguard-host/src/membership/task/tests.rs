@@ -742,7 +742,9 @@ async fn the_coordinators_own_guards_refuse_another_peer_a_pending_or_suspended_
     move_to(&c, &id, Status::Suspended, 61);
     let refused = direct(&c, &m.host, &id, &lease_request(&m, &id, 2)).expect_err("suspended");
     assert_eq!(refused.code, codes::host::MEMBERSHIP_TRANSITION_REFUSED);
-    // Pending: refused before any epoch is read, and never held.
+    // Pending: refused before any epoch is read, and never held. The member's second grant of
+    // one task is held as a build before the `control` rule held it (iteration 05).
+    m.host.store.join_as_before_the_rule();
     let pending = {
         let (invitation, token) = crate::membership::tests::invite_for(&c.host, &m.host);
         let connector = loopback(&m, &c);
@@ -1023,10 +1025,12 @@ async fn a_hold_committed_after_a_fence_was_checked_stops_the_fence_and_holds_on
         ),
         Err(MembershipError::Held(_))
     ));
-    // A pending membership is never held.
-    let (invitation, token) = crate::membership::tests::invite_for(&c.host, &m.host);
-    let connector = loopback(&m, &c);
-    let pending = member(&m, &connector)
+    // A pending membership is never held: another member's, since this one holds its
+    // `control` coordinator's grant already (iteration 05).
+    let o = Side::new("race-o", false);
+    let (invitation, token) = crate::membership::tests::invite_for(&c.host, &o.host);
+    let connector = loopback(&o, &c);
+    let pending = member(&o, &connector)
         .join(
             who(),
             crate::membership::tests::protocol::join_of(&c, &invitation, &token),
@@ -1044,6 +1048,80 @@ async fn a_hold_committed_after_a_fence_was_checked_stops_the_fence_and_holds_on
         ),
         Err(MembershipError::Invalid(_))
     ));
+}
+
+/// C6: a member upgraded with `control` memberships of two coordinators runs the tasks of the
+/// one of the lowest id and opens no task session under the other, refused by the member before
+/// anything is sent; when the one in force ends, the other takes force; a Host running a
+/// Control Plane ignores every remote one (iteration 05, WP-38.2).
+#[tokio::test]
+async fn an_upgraded_member_of_two_coordinators_runs_the_tasks_of_the_oldest_alone() {
+    let (c, o, m) = (
+        Side::new("upgraded-c", true),
+        Side::new("upgraded-o", true),
+        Side::new("upgraded-m", false),
+    );
+    m.host.store.join_as_before_the_rule();
+    let first = active(&c, &m, None).await;
+    let second = active(&o, &m, None).await;
+    let ((kept, kept_by), (ignored, ignored_by)) = if first < second {
+        ((first, &c), (second, &o))
+    } else {
+        ((second, &o), (first, &c))
+    };
+    assert_eq!(
+        m.host.store.ignored(),
+        std::collections::BTreeMap::from([(ignored, ignored_by.host.identity.host_id())])
+    );
+    assert_eq!(
+        m.host
+            .store
+            .memberships_in_force()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        vec![kept]
+    );
+    let refused = member(&m, &loopback(&m, ignored_by))
+        .open_task(who(), &ignored, "decisions", RESOURCE, Vec::new())
+        .await
+        .map(|_| ())
+        .expect_err("ignored");
+    assert!(
+        matches!(&refused, MembershipError::MembershipConflict(why)
+            if why.contains(&crate::identity::record::uuid_text(&ignored))),
+        "{refused}"
+    );
+    assert!(
+        ignored_by.tasks.live.of(&ignored).is_empty(),
+        "nothing reached the ignored coordinator"
+    );
+    member(&m, &loopback(&m, kept_by))
+        .open_task(who(), &kept, "decisions", RESOURCE, Vec::new())
+        .await
+        .map(|_| ())
+        .expect("the membership in force runs its tasks");
+
+    // The one in force ended: the other takes force at the next read.
+    move_to(kept_by, &kept, Status::Revoked, 91);
+    member(&m, &loopback(&m, kept_by)).sync_due(who()).await;
+    assert!(m.host.store.ignored().is_empty());
+    member(&m, &loopback(&m, ignored_by))
+        .open_task(who(), &ignored, "decisions", RESOURCE, Vec::new())
+        .await
+        .map(|_| ())
+        .expect("in force once the oldest ended");
+
+    // A Host running a Control Plane is its own `control` coordinator.
+    m.host.store.hold_control_plane(true);
+    assert_eq!(m.host.store.ignored().len(), 1);
+    assert!(
+        m.host
+            .store
+            .memberships_in_force()
+            .into_iter()
+            .all(|(id, _)| id != ignored)
+    );
 }
 
 #[tokio::test]

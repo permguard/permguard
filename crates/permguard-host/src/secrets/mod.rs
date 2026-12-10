@@ -774,6 +774,56 @@ impl ZoneHandle {
     }
 }
 
+/// The zone key handles a Host holds now, one per purpose, which every Plane reads at each use:
+/// a member's are replaced whenever its receipts change, so a zone added after the start or a
+/// coordinator replaced takes effect without a restart (iteration 05, decision C11).
+#[derive(Debug, Default)]
+pub struct ZoneKeyring {
+    handles: std::sync::RwLock<BTreeMap<ZonePurpose, Arc<ZoneHandle>>>,
+}
+
+impl ZoneKeyring {
+    /// The handle of `purpose` held now: `None` when this Host holds none.
+    pub fn get(&self, purpose: ZonePurpose) -> Option<Arc<ZoneHandle>> {
+        self.handles
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&purpose)
+            .cloned()
+    }
+
+    /// Holds `handle` in place of the one of its purpose.
+    pub fn hold(&self, handle: ZoneHandle) {
+        self.handles
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(handle.purpose(), Arc::new(handle));
+    }
+
+    /// Holds exactly `handles`: a purpose none of them has is held no more. A Plane holding the
+    /// previous handle of a purpose finishes with it what it began.
+    pub fn replace(&self, handles: Vec<ZoneHandle>) {
+        let held = handles
+            .into_iter()
+            .map(|handle| (handle.purpose(), Arc::new(handle)))
+            .collect();
+        *self.handles.write().unwrap_or_else(PoisonError::into_inner) = held;
+    }
+
+    /// Holds every handle of `other` in place of the one of its purpose.
+    pub(crate) fn hold_all(&self, other: &ZoneKeyring) {
+        let theirs = other
+            .handles
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        self.handles
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(theirs);
+    }
+}
+
 /// The message a pseudonym MACs after its domain: det-CBOR `[identifier_type, identifier]`, the
 /// identifier with surrounding white space removed (owner decision of 2026-10-08).
 pub fn pseudonym_message(identifier_type: &str, identifier: &str) -> Option<Vec<u8>> {

@@ -364,6 +364,17 @@ async fn discovery_publishes_each_runtimes_gate_and_whether_it_is_served() {
     .await;
     assert_eq!(status, 200);
     let document: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+    // Iteration 05, decision C9: the kind it takes part in, from the contracts it declares, on
+    // the member side alone.
+    assert_eq!(document["memberships"]["member"][0]["kind"], "control");
+    assert_eq!(
+        document["memberships"]["member"][0]["cardinality"],
+        "unique"
+    );
+    assert!(
+        document["memberships"].get("coordinator").is_none(),
+        "{document}"
+    );
     let dogwood = document["languages"]
         .as_array()
         .expect("languages")

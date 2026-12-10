@@ -1311,6 +1311,7 @@ impl Transport {
                                 address: "https://coordinator:7443".to_owned(),
                                 host_id: host_id.to_owned(),
                                 fingerprint,
+                                authority: None,
                             }),
                             invite_id: invite_id.to_owned(),
                             token: vec![0x04; 32],

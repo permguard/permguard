@@ -67,6 +67,8 @@ pub fn code_of(error: &MembershipError) -> &'static str {
         MembershipError::Held(_) => codes::host::MEMBERSHIP_HELD,
         MembershipError::NameTaken(_) => codes::host::MEMBER_NAME_TAKEN,
         MembershipError::RecordConflict(_) => codes::host::MEMBER_RECORD_CONFLICT,
+        MembershipError::MembershipConflict(_) => codes::host::MEMBERSHIP_CONFLICT,
+        MembershipError::AuthorityMismatch(_) => codes::host::AUTHORITY_MISMATCH,
         MembershipError::OutOfOrder(_) => codes::host::REPORT_OUT_OF_ORDER,
         MembershipError::TaskUnserved(_) => codes::host::TASK_UNSERVED,
         _ => codes::common::INVALID_ARGUMENT,
@@ -150,6 +152,9 @@ impl Coordinating {
                 "the enrollment answered without applying",
             ));
         }
+        // Where the member says it is reached, labelled member-reported (iteration 05, C8).
+        self.store
+            .note_endpoints(&pending.membership_id, request.endpoints.as_ref(), now);
         EnrollAnswer {
             membership_id: pending.membership_id,
             status: Status::Pending,
@@ -177,7 +182,7 @@ impl Coordinating {
         let coordinator = self.coordinator();
         // Only the member of the membership reaches it.
         self.store
-            .answer(&coordinator, &id, &peer.host_id, None)
+            .answer(&coordinator, &id, &peer.host_id, None, None)
             .map_err(of)?;
         if request.action == Action::Revoke {
             let held = self
@@ -229,8 +234,17 @@ impl Coordinating {
         }
         let answer = self
             .store
-            .answer(&coordinator, &id, &peer.host_id, request.held_epoch)
+            .answer(
+                &coordinator,
+                &id,
+                &peer.host_id,
+                request.held_epoch,
+                request.authority.as_ref(),
+            )
             .map_err(of)?;
+        // Where the member says it is reached now (iteration 05, C8): answered, so the member's.
+        self.store
+            .note_endpoints(&id, request.endpoints.as_ref(), self.time.now_secs());
         // The member holds the manifest in force now: what the activation gate waits for
         // (WP-4.5).
         if let Some(epoch) = self

@@ -288,6 +288,7 @@ fn request(
     exporter: &[u8; 32],
 ) -> EnrollRequest {
     EnrollRequest {
+        endpoints: None,
         capabilities: member_capabilities(),
         invite_id: invitation.invite_id,
         token_proof: token_proof(
@@ -302,11 +303,16 @@ fn request(
         ring_statements: vec![member.statement(DATA_ATTEST)],
         groups: None,
         name: None,
+        authority: None,
     }
 }
 
-/// Enrolls `member` with `coordinator`: the pending membership on both sides.
+/// Enrolls `member` with `coordinator`: the pending membership on both sides. The member's
+/// store records it whatever it holds already, as a build before the `control` rule did: the
+/// tests calling this are the coordinator's, which approves what its operators decide
+/// (iteration 05, decision C4); the member's rule is tested apart.
 fn enroll(coordinator: &Host, member: &Host) -> Pending {
+    member.store.join_as_before_the_rule();
     let (invitation, token) = invite(
         coordinator,
         Some(member.identity.first_fingerprint().to_owned()),
@@ -347,6 +353,139 @@ fn enroll(coordinator: &Host, member: &Host) -> Pending {
         )
         .expect("joined");
     pending
+}
+
+/// The pending membership `id` of `member` with `coordinator`, granting `tasks`, as a join
+/// records it.
+pub(crate) fn pending_of(id: u8, coordinator: &Host, member: &Host, tasks: Vec<Task>) -> Pending {
+    Pending {
+        membership_id: [id; 16],
+        invite_id: [id; 16],
+        coordinator: coordinator.host_ref(),
+        member: member.host_ref(),
+        selector: Selector::parse("plane/data/*").expect("a selector"),
+        tasks,
+        member_assurance: AssuranceProfile::Production,
+        ring_statements: Vec::new(),
+        requested_at: permguard_core::time::unix_now(),
+        coordinator_address: Some("https://coordinator:7443".to_owned()),
+        identity: None,
+        capabilities: member_capabilities(),
+        name: None,
+        groups: None,
+        authority: None,
+    }
+}
+
+/// A task of `task_type` under `selector`, as [`decisions`] makes one.
+pub(crate) fn granting(task_type: TaskType, selector: &str) -> Task {
+    Task {
+        task_id: task_type.as_str().replace('.', "-"),
+        task_type,
+        ..decisions(selector)
+    }
+}
+
+/// C3: the live `control` memberships of a member name one coordinator and grant no task twice
+/// over overlapping selectors; the two memberships of one relationship and a membership of no
+/// kind stay allowed (iteration 05, WP-38.1).
+#[test]
+fn a_member_records_one_control_coordinator() {
+    let coordinator = Host::new("kind-c");
+    let other = Host::new("kind-o");
+    let member = Host::new("kind-m");
+    let joining =
+        |id: u8, coordinator: &Host, tasks: Vec<Task>| pending_of(id, coordinator, &member, tasks);
+    let join = |pending: Pending| {
+        member.store.join(
+            &Applying::for_tests(pending.membership_id[0]),
+            &pending,
+            permguard_core::time::unix_now(),
+        )
+    };
+    let first = joining(0x20, &coordinator, vec![decisions("plane/data/*")]);
+    join(first.clone()).expect("the first `control` membership");
+    let refused = join(joining(0x21, &other, vec![decisions("plane/data/*")]))
+        .expect_err("another coordinator");
+    assert!(
+        matches!(&refused, MembershipError::MembershipConflict(why)
+            if why.contains(&uuid_text(&first.membership_id))
+                && why.contains(&uuid_text(&coordinator.identity.host_id()))),
+        "{refused}"
+    );
+    assert_eq!(
+        super::service::code_of(&refused),
+        permguard_core::codes::host::MEMBERSHIP_CONFLICT
+    );
+    let refused = join(joining(
+        0x22,
+        &coordinator,
+        vec![decisions("plane/data/zone/z1/*")],
+    ))
+    .expect_err("the same task over an overlapping selector");
+    assert!(
+        matches!(&refused, MembershipError::MembershipConflict(why) if why.contains("decisions.ship")),
+        "{refused}"
+    );
+    join(joining(
+        0x23,
+        &coordinator,
+        vec![granting(TaskType::PolicyMirror, "plane/control/*")],
+    ))
+    .expect("the second membership of one relationship");
+    join(joining(
+        0x24,
+        &other,
+        vec![granting(TaskType::AuditCheckpoints, "plane/data/*")],
+    ))
+    .expect("a membership of no kind, with another Host");
+    assert!(
+        member
+            .store
+            .control_conflict(&other.identity.host_id(), &[decisions("plane/data/*")])
+            .is_some(),
+        "a second control coordinator is a conflict"
+    );
+}
+
+/// C4: of two joins of two coordinators racing on one member, one is recorded.
+#[test]
+fn two_control_joins_racing_record_one() {
+    let (left, right, member) = (
+        Host::new("race-l"),
+        Host::new("race-r"),
+        Host::new("race-m"),
+    );
+    let pending = |id: u8, coordinator: &Host| {
+        pending_of(id, coordinator, &member, vec![decisions("plane/data/*")])
+    };
+    let barrier = std::sync::Barrier::new(2);
+    let joined: Vec<bool> = std::thread::scope(|scope| {
+        [pending(0x31, &left), pending(0x32, &right)]
+            .map(|pending| {
+                let (member, barrier) = (&member, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    member
+                        .store
+                        .join(
+                            &Applying::for_tests(pending.membership_id[0]),
+                            &pending,
+                            permguard_core::time::unix_now(),
+                        )
+                        .is_ok()
+                })
+            })
+            .into_iter()
+            .map(|joining| joining.join().expect("joined"))
+            .collect()
+    });
+    assert_eq!(
+        joined.iter().filter(|recorded| **recorded).count(),
+        1,
+        "{joined:?}"
+    );
+    assert_eq!(member.store.memberships().len(), 1);
 }
 
 #[test]
@@ -534,6 +673,7 @@ fn sync(coordinator: &Host, member: &Host, id: &[u8; 16]) -> Status {
             id,
             &member.identity.host_id(),
             Some(held),
+            None,
         )
         .expect("answered");
     let accepted = member
@@ -1024,7 +1164,7 @@ fn same_epoch_other_digest_is_equivocation_and_a_skipped_revision_is_refused() {
     let envelope = sign_manifest(operations, &other).expect("signed");
     let answer = c
         .store
-        .answer(&c.coordinator(), &id, &m.identity.host_id(), Some(0))
+        .answer(&c.coordinator(), &id, &m.identity.host_id(), Some(0), None)
         .expect("answered");
     let forged = MembershipAnswer {
         manifests: vec![envelope],
@@ -1247,9 +1387,11 @@ fn a_member_may_be_orphaned_and_a_terminal_membership_may_not() {
 #[test]
 fn the_request_actions_read_back() {
     let request = MembershipRequest {
+        endpoints: None,
         action: Action::Fetch,
         membership_id: [1; 16],
         held_epoch: None,
+        authority: None,
     };
     assert_eq!(
         MembershipRequest::decode(&request.encode().expect("e")).expect("d"),
@@ -1826,7 +1968,461 @@ pub(crate) mod protocol {
             tasks: vec![decisions("plane/data/*")],
             groups: None,
             name: None,
+            authority: c.host.store.authority(),
         }
+    }
+
+    /// Makes `side` trust the Authority Plane of `issuer` and `audience`, as its runtime holds it.
+    fn trusting(side: &Side, issuer: Option<&str>, audience: &str) {
+        side.host
+            .store
+            .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
+                issuer, audience,
+            )));
+    }
+
+    /// C7: a member trusting another Authority Plane than the coordinator its invitation names
+    /// refuses the join before it sends anything (iteration 05, WP-38.3).
+    #[tokio::test]
+    async fn a_member_refuses_a_coordinator_trusting_another_authority_plane() {
+        let (c, m) = (
+            Side::new("pair-join-c", true),
+            Side::new("pair-join-m", false),
+        );
+        trusting(&c, Some("https://authority.acme/"), "permguard");
+        trusting(&m, Some("https://authority.other"), "permguard");
+        let (invitation, token) = invite(
+            &c.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let refused = member(&m, &loopback)
+            .join(
+                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                join_of(&c, &invitation, &token),
+            )
+            .await
+            .expect_err("another Authority Plane");
+        assert!(
+            matches!(&refused, MembershipError::AuthorityMismatch(why)
+                if why.contains("https://authority.acme (audience permguard)")
+                    && why.contains("https://authority.other (audience permguard)")),
+            "{refused}"
+        );
+        assert!(
+            c.host.store.memberships().is_empty(),
+            "the coordinator received no enrollment"
+        );
+        assert!(
+            m.host.store.memberships().is_empty(),
+            "the member holds nothing"
+        );
+
+        // The same issuer, its trailing slash aside, and another audience: still another.
+        trusting(&m, Some("https://authority.acme"), "other");
+        let refused = member(&m, &loopback)
+            .join(
+                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                join_of(&c, &invitation, &token),
+            )
+            .await
+            .expect_err("another audience");
+        assert!(
+            matches!(&refused, MembershipError::AuthorityMismatch(_)),
+            "{refused}"
+        );
+    }
+
+    /// C7: the coordinator compares the pair the enrollment shows, whatever the handoff said: a
+    /// member whose handoff named a pair the coordinator no longer trusts is refused there, and
+    /// nothing is held (iteration 05, WP-38.3).
+    #[tokio::test]
+    async fn a_coordinator_refuses_an_enrollment_showing_another_authority_plane() {
+        let (c, m) = (
+            Side::new("pair-enroll-c", true),
+            Side::new("pair-enroll-m", false),
+        );
+        trusting(&c, Some("https://authority.other"), "permguard");
+        trusting(&m, Some("https://authority.acme"), "permguard");
+        let (invitation, token) = invite(
+            &c.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let refused = member(&m, &loopback)
+            .join(
+                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                Join {
+                    // A handoff written before the coordinator's configuration changed.
+                    authority: m.host.store.authority(),
+                    ..join_of(&c, &invitation, &token)
+                },
+            )
+            .await
+            .expect_err("refused at enrollment");
+        assert!(
+            refused
+                .to_string()
+                .contains(permguard_core::codes::host::AUTHORITY_MISMATCH),
+            "{refused}"
+        );
+        assert!(c.host.store.memberships().is_empty(), "nothing is pending");
+
+        // A member that shows no pair, as an older one, is not refused for it.
+        let (invitation, token) = invite(
+            &c.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        member(&m, &loopback)
+            .join(
+                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                Join {
+                    authority: None,
+                    ..join_of(&c, &invitation, &token)
+                },
+            )
+            .await
+            .expect("an older member joins");
+    }
+
+    /// C7: the approval compares the member's pair with the one the coordinator trusts then: a
+    /// coordinator reconfigured while the membership was pending refuses it, and approves it once
+    /// the two agree again (iteration 05, WP-38.3).
+    #[tokio::test]
+    async fn an_approval_refuses_a_member_whose_authority_plane_is_no_longer_the_coordinators() {
+        let (c, m) = (
+            Side::new("pair-approve-c", true),
+            Side::new("pair-approve-m", false),
+        );
+        trusting(&c, Some("https://authority.acme"), "permguard");
+        trusting(&m, Some("https://authority.acme"), "permguard");
+        let (invitation, token) = invite(
+            &c.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let id = member(&m, &loopback)
+            .join(
+                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                join_of(&c, &invitation, &token),
+            )
+            .await
+            .expect("joined")
+            .request
+            .membership_id;
+        assert_eq!(
+            c.host
+                .store
+                .membership(&id)
+                .expect("pending")
+                .request
+                .authority,
+            m.host.store.authority(),
+            "the coordinator holds the member's pair"
+        );
+        assert_eq!(
+            m.host
+                .store
+                .membership(&id)
+                .expect("pending")
+                .request
+                .authority,
+            c.host.store.authority(),
+            "the member holds the coordinator's pair"
+        );
+        let approvable = |c: &Side| {
+            c.host.store.check_approve(
+                &c.host.coordinator(),
+                &harness(Role::Coordinator),
+                &id,
+                None,
+                None,
+                &offered_nothing(),
+                None,
+                permguard_core::time::unix_now(),
+            )
+        };
+
+        trusting(&c, None, "permguard");
+        let refused = approvable(&c).expect_err("another Authority Plane");
+        assert!(
+            matches!(&refused, MembershipError::AuthorityMismatch(why)
+                if why.contains("no Authority Plane (audience permguard)")),
+            "{refused}"
+        );
+
+        trusting(&c, Some("https://authority.acme"), "permguard");
+        approvable(&c).expect("approvable once the two agree");
+    }
+
+    /// C7: a pass compares the two pairs again; a difference is held on both Hosts, by
+    /// membership, stops no task, and is cleared by the pass that finds them equal (iteration
+    /// 05, WP-38.3).
+    #[tokio::test]
+    async fn a_drift_of_the_authority_plane_is_reported_on_both_hosts_and_stops_nothing() {
+        let (c, m) = (
+            Side::new("pair-drift-c", true),
+            Side::new("pair-drift-m", false),
+        );
+        trusting(&c, Some("https://authority.acme"), "permguard");
+        trusting(&m, Some("https://authority.acme"), "permguard");
+        let id = active_with(&c, &m, decisions("plane/data/*"), &[], &[]).await;
+        assert!(c.host.store.authority_drift().is_empty());
+        assert!(m.host.store.authority_drift().is_empty());
+
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let who = || Who::Principal("spiffe://acme/operators/member".to_owned());
+        trusting(&m, Some("https://authority.other"), "permguard");
+        let held = member(&m, &loopback)
+            .sync(who(), &id)
+            .await
+            .expect("a drift stops no sync");
+        assert_eq!(held.status, Status::Active);
+        for (side, theirs) in [
+            (&c, "https://authority.other"),
+            (&m, "https://authority.acme"),
+        ] {
+            let drift = side.host.store.authority_drift();
+            assert_eq!(drift.keys().collect::<Vec<_>>(), vec![&id]);
+            assert!(drift[&id].contains(theirs), "{}", drift[&id]);
+        }
+
+        trusting(&m, Some("https://authority.acme"), "permguard");
+        member(&m, &loopback)
+            .sync(who(), &id)
+            .await
+            .expect("synced");
+        assert!(c.host.store.authority_drift().is_empty(), "cleared");
+        assert!(m.host.store.authority_drift().is_empty(), "cleared");
+    }
+
+    /// C7 and I5: a membership of no kind is not compared, though its invitation names the pair:
+    /// an auditor may live in another cluster (iteration 05, WP-38.3).
+    #[tokio::test]
+    async fn a_membership_of_no_kind_joins_a_host_trusting_another_authority_plane() {
+        let (c, m) = (
+            Side::new("pair-audit-c", true),
+            Side::new("pair-audit-m", false),
+        );
+        trusting(&c, Some("https://authority.auditor"), "audit");
+        trusting(&m, Some("https://authority.acme"), "permguard");
+        let audit = granting(TaskType::AuditCheckpoints, "plane/data/*");
+        let (invitation, token) = c
+            .host
+            .store
+            .invite(
+                &Applying::for_tests(1),
+                NewInvite {
+                    selector: Selector::parse("plane/data/*").expect("a selector"),
+                    tasks: vec![audit.clone()],
+                    expires: None,
+                    expected_fingerprint: Some(m.host.identity.first_fingerprint().to_owned()),
+                    min_assurance: None,
+                    groups: None,
+                    name: None,
+                },
+                "operator",
+                permguard_core::time::unix_now(),
+            )
+            .expect("invited");
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let capabilities = harness(Role::Member).declare(TaskType::AuditCheckpoints, Role::Member);
+        let id = Member {
+            capabilities: &capabilities,
+            ..member(&m, &loopback)
+        }
+        .join(
+            Who::Principal("spiffe://acme/operators/member".to_owned()),
+            Join {
+                tasks: vec![audit],
+                ..join_of(&c, &invitation, &token)
+            },
+        )
+        .await
+        .expect("not compared")
+        .request
+        .membership_id;
+        let other = record::Authority::new(Some("https://authority.other"), "permguard");
+        c.host.store.note_authority(&id, Some(&other));
+        m.host.store.note_authority(&id, Some(&other));
+        assert!(c.host.store.authority_drift().is_empty());
+        assert!(m.host.store.authority_drift().is_empty());
+    }
+
+    /// C8: a member reports where it is reached at its enrollment and at every fetch, and its
+    /// coordinator keeps the last report; a coordinator that named no pair, an older one, is sent
+    /// none (iteration 05, WP-38.4).
+    #[tokio::test]
+    async fn a_member_reports_where_it_is_reached_at_enrollment_and_every_fetch() {
+        let (c, m) = (Side::new("reach-c", true), Side::new("reach-m", false));
+        trusting(&c, Some("https://authority.acme"), "permguard");
+        trusting(&m, Some("https://authority.acme"), "permguard");
+        let first = record::Endpoints::dialable(
+            Some("https://member.acme.example:5444".to_owned()),
+            Some("http://member.acme.example:5443".to_owned()),
+        );
+        m.host.store.hold_endpoints(first.clone());
+        let (invitation, token) = invite(
+            &c.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let who = || Who::Principal("spiffe://acme/operators/member".to_owned());
+        let id = member(&m, &loopback)
+            .join(who(), join_of(&c, &invitation, &token))
+            .await
+            .expect("joined")
+            .request
+            .membership_id;
+        assert_eq!(
+            c.host
+                .store
+                .reported_endpoints(&id)
+                .map(|(endpoints, _)| endpoints),
+            Some(first),
+            "reported at the enrollment"
+        );
+
+        let moved =
+            record::Endpoints::dialable(Some("https://member.acme.example:6444".to_owned()), None);
+        m.host.store.hold_endpoints(moved.clone());
+        member(&m, &loopback)
+            .sync(who(), &id)
+            .await
+            .expect("synced");
+        assert_eq!(
+            c.host
+                .store
+                .reported_endpoints(&id)
+                .map(|(endpoints, _)| endpoints),
+            Some(moved),
+            "the last report kept"
+        );
+
+        // A coordinator that named no pair reads no label of iteration 05: nothing is sent.
+        let (older, m2) = (Side::new("reach-older", true), Side::new("reach-m2", false));
+        m2.host.store.hold_endpoints(record::Endpoints::dialable(
+            Some("https://m2.acme.example:5444".to_owned()),
+            None,
+        ));
+        let (invitation, token) = invite(
+            &older.host,
+            Some(m2.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m2,
+            coordinator: &older,
+            tamper: false,
+        };
+        let id = member(&m2, &loopback)
+            .join(who(), join_of(&older, &invitation, &token))
+            .await
+            .expect("joined")
+            .request
+            .membership_id;
+        member(&m2, &loopback)
+            .sync(who(), &id)
+            .await
+            .expect("synced");
+        assert_eq!(older.host.store.reported_endpoints(&id), None);
+    }
+
+    /// C3 and C4: a member holding a `control` membership sends a second coordinator nothing:
+    /// the join is refused before the enrollment, and that coordinator holds no membership
+    /// (iteration 05, WP-38.1).
+    #[tokio::test]
+    async fn a_second_control_coordinator_receives_no_enrollment() {
+        let (c, other, m) = (
+            Side::new("second-c", true),
+            Side::new("second-o", true),
+            Side::new("second-m", false),
+        );
+        let first = active_with(&c, &m, decisions("plane/data/*"), &[], &[]).await;
+        let (invitation, token) = invite(
+            &other.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &other,
+            tamper: false,
+        };
+        let refused = member(&m, &loopback)
+            .join(
+                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                join_of(&other, &invitation, &token),
+            )
+            .await
+            .expect_err("a second coordinator");
+        assert!(
+            matches!(&refused, MembershipError::MembershipConflict(why)
+                if why.contains(&uuid_text(&first))),
+            "{refused}"
+        );
+        assert!(
+            other.host.store.memberships().is_empty(),
+            "the second coordinator received no enrollment"
+        );
+    }
+
+    /// C5: a Host that runs a Control Plane is its own `control` coordinator and joins no
+    /// other; nothing is sent (iteration 05, WP-38.1).
+    #[tokio::test]
+    async fn a_host_running_a_control_plane_joins_no_remote_coordinator() {
+        let (c, m) = (
+            Side::new("all-in-one-c", true),
+            Side::new("all-in-one-m", false),
+        );
+        let (invitation, token) = invite(
+            &c.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let capabilities = harness(Role::Member).declare(TaskType::PolicyMirror, Role::Coordinator);
+        let refused = Member {
+            capabilities: &capabilities,
+            ..member(&m, &loopback)
+        }
+        .join(
+            Who::Principal("spiffe://acme/operators/member".to_owned()),
+            join_of(&c, &invitation, &token),
+        )
+        .await
+        .expect_err("a remote coordinator");
+        assert!(
+            matches!(&refused, MembershipError::MembershipConflict(why)
+                if why.contains("runs a Control Plane")),
+            "{refused}"
+        );
+        assert!(c.host.store.memberships().is_empty());
     }
 
     #[tokio::test]
@@ -2380,6 +2976,7 @@ fn a_member_refuses_a_genesis_wider_than_its_request() {
         status: Status::Active,
         manifests: vec![envelope],
         ring_statements: statements,
+        authority: None,
     };
     assert!(matches!(
         m.store.check_sync(
@@ -2428,6 +3025,7 @@ fn a_member_refuses_a_manifest_already_past_its_not_after() {
         status: Status::Active,
         manifests: vec![envelope],
         ring_statements: statements,
+        authority: None,
     };
     // The same answer is taken before its `not_after` and refused from it on.
     assert!(
@@ -2530,6 +3128,7 @@ fn enroll_task(
         .map(|(_, ring)| member.statement(ring))
         .collect();
     let request = EnrollRequest {
+        endpoints: None,
         capabilities: declared,
         invite_id: invitation.invite_id,
         token_proof: token_proof(
@@ -2544,6 +3143,7 @@ fn enroll_task(
         ring_statements: statements,
         groups: None,
         name: None,
+        authority: None,
     };
     let verified = member.verified();
     let pending = coordinator

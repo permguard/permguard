@@ -205,6 +205,10 @@
             "type": "string",
             "description": "Where this plane lists the streams it declares."
           },
+          "memberships": {
+            "$ref": "#/components/schemas/PlaneMemberships",
+            "description": "The membership kinds this plane takes part in, from the task contracts it declares (iteration 05); absent when it takes part in none. A description: a declaration is not a membership."
+          },
           "interfaces": {
             "type": "object",
             "additionalProperties": {
@@ -256,6 +260,10 @@
           "streams_endpoint": {
             "type": "string",
             "description": "Where this plane lists the streams it declares."
+          },
+          "memberships": {
+            "$ref": "#/components/schemas/PlaneMemberships",
+            "description": "The membership kinds this plane takes part in, from the task contracts it declares (iteration 05); absent when it takes part in none. A description: a declaration is not a membership."
           },
           "interfaces": {
             "type": "object",
@@ -316,6 +324,92 @@
         "x-grpc-message": null,
         "x-grpc-note": "Sub-object of the process registry, REST-only on the telemetry listener."
       },
+      "PlaneMemberships": {
+        "type": "object",
+        "properties": {
+          "member": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MembershipKindTakenPart"
+            },
+            "description": "Each kind of which the plane serves a member-side contract."
+          },
+          "coordinator": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MembershipKindTakenPart"
+            },
+            "description": "Each kind of which the plane serves a coordinator-side contract."
+          }
+        },
+        "additionalProperties": false,
+        "description": "The membership kinds a plane takes part in, by side (iteration 05).",
+        "x-grpc-message": null,
+        "x-grpc-note": "Sub-object of the discovery documents, which gRPC carries as JSON text (`GetServerConfigurationResponse.document_json`)."
+      },
+      "MembershipKindTakenPart": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "control"
+            ],
+            "description": "The membership kind."
+          },
+          "cardinality": {
+            "type": "string",
+            "enum": [
+              "unique"
+            ],
+            "description": "How many coordinators of the kind a member holds; on the member side only."
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The task types of the kind whose side the plane serves, in the kind's order."
+          }
+        },
+        "required": [
+          "kind",
+          "tasks"
+        ],
+        "additionalProperties": false,
+        "description": "One kind a plane takes part in on one side.",
+        "x-grpc-message": null,
+        "x-grpc-note": "Sub-object of the discovery documents, which gRPC carries as JSON text (`GetServerConfigurationResponse.document_json`)."
+      },
+      "LocalMembership": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "control"
+            ],
+            "description": "The membership kind."
+          },
+          "coordinator": {
+            "type": "string",
+            "description": "The coordinator plane, as `planes` names it."
+          },
+          "member": {
+            "type": "string",
+            "description": "The member plane, as `planes` names it."
+          }
+        },
+        "required": [
+          "kind",
+          "coordinator",
+          "member"
+        ],
+        "additionalProperties": false,
+        "description": "A membership a process's local member stands for (iteration 05).",
+        "x-grpc-message": null,
+        "x-grpc-note": "Sub-object of the discovery documents, which gRPC carries as JSON text (`GetServerConfigurationResponse.document_json`)."
+      },
       "ServerConfiguration": {
         "type": "object",
         "properties": {
@@ -370,6 +464,13 @@
           "objectives": {
             "$ref": "#/components/schemas/ObjectivesReport",
             "description": "The service objectives Bootstrap validated and their validation state (TS-5)."
+          },
+          "local_memberships": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalMembership"
+            },
+            "description": "The memberships this process's local member stands for, when it runs a Control Plane and a Data Plane together (iteration 05); absent otherwise."
           }
         },
         "required": [

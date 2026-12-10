@@ -3258,6 +3258,74 @@ fn the_answers_carry_the_stable_codes() {
     );
 }
 
+/// C15: a coordinator takes evidence only of zones it created: a batch of a zone its catalog
+/// neither holds nor keeps the tombstone of is answered `gone` and nothing of it is kept; one of
+/// a zone it created is taken (iteration 05, WP-37.3).
+#[test]
+fn a_batch_of_a_zone_the_coordinator_never_created_is_gone() {
+    use permguard_host::membership::task::{TaskContext, TaskHandler as _};
+    struct Zones(bool);
+    impl super::ingest::KnownZones for Zones {
+        fn created(&self, zone_id: &str) -> Result<bool, String> {
+            assert_eq!(zone_id, "zone-a", "the lease's zone is asked");
+            Ok(self.0)
+        }
+    }
+    struct Pinned(permguard_host::membership::record::RingPin);
+    impl super::ingest::StreamPins for Pinned {
+        fn verifying_pins(
+            &self,
+            _: &[u8; 16],
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> Vec<permguard_host::membership::record::RingPin> {
+            vec![self.0.clone()]
+        }
+    }
+    let host = Host::new("ingest-unknown-zone");
+    let (_producer, run, batches) = shipped(&host, 2, 2);
+    let context = TaskContext {
+        selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
+        membership_id: MEMBERSHIP,
+        task_id: "decisions".to_owned(),
+        task_type: TaskType::DecisionsShip,
+        version: super::ingest::VERSION,
+        epoch: 1,
+        resource: ledger(1).to_string(),
+        member: host.identity.host_id(),
+        request_id: "r".to_owned(),
+        limits: permguard_host::membership::record::Limits {
+            max_body_bytes: 1 << 20,
+            max_concurrency: 1,
+            max_rate_per_minute: 60,
+            max_batch_records: 100,
+            retention_seconds: 3600,
+        },
+        channel_binding: [0; 32],
+    };
+    let consumer = Arc::new(consumer_on(&host));
+    let answered = |created: bool| {
+        let handler = super::ingest::Ingest {
+            zones: Some(Arc::new(Zones(created)) as Arc<dyn super::ingest::KnownZones>),
+            consumer: Arc::clone(&consumer),
+            pins: Arc::new(Pinned(pin_of(&host))),
+        };
+        Answer::decode(
+            &handler
+                .handle(&context, &ship_of(&host, &batches[0]))
+                .expect("answered"),
+        )
+        .expect("decodes")
+    };
+    assert_eq!(answered(false), Answer::of(Outcome::Gone, 0));
+    assert!(
+        !consumer_run_dir(&host, &host, &run).exists(),
+        "nothing of a batch answered gone is kept"
+    );
+    assert_eq!(answered(true), Answer::of(Outcome::Ok, 2));
+}
+
 /// WP-5.3: the handler answers through the session's incidents: a fork is reported with its
 /// stream and sequence, and again on the next delivery; a store that cannot keep a batch is the
 /// refusal `store_unavailable`.
@@ -3293,6 +3361,7 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
     let host = Host::new("ingest-handler");
     let (_producer, run, batches) = shipped(&host, 4, 2);
     let handler = super::ingest::Ingest {
+        zones: None,
         consumer: Arc::new(consumer_on(&host)),
         pins: Arc::new(Pinned(pin_of(&host))),
     };
@@ -7980,6 +8049,7 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
+            zones: None,
             consumer: Arc::clone(&consumer),
             pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
         })
@@ -8160,7 +8230,9 @@ fn decisions_before_the_first_ship_pass_ship_and_an_earlier_run_is_stated() {
 
 /// BUG-0229, DEC-0034 option A: a Host running both Planes that is a member ships every decision
 /// to its coordinator, the membership's task taking the stream's runs from the local task, and
-/// its own Control Plane still reads every run, the membership's included.
+/// its own Control Plane still reads every run, the membership's included. The engine's contract:
+/// since iteration 05 a Host running a Control Plane ignores a remote `control` membership
+/// (decision C6), so no Host composes this second shipment any more.
 #[test]
 fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
@@ -8175,6 +8247,7 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
+            zones: None,
             consumer: Arc::clone(&own),
             pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
         })
@@ -8274,6 +8347,7 @@ fn a_host_stuck_on_an_old_cutover_resumes_shipping_to_itself() {
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
+            zones: None,
             consumer: Arc::clone(&consumer),
             pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
         })
@@ -8351,6 +8425,7 @@ fn a_host_keeps_shipping_to_itself_across_key_rotations() {
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
+            zones: None,
             consumer: Arc::clone(&consumer),
             pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
         })

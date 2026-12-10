@@ -67,6 +67,7 @@ fn joined(api: &HostApi, coordinator: &Host) -> [u8; 16] {
                 identity: None,
                 groups: None,
                 name: None,
+                authority: None,
             },
             permguard_core::time::unix_now(),
         )

@@ -223,6 +223,13 @@ pub enum MembershipError {
     NameTaken(String),
     /// One member Host with two member records, or one record on two Hosts (WP-10.2).
     RecordConflict(String),
+    /// A `control` membership a member cannot hold beside its live ones: another coordinator, or
+    /// a task they grant over an overlapping selector; or a remote coordinator of a Host that runs
+    /// a Control Plane (iteration 05, decisions C3 and C5).
+    MembershipConflict(String),
+    /// A `control` membership whose two Hosts trust different Authority Planes (iteration 05,
+    /// decision C7).
+    AuthorityMismatch(String),
 }
 
 impl fmt::Display for MembershipError {
@@ -253,6 +260,8 @@ impl fmt::Display for MembershipError {
             Self::Held(detail) => write!(f, "held for review: {detail}"),
             Self::OutOfOrder(detail) => write!(f, "out of order: {detail}"),
             Self::RecordConflict(detail) => write!(f, "member record conflict: {detail}"),
+            Self::MembershipConflict(detail) => write!(f, "membership conflict: {detail}"),
+            Self::AuthorityMismatch(detail) => write!(f, "authority mismatch: {detail}"),
             Self::NameTaken(name) => write!(
                 f,
                 "the member name `{name}` is held by another member Host: revoke its memberships \
@@ -322,6 +331,15 @@ impl Capabilities {
             task_type: task,
             version,
             role: record::ContractRole::of(task, role),
+        })
+    }
+
+    /// Whether a Plane of this Host provides `policy.mirror`: it runs a Control Plane, which is
+    /// its own `control` coordinator (iteration 05, decision C5).
+    pub fn runs_a_control_plane(&self) -> bool {
+        self.0.iter().any(|held| {
+            held.task_type == TaskType::PolicyMirror
+                && held.role == record::ContractRole::of(TaskType::PolicyMirror, Role::Coordinator)
         })
     }
 
@@ -399,6 +417,21 @@ pub struct Held {
 }
 
 impl Held {
+    /// The tasks it grants: the manifest's in force, else those the join asked.
+    pub fn granted(&self) -> &[Task] {
+        self.manifest
+            .as_ref()
+            .map_or(&self.request.tasks, |(manifest, ..)| &manifest.tasks)
+    }
+
+    /// Whether it is a live `control` membership this Host holds as a member: the ones the
+    /// `control` rule counts (iteration 05, decision C3).
+    fn live_control(&self) -> bool {
+        self.role == Role::Member
+            && !self.status.is_terminal()
+            && record::MembershipKind::of(self.granted()) == Some(record::MembershipKind::Control)
+    }
+
     pub fn epoch(&self) -> u64 {
         self.manifest
             .as_ref()
@@ -428,6 +461,77 @@ struct State {
     /// When each membership last entered `active`, its approval or a resume: where its dormancy
     /// clock starts when no lease came since (WP-4.6).
     active_since: BTreeMap<[u8; 16], u64>,
+}
+
+/// The `control` memberships this Host ignores, each with its coordinator (iteration 05, decision
+/// C6): on a Host running a Control Plane, every live one, since that Control Plane is its
+/// coordinator; otherwise those naming another coordinator than the live `control` membership
+/// with the lowest id. Membership ids are UUIDv7, so the lowest is the oldest, at every start.
+fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], [u8; 16]> {
+    let live = state
+        .memberships
+        .iter()
+        .filter(|(_, held)| held.live_control())
+        .map(|(id, held)| (*id, held.request.coordinator.host_id));
+    let mut in_force = None;
+    live.filter(|(_, coordinator)| {
+        if runs_a_control_plane {
+            return true;
+        }
+        *in_force.get_or_insert(*coordinator) != *coordinator
+    })
+    .collect()
+}
+
+/// The live `control` membership a member's join of `coordinator` for `tasks` conflicts with
+/// (iteration 05, decision C3): one naming another coordinator Host, or one granting a task of the
+/// same type over a selector that overlaps, one containing the other's prefix. The answer names
+/// the membership and its coordinator. A join granting no `control` task conflicts with nothing.
+fn control_conflict(
+    state: &State,
+    coordinator: &[u8; 16],
+    tasks: &[Task],
+    ending: &std::collections::BTreeSet<[u8; 16]>,
+) -> Option<String> {
+    use record::MembershipKind;
+    if MembershipKind::of(tasks) != Some(MembershipKind::Control) {
+        return None;
+    }
+    let overlap = |left: &Selector, right: &Selector| {
+        left.contains(right.prefix()) || right.contains(left.prefix())
+    };
+    state.memberships.iter().find_map(|(id, held)| {
+        if !held.live_control() || ending.contains(id) {
+            return None;
+        }
+        let granted = held.granted();
+        let holder = held.request.coordinator.host_id;
+        if &holder != coordinator {
+            return Some(format!(
+                "this Host is the member of the `control` membership {} of the coordinator {}: a \
+                 Host has one `control` coordinator",
+                uuid_text(id),
+                uuid_text(&holder)
+            ));
+        }
+        granted
+            .iter()
+            .find(|held| {
+                tasks.iter().any(|task| {
+                    task.task_type == held.task_type && overlap(&task.selector, &held.selector)
+                })
+            })
+            .map(|task| {
+                format!(
+                    "the `control` membership {} of the coordinator {} grants `{}` over `{}` \
+                     already",
+                    uuid_text(id),
+                    uuid_text(&holder),
+                    task.task_type.as_str(),
+                    task.selector
+                )
+            })
+    })
 }
 
 /// The membership store of one Host.
@@ -461,6 +565,28 @@ pub struct Store {
     /// When a missing membership or invitation was last asked of the store, by what was missing:
     /// a peer naming ids nobody holds is not a query each.
     asked: Mutex<BTreeMap<Vec<u8>, std::time::Instant>>,
+    /// Whether this Host runs a Control Plane: its own `control` coordinator, so every remote
+    /// `control` membership it holds is ignored (iteration 05, decisions C5 and C6).
+    control_plane: std::sync::atomic::AtomicBool,
+    /// The Authority Plane trust of this Host: what a `control` relationship compares (iteration
+    /// 05, decision C7). None in a composition that verifies no access token.
+    authority: RwLock<Option<Arc<crate::authz::AuthorityTrust>>>,
+    /// The memberships whose other Host trusts another Authority Plane, as the last pass found
+    /// them, each with both pairs described.
+    authority_drift: Mutex<BTreeMap<[u8; 16], String>>,
+    /// The purposes whose zone keys came from more than one coordinator, each with them, as
+    /// the last reading of the receipts found them (iteration 05, decision C11): none is used.
+    zone_ambiguity: Mutex<BTreeMap<crate::secrets::ZonePurpose, Vec<[u8; 16]>>>,
+    /// Where this Host is reached, what it reports to its coordinators (iteration 05, decision
+    /// C8).
+    endpoints: RwLock<record::Endpoints>,
+    /// The endpoints each member last reported, with when they arrived, by membership: kept in
+    /// memory, back within one pass after a restart (iteration 05, decision I7).
+    reported: Mutex<BTreeMap<[u8; 16], (record::Endpoints, u64)>>,
+    /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
+    /// hold the memberships such a build left behind.
+    #[cfg(test)]
+    before_the_rule: std::sync::atomic::AtomicBool,
 }
 
 /// How long a reader waits for the state's other readers before it leaves what it read of the
@@ -1194,6 +1320,14 @@ impl Store {
             read_at: Mutex::new(std::time::Instant::now()),
             following: std::sync::atomic::AtomicBool::new(false),
             asked: Mutex::new(BTreeMap::new()),
+            control_plane: std::sync::atomic::AtomicBool::new(false),
+            authority: RwLock::new(None),
+            authority_drift: Mutex::new(BTreeMap::new()),
+            zone_ambiguity: Mutex::new(BTreeMap::new()),
+            endpoints: RwLock::new(record::Endpoints::default()),
+            reported: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -1201,6 +1335,163 @@ impl Store {
     pub fn hold_root_version(&self, version: u64) {
         self.root_version
             .store(version, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Records that this Host runs a Control Plane, its own `control` coordinator (iteration
+    /// 05, decision C6): what the memberships in force are chosen with.
+    pub fn hold_control_plane(&self, runs: bool) {
+        self.control_plane
+            .store(runs, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Holds where this Host is reached, as its discovery publishes it (iteration 05, decision
+    /// C8).
+    pub fn hold_endpoints(&self, endpoints: record::Endpoints) {
+        *self
+            .endpoints
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = endpoints;
+    }
+
+    /// Where this Host is reached, what a fetch reports.
+    pub fn endpoints(&self) -> record::Endpoints {
+        self.endpoints
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keeps the endpoints the member of `id` reported at `now`, when it reported any: an older
+    /// member reports none, and what it reported before stays.
+    pub(crate) fn note_endpoints(
+        &self,
+        id: &[u8; 16],
+        reported: Option<&record::Endpoints>,
+        now: u64,
+    ) {
+        if let Some(reported) = reported {
+            self.reported
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(*id, (reported.clone(), now));
+        }
+    }
+
+    /// The endpoints the member of `id` last reported, with when they arrived.
+    pub fn reported_endpoints(&self, id: &[u8; 16]) -> Option<(record::Endpoints, u64)> {
+        self.reported
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
+    /// Holds the Authority Plane trust of this Host (iteration 05, decision C7).
+    pub fn hold_authority(&self, trust: Arc<crate::authz::AuthorityTrust>) {
+        *self
+            .authority
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(trust);
+    }
+
+    /// The Authority Plane this Host trusts now, its issuer as the configuration or the Authority
+    /// Plane of this process names it; `None` when no trust is held, and nothing is compared.
+    pub fn authority(&self) -> Option<record::Authority> {
+        self.authority
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|trust| record::Authority::new(trust.issuer().as_deref(), trust.audience()))
+    }
+
+    /// Why `theirs` is not the Authority Plane this Host trusts, if it is not.
+    pub fn authority_mismatch(&self, theirs: &record::Authority) -> Option<String> {
+        let own = self.authority()?;
+        (own != *theirs).then(|| {
+            format!(
+                "this Host trusts {}, the other Host {}",
+                own.describe(),
+                theirs.describe()
+            )
+        })
+    }
+
+    /// Records what a pass found of membership `id`: the other Host's pair, when it was shown.
+    /// A difference is held until a pass finds the two equal; a membership of no kind is not
+    /// compared.
+    pub(crate) fn note_authority(&self, id: &[u8; 16], theirs: Option<&record::Authority>) {
+        let control = self.read().memberships.get(id).is_some_and(|held| {
+            record::MembershipKind::of(held.granted()) == Some(record::MembershipKind::Control)
+        });
+        let theirs = theirs.filter(|_| control);
+        let mut drift = self
+            .authority_drift
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match theirs.and_then(|theirs| self.authority_mismatch(theirs)) {
+            Some(why) => {
+                drift.insert(*id, why);
+            }
+            None => {
+                drift.remove(id);
+            }
+        }
+    }
+
+    /// The live memberships whose two Hosts trust different Authority Planes, as the last pass
+    /// found them (iteration 05, decision C7), each with both pairs described.
+    pub fn authority_drift(&self) -> BTreeMap<[u8; 16], String> {
+        let drift = self
+            .authority_drift
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let state = self.read();
+        drift
+            .into_iter()
+            .filter(|(id, _)| {
+                state
+                    .memberships
+                    .get(id)
+                    .is_some_and(|held| !held.status.is_terminal())
+            })
+            .collect()
+    }
+
+    /// The `control` memberships this Host holds as a member and ignores, each with its
+    /// coordinator (iteration 05, decision C6): chosen at every read, never stored.
+    pub fn ignored(&self) -> BTreeMap<[u8; 16], [u8; 16]> {
+        ignored(
+            &self.read(),
+            self.control_plane.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    /// The `control` memberships this Host holds as a member and that have not ended, each with
+    /// its coordinator, the ignored ones included: what a release ends (iteration 05, C10).
+    pub fn live_control(&self) -> BTreeMap<[u8; 16], [u8; 16]> {
+        self.read()
+            .memberships
+            .iter()
+            .filter(|(_, held)| held.live_control())
+            .map(|(id, held)| (*id, held.request.coordinator.host_id))
+            .collect()
+    }
+
+    /// Every membership but the ignored ones (iteration 05, decision C6): what a task of the
+    /// `control` kind runs under.
+    pub fn memberships_in_force(&self) -> Vec<([u8; 16], Held)> {
+        let state = self.read();
+        let ignored = ignored(
+            &state,
+            self.control_plane.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        state
+            .memberships
+            .iter()
+            .filter(|(id, _)| !ignored.contains_key(*id))
+            .map(|(id, held)| (*id, held.clone()))
+            .collect()
     }
 
     /// The coordinator root's version zone keys are delivered at; `None` without a root.
@@ -2138,6 +2429,17 @@ impl Store {
         if let Some(name) = invitation.name.as_ref().or(request.name.as_ref()) {
             self.check_name_free(name, &peer.host_id)?;
         }
+        // One Authority Plane per `control` relationship (iteration 05, decision C7): the pair a
+        // member shows is compared; an older member shows none, and a membership of no kind is
+        // not compared.
+        if record::MembershipKind::of(&request.tasks) == Some(record::MembershipKind::Control)
+            && let Some(why) = request
+                .authority
+                .as_ref()
+                .and_then(|theirs| self.authority_mismatch(theirs))
+        {
+            return Err(MembershipError::AuthorityMismatch(why));
+        }
         Ok(Pending {
             membership_id: fresh_id(now)?,
             invite_id: request.invite_id,
@@ -2153,6 +2455,7 @@ impl Store {
             capabilities: request.capabilities.clone(),
             name: invitation.name.clone().or_else(|| request.name.clone()),
             groups: invitation.groups.clone().or_else(|| request.groups.clone()),
+            authority: request.authority.clone(),
         })
         .and_then(|pending| {
             // What the journal keeps stays within a record's bound, its entry's fields included.
@@ -2376,6 +2679,17 @@ impl Store {
             }
             None => (held.request.selector.clone(), held.request.tasks.clone()),
         };
+        // Checked again at approval, against the pair this Host trusts now, for the tasks
+        // approved (iteration 05, decision C7).
+        if record::MembershipKind::of(&tasks) == Some(record::MembershipKind::Control)
+            && let Some(why) = held
+                .request
+                .authority
+                .as_ref()
+                .and_then(|theirs| self.authority_mismatch(theirs))
+        {
+            return Err(MembershipError::AuthorityMismatch(why));
+        }
         // The task-capability invariant: the coordinator's side registered here, the member's
         // declared in its request, both at the task's exact version.
         for task in &tasks {
@@ -2907,13 +3221,16 @@ impl Store {
     }
 
     /// What a `membership` session answers its member: the status, the manifests after
-    /// `held_epoch` and the coordinator's statements of its pinned rings.
+    /// `held_epoch` and the coordinator's statements of its pinned rings. When the member showed
+    /// its Authority Plane, `shown`, it is compared and the answer shows this Host's (iteration
+    /// 05, decision C7).
     pub fn answer(
         &self,
         coordinator: &Coordinator<'_>,
         id: &[u8; 16],
         peer: &[u8; 16],
         held_epoch: Option<u64>,
+        shown: Option<&record::Authority>,
     ) -> Result<record::MembershipAnswer, MembershipError> {
         let _ = coordinator;
         // A membership another instance made a moment ago is read at once (WP-28.6).
@@ -2967,10 +3284,17 @@ impl Store {
                 }
             }
         }
+        let status = held.status;
+        drop(state);
+        let authority = shown.and_then(|theirs| {
+            self.note_authority(id, Some(theirs));
+            self.authority()
+        });
         Ok(record::MembershipAnswer {
-            status: held.status,
+            status,
             manifests,
             ring_statements: statements,
+            authority,
         })
     }
 
@@ -2986,11 +3310,24 @@ impl Store {
     ) -> Result<(), MembershipError> {
         let writing = self.begin();
         self.unfenced()?;
-        if self.read().memberships.contains_key(&pending.membership_id) {
+        // Under the writing lock, after every entry another instance added: of two joins racing
+        // on one Host, the second finds the first (iteration 05, decision C4).
+        self.catch_up();
+        let state = self.read();
+        if state.memberships.contains_key(&pending.membership_id) {
             return Err(MembershipError::Invalid(
                 "a membership of that id is held already".to_owned(),
             ));
         }
+        if let Some(conflict) = self.conflict(
+            &state,
+            &pending.coordinator.host_id,
+            &pending.tasks,
+            &std::collections::BTreeSet::new(),
+        ) {
+            return Err(MembershipError::MembershipConflict(conflict));
+        }
+        drop(state);
         self.commit(
             &writing,
             applying,
@@ -3001,6 +3338,49 @@ impl Store {
             Some(pending.encode()?),
         )?;
         Ok(())
+    }
+
+    /// Why this Host, as a member, cannot join `coordinator` for `tasks`, if it cannot: the
+    /// `control` rule of iteration 05 (decision C3) against the memberships held now.
+    pub fn control_conflict(&self, coordinator: &[u8; 16], tasks: &[Task]) -> Option<String> {
+        self.control_conflict_ending(coordinator, tasks, &std::collections::BTreeSet::new())
+    }
+
+    /// [`Self::control_conflict`] once the memberships `ending` have ended: what a replace checks
+    /// before it ends them (iteration 05, decision C10).
+    pub fn control_conflict_ending(
+        &self,
+        coordinator: &[u8; 16],
+        tasks: &[Task],
+        ending: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> Option<String> {
+        self.catch_up();
+        self.conflict(&self.read(), coordinator, tasks, ending)
+    }
+
+    fn conflict(
+        &self,
+        state: &State,
+        coordinator: &[u8; 16],
+        tasks: &[Task],
+        ending: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> Option<String> {
+        #[cfg(test)]
+        if self
+            .before_the_rule
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        control_conflict(state, coordinator, tasks, ending)
+    }
+
+    /// Tests only: this store joins from now on as a build before iteration 05 did, without
+    /// the `control` rule.
+    #[cfg(test)]
+    pub(crate) fn join_as_before_the_rule(&self) {
+        self.before_the_rule
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Checks the manifests a coordinator answered against the one held: each verified in order,

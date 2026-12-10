@@ -68,7 +68,7 @@ impl Member<'_> {
         let mut imported = 0;
         let covering = |ledger: &Resource| {
             self.store
-                .memberships()
+                .memberships_in_force()
                 .into_iter()
                 .filter(|(_, held)| held.role == Role::Member && held.status == Status::Active)
                 .filter(|(_, held)| {
@@ -82,7 +82,8 @@ impl Member<'_> {
                 })
                 .count()
         };
-        for (id, held) in self.store.memberships() {
+        // An ignored `control` membership imports nothing (iteration 05, decision C6).
+        for (id, held) in self.store.memberships_in_force() {
             if held.role != Role::Member || held.status != Status::Active {
                 continue;
             }

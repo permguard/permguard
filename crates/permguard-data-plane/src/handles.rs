@@ -72,6 +72,12 @@ pub(crate) fn declaration(config: &Config) -> Declaration {
     decision_stream(declaration, config)
 }
 
+/// The membership kinds this plane takes part in under `config`, from the contracts it
+/// declares (iteration 05, decision C9): what its discovery document says.
+pub fn memberships(config: &Config) -> permguard_host::composition::PlaneMemberships {
+    declaration(config).memberships()
+}
+
 /// The member side of `policy.mirror`, in a build that runs the round.
 fn sync_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "sync")]

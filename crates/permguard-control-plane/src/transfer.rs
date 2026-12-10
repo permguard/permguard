@@ -345,6 +345,12 @@ impl<'a> Transfers<'a> {
         Self { store, sessions }
     }
 
+    /// Whether the hold the sessions are kept under is still this holder's: a holder that lost
+    /// it writes nothing under it, and removes nothing it decided under it (WP-37.2).
+    pub fn held(&self) -> bool {
+        self.sessions.held()
+    }
+
     /// The session `transfer_id` names, when this ledger keeps one.
     pub fn get(&self, transfer_id: &[u8; 16]) -> Result<Option<Session>, StoreError> {
         let Some(bytes) = self.sessions.get(transfer_id)? else {

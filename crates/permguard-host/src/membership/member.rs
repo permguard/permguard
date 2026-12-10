@@ -309,6 +309,9 @@ pub struct Join {
     pub name: Option<String>,
     /// The groups to ask for; the coordinator's approval decides (WP-10.1).
     pub groups: Option<Vec<String>>,
+    /// The Authority Plane the coordinator trusts, as its invitation names it (iteration 05,
+    /// decision C7); none from an older coordinator.
+    pub authority: Option<super::record::Authority>,
 }
 
 /// Never the token: a `{:?}` must not put an invitation's secret in a log.
@@ -400,6 +403,67 @@ impl Member<'_> {
     }
 
     /// Joins a coordinator: enrolls on a session to it, then records the membership `pending`.
+    /// What this Host checks of `join` before anything is sent, as if the memberships `ending`
+    /// had ended: tasks, the one `control` coordinator (iteration 05, decisions C3 to C5, checked
+    /// again where the join is recorded), the Authority Plane (decision C7), the Planes acting in
+    /// each task and the rings they need. A replace checks its invitation so before it ends
+    /// anything (decision C10).
+    pub fn admissible(
+        &self,
+        join: &Join,
+        ending: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> Result<(), MembershipError> {
+        if join.tasks.is_empty() {
+            return Err(MembershipError::Invalid(
+                "a membership grants at least one task".to_owned(),
+            ));
+        }
+        let control = super::record::MembershipKind::of(&join.tasks)
+            == Some(super::record::MembershipKind::Control);
+        if control && self.capabilities.runs_a_control_plane() {
+            return Err(MembershipError::MembershipConflict(
+                "this Host runs a Control Plane, its own `control` coordinator: it joins no other"
+                    .to_owned(),
+            ));
+        }
+        if let Some(conflict) =
+            self.store
+                .control_conflict_ending(&join.coordinator.host_id, &join.tasks, ending)
+        {
+            return Err(MembershipError::MembershipConflict(conflict));
+        }
+        // A membership of no kind is not compared.
+        if control
+            && let Some(why) = join
+                .authority
+                .as_ref()
+                .and_then(|theirs| self.store.authority_mismatch(theirs))
+        {
+            return Err(MembershipError::AuthorityMismatch(why));
+        }
+        for task in &join.tasks {
+            if !self
+                .capabilities
+                .acts(task.task_type, task.version, Role::Member)
+            {
+                return Err(MembershipError::TaskUnserved(format!(
+                    "no Plane of this Host registered the {} of `{}` version {}",
+                    super::record::ContractRole::of(task.task_type, Role::Member).as_str(),
+                    task.task_type.as_str(),
+                    task.version
+                )));
+            }
+        }
+        for (owner, ring) in rings_needed(&join.tasks) {
+            if owner == Role::Member && !self.rings.iter().any(|held| held.id() == ring) {
+                return Err(MembershipError::Ring(format!(
+                    "this Host composes no ring `{ring}`"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub async fn join(&self, initiator: Initiator, join: Join) -> Result<Held, MembershipError> {
         // A join retried after it was recorded answers what it recorded: the token is spent, and
         // the coordinator would refuse it. Only this identity's: after a reset the membership an
@@ -423,24 +487,13 @@ impl Member<'_> {
             }
             return Ok(held);
         }
-        if join.tasks.is_empty() {
-            return Err(MembershipError::Invalid(
-                "a membership grants at least one task".to_owned(),
-            ));
-        }
-        for task in &join.tasks {
-            if !self
-                .capabilities
-                .acts(task.task_type, task.version, Role::Member)
-            {
-                return Err(MembershipError::TaskUnserved(format!(
-                    "no Plane of this Host registered the {} of `{}` version {}",
-                    super::record::ContractRole::of(task.task_type, Role::Member).as_str(),
-                    task.task_type.as_str(),
-                    task.version
-                )));
-            }
-        }
+        self.admissible(&join, &std::collections::BTreeSet::new())?;
+        // This Host's pair, shown only to a coordinator that named its own: an older one reads
+        // no such label.
+        let shown = join.authority.as_ref().and(self.store.authority());
+        // Where this Host is reached, reported only to a coordinator that named its pair: one
+        // that reads the label (iteration 05, decisions C8 and I5).
+        let endpoints = join.authority.as_ref().map(|_| self.store.endpoints());
         // The rings the member's tasks need pinned, presented with their bindings.
         let mut statements = Vec::new();
         for (owner, ring) in rings_needed(&join.tasks) {
@@ -492,6 +545,8 @@ impl Member<'_> {
                 capabilities: request_capabilities.clone(),
                 name: request_name.clone(),
                 groups: request_groups.clone(),
+                authority: shown.clone(),
+                endpoints: endpoints.clone(),
             }
             .encode()
             .map_err(|error| Refusal {
@@ -539,6 +594,7 @@ impl Member<'_> {
             capabilities,
             name,
             groups,
+            authority: join.authority,
         };
         let id = pending.membership_id;
         let outcome = self
@@ -598,10 +654,18 @@ impl Member<'_> {
                 "this Host is the coordinator of that membership".to_owned(),
             ));
         }
+        // This Host's pair, shown only to a coordinator whose own it holds (iteration 05,
+        // decision C7): an older one reads no such label.
         let request = MembershipRequest {
             action,
             membership_id: *id,
             held_epoch: Some(held.epoch()),
+            authority: held.request.authority.as_ref().and(self.store.authority()),
+            endpoints: held
+                .request
+                .authority
+                .as_ref()
+                .map(|_| self.store.endpoints()),
         }
         .encode()?;
         let exchanged = self
@@ -619,6 +683,8 @@ impl Member<'_> {
         let answer = MembershipAnswer::decode(&exchanged.answer)?;
         let now = self.time.now_secs();
         let accepted = self.store.check_sync(id, &exchanged.peer, &answer, now)?;
+        // The coordinator's pair now, compared at every pass: a difference stops no task.
+        self.store.note_authority(id, answer.authority.as_ref());
         for (manifest, envelope, digest) in accepted {
             // A restored coordinator's re-anchor is a break in the chain this Host held: said at
             // WARN and recorded as such (BUG-0199).
@@ -782,6 +848,7 @@ impl Member<'_> {
                 status: Status::Active,
                 manifests: vec![envelope],
                 ring_statements: statements.clone(),
+                authority: None,
             },
             now,
         )?;
@@ -1046,7 +1113,8 @@ impl Member<'_> {
         let Some(engine) = self.shipping else {
             return Ok(());
         };
-        for (id, held) in self.store.memberships() {
+        // An ignored `control` membership ships nothing (iteration 05, decision C6).
+        for (id, held) in self.store.memberships_in_force() {
             if held.role != Role::Member
                 || matches!(
                     held.status,
@@ -1102,16 +1170,21 @@ impl Member<'_> {
             return round;
         };
         let mut live = std::collections::BTreeSet::new();
+        let ignored = self.store.ignored();
         for (id, held) in self.store.memberships() {
             if held.role != Role::Member {
                 continue;
             }
             // A membership that ended, a signed change, leaves its subscriptions: they stop
-            // blocking deletion (after the review). A suspended one keeps them, to resume.
-            if matches!(
-                held.status,
-                Status::Revoked | Status::Rejected | Status::Expired | Status::Orphaned
-            ) {
+            // blocking deletion (after the review). A suspended one keeps them, to resume. An
+            // ignored `control` membership leaves them as an ended one does (iteration 05,
+            // decision C6): what they had not acknowledged stays in the trail.
+            if ignored.contains_key(&id)
+                || matches!(
+                    held.status,
+                    Status::Revoked | Status::Rejected | Status::Expired | Status::Orphaned
+                )
+            {
                 if let Err(error) = engine.retain(&id, &[]) {
                     tracing::warn!(
                         event.name = "host.membership.ship_failed",
@@ -1636,6 +1709,21 @@ impl Member<'_> {
                 from: held.status,
                 to: Status::Active,
             });
+        }
+        // An ignored `control` membership runs no task of the `control` kind: refused here,
+        // before anything is sent (iteration 05, decision C6).
+        if let Some(coordinator) = self.store.ignored().get(id)
+            && held
+                .granted()
+                .iter()
+                .any(|task| task.task_id == task_id && task.task_type.kind().is_some())
+        {
+            return Err(MembershipError::MembershipConflict(format!(
+                "the `control` membership {} of the coordinator {} is ignored: this Host's \
+                 `control` coordinator is another",
+                uuid_text(id),
+                uuid_text(coordinator)
+            )));
         }
         let boot_id = self.identity.boot_id();
         let request = LeaseRequest {

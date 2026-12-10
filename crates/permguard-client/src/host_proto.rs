@@ -183,6 +183,23 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
         member_id: member.member_id,
         name: member.name,
         groups: member.groups,
+        kind: member.kind,
+        control_state: member.control_state,
+        coordinator_address: member.coordinator_address,
+        authority: member
+            .authority
+            .map(|authority| permguard_host::api::members::AuthorityView {
+                issuer: authority.issuer,
+                audience: authority.audience,
+            }),
+        authority_mismatch: member.authority_mismatch,
+        member_endpoints: member.member_endpoints.map(|endpoints| {
+            permguard_host::api::members::MemberEndpointsView {
+                admin: endpoints.admin,
+                telemetry: endpoints.telemetry,
+                reported_at: endpoints.reported_at,
+            }
+        }),
         audit_forks: member
             .audit_forks
             .into_iter()
@@ -261,6 +278,16 @@ pub(crate) fn invite_in(invite: proto::Invite) -> InviteView {
 }
 
 /// What every transition answers.
+/// A `control` membership a replace or a release ended, as the facade answers it.
+pub(crate) fn ended_in(ended: proto::ControlEnded) -> permguard_host::api::members::ControlEnded {
+    permguard_host::api::members::ControlEnded {
+        membership_id: ended.membership_id,
+        coordinator: ended.coordinator,
+        status: ended.status,
+        receipt: receipt(ended.receipt),
+    }
+}
+
 pub(crate) fn changed(
     receipt_of: Option<proto::Receipt>,
     status: String,

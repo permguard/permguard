@@ -2336,6 +2336,9 @@ impl Composition {
             }
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
+        // A Host running a Control Plane is its own `control` coordinator: every remote one it
+        // holds is ignored (iteration 05, decision C6).
+        members.hold_control_plane(self.runs_plane(config, "control"));
         // The root version keys are delivered at, what the member view compares a receipt with
         // (BUG-0097).
         if let Some(coordinator) = &coordinator {
@@ -2470,8 +2473,8 @@ impl Composition {
             );
         }
 
-        if let Some(catalog) = catalog {
-            context = context.with_catalog(catalog);
+        if let Some(catalog) = &catalog {
+            context = context.with_catalog(Arc::clone(catalog));
         }
 
         // Bootstrap is behind us: the volume is claimed and the configuration validated, and the
@@ -2530,6 +2533,15 @@ impl Composition {
             .bootstrap()
             .context("reading the bootstrap commitment")?
             .map(|held| held.principal);
+        // The Authority Plane this Host trusts, what each `control` relationship compares
+        // (iteration 05, decision C7): held before any membership session is served.
+        members.hold_authority(Arc::clone(&trust));
+        // Where this Host is reached, as its discovery publishes it, for its coordinators
+        // (iteration 05, decisions C8 and I6).
+        members.hold_endpoints(permguard_host::membership::record::Endpoints::dialable(
+            permguard_core::planes::discovery::host_api_base(config),
+            permguard_core::planes::discovery::host_http_base(config),
+        ));
 
         // The Host API facade (WP-2.5), when the deployment has a Host listener: the replay
         // journal on the volume, the grant store, every ring this process composes and the
@@ -2713,6 +2725,10 @@ impl Composition {
                         permguard_host::membership::record::TaskType::DecisionsShip,
                         permguard_stream::engine::ingest::VERSION,
                         Arc::new(permguard_stream::engine::ingest::Ingest {
+                            zones: catalog.clone().map(|catalog| {
+                                Arc::new(permguard_stream::engine::ingest::CatalogZones(catalog))
+                                    as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+                            }),
                             consumer: decisions,
                             pins: Arc::clone(&members)
                                 as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
@@ -2723,6 +2739,12 @@ impl Composition {
                             permguard_host::membership::record::TaskType::EventsShip,
                             permguard_stream::engine::ingest::VERSION,
                             Arc::new(permguard_stream::engine::ingest::Ingest {
+                                zones: catalog.clone().map(|catalog| {
+                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
+                                        catalog,
+                                    ))
+                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+                                }),
                                 consumer: events,
                                 pins: Arc::clone(&members)
                                     as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
@@ -2935,11 +2957,23 @@ impl Composition {
                             Arc::clone(engine)
                                 as Arc<dyn permguard_host::composition::StreamCutovers>,
                             Arc::new(permguard_stream::engine::ingest::Ingest {
+                                zones: catalog.clone().map(|catalog| {
+                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
+                                        catalog,
+                                    ))
+                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+                                }),
                                 consumer: Arc::clone(decisions),
                                 pins: Arc::clone(&pins)
                                     as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
                             }),
                             Arc::new(permguard_stream::engine::ingest::Ingest {
+                                zones: catalog.clone().map(|catalog| {
+                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
+                                        catalog,
+                                    ))
+                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+                                }),
                                 consumer: Arc::clone(events),
                                 pins: pins as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
                             }),
@@ -3102,9 +3136,16 @@ impl Composition {
             }
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         });
-        let _receiving = serving
-            .as_ref()
-            .map(|api| crate::zone::drive(Arc::clone(api), Arc::clone(&zone_keys)));
+        // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): a
+        // coordinator's derived from its root, or else a member's, reloaded at every zone pass.
+        let zone_keyring = Arc::new(permguard_host::secrets::ZoneKeyring::default());
+        let _receiving = serving.as_ref().map(|api| {
+            crate::zone::drive(
+                Arc::clone(api),
+                Arc::clone(&zone_keys),
+                coordinator.is_none().then(|| Arc::clone(&zone_keyring)),
+            )
+        });
         // A member joins the coordinator its configured invitation names, by itself (TD-5).
         let _joining = match (config.host_join(), serving.as_ref()) {
             (Some(join), Some(api)) => Some(crate::join::drive(
@@ -3223,28 +3264,26 @@ impl Composition {
         if let Some(streams) = streams {
             host = host.streams(streams);
         }
-        // The zone keys this Host holds as coordinator, or else those it received as a member, as
-        // they stood at start (WP-4.7, owner decision): a key received later serves from the next.
+        // The zone keys this Host holds as coordinator, or else those it received as a member as
+        // its receipts stand now; the zone pass reloads a member's at every change (iteration 05,
+        // decision C11), so a key received later serves at once.
         if coordinator.is_none() {
-            for handle in members
-                .delivered_handles(&zone_keys)
-                .context("reading the delivered zone keys")?
-            {
-                host = host.zone_key(handle);
-            }
+            members
+                .reload_zone_keys(&zone_keys, &zone_keyring)
+                .context("reading the delivered zone keys")?;
         }
         if let Some(coordinator) = coordinator {
             use permguard_host::secrets::{ZoneHandle, ZonePurpose};
-            host = host
-                .zone_key(ZoneHandle::coordinated(
-                    ZonePurpose::DecisionCommitment,
-                    coordinator.clone(),
-                ))
-                .zone_key(ZoneHandle::coordinated(
-                    ZonePurpose::AuditPseudonym,
-                    coordinator,
-                ));
+            zone_keyring.hold(ZoneHandle::coordinated(
+                ZonePurpose::DecisionCommitment,
+                coordinator.clone(),
+            ));
+            zone_keyring.hold(ZoneHandle::coordinated(
+                ZonePurpose::AuditPseudonym,
+                coordinator,
+            ));
         }
+        host = host.zone_keyring(Arc::clone(&zone_keyring));
         // The Host's own ring, for the one Plane artifact on it whose payload the Host writes, an
         // export manifest (WP-7.10): the composition refuses any other.
         if let Some(keys) = operations_ring {

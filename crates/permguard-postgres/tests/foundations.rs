@@ -591,6 +591,7 @@ fn a_database_that_does_not_answer_is_unavailable() {
         tls: Tls::Disabled,
         pool: 1,
         wait: Duration::from_secs(2),
+        scope_wait: Duration::from_secs(2),
     };
     assert!(matches!(
         Database::connect(unreachable),
@@ -650,4 +651,122 @@ fn a_notification_reaches_a_listener_when_its_unit_commits_on_postgresql() {
             .recv_timeout(std::time::Duration::from_millis(300))
             .is_err()
     );
+}
+
+/// A scope another holds is waited for within a bound, then refused naming the scope and the
+/// process that holds it, never waited for without end: a holder gone without closing its
+/// connection held every other instance for the kernel's timeout (iteration 05, WP-37.1).
+#[test]
+fn a_scope_held_past_the_bound_is_refused_naming_its_holder() {
+    let Some(server) = server("a_scope_held_past_the_bound_is_refused_naming_its_holder") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let held = scratch.database.hold("busy").expect("the scope is free");
+    let waiting = Database::connect(Config {
+        scope_wait: Duration::from_secs(1),
+        ..config(&server, Some(scratch.schema.clone()), 2)
+    })
+    .expect("another instance connects");
+    let (sender, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let refused = waiting.hold("busy").map(drop);
+        let _ = sender.send((refused, started.elapsed()));
+    });
+    let (refused, waited) = answer
+        .recv_timeout(Duration::from_secs(20))
+        .expect("a wait for a held scope ends within its bound");
+    let Err(DbError::Unavailable(reason)) = refused else {
+        panic!("a scope held past the bound is refused unavailable: {refused:?}");
+    };
+    assert!(reason.contains("`busy`"), "{reason}");
+    assert!(reason.contains("server process"), "{reason}");
+    assert!(waited < Duration::from_secs(10), "waited {waited:?}");
+    drop(held);
+    drop(
+        scratch
+            .database
+            .hold("busy")
+            .expect("let go, the scope is taken at once"),
+    );
+}
+
+/// A scope's holder is kept alive by the server too: a holder whose host died lets the scope go
+/// within half a minute, and so does a waiter (iteration 05, WP-37.1).
+#[test]
+fn a_scope_holder_is_kept_alive_by_the_server() {
+    let Some(server) = server("a_scope_holder_is_kept_alive_by_the_server") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let held = scratch.database.hold("kept").expect("the scope is free");
+    let setting = |name: &str| -> String {
+        held.query(&format!("SHOW {name}"), &[])
+            .expect("answered")
+            .first()
+            .map(|row| row.get::<_, String>(0))
+            .expect("one row")
+    };
+    assert_eq!(setting("tcp_keepalives_idle"), "10");
+    assert_eq!(setting("tcp_keepalives_interval"), "5");
+    assert_eq!(setting("tcp_keepalives_count"), "3");
+    assert_eq!(
+        setting("lock_timeout"),
+        "0",
+        "the bound applies to the wait alone"
+    );
+    let version: i32 = setting("server_version_num").parse().expect("a number");
+    if version >= 140_000 {
+        assert_eq!(setting("client_connection_check_interval"), "5s");
+    }
+}
+
+/// A transaction's scope is waited for within the same bound, and its work's own statements
+/// then wait as any statement does (iteration 05, WP-37.1).
+#[test]
+fn a_transaction_scope_held_past_the_bound_is_refused() {
+    let Some(server) = server("a_transaction_scope_held_past_the_bound_is_refused") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let waiting = Database::connect(Config {
+        scope_wait: Duration::from_secs(1),
+        ..config(&server, Some(scratch.schema.clone()), 2)
+    })
+    .expect("another instance connects");
+    let inside = Barrier::new(2);
+    let refused = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            scratch
+                .database
+                .under_scope::<(), ()>("long", |_| {
+                    inside.wait();
+                    std::thread::sleep(Duration::from_secs(3));
+                    Ok(())
+                })
+                .expect("the database answered")
+                .expect("held and released");
+        });
+        inside.wait();
+        waiting.under_scope::<(), ()>("long", |_| Ok(()))
+    });
+    let Err(DbError::Unavailable(reason)) = refused else {
+        panic!("a transaction's scope held past the bound is refused: {refused:?}");
+    };
+    assert!(reason.contains("`long`"), "{reason}");
+    waiting
+        .under_scope::<(), ()>("long", |unit| {
+            let bound: String = unit
+                .query_one("SHOW lock_timeout", &[])
+                .map(|row| row.get(0))
+                .map_err(Failure::Db)?;
+            assert_eq!(
+                bound, "0",
+                "the work's statements are not bounded by the scope's wait"
+            );
+            Ok(())
+        })
+        .expect("the database answered")
+        .expect("let go, the scope is taken");
 }

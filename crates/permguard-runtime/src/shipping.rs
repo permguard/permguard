@@ -346,6 +346,9 @@ pub fn drive_observed(
             wake.notify_one();
         }));
     }
+    // A drain the Host API runs itself, a `control` replace's, waits on this runtime's timer
+    // between its passes (iteration 05, decision C10).
+    api.set_pause(Arc::new(|wait| Box::pin(tokio::time::sleep(wait))));
     Some(Shipping(tokio::spawn(async move {
         let mut again = Some(Duration::ZERO);
         let mut behind_wait = BEHIND_FIRST;

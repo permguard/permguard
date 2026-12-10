@@ -82,6 +82,9 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
     let member = Host::new("member-verify-preflight-member");
     let (id, pending) = enrolled(&api, &member, "member-verify-enroll").await;
     let (other_id, other_pending) = enrolled(&api, &member, "member-verify-enroll-other").await;
+    // Two memberships of one coordinator granting one task, as a build before the `control`
+    // rule held them (iteration 05): what is verified here is the request, not the rule.
+    member.store.join_as_before_the_rule();
     member
         .store
         .join(
@@ -262,6 +265,7 @@ pub(crate) async fn enrolled_requiring(
         rings: api.keys.rings(),
     };
     let request = EnrollRequest {
+        endpoints: None,
         capabilities: crate::membership::tests::member_capabilities(),
         invite_id: id_of(&created.invite_id).expect("an id"),
         token_proof: token_proof(
@@ -276,6 +280,7 @@ pub(crate) async fn enrolled_requiring(
         ring_statements: vec![member.statement(DATA_ATTEST)],
         groups: None,
         name: None,
+        authority: None,
     };
     let store = &api.memberships.as_deref().expect("memberships").store;
     let pending = store
@@ -316,6 +321,65 @@ fn files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     found
+}
+
+/// Iteration 05, decisions C7 and I5: every invitation names the Authority Plane this Host
+/// trusts, for the member to compare before it sends anything when the membership is of the
+/// `control` kind; a Host holding no trust names none, `null`.
+#[tokio::test]
+async fn every_invitation_names_the_authority_plane_the_host_trusts() {
+    let root = scratch("members-invite-authority");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let none = api
+        .create_invite(&admin(), create("invite-none", None))
+        .await
+        .expect("invited");
+    assert_eq!(none.authority, None, "no trust held, nothing named");
+    let json = serde_json::to_value(&none).expect("serializes");
+    assert_eq!(json["authority"], serde_json::Value::Null, "named null");
+
+    api.memberships
+        .as_deref()
+        .expect("memberships")
+        .store
+        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
+            Some("https://authority.acme/"),
+            "permguard",
+        )));
+    let control = api
+        .create_invite(&admin(), create("invite-control", None))
+        .await
+        .expect("invited");
+    assert_eq!(
+        control.authority,
+        Some(AuthorityView {
+            issuer: Some("https://authority.acme".to_owned()),
+            audience: "permguard".to_owned(),
+        })
+    );
+    let json = serde_json::to_value(&control).expect("serializes");
+    assert_eq!(
+        json["authority"],
+        serde_json::json!({ "issuer": "https://authority.acme", "audience": "permguard" })
+    );
+
+    let audit = api
+        .create_invite(
+            &admin(),
+            CreateInvite {
+                tasks: vec![TaskView::from(&crate::membership::tests::granting(
+                    crate::membership::record::TaskType::AuditCheckpoints,
+                    "plane/data/*",
+                ))],
+                ..create("invite-audit", None)
+            },
+        )
+        .await
+        .expect("invited");
+    assert_eq!(
+        audit.authority, control.authority,
+        "an invitation of no kind names it too: it is how a member knows the labels are read"
+    );
 }
 
 #[tokio::test]
@@ -655,6 +719,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &membership_id,
             &member.identity.host_id(),
             Some(0),
+            None,
         )
         .expect("answered");
     let verified = verify_published(
@@ -773,6 +838,7 @@ async fn the_routes_are_gated_and_the_member_side_needs_a_connector() {
             address: "https://coordinator:7443".to_owned(),
             host_id: uuid_text(&[0x33; 16]),
             fingerprint: format!("sha256:{}", "ab".repeat(32)),
+            authority: None,
         },
         invite_id: uuid_text(&[0x44; 16]),
         token: URL_SAFE_NO_PAD.encode([7u8; 32]),
@@ -1841,6 +1907,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
                 exporter: &EXPORTER,
             },
             &EnrollRequest {
+                endpoints: None,
                 capabilities: crate::membership::tests::member_capabilities(),
                 invite_id: id_of(&created.invite_id).expect("an id"),
                 token_proof: token_proof(
@@ -1855,6 +1922,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
                 ring_statements: Vec::new(),
                 groups: None,
                 name: None,
+                authority: None,
             },
             permguard_core::time::unix_now(),
         )
@@ -2048,6 +2116,7 @@ async fn shipping_events(api: &HostApi, member: &Host, request_id: &str) -> Pend
                 exporter: &EXPORTER,
             },
             &EnrollRequest {
+                endpoints: None,
                 capabilities: crate::membership::tests::member_capabilities(),
                 invite_id: id_of(&created.invite_id).expect("an id"),
                 token_proof: token_proof(
@@ -2062,6 +2131,7 @@ async fn shipping_events(api: &HostApi, member: &Host, request_id: &str) -> Pend
                 ring_statements: vec![member.statement(DATA_ATTEST)],
                 groups: None,
                 name: None,
+                authority: None,
             },
             permguard_core::time::unix_now(),
         )
@@ -2279,6 +2349,304 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     engine.0.lock().expect("lock").clear();
     api.ship_due().await;
     assert!(degraded(&api).is_none(), "restored once it ships");
+}
+
+/// Iteration 05, decision C6: a `control` membership the Host ignores is named on health with
+/// its coordinator, `degraded: membership_conflict`, and its mirrors are said to end; a Host
+/// running a Control Plane names every remote one; restored once none is held.
+#[tokio::test]
+async fn an_ignored_control_membership_is_named_on_health_until_none_is_held() {
+    let root = scratch("members-ignored");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (c, o, member) = (
+        Host::new("members-ignored-c"),
+        Host::new("members-ignored-o"),
+        Host::new("members-ignored-m"),
+    );
+    // Two coordinators, as a build before the `control` rule held them.
+    member.store.join_as_before_the_rule();
+    for (id, coordinator) in [(0x41, &c), (0x42, &o)] {
+        member
+            .store
+            .join(
+                &Applying::for_tests(id),
+                &crate::membership::tests::pending_of(
+                    id,
+                    coordinator,
+                    &member,
+                    vec![decisions("plane/data/*")],
+                ),
+                permguard_core::time::unix_now(),
+            )
+            .expect("joined");
+    }
+    let set_store = |api: &mut HostApi, store: &Arc<crate::membership::Store>| {
+        Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+            .expect("the test owns the membership service")
+            .store = Arc::clone(store);
+    };
+    set_store(&mut api, &member.store);
+    let degraded = |api: &HostApi| {
+        api.status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|held| held.capability == MEMBERSHIP_CONFLICT)
+    };
+
+    let (oldest, newest) = ([0x41; 16], [0x42; 16]);
+    assert_eq!(
+        api.check_memberships(),
+        vec![(newest, o.identity.host_id())]
+    );
+    let named = degraded(&api).expect("the ignored membership is named");
+    assert!(
+        named.reason.contains(&uuid_text(&newest))
+            && named.reason.contains(&uuid_text(&o.identity.host_id()))
+            && !named.reason.contains(&uuid_text(&oldest)),
+        "{}",
+        named.reason
+    );
+    assert_eq!(api.ignored_memberships(), vec![uuid_text(&newest)]);
+
+    // A Host running a Control Plane is its own coordinator: both are ignored.
+    member.store.hold_control_plane(true);
+    assert_eq!(api.check_memberships().len(), 2);
+
+    // None held: restored.
+    let fresh = Host::new("members-ignored-fresh");
+    set_store(&mut api, &fresh.store);
+    assert!(api.check_memberships().is_empty());
+    assert!(degraded(&api).is_none(), "restored once none is held");
+}
+
+/// Iteration 05, decision C11: zone keys of one purpose last found received from several
+/// coordinators, an invariant failure of the `control` rule, are named on health with the purpose
+/// and the coordinators, `degraded: membership_conflict`, until a reading finds one.
+#[tokio::test]
+async fn zone_keys_received_from_several_coordinators_are_named_on_health() {
+    let root = scratch("members-zone-ambiguous");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let member = Host::new("members-zone-ambiguous-m");
+    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        .expect("the test owns the membership service")
+        .store = Arc::clone(&member.store);
+    let degraded = |api: &HostApi| {
+        api.status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|held| held.capability == MEMBERSHIP_CONFLICT)
+    };
+    assert!(api.check_memberships().is_empty());
+    assert!(degraded(&api).is_none());
+
+    let (one, two) = ([0x61; 16], [0x62; 16]);
+    member
+        .store
+        .note_zone_ambiguity(std::collections::BTreeMap::from([(
+            crate::secrets::ZonePurpose::AuditPseudonym,
+            vec![one, two],
+        )]));
+    assert!(
+        api.check_memberships().is_empty(),
+        "no membership is ignored"
+    );
+    let named = degraded(&api).expect("the purpose is named");
+    assert!(
+        named
+            .reason
+            .contains(crate::secrets::ZonePurpose::AuditPseudonym.as_str())
+            && named.reason.contains(&uuid_text(&one))
+            && named.reason.contains(&uuid_text(&two)),
+        "{}",
+        named.reason
+    );
+
+    member
+        .store
+        .note_zone_ambiguity(std::collections::BTreeMap::new());
+    assert!(api.check_memberships().is_empty());
+    assert!(
+        degraded(&api).is_none(),
+        "restored once one coordinator delivers"
+    );
+}
+
+/// Iteration 05, decision C7: a membership whose two Hosts trust different Authority Planes is
+/// named on health with both pairs, `degraded: authority_mismatch`, until a pass finds them
+/// equal.
+#[tokio::test]
+async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected() {
+    let root = scratch("members-authority");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (c, member) = (
+        Host::new("members-authority-c"),
+        Host::new("members-authority-m"),
+    );
+    member
+        .store
+        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
+            Some("https://authority.acme"),
+            "permguard",
+        )));
+    member
+        .store
+        .join(
+            &Applying::for_tests(0x51),
+            &crate::membership::tests::pending_of(
+                0x51,
+                &c,
+                &member,
+                vec![decisions("plane/data/*")],
+            ),
+            permguard_core::time::unix_now(),
+        )
+        .expect("joined");
+    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        .expect("the test owns the membership service")
+        .store = Arc::clone(&member.store);
+    let degraded = |api: &HostApi| {
+        api.status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|held| held.capability == permguard_core::codes::host::AUTHORITY_MISMATCH)
+    };
+    let id = [0x51; 16];
+    assert!(api.check_authority().is_empty());
+    assert!(degraded(&api).is_none());
+
+    let other =
+        crate::membership::record::Authority::new(Some("https://authority.other"), "permguard");
+    member.store.note_authority(&id, Some(&other));
+    assert_eq!(api.check_authority().len(), 1);
+    let named = degraded(&api).expect("the membership is named");
+    assert!(
+        named.reason.contains(&uuid_text(&id))
+            && named.reason.contains("https://authority.acme")
+            && named.reason.contains("https://authority.other"),
+        "{}",
+        named.reason
+    );
+
+    let same =
+        crate::membership::record::Authority::new(Some("https://authority.acme/"), "permguard");
+    member.store.note_authority(&id, Some(&same));
+    assert!(api.check_authority().is_empty());
+    assert!(degraded(&api).is_none(), "restored once the two agree");
+}
+
+/// Iteration 05, WP-38.4: on a member the view shows each membership's kind, its `control`
+/// state, the address the member dials and the Authority Planes' difference; on a coordinator,
+/// where the member said it is reached.
+#[tokio::test]
+async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member_is_reached() {
+    let root = scratch("members-view-05");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+
+    // A coordinator's view: where its member said it is reached.
+    let member_host = Host::new("members-view-member");
+    let (id, _) = enrolled(&api, &member_host, "view-enroll").await;
+    let reported = crate::membership::record::Endpoints::dialable(
+        Some("https://member.acme.example:5444".to_owned()),
+        None,
+    );
+    let raw = id_of(&id).expect("an id");
+    let store = Arc::clone(&api.memberships.as_deref().expect("memberships").store);
+    store.note_endpoints(&raw, Some(&reported), 1_800_000_000);
+    let view = api.member(&admin(), &id).expect("the view");
+    assert_eq!(view.kind.as_deref(), Some("control"));
+    assert_eq!(
+        view.control_state, None,
+        "a coordinator holds no control state"
+    );
+    assert_eq!(view.coordinator_address, None);
+    assert_eq!(
+        view.member_endpoints,
+        Some(MemberEndpointsView {
+            admin: Some("https://member.acme.example:5444".to_owned()),
+            telemetry: None,
+            reported_at: "2027-01-15T08:00:00Z".to_owned(),
+        })
+    );
+
+    // A member's view: two coordinators held from before the rule, and a membership of no kind.
+    let (c, o, member) = (
+        Host::new("members-view-c"),
+        Host::new("members-view-o"),
+        Host::new("members-view-m"),
+    );
+    member.store.join_as_before_the_rule();
+    for (id, coordinator, task) in [
+        (0x61, &c, decisions("plane/data/*")),
+        (0x62, &o, decisions("plane/data/*")),
+        (
+            0x63,
+            &o,
+            crate::membership::tests::granting(
+                crate::membership::record::TaskType::AuditCheckpoints,
+                "plane/data/*",
+            ),
+        ),
+    ] {
+        member
+            .store
+            .join(
+                &Applying::for_tests(id),
+                &crate::membership::tests::pending_of(id, coordinator, &member, vec![task]),
+                permguard_core::time::unix_now(),
+            )
+            .expect("joined");
+    }
+    member
+        .store
+        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
+            Some("https://authority.acme"),
+            "permguard",
+        )));
+    member.store.note_authority(
+        &[0x61; 16],
+        Some(&crate::membership::record::Authority::new(
+            Some("https://authority.other"),
+            "permguard",
+        )),
+    );
+    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        .expect("the test owns the membership service")
+        .store = Arc::clone(&member.store);
+    let views = api.members(&admin(), None).expect("listed").members;
+    let of = |byte: u8| {
+        views
+            .iter()
+            .find(|view| view.membership_id == uuid_text(&[byte; 16]))
+            .expect("listed")
+    };
+    let (in_force, ignored, audit) = (of(0x61), of(0x62), of(0x63));
+    assert_eq!(in_force.control_state.as_deref(), Some("in_force"));
+    assert_eq!(ignored.control_state.as_deref(), Some("ignored"));
+    assert_eq!(audit.kind, None);
+    assert_eq!(
+        audit.control_state, None,
+        "a membership of no kind is in no state"
+    );
+    assert_eq!(
+        in_force.coordinator_address.as_deref(),
+        Some("https://coordinator:7443")
+    );
+    assert!(
+        in_force
+            .authority_mismatch
+            .as_deref()
+            .is_some_and(|why| why.contains("https://authority.other")),
+        "{:?}",
+        in_force.authority_mismatch
+    );
+    assert_eq!(ignored.authority_mismatch, None);
+    assert_eq!(
+        in_force.member_endpoints, None,
+        "a member keeps no endpoints"
+    );
 }
 
 /// TS-10: a join is asked again only when nothing but the transport, or a coordinator that could

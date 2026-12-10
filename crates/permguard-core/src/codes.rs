@@ -528,6 +528,17 @@ pub mod host {
     pub const MEMBER_NAME_TAKEN: &str = "member_name_taken";
     /// An operation would give one member Host two member records, or one record to two Hosts: refused, nothing written; read the members again and retry (iteration 02, WP-10.2).
     pub const MEMBER_RECORD_CONFLICT: &str = "member_record_conflict";
+    /// A member's `control` membership beside the live ones it holds: another coordinator, or a
+    /// task they grant over an overlapping selector; or a remote `control` coordinator of a Host
+    /// that runs a Control Plane (iteration 05, Membership kinds).
+    pub const MEMBERSHIP_CONFLICT: &str = "membership_conflict";
+    /// A `control` membership whose two Hosts trust different Authority Planes, by normalized
+    /// issuer or audience, at join, enrollment or approval (iteration 05, One Authority Plane per
+    /// relationship).
+    pub const AUTHORITY_MISMATCH: &str = "authority_mismatch";
+    /// A `control` replace whose streams are still behind their subscriptions at its deadline:
+    /// nothing was revoked (iteration 05, Replace and release).
+    pub const CONTROL_NOT_DRAINED: &str = "control_not_drained";
     /// The task already holds as many open sessions as its signed `max_concurrency`: no lease until one closes (WP-4.4).
     pub const TASK_BUSY: &str = "task_busy";
     /// A grant whose selector contains no resource one of its operations applies to (iteration 02, WP-11.6, `2-security/6` Grant coherence).
@@ -903,6 +914,9 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         host::MEMBERSHIP_HELD,
         host::MEMBER_NAME_TAKEN,
         host::MEMBER_RECORD_CONFLICT,
+        host::MEMBERSHIP_CONFLICT,
+        host::AUTHORITY_MISMATCH,
+        host::CONTROL_NOT_DRAINED,
         host::TASK_BUSY,
         host::INVALID_SELECTOR,
         host::RATE_LIMITED,

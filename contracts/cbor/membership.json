@@ -133,7 +133,9 @@
         { "label": 6, "name": "ring_statements", "type": "array<map:ring_statement>", "occurs": "required" },
         { "label": 7, "name": "capabilities", "type": "array<map:capability>", "occurs": "required", "note": "the contracts the member registered, in order, each once, at most 64 (WP-4.4)" },
         { "label": 8, "name": "name", "type": "text", "occurs": "optional", "note": "the member name requested; the approval decides" },
-        { "label": 9, "name": "groups", "type": "array<text>", "occurs": "optional", "note": "the groups requested, sorted, each once; the approval decides" }
+        { "label": 9, "name": "groups", "type": "array<text>", "occurs": "optional", "note": "the groups requested, sorted, each once; the approval decides" },
+        { "label": 10, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the member's Authority Plane, sent only when the invitation's handoff named the coordinator's (iteration 05, C7)" },
+        { "label": 11, "name": "endpoints", "type": "map:endpoints", "occurs": "optional", "note": "where the member is reached, sent only when the invitation's handoff named the coordinator's Authority Plane (iteration 05, C8)" }
       ]
     },
     "pending": {
@@ -152,7 +154,8 @@
         { "label": 11, "name": "identity", "type": "bytes", "occurs": "optional", "note": "the coordinator's copy: the member's presentation its enrollment session proved (session.json presentation)" },
         { "label": 12, "name": "capabilities", "type": "array<map:capability>", "occurs": "required", "note": "the contracts the member declared in its request (WP-4.4)" },
         { "label": 13, "name": "name", "type": "text", "occurs": "optional", "note": "the member name the invitation fixed or the request asked for" },
-        { "label": 14, "name": "groups", "type": "array<text>", "occurs": "optional", "note": "the groups the invitation fixed or the request asked for" }
+        { "label": 14, "name": "groups", "type": "array<text>", "occurs": "optional", "note": "the groups the invitation fixed or the request asked for" },
+        { "label": 15, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the other Host's Authority Plane: the member's on the coordinator, the coordinator's on the member (iteration 05, C7)" }
       ]
     },
     "enroll_answer": {
@@ -167,7 +170,9 @@
       "fields": [
         { "label": 1, "name": "action", "type": "text", "occurs": "required", "note": "fetch or revoke" },
         { "label": 2, "name": "membership_id", "type": "bytes", "occurs": "required", "note": "the one the session names" },
-        { "label": 3, "name": "held_epoch", "type": "uint", "occurs": "optional", "note": "the epoch the member holds: the answer carries the manifests after it" }
+        { "label": 3, "name": "held_epoch", "type": "uint", "occurs": "optional", "note": "the epoch the member holds: the answer carries the manifests after it" },
+        { "label": 4, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the member's Authority Plane, sent only when its pending membership holds the coordinator's (iteration 05, C7)" },
+        { "label": 5, "name": "endpoints", "type": "map:endpoints", "occurs": "optional", "note": "where the member is reached, sent only when its pending membership holds the coordinator's Authority Plane (iteration 05, C8)" }
       ]
     },
     "membership_answer": {
@@ -175,7 +180,22 @@
       "fields": [
         { "label": 1, "name": "status", "type": "text", "occurs": "required" },
         { "label": 2, "name": "manifests", "type": "array<bytes>", "occurs": "required", "note": "COSE_Sign1 manifests after the held epoch, oldest first" },
-        { "label": 3, "name": "ring_statements", "type": "array<map:ring_statement>", "occurs": "required", "note": "the coordinator's statements of the rings its manifests pin" }
+        { "label": 3, "name": "ring_statements", "type": "array<map:ring_statement>", "occurs": "required", "note": "the coordinator's statements of the rings its manifests pin" },
+        { "label": 4, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the coordinator's Authority Plane, sent only when the request carried the member's (iteration 05, C7)" }
+      ]
+    },
+    "authority": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "issuer", "type": "text", "occurs": "optional", "note": "normalized without a trailing slash; absent when the Host trusts no Authority Plane" },
+        { "label": 2, "name": "audience", "type": "text", "occurs": "required" }
+      ]
+    },
+    "endpoints": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "admin", "type": "text", "occurs": "optional", "note": "the Host listener: an `http` or `https` URL of at most 512 bytes" },
+        { "label": 2, "name": "telemetry", "type": "text", "occurs": "optional", "note": "the Server Host: an `http` or `https` URL of at most 512 bytes" }
       ]
     },
     "journal_entry": {

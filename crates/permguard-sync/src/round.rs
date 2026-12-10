@@ -189,6 +189,8 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     // (BUG-0190, BUG-0193).
     let mut held_tasks: Vec<permguard_host::composition::MirrorTask> = Vec::new();
     let mut ended: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // The `control` memberships this Host ignores (iteration 05, decision C6).
+    let mut ignored: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // The mirrored ledgers their coordinator says it deleted (BUG-0192).
     let mut deleted: Vec<Mirror> = Vec::new();
 
@@ -198,6 +200,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         let held = tasks.mirror_tasks();
         held_tasks.clone_from(&held);
         ended.extend(tasks.ended_memberships());
+        ignored.extend(tasks.ignored_memberships());
         if held.is_empty() {
             // Not a failure: a plane not yet enrolled holds no task, and refuses every ledger as
             // one it does not serve. Said every round, so it is never mistaken for a quiet plane.
@@ -321,6 +324,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     let known = Known {
         held: &held_tasks,
         ended: &ended,
+        ignored: &ignored,
         served: &served,
         deleted: &deleted,
     };
@@ -975,6 +979,8 @@ struct Known<'a> {
     held: &'a [permguard_host::composition::MirrorTask],
     /// The memberships that ended for good, as UUID text.
     ended: &'a std::collections::BTreeSet<String>,
+    /// The `control` memberships this Host ignores, as UUID text (iteration 05, decision C6).
+    ignored: &'a std::collections::BTreeSet<String>,
     /// What the coordinators listed this round.
     served: &'a [Served],
     /// The mirrored ledgers their coordinator deleted (BUG-0192).
@@ -982,7 +988,8 @@ struct Known<'a> {
 }
 
 /// Why a task mirror is no longer served on a decision this Host already holds, rather than on a
-/// coordinator's absence, which the grace protects against: its membership ended (BUG-0190), the
+/// coordinator's absence, which the grace protects against: its membership ended (BUG-0190) or is
+/// an ignored `control` one (iteration 05, decision C6), the
 /// configuration no longer follows its task or its ledger (BUG-0193), its coordinator deleted its
 /// ledger, or its coordinator lists a ledger of the same zone and name under another id, the one
 /// that replaced it (BUG-0192).
@@ -991,6 +998,9 @@ fn ended_by(context: &Context, known: &Known<'_>, identity: &Identity) -> Option
     let membership = task.split('/').next().unwrap_or_default();
     if known.ended.contains(membership) {
         return Some("membership_ended");
+    }
+    if known.ignored.contains(membership) {
+        return Some("membership_ignored");
     }
     if let Some(held) = known.held.iter().find(|held| task_label(held) == task)
         && !context.selections.follows(

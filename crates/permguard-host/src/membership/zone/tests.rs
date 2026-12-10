@@ -116,6 +116,11 @@ fn serving(tag: &str) -> Side {
 /// A membership of `m` with `c` granting `task`, approved under the Host's own contracts and
 /// synced: active on both sides.
 async fn zoned(c: &Side, m: &Side, task: Task) -> [u8; 16] {
+    zoned_with(c, m, vec![task]).await
+}
+
+/// A membership of `m` with `c` granting `tasks`, approved and synced as [`zoned`]'s.
+async fn zoned_with(c: &Side, m: &Side, tasks: Vec<Task>) -> [u8; 16] {
     let now = permguard_core::time::unix_now();
     let (invitation, token) = c
         .host
@@ -124,7 +129,7 @@ async fn zoned(c: &Side, m: &Side, task: Task) -> [u8; 16] {
             &Applying::for_tests(1),
             NewInvite {
                 selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![task.clone()],
+                tasks: tasks.clone(),
                 expires: None,
                 expected_fingerprint: Some(m.host.identity.first_fingerprint().to_owned()),
                 min_assurance: None,
@@ -141,7 +146,7 @@ async fn zoned(c: &Side, m: &Side, task: Task) -> [u8; 16] {
         .join(
             who(),
             crate::membership::member::Join {
-                tasks: vec![task],
+                tasks,
                 ..join_of(c, &invitation, &token)
             },
         )
@@ -883,7 +888,7 @@ fn a_contract_takes_one_handler() {
 /// handle per purpose at the highest version its receipts confirm, which MACs as the
 /// coordinator's own; a purpose received from two coordinators gets no handle.
 #[tokio::test]
-async fn the_keys_received_become_a_planes_handle_and_two_authorities_none() {
+async fn the_keys_received_become_a_planes_handle_and_an_ignored_coordinators_never_do() {
     let (c, m) = (serving("handle-c"), Side::new("handle-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
     let keys = ZoneKeys::open(m.host.volume()).expect("the store");
@@ -912,21 +917,113 @@ async fn the_keys_received_become_a_planes_handle_and_two_authorities_none() {
         "the member MACs as its coordinator"
     );
     assert!(handles[0].mac(&LEDGER, &LEDGER, &[b"alice"]).is_none());
-    // A second coordinator delivering the same purpose: ambiguous, so no handle at all.
+    // A second coordinator, as a build before the `control` rule let it (iteration 05): the
+    // membership of the lower id is in force, and the other's keys are neither asked nor used.
+    m.host.store.join_as_before_the_rule();
     let other = serving("handle-c2");
     let second = zoned(&other, &m, zone_task(&[PSEUDONYM])).await;
     let connector = loopback(&m, &other);
-    hosting(&m, &connector)
+    let received = hosting(&m, &connector)
         .receive_zone_keys(who(), &second, TASK, &zone_resource(), &keys)
-        .await
-        .expect("received");
-    assert!(
-        m.host
-            .store
-            .delivered_handles(&keys)
-            .expect("read")
-            .is_empty()
+        .await;
+    let handles = m.host.store.delivered_handles(&keys).expect("read");
+    assert_eq!(handles.len(), 1);
+    let in_force = if id < second {
+        assert!(
+            matches!(&received, Err(MembershipError::MembershipConflict(_))),
+            "{:?}",
+            received.as_ref().err()
+        );
+        coordinated
+    } else {
+        received.expect("in force");
+        secrets::ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator_of(&other.host))
+    };
+    assert_eq!(
+        handles[0].mac(&ZONE, &ZONE, &[b"alice"]),
+        in_force.mac(&ZONE, &ZONE, &[b"alice"]),
+        "the member MACs as the coordinator in force"
     );
+}
+
+/// Iteration 05, decision C11: the keyring a member's Planes read follows its receipts. A zone
+/// whose keys arrive after the start, here through a second `zone.secrets` task, signs and
+/// pseudonymizes at the next reload, beside the zone held from the start: no restart.
+#[tokio::test]
+async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart() {
+    const ADDED: [u8; 16] = [
+        0x01, 0xa3, 0x18, 0x5c, 0x50, 0x00, 0x75, 0x55, 0xb5, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
+        0x55,
+    ];
+    const ADDED_LEDGER: [u8; 16] = [
+        0x01, 0xa3, 0x18, 0x5c, 0x50, 0x00, 0x76, 0x66, 0xb6, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+        0x66,
+    ];
+    const ADDED_TASK: &str = "zone-keys-added";
+    let added_zone = format!("plane/data/zone/{}", uuid_text(&ADDED));
+    let added_ledger = format!("{added_zone}/ledger/{}", uuid_text(&ADDED_LEDGER));
+    let added = Task {
+        task_id: ADDED_TASK.to_owned(),
+        selector: Selector::parse(&format!("{added_zone}/*")).expect("a selector"),
+        ..zone_task(&[PSEUDONYM, TAGS])
+    };
+    let (c, m) = (serving("added-c"), Side::new("added-m", false));
+    let id = zoned_with(&c, &m, vec![zone_task(&[PSEUDONYM, TAGS]), added]).await;
+    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let connector = loopback(&m, &c);
+    let acting = hosting(&m, &connector);
+    for resource in [zone_resource(), ledger_resource()] {
+        acting
+            .receive_zone_keys(who(), &id, TASK, &resource, &keys)
+            .await
+            .expect("received");
+    }
+    // The start: the keyring holds the first zone's keys, and nothing of the other.
+    let keyring = secrets::ZoneKeyring::default();
+    m.host
+        .store
+        .reload_zone_keys(&keys, &keyring)
+        .expect("loaded");
+    let coordinated = |purpose| secrets::ZoneHandle::coordinated(purpose, coordinator_of(&c.host));
+    let pseudonyms = || keyring.get(ZonePurpose::AuditPseudonym).expect("held");
+    let tags = || keyring.get(ZonePurpose::DecisionCommitment).expect("held");
+    assert!(pseudonyms().pseudonym(&ZONE, "user", "alice").is_some());
+    assert!(
+        pseudonyms().pseudonym(&ADDED, "user", "alice").is_none(),
+        "not received yet"
+    );
+    assert!(tags().mac(&ADDED, &ADDED_LEDGER, &[b"input"]).is_none());
+
+    // The added zone's keys arrive; the pass reloads the same keyring, which signs and
+    // pseudonymizes the added zone as its coordinator does.
+    for resource in [added_zone.clone(), added_ledger.clone()] {
+        acting
+            .receive_zone_keys(who(), &id, ADDED_TASK, &resource, &keys)
+            .await
+            .expect("received");
+    }
+    m.host
+        .store
+        .reload_zone_keys(&keys, &keyring)
+        .expect("reloaded");
+    let pseudonym = pseudonyms().pseudonym(&ADDED, "user", "alice");
+    assert!(pseudonym.is_some(), "the added zone pseudonymizes");
+    assert_eq!(
+        pseudonym,
+        coordinated(ZonePurpose::AuditPseudonym).pseudonym(&ADDED, "user", "alice")
+    );
+    let tag = tags().mac(&ADDED, &ADDED_LEDGER, &[b"input"]);
+    assert!(tag.is_some(), "the added zone's ledger signs");
+    assert_eq!(
+        tag,
+        coordinated(ZonePurpose::DecisionCommitment).mac(&ADDED, &ADDED_LEDGER, &[b"input"])
+    );
+    assert_eq!(
+        pseudonyms().pseudonym(&ZONE, "user", "alice"),
+        coordinated(ZonePurpose::AuditPseudonym).pseudonym(&ZONE, "user", "alice"),
+        "the first zone still"
+    );
+    assert!(m.host.store.zone_keys_ambiguous().is_empty());
 }
 
 /// BUG-0096, DEC-0013 option A: a `zone.secrets` task that could never deliver is refused when

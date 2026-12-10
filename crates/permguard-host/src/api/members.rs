@@ -16,6 +16,8 @@
 //! | `POST …/{id}/verify`                           | `membership.admin` | proof now, or a durable scheduled proof  |
 //! | `POST …/{id}/revoke/plan`, `…/revoke/run`      | `membership.admin` | a plan; a receipt and the manifest       |
 //! | `POST /host/v1/memberships/join`, `…/{id}/sync`| `membership.admin` | the member's view of the membership      |
+//! | `POST /host/v1/memberships/control/replace`    | `membership.admin` | the memberships ended, the one joined    |
+//! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended                    |
 //!
 //! `POST /host/v1/members/enroll` and `POST /host/v1/tasks/{task}/session` run only inside a
 //! proven peer session (the `PeerChannel`); a listing never carries a token, a proof, a key or a
@@ -59,6 +61,12 @@ use crate::operations::mutation::{Applied, Applying, Failure};
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
 use permguard_objects::cose::Sign1;
 
+mod control;
+pub use control::{
+    ControlEnded, ControlReleased, ControlReplaced, DRAIN_TIMEOUT_DEFAULT, DRAIN_TIMEOUT_MAX,
+    ReleaseControl, ReplaceControl, StreamAbandoned,
+};
+
 /// The revocation a plan names.
 const REVOKE: &str = "members.revoke";
 /// The capability an unshipped stream degrades (WP-5.8).
@@ -69,6 +77,12 @@ const UNSHIPPED_NAMED: usize = 8;
 const AUDIT_EGRESS: &str = "audit_egress";
 /// The capability a subscription the coordinator refused degrades until it ships again (F-08).
 const EVIDENCE_SHIPPING: &str = "evidence_shipping";
+/// The capability an ignored `control` membership degrades until its operator ends it
+/// (iteration 05, decision C6).
+const MEMBERSHIP_CONFLICT: &str = codes::host::MEMBERSHIP_CONFLICT;
+/// The capability a membership whose two Hosts trust different Authority Planes degrades, as
+/// the last pass found it (iteration 05, decision C7).
+const AUTHORITY_MISMATCH: &str = codes::host::AUTHORITY_MISMATCH;
 
 /// What the composition hands the facade for the memberships.
 pub struct MembershipService {
@@ -294,6 +308,35 @@ pub struct InviteCreated {
     /// 256 random bits, base64url without padding: shown now and never again.
     pub token: String,
     pub expires: String,
+    /// The Authority Plane this Host trusts (iteration 05, decisions C7 and I5): what the
+    /// handoff carries to the member; `null` when the Host holds no trust.
+    #[serde(default)]
+    pub authority: Option<AuthorityView>,
+}
+
+/// An Authority Plane a Host trusts (iteration 05, decision C7): its issuer, normalized, absent
+/// when it trusts none, and the audience.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorityView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    pub audience: String,
+}
+
+impl From<crate::membership::record::Authority> for AuthorityView {
+    fn from(authority: crate::membership::record::Authority) -> Self {
+        Self {
+            issuer: authority.issuer,
+            audience: authority.audience,
+        }
+    }
+}
+
+impl From<&AuthorityView> for crate::membership::record::Authority {
+    fn from(view: &AuthorityView) -> Self {
+        Self::new(view.issuer.as_deref(), &view.audience)
+    }
 }
 
 /// Never the token: a `{:?}` must not put an invitation's secret in a log.
@@ -463,6 +506,42 @@ pub struct MemberView {
     /// The member's groups: the manifest's, or while pending the ones requested.
     #[serde(default)]
     pub groups: Vec<String>,
+    /// `control`, or `null` for a membership of no kind (iteration 05, decision C1).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// On a member, for a live `control` membership: `in_force`, or `ignored` when another
+    /// coordinator is in force (iteration 05, decision C6); `null` otherwise.
+    #[serde(default)]
+    pub control_state: Option<String>,
+    /// On a member, the address it dials its coordinator at; `null` on a coordinator.
+    #[serde(default)]
+    pub coordinator_address: Option<String>,
+    /// The other Host's Authority Plane, as the enrollment carried it (iteration 05, decision
+    /// C7); `null` for a membership enrolled before.
+    #[serde(default)]
+    pub authority: Option<AuthorityView>,
+    /// The difference the last pass found between the two Hosts' Authority Planes, both named;
+    /// `null` when none.
+    #[serde(default)]
+    pub authority_mismatch: Option<String>,
+    /// On a coordinator, where the member last said it is reached, labelled member-reported
+    /// (iteration 05, decision C8); `null` on a member and before the first report.
+    #[serde(default)]
+    pub member_endpoints: Option<MemberEndpointsView>,
+}
+
+/// Where a member said it is reached: informative, never dialed by the coordinator (iteration 05,
+/// decision C8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberEndpointsView {
+    /// Its Host listener; `null` when it reports none.
+    #[serde(default)]
+    pub admin: Option<String>,
+    /// Its Server Host; `null` when it reports none.
+    #[serde(default)]
+    pub telemetry: Option<String>,
+    /// When the coordinator received them, RFC 3339.
+    pub reported_at: String,
 }
 
 /// One resource of a member's report, as the member stated it.
@@ -707,6 +786,10 @@ struct Viewing<'a> {
     coordinator: Option<[u8; 16]>,
     now: u64,
     store: &'a Store,
+    /// The `control` memberships this Host ignores, read once per answer (iteration 05, C6).
+    ignored: std::collections::BTreeMap<[u8; 16], [u8; 16]>,
+    /// The differences of Authority Plane the last passes found (iteration 05, C7).
+    drift: std::collections::BTreeMap<[u8; 16], String>,
 }
 
 impl AssuranceView {
@@ -751,10 +834,13 @@ pub struct AuditForkView {
 
 impl MemberView {
     fn of(held: &Held, viewing: &Viewing<'_>) -> Self {
+        use crate::membership::record::MembershipKind;
         let (selector, tasks) = match &held.manifest {
             Some((manifest, ..)) => (&manifest.selector, &manifest.tasks),
             None => (&held.request.selector, &held.request.tasks),
         };
+        let id = &held.request.membership_id;
+        let kind = MembershipKind::of(tasks);
         let binding = held
             .manifest
             .as_ref()
@@ -891,6 +977,34 @@ impl MemberView {
             groups: match &held.manifest {
                 Some((manifest, ..)) => manifest.member_record.groups.clone(),
                 None => held.request.groups.clone().unwrap_or_default(),
+            },
+            kind: kind.map(|kind| kind.as_str().to_owned()),
+            control_state: (held.role == Role::Member
+                && !held.status.is_terminal()
+                && kind == Some(MembershipKind::Control))
+            .then(|| {
+                if viewing.ignored.contains_key(id) {
+                    "ignored"
+                } else {
+                    "in_force"
+                }
+                .to_owned()
+            }),
+            coordinator_address: match held.role {
+                Role::Member => held.request.coordinator_address.clone(),
+                Role::Coordinator => None,
+            },
+            authority: held.request.authority.clone().map(Into::into),
+            authority_mismatch: viewing.drift.get(id).cloned(),
+            member_endpoints: match held.role {
+                Role::Coordinator => viewing.store.reported_endpoints(id).map(|(endpoints, at)| {
+                    MemberEndpointsView {
+                        admin: endpoints.admin,
+                        telemetry: endpoints.telemetry,
+                        reported_at: rfc3339(at),
+                    }
+                }),
+                Role::Member => None,
             },
         }
     }
@@ -1123,6 +1237,10 @@ pub struct CoordinatorView {
     pub address: String,
     pub host_id: String,
     pub fingerprint: String,
+    /// The Authority Plane the coordinator trusts, as its invitation named it (iteration 05,
+    /// decision C7); absent from an older coordinator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<AuthorityView>,
 }
 
 /// `POST /host/v1/memberships/{id}/sync`.
@@ -1263,6 +1381,8 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
         | MembershipError::Held(_)
         | MembershipError::NameTaken(_)
         | MembershipError::RecordConflict(_)
+        | MembershipError::MembershipConflict(_)
+        | MembershipError::AuthorityMismatch(_)
         | MembershipError::OutOfOrder(_) => ErrorClass::Conflict,
         MembershipError::AssuranceUnavailable(_)
         | MembershipError::Ring(_)
@@ -1332,6 +1452,8 @@ impl HostApi {
                 .map(crate::identity::Identity::host_id),
             now: self.time.now_secs(),
             store: &memberships.store,
+            ignored: memberships.store.ignored(),
+            drift: memberships.store.authority_drift(),
         }
     }
 
@@ -1572,6 +1694,10 @@ impl HostApi {
             invite_id: issued.invite_id,
             token: URL_SAFE_NO_PAD.encode(token),
             expires: issued.expires,
+            // The Authority Plane this Host trusts, for the member to compare before it sends
+            // anything, and the sign that this Host reads the labels of iteration 05 (decisions
+            // C7 and I5).
+            authority: memberships.store.authority().map(Into::into),
         })
     }
 
@@ -2712,6 +2838,121 @@ impl HostApi {
             .await
     }
 
+    /// The `control` memberships this Host ignores (iteration 05, decision C6), as UUID text:
+    /// the mirrors their tasks listed end as those of an ended membership do.
+    pub fn ignored_memberships(&self) -> Vec<String> {
+        self.memberships()
+            .map(|memberships| memberships.store.ignored().keys().map(uuid_text).collect())
+            .unwrap_or_default()
+    }
+
+    /// Names on the Host's readiness the memberships whose two Hosts trust different Authority
+    /// Planes, as the last pass found them (iteration 05, decision C7): `degraded:
+    /// authority_mismatch`, each membership with both pairs; restored once none differs. A
+    /// difference stops no task. Answers them.
+    pub fn check_authority(&self) -> Vec<([u8; 16], String)> {
+        let drift: Vec<([u8; 16], String)> = self
+            .memberships()
+            .map(|memberships| memberships.store.authority_drift().into_iter().collect())
+            .unwrap_or_default();
+        let lifecycle = self.health.lifecycle();
+        if drift.is_empty() {
+            lifecycle.restore(permguard_core::lifecycle::HOST, AUTHORITY_MISMATCH);
+            return drift;
+        }
+        let named: Vec<String> = drift
+            .iter()
+            .take(UNSHIPPED_NAMED)
+            .map(|(id, why)| format!("membership {}: {why}", uuid_text(id)))
+            .collect();
+        let more = drift.len().saturating_sub(UNSHIPPED_NAMED);
+        lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            AUTHORITY_MISMATCH,
+            format!(
+                "Hosts of one `control` relationship trust different Authority Planes, so a \
+                 token of one is refused by the other: {}{}",
+                named.join("; "),
+                if more > 0 {
+                    format!("; and {more} more")
+                } else {
+                    String::new()
+                }
+            ),
+        );
+        drift
+    }
+
+    /// Names the `control` memberships this Host ignores on its readiness, each with its
+    /// coordinator (iteration 05, decision C6), and the zone keys of one purpose last found
+    /// received from several coordinators (decision C11): `degraded: membership_conflict` while
+    /// either is held, restored once neither is. Answers the memberships ignored.
+    pub fn check_memberships(&self) -> Vec<([u8; 16], [u8; 16])> {
+        let memberships = self.memberships().ok();
+        let ignored: Vec<([u8; 16], [u8; 16])> = memberships
+            .map(|memberships| memberships.store.ignored().into_iter().collect())
+            .unwrap_or_default();
+        let ambiguous = memberships
+            .map(|memberships| memberships.store.zone_keys_ambiguous())
+            .unwrap_or_default();
+        let lifecycle = self.health.lifecycle();
+        if ignored.is_empty() && ambiguous.is_empty() {
+            lifecycle.restore(permguard_core::lifecycle::HOST, MEMBERSHIP_CONFLICT);
+            return ignored;
+        }
+        let mut said = Vec::new();
+        if !ignored.is_empty() {
+            let named: Vec<String> = ignored
+                .iter()
+                .take(UNSHIPPED_NAMED)
+                .map(|(id, coordinator)| {
+                    format!(
+                        "{} of the coordinator {}",
+                        uuid_text(id),
+                        uuid_text(coordinator)
+                    )
+                })
+                .collect();
+            let more = ignored.len().saturating_sub(UNSHIPPED_NAMED);
+            said.push(format!(
+                "`control` memberships ignored, a Host having one `control` coordinator: {}{}; \
+                 end each with `permguard host members revoke`",
+                named.join("; "),
+                if more > 0 {
+                    format!("; and {more} more")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        if !ambiguous.is_empty() {
+            let named: Vec<String> = ambiguous
+                .iter()
+                .map(|(purpose, coordinators)| {
+                    format!(
+                        "`{}` from the coordinators {}",
+                        purpose.as_str(),
+                        coordinators
+                            .iter()
+                            .map(uuid_text)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })
+                .collect();
+            said.push(format!(
+                "zone keys received from several coordinators, so none is used: {}",
+                named.join("; ")
+            ));
+        }
+        lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            MEMBERSHIP_CONFLICT,
+            said.join(". "),
+        );
+        ignored
+    }
+
     /// Adopts what the coordinators of this Host's memberships as a member decided since the last
     /// pass, a revocation, a suspension or a resumption (BUG-0152): the server's periodic pass.
     /// Nothing without a peer client.
@@ -2727,6 +2968,32 @@ impl HostApi {
                 "host".to_owned(),
             ))
             .await
+    }
+
+    /// Holds in `keyring` the zone keys this Host's receipts as a member hold now (iteration 05,
+    /// decision C11): the server's zone pass, after it received. A keyring is left as it was,
+    /// and the failure logged, when the receipts cannot be read. Answers whether it reloaded.
+    pub fn reload_zone_keys(
+        &self,
+        keys: &crate::secrets::ZoneKeys,
+        keyring: &crate::secrets::ZoneKeyring,
+    ) -> bool {
+        let Ok(memberships) = self.memberships() else {
+            return false;
+        };
+        match memberships.store.reload_zone_keys(keys, keyring) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "host.membership.zone_keys_unread",
+                    component = "host",
+                    error = %error,
+                    "the zone keys received could not be read: the Planes keep the ones they hold \
+                     until the next pass"
+                );
+                false
+            }
+        }
     }
 
     /// Receives the zone keys every `zone.secrets` task of this Host's memberships as a member
@@ -2955,6 +3222,12 @@ impl HostApi {
         let _ = self.shipper.set(wake);
     }
 
+    /// Registers how this facade waits between the shipping passes of a drain it runs itself,
+    /// once (iteration 05, decision C10): without it, a drain judges after one pass.
+    pub fn set_pause(&self, pause: super::Pause) {
+        let _ = self.pause.set(pause);
+    }
+
     /// Wakes the shipper, asking it to reconcile when `reconcile` is set (iteration 04,
     /// `1-architecture/6` Reconciliation): answers whether one runs to be woken.
     pub fn wake_shipping(&self, reconcile: bool) -> bool {
@@ -3061,7 +3334,8 @@ impl HostApi {
             return Vec::new();
         };
         let mut tasks = Vec::new();
-        for (membership_id, held) in memberships.store.memberships() {
+        // An ignored `control` membership follows no mirror (iteration 05, decision C6).
+        for (membership_id, held) in memberships.store.memberships_in_force() {
             if held.role != crate::membership::record::Role::Member
                 || held.status != crate::membership::record::Status::Active
             {
@@ -3395,6 +3669,7 @@ impl HostApi {
                     tasks: tasks(&join.requested.tasks)?,
                     name: join.name.clone(),
                     groups: join.groups.clone(),
+                    authority: join.coordinator.authority.as_ref().map(Into::into),
                 },
             )
             .await
@@ -3521,6 +3796,7 @@ impl HostApi {
                     tasks: tasks(&handoff.requested.tasks)?,
                     name,
                     groups: (!groups.is_empty()).then_some(groups),
+                    authority: handoff.coordinator.authority.as_ref().map(Into::into),
                 },
             )
             .await
