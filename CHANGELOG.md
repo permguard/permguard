@@ -56,6 +56,9 @@ is cut.
 - **A token lives one hour at most under `production`, as under `regulated`.**
   A `requested_lifetime` above 3600 seconds is refused `invalid_request` from `production` up; `development` keeps 24 hours.
   A client that asked for longer tokens under `production` asks for one hour, or none, and renews.
+- **`regulated` keeps `control.attest` and `data.attest` in a PKCS#11 token or a KMS.**
+  The two rings take the Host's custody, `operations.keys.custody`; a `regulated` Host that opens either with `file` custody refuses to start naming the ring, and the chart refuses to render it.
+  A KMS is allowed for them: they sign head statements and sealed batches outside a decision's wait.
 - **A pull verifies a head statement only under the `control.attest` set it names.**
   The key ring a server answers must digest to the statement's `key_set_digest` at its epoch, and the ring may neither go back nor fork at one epoch against the checkpoint, on every pull, `push` and `verify`, not only a member's.
 - **The token endpoint spends no Argon2id work on an access key it does not hold, and logs every refusal with its source.**

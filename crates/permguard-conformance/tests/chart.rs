@@ -1272,6 +1272,14 @@ dataPlane:
         ),
         "host.identity",
     );
+    // Iteration 06, D11: the attestation rings take the Host's custody, so a Host custody of
+    // `file` is refused even when the identity and operations rings are in a token.
+    refused(
+        &group(
+            "      assurance:\n        profile: regulated\n        custody:\n          provider: file\n          identity: pkcs11\n          operations: pkcs11\n          pkcs11: { module: /m.so, tokenLabel: t, pinRef: p }\n",
+        ),
+        "`data.attest`",
+    );
 }
 
 /// The Authority Plane's `authority.tokens` ring follows the same rule, on a unit that runs a Control
@@ -1342,7 +1350,7 @@ dataPlane:
       assurance:
         profile: regulated
         custody:
-          provider: file
+          provider: kms
           identity: kms
           operations: pkcs11
           kms: { address: \"https://vault:8200\", tokenRef: vault-token }

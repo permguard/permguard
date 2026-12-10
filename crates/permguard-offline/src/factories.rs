@@ -68,6 +68,27 @@ pub fn ring_policy(config: &Config) -> Policy {
     }
 }
 
+/// Refuses `ring`, an attestation ring that takes the Host's custody, outside a PKCS#11 token or a
+/// KMS under `regulated` (iteration 06, D11). It signs head statements or sealed batches, outside a
+/// decision's wait, so a KMS is allowed; response signing on the decision path keeps its own rule.
+fn attestation_custody(config: &Config, ring: &str) -> anyhow::Result<()> {
+    use permguard_core::assurance::AssuranceProfile;
+    use permguard_core::config::KeyCustody;
+
+    let custody = config.keys_custody_of(ring);
+    if config.assurance().profile() == AssuranceProfile::Regulated
+        && !matches!(custody, KeyCustody::Pkcs11 | KeyCustody::Kms)
+    {
+        anyhow::bail!(
+            "the `regulated` profile keeps `{ring}` in a PKCS#11 token or a KMS, and its custody, \
+             the Host's, is `{}`: set {} (operations.keys.custody)",
+            custody.as_str(),
+            permguard_core::config::SETTING_KEYS_CUSTODY
+        );
+    }
+    Ok(())
+}
+
 /// The Control Plane's ring, `control.attest`, under `host/keys`: it signs what the Control
 /// Plane serves, NOTP head statements today. Its legacy directory (`keys/control` on the
 /// volume, or the configured one) is migrated once.
@@ -78,6 +99,7 @@ pub fn control_signing_keys_for(
     if !config.control_signing_keys_enabled() {
         return Ok(None);
     }
+    attestation_custody(config, CONTROL_ATTEST)?;
 
     Ok(Some(rings.open(
         CONTROL_ATTEST,
@@ -96,6 +118,7 @@ pub fn data_signing_keys_for(
     if !config.data_signing_keys_enabled() {
         return Ok(None);
     }
+    attestation_custody(config, DATA_ATTEST)?;
 
     Ok(Some(rings.open(
         DATA_ATTEST,
@@ -279,6 +302,45 @@ mod tests {
         )
         .expect("the ring opens");
         assert_eq!(ring.id(), AUTHORITY_TOKENS);
+    }
+
+    /// Iteration 06, D11: under `regulated` the attestation rings, which take the Host's custody,
+    /// are kept in a PKCS#11 token or a KMS; `production` keeps `file`.
+    #[test]
+    fn regulated_keeps_the_attestation_rings_in_a_token_or_a_kms() {
+        for ring in [CONTROL_ATTEST, DATA_ATTEST] {
+            for custody in ["file", "development"] {
+                let refused = attestation_custody(
+                    &config(&[
+                        (SETTING_ASSURANCE_PROFILE, "regulated"),
+                        (SETTING_KEYS_CUSTODY, custody),
+                    ]),
+                    ring,
+                )
+                .expect_err(custody);
+                let said = format!("{refused:#}");
+                assert!(said.contains(ring), "{said}");
+                assert!(said.contains("PKCS#11 token or a KMS"), "{said}");
+            }
+            for custody in ["pkcs11", "kms"] {
+                attestation_custody(
+                    &config(&[
+                        (SETTING_ASSURANCE_PROFILE, "regulated"),
+                        (SETTING_KEYS_CUSTODY, custody),
+                    ]),
+                    ring,
+                )
+                .expect(custody);
+            }
+            attestation_custody(
+                &config(&[
+                    (SETTING_ASSURANCE_PROFILE, "production"),
+                    (SETTING_KEYS_CUSTODY, "file"),
+                ]),
+                ring,
+            )
+            .expect("production keeps file");
+        }
     }
 
     /// `regulated` keeps the ring in a token or a KMS, whatever the Host's custody; and no profile

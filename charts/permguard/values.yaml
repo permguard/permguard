@@ -333,8 +333,9 @@ dataPlane:
     # the Host's private keys are held: `provider` (`development`, `file`, `pkcs11`, `kms`), the
     # `identity`, `operations` and, on a Control Plane, `tokens` (`authority.tokens`) rings when they
     # differ, and the `pkcs11` (`module`, `tokenLabel`, `pinRef`) or `kms` (`address`, `mount`,
-    # `tokenRef`, `ca`) references. `regulated` keeps `host.identity`, `host.operations` and
-    # `authority.tokens` in `pkcs11` or `kms`, and the chart refuses it otherwise.
+    # `tokenRef`, `ca`) references. `regulated` keeps `host.identity`, `host.operations`,
+    # `authority.tokens` and, through `provider`, `control.attest` and `data.attest` in `pkcs11` or
+    # `kms`, and the chart refuses it otherwise.
     # Where decisions are recorded, `host.operations` stays out of a remote KMS: it signs while a
     # decision waits (TS-4).
     assurance:

@@ -583,6 +583,10 @@ above). Dual control is in force by the `regulated` profile itself and has no va
 {{- fail (printf "%s: the `regulated` profile keeps `%s` in HSM or KMS custody (pkcs11 or kms), and its custody is `%s`: state assurance.custody (provider, or the ring's own identity/operations/tokens) with its references." $label $ring (get $rings $ring)) }}
 {{- end }}
 {{- end }}
+{{- /* Iteration 06, D11: `control.attest` and `data.attest` take the Host's custody, and `regulated` keeps them in a token or a KMS too. */ -}}
+{{- if not (has $host (list "pkcs11" "kms")) }}
+{{- fail (printf "%s: the `regulated` profile keeps `control.attest` and `data.attest`, which take the Host's custody, in HSM or KMS custody (pkcs11 or kms), and the Host's custody is `%s`: state assurance.custody.provider with its references." $label $host) }}
+{{- end }}
 {{- if and $unit.tls $unit.tls.terminatedUpstream }}
 {{- fail (printf "%s: the `regulated` profile serves TLS end to end, and its public listener is terminated upstream." $label) }}
 {{- end }}
