@@ -165,11 +165,7 @@ pub fn verify_statement(
             "the key ring is not the `control.attest` set the head statement names".to_owned(),
         );
     }
-    crate::pull::ring_continuity(
-        checkpoint,
-        statement.ring_epoch,
-        &statement.key_set_digest,
-    )?;
+    crate::pull::ring_continuity(checkpoint, statement.ring_epoch, &statement.key_set_digest)?;
 
     if statement.zone != expected_zone || statement.ledger != expected_ledger {
         return Err(format!(

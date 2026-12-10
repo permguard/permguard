@@ -548,7 +548,10 @@ mod tests {
         assert_eq!(fetched.objects, vec![b"object".to_vec()]);
         let keys: serde_json::Value =
             serde_json::from_slice(&remote.keyring().expect("the ring")).expect("a JWKS");
-        assert_eq!(keys["keys"][0]["kid"], serde_json::json!(kid_of(&keypair(1))));
+        assert_eq!(
+            keys["keys"][0]["kid"],
+            serde_json::json!(kid_of(&keypair(1)))
+        );
 
         let carried = carried.lock().expect("the log").clone();
         assert_eq!(

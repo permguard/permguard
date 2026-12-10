@@ -234,7 +234,11 @@ fn a_statement_for_another_ref_is_refused() {
     let mut foreign = statement(1, b"x");
     foreign.r#ref = "feature/other".into();
 
-    let error = refused(&jwks_for(&key), &signed(&foreign, kid(&key).as_bytes(), &key), None);
+    let error = refused(
+        &jwks_for(&key),
+        &signed(&foreign, kid(&key).as_bytes(), &key),
+        None,
+    );
     assert!(error.contains("attests the ref `feature/other`"), "{error}");
 }
 
@@ -357,15 +361,8 @@ fn a_bare_thumbprint_kid_selects_only_the_key_it_is_the_thumbprint_of() {
     )
     .expect("a thumbprint");
     let envelope = signed(&statement(1, b"new"), thumbprint.as_bytes(), &key);
-    verify_statement(
-        &jwks_for(&key),
-        &envelope,
-        ZONE,
-        LEDGER,
-        REF,
-        None,
-    )
-    .expect("the legacy kid selects its key");
+    verify_statement(&jwks_for(&key), &envelope, ZONE, LEDGER, REF, None)
+        .expect("the legacy kid selects its key");
 
     let other = keypair();
     let error = refused(&jwks_for(&other), &envelope, None);
@@ -394,17 +391,16 @@ fn a_p256_ring_statement_verifies_against_its_ec_key() {
     let mut named = statement(1, b"x");
     named.key_set_digest = permguard_client::verify::key_set_digest_of(jwks.as_bytes(), 1)
         .expect("the P-256 set digests");
-    let envelope =
-        SignedHead::sign_with(&named, Suite::P256Sha256V1, p1.as_bytes(), |bytes| {
-            key.sign(bytes)
-                .map(|signature| signature.to_vec())
-                .map_err(|error| {
-                    permguard_objects::statement::StatementError::Signer(error.to_string())
-                })
-        })
-        .expect("signs")
-        .encode()
-        .expect("encodes");
+    let envelope = SignedHead::sign_with(&named, Suite::P256Sha256V1, p1.as_bytes(), |bytes| {
+        key.sign(bytes)
+            .map(|signature| signature.to_vec())
+            .map_err(|error| {
+                permguard_objects::statement::StatementError::Signer(error.to_string())
+            })
+    })
+    .expect("signs")
+    .encode()
+    .expect("encodes");
 
     verify_statement(jwks.as_bytes(), &envelope, ZONE, LEDGER, REF, None)
         .expect("the P-256 statement verifies");
@@ -453,7 +449,10 @@ fn a_key_not_published_under_its_thumbprint_is_refused() {
         r#"{{"keys":[{{"kid":"k1","kty":"OKP","crv":"Ed25519","x":"{x}","alg":"EdDSA"}}]}}"#
     );
     let error = refused(jwks.as_bytes(), &envelope, None);
-    assert!(error.contains("not published under its thumbprint"), "{error}");
+    assert!(
+        error.contains("not published under its thumbprint"),
+        "{error}"
+    );
 }
 
 /// D7: the ring never goes back, nor forks at one epoch, against the checkpoint, on every
