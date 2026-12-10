@@ -249,22 +249,26 @@ permguard host members revoke plan [OPTIONS] --reason <REASON> --out <FILE> <ID>
 permguard host members revoke run [OPTIONS] --confirm-file <FILE> <ID>
 permguard host members sessions [OPTIONS] [ID]
 permguard host members verify [OPTIONS] <ID>
+permguard host members control replace [OPTIONS] --invitation <FILE> --reason <REASON>
+permguard host members control release [OPTIONS] --reason <REASON>
 ```
 
-| Command                        | What it does                                                                          |
-| ------------------------------ | ------------------------------------------------------------------------------------- |
-| `invite create`                | creates a one-time invitation and prints its private handoff once                     |
-| `invite list`, `invite revoke` | lists invitations without their tokens; revokes an unused one                         |
-| `join`                         | on the member: joins a coordinator with the invitation handoff file                   |
-| `pending`                      | lists pending enrollment requests                                                     |
-| `approve`, `reject`            | approves, and optionally narrows, or rejects a pending membership                     |
-| `record`                       | renames a member or changes its groups                                                |
-| `list`, `get`                  | lists memberships; gets one                                                           |
-| `sync`                         | on the member: fetches the coordinator's manifests, activating an approved membership |
-| `suspend`, `resume`, `fence`   | suspends or resumes a membership; fences it and all its sessions                      |
-| `revoke plan`, `revoke run`    | revokes a membership in two steps                                                     |
-| `sessions`                     | lists live task sessions, for one member or for all                                   |
-| `verify`                       | proves a member now, or schedules its next inbound proof                              |
+| Command                        | What it does                                                                           |
+| ------------------------------ | -------------------------------------------------------------------------------------- |
+| `invite create`                | creates a one-time invitation and prints its private handoff once                      |
+| `invite list`, `invite revoke` | lists invitations without their tokens; revokes an unused one                          |
+| `join`                         | on the member: joins a coordinator with the invitation handoff file                    |
+| `pending`                      | lists pending enrollment requests                                                      |
+| `approve`, `reject`            | approves, and optionally narrows, or rejects a pending membership                      |
+| `record`                       | renames a member or changes its groups                                                 |
+| `list`, `get`                  | lists memberships; gets one                                                            |
+| `sync`                         | on the member: fetches the coordinator's manifests, activating an approved membership  |
+| `suspend`, `resume`, `fence`   | suspends or resumes a membership; fences it and all its sessions                       |
+| `revoke plan`, `revoke run`    | revokes a membership in two steps                                                      |
+| `sessions`                     | lists live task sessions, for one member or for all                                    |
+| `verify`                       | proves a member now, or schedules its next inbound proof                               |
+| `control replace`              | on the member: moves it to another `control` coordinator once its streams have shipped |
+| `control release`              | on the member: ends every `control` membership it holds, its coordinator asked         |
 
 | Flag                               | Meaning                                                                         |
 | ---------------------------------- | ------------------------------------------------------------------------------- |
@@ -280,6 +284,9 @@ permguard host members verify [OPTIONS] <ID>
 | `--assurance-result <FILE>`        | `approve`: a closed JSON `AssuranceOffer` file                                  |
 | `--expected-revision <N>`          | the membership revision the operator read                                       |
 | `--reason <REASON>`                | the accountable reason for the transition                                       |
+| `--invitation <FILE>`              | `control replace`: the new coordinator's invitation handoff file                |
+| `--drain-timeout <SECONDS>`        | `control replace`: how long the streams may take to ship, 60 unless given       |
+| `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept          |
 
 ```sh
 permguard host members invite create --selector zone/acme/ledger/main --tasks tasks.json
@@ -288,9 +295,13 @@ permguard host members pending
 permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
 permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
+permguard host members control replace --invitation new-coordinator.json --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --reason "move to us-east"
 ```
 
-Without `--pin-fingerprint`, `join` requires an exact local pin for the coordinator's URL and Host id: see `host identity pin add`.
+Without `--pin-fingerprint`, `join` and `control replace` require an exact local pin for the coordinator's URL and Host id: see `host identity pin add`.
+
+The tasks that mirror policies, ship decisions and events, import events and deliver zone keys are of the `control` kind: a member holds them with one coordinator, under the same Authority Plane, and a join that would add a second is refused `membership_conflict`.
+`control replace` checks the new invitation first, waits until every stream has shipped, revokes the coordinator in force and joins the new one; one that cannot ship in time is refused `control_not_drained` and changes nothing.
 
 A Host started with `PERMGUARD_HOST_JOIN_INVITATION_FILE` and `PERMGUARD_HOST_JOIN_PIN_FINGERPRINT` joins on its own when it starts, with `PERMGUARD_HOST_JOIN_NAME` and `PERMGUARD_HOST_JOIN_GROUPS` when the invitation leaves them open.
 The pinned fingerprint proves the coordinator's identity, and the Host listeners' TLS still has to hold beneath it: each Host checks the other's certificate.

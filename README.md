@@ -66,6 +66,7 @@ Containers and pods have their own network namespaces; standalone binaries that 
 - **Audit.** Trails per class and resource, hash-chained, with signed checkpoints.
 - **Membership.** Host-to-Host trust is direct, never transitive: every remote action names one membership, task, scope and epoch.
   A membership covers one plane, so a member that mirrors policies (`policy.mirror`, `plane/control/...`) and ships decisions (`decisions.ship`, `plane/data/...`) holds two, one invitation each.
+  Both are of the `control` kind, which a member holds with one coordinator under one Authority Plane; `permguard host members control replace` moves it to another once its streams have shipped.
 - **Streams.** Decisions and events leave as signed, ordered batches with acknowledgements, retention and recovery.
 - **Storage and lifecycle.** Files are the canonical backend, with one writer per volume, fsync ordering, application-consistent backup and offline restore.
 - **Assurance.** A deployment declares `development`, `production` or `regulated`, and publishes every relaxation it takes.
