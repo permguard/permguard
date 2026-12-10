@@ -1312,13 +1312,15 @@ mod tests {
         }
 
         fn held(&self) -> bool {
-            self.kept
-                .fetch_update(
-                    std::sync::atomic::Ordering::SeqCst,
-                    std::sync::atomic::Ordering::SeqCst,
-                    |left| left.checked_sub(1),
-                )
-                .is_ok()
+            use std::sync::atomic::Ordering::SeqCst;
+            let mut left = self.kept.load(SeqCst);
+            while left > 0 {
+                match self.kept.compare_exchange(left, left - 1, SeqCst, SeqCst) {
+                    Ok(_) => return true,
+                    Err(now) => left = now,
+                }
+            }
+            false
         }
     }
 
