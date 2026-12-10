@@ -498,6 +498,42 @@ pub struct MemberView {
     /// The member's groups: the manifest's, or while pending the ones requested.
     #[serde(default)]
     pub groups: Vec<String>,
+    /// `control`, or `null` for a membership of no kind (iteration 05, decision C1).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// On a member, for a live `control` membership: `in_force`, or `ignored` when another
+    /// coordinator is in force (iteration 05, decision C6); `null` otherwise.
+    #[serde(default)]
+    pub control_state: Option<String>,
+    /// On a member, the address it dials its coordinator at; `null` on a coordinator.
+    #[serde(default)]
+    pub coordinator_address: Option<String>,
+    /// The other Host's Authority Plane, as the enrollment carried it (iteration 05, decision
+    /// C7); `null` for a membership enrolled before.
+    #[serde(default)]
+    pub authority: Option<AuthorityView>,
+    /// The difference the last pass found between the two Hosts' Authority Planes, both named;
+    /// `null` when none.
+    #[serde(default)]
+    pub authority_mismatch: Option<String>,
+    /// On a coordinator, where the member last said it is reached, labelled member-reported
+    /// (iteration 05, decision C8); `null` on a member and before the first report.
+    #[serde(default)]
+    pub member_endpoints: Option<MemberEndpointsView>,
+}
+
+/// Where a member said it is reached: informative, never dialed by the coordinator (iteration 05,
+/// decision C8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberEndpointsView {
+    /// Its Host listener; `null` when it reports none.
+    #[serde(default)]
+    pub admin: Option<String>,
+    /// Its Server Host; `null` when it reports none.
+    #[serde(default)]
+    pub telemetry: Option<String>,
+    /// When the coordinator received them, RFC 3339.
+    pub reported_at: String,
 }
 
 /// One resource of a member's report, as the member stated it.
@@ -742,6 +778,10 @@ struct Viewing<'a> {
     coordinator: Option<[u8; 16]>,
     now: u64,
     store: &'a Store,
+    /// The `control` memberships this Host ignores, read once per answer (iteration 05, C6).
+    ignored: std::collections::BTreeMap<[u8; 16], [u8; 16]>,
+    /// The differences of Authority Plane the last passes found (iteration 05, C7).
+    drift: std::collections::BTreeMap<[u8; 16], String>,
 }
 
 impl AssuranceView {
@@ -786,10 +826,13 @@ pub struct AuditForkView {
 
 impl MemberView {
     fn of(held: &Held, viewing: &Viewing<'_>) -> Self {
+        use crate::membership::record::MembershipKind;
         let (selector, tasks) = match &held.manifest {
             Some((manifest, ..)) => (&manifest.selector, &manifest.tasks),
             None => (&held.request.selector, &held.request.tasks),
         };
+        let id = &held.request.membership_id;
+        let kind = MembershipKind::of(tasks);
         let binding = held
             .manifest
             .as_ref()
@@ -926,6 +969,34 @@ impl MemberView {
             groups: match &held.manifest {
                 Some((manifest, ..)) => manifest.member_record.groups.clone(),
                 None => held.request.groups.clone().unwrap_or_default(),
+            },
+            kind: kind.map(|kind| kind.as_str().to_owned()),
+            control_state: (held.role == Role::Member
+                && !held.status.is_terminal()
+                && kind == Some(MembershipKind::Control))
+            .then(|| {
+                if viewing.ignored.contains_key(id) {
+                    "ignored"
+                } else {
+                    "in_force"
+                }
+                .to_owned()
+            }),
+            coordinator_address: match held.role {
+                Role::Member => held.request.coordinator_address.clone(),
+                Role::Coordinator => None,
+            },
+            authority: held.request.authority.clone().map(Into::into),
+            authority_mismatch: viewing.drift.get(id).cloned(),
+            member_endpoints: match held.role {
+                Role::Coordinator => viewing.store.reported_endpoints(id).map(|(endpoints, at)| {
+                    MemberEndpointsView {
+                        admin: endpoints.admin,
+                        telemetry: endpoints.telemetry,
+                        reported_at: rfc3339(at),
+                    }
+                }),
+                Role::Member => None,
             },
         }
     }
@@ -1373,6 +1444,8 @@ impl HostApi {
                 .map(crate::identity::Identity::host_id),
             now: self.time.now_secs(),
             store: &memberships.store,
+            ignored: memberships.store.ignored(),
+            drift: memberships.store.authority_drift(),
         }
     }
 

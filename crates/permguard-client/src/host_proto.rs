@@ -183,6 +183,23 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
         member_id: member.member_id,
         name: member.name,
         groups: member.groups,
+        kind: member.kind,
+        control_state: member.control_state,
+        coordinator_address: member.coordinator_address,
+        authority: member
+            .authority
+            .map(|authority| permguard_host::api::members::AuthorityView {
+                issuer: authority.issuer,
+                audience: authority.audience,
+            }),
+        authority_mismatch: member.authority_mismatch,
+        member_endpoints: member.member_endpoints.map(|endpoints| {
+            permguard_host::api::members::MemberEndpointsView {
+                admin: endpoints.admin,
+                telemetry: endpoints.telemetry,
+                reported_at: endpoints.reported_at,
+            }
+        }),
         audit_forks: member
             .audit_forks
             .into_iter()

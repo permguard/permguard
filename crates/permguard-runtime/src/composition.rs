@@ -2536,6 +2536,12 @@ impl Composition {
         // The Authority Plane this Host trusts, what each `control` relationship compares
         // (iteration 05, decision C7): held before any membership session is served.
         members.hold_authority(Arc::clone(&trust));
+        // Where this Host is reached, as its discovery publishes it, for its coordinators
+        // (iteration 05, decisions C8 and I6).
+        members.hold_endpoints(permguard_host::membership::record::Endpoints::dialable(
+            permguard_core::planes::discovery::host_api_base(config),
+            permguard_core::planes::discovery::host_http_base(config),
+        ));
 
         // The Host API facade (WP-2.5), when the deployment has a Host listener: the replay
         // journal on the volume, the grant store, every ring this process composes and the

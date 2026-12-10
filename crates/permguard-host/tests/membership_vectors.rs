@@ -127,6 +127,7 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
         binding: hex(&v["ring_statement"]["binding"]),
     };
     let request = EnrollRequest {
+        endpoints: None,
         capabilities: vec![capability()],
         invite_id,
         token_proof: proof,

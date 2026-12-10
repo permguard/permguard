@@ -163,6 +163,19 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
         member_id: view.member_id,
         name: view.name,
         groups: view.groups,
+        kind: view.kind,
+        control_state: view.control_state,
+        coordinator_address: view.coordinator_address,
+        authority: view.authority.map(|authority| v1::MembershipAuthority {
+            issuer: authority.issuer,
+            audience: authority.audience,
+        }),
+        authority_mismatch: view.authority_mismatch,
+        member_endpoints: view.member_endpoints.map(|endpoints| v1::MemberEndpoints {
+            admin: endpoints.admin,
+            telemetry: endpoints.telemetry,
+            reported_at: endpoints.reported_at,
+        }),
         audit_forks: view
             .audit_forks
             .into_iter()
@@ -874,6 +887,12 @@ mod tests {
             member_id: None,
             name: None,
             groups: Vec::new(),
+            kind: None,
+            control_state: None,
+            coordinator_address: None,
+            authority: None,
+            authority_mismatch: None,
+            member_endpoints: None,
             membership_id: "0190a5c3-0000-7000-8000-000000000044".to_owned(),
             role: "coordinator".to_owned(),
             status: "active".to_owned(),

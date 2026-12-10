@@ -134,7 +134,8 @@
         { "label": 7, "name": "capabilities", "type": "array<map:capability>", "occurs": "required", "note": "the contracts the member registered, in order, each once, at most 64 (WP-4.4)" },
         { "label": 8, "name": "name", "type": "text", "occurs": "optional", "note": "the member name requested; the approval decides" },
         { "label": 9, "name": "groups", "type": "array<text>", "occurs": "optional", "note": "the groups requested, sorted, each once; the approval decides" },
-        { "label": 10, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the member's Authority Plane, sent only when the invitation's handoff named the coordinator's (iteration 05, C7)" }
+        { "label": 10, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the member's Authority Plane, sent only when the invitation's handoff named the coordinator's (iteration 05, C7)" },
+        { "label": 11, "name": "endpoints", "type": "map:endpoints", "occurs": "optional", "note": "where the member is reached, sent only when the invitation's handoff named the coordinator's Authority Plane (iteration 05, C8)" }
       ]
     },
     "pending": {
@@ -170,7 +171,8 @@
         { "label": 1, "name": "action", "type": "text", "occurs": "required", "note": "fetch or revoke" },
         { "label": 2, "name": "membership_id", "type": "bytes", "occurs": "required", "note": "the one the session names" },
         { "label": 3, "name": "held_epoch", "type": "uint", "occurs": "optional", "note": "the epoch the member holds: the answer carries the manifests after it" },
-        { "label": 4, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the member's Authority Plane, sent only when its pending membership holds the coordinator's (iteration 05, C7)" }
+        { "label": 4, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the member's Authority Plane, sent only when its pending membership holds the coordinator's (iteration 05, C7)" },
+        { "label": 5, "name": "endpoints", "type": "map:endpoints", "occurs": "optional", "note": "where the member is reached, sent only when its pending membership holds the coordinator's Authority Plane (iteration 05, C8)" }
       ]
     },
     "membership_answer": {
@@ -187,6 +189,13 @@
       "fields": [
         { "label": 1, "name": "issuer", "type": "text", "occurs": "optional", "note": "normalized without a trailing slash; absent when the Host trusts no Authority Plane" },
         { "label": 2, "name": "audience", "type": "text", "occurs": "required" }
+      ]
+    },
+    "endpoints": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "admin", "type": "text", "occurs": "optional", "note": "the Host listener: an `http` or `https` URL of at most 512 bytes" },
+        { "label": 2, "name": "telemetry", "type": "text", "occurs": "optional", "note": "the Server Host: an `http` or `https` URL of at most 512 bytes" }
       ]
     },
     "journal_entry": {

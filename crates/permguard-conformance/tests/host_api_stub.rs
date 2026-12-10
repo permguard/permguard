@@ -220,6 +220,8 @@ const SHAPED: &[&str] = &[
     "AcceptImportGapsResponse",
     // The Authority Plane of a `control` relationship (iteration 05, WP-38.3).
     "MembershipAuthority",
+    // Where a member said it is reached (iteration 05, WP-38.4).
+    "MemberEndpoints",
 ];
 
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.

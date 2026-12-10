@@ -117,6 +117,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         authority: None,
     };
     let request = EnrollRequest {
+        endpoints: None,
         capabilities: crate::membership::tests::member_capabilities(),
         invite_id: host(0x33).host_id,
         token_proof: [1; 64],
@@ -154,6 +155,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         statements: Vec::new(),
     };
     let membership = MembershipRequest {
+        endpoints: None,
         action: Action::Revoke,
         membership_id: host(0x44).host_id,
         held_epoch: Some(3),
@@ -988,4 +990,55 @@ fn a_retiring_pin_needs_a_later_current_set_and_a_cutover_names_its_streams_once
         acknowledgement
     );
     assert!(Acknowledgement::decode(&vec![0xA0; 2048]).is_err());
+}
+
+/// C8 and I6: a member reports an endpoint only when a peer can dial it, and a coordinator
+/// refuses a request reporting one that is not an `http` or `https` URL of at most 512 bytes
+/// (iteration 05, WP-38.4).
+#[test]
+fn an_endpoint_is_reported_only_when_a_peer_can_dial_it() {
+    let reported = Endpoints::dialable(
+        Some("https://ops.acme.example:5444".to_owned()),
+        Some("http://0.0.0.0:5443".to_owned()),
+    );
+    assert_eq!(
+        reported,
+        Endpoints {
+            admin: Some("https://ops.acme.example:5444".to_owned()),
+            telemetry: None,
+        },
+        "a bind on every interface is dialable by nobody"
+    );
+    for refused in [
+        "ftp://ops.acme.example".to_owned(),
+        "https://".to_owned(),
+        "https://ops acme".to_owned(),
+        format!("https://{}", "a".repeat(ENDPOINT_MAX_BYTES)),
+        "https://[::]:5444".to_owned(),
+        "https://0.0.0.0:5444/host".to_owned(),
+    ] {
+        assert_eq!(
+            Endpoints::dialable(Some(refused.clone()), None),
+            Endpoints::default(),
+            "{refused}"
+        );
+    }
+
+    let request = |endpoints: Endpoints| MembershipRequest {
+        action: Action::Fetch,
+        membership_id: [7; 16],
+        held_epoch: Some(1),
+        authority: None,
+        endpoints: Some(endpoints),
+    };
+    let sent = request(reported.clone());
+    assert_eq!(
+        MembershipRequest::decode(&sent.encode().expect("encodes")).expect("decodes"),
+        sent
+    );
+    let forged = request(Endpoints {
+        admin: Some("javascript:alert(1)".to_owned()),
+        telemetry: None,
+    });
+    MembershipRequest::decode(&forged.encode().expect("encodes")).expect_err("not an endpoint");
 }

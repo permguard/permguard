@@ -152,6 +152,9 @@ impl Coordinating {
                 "the enrollment answered without applying",
             ));
         }
+        // Where the member says it is reached, labelled member-reported (iteration 05, C8).
+        self.store
+            .note_endpoints(&pending.membership_id, request.endpoints.as_ref(), now);
         EnrollAnswer {
             membership_id: pending.membership_id,
             status: Status::Pending,
@@ -239,6 +242,9 @@ impl Coordinating {
                 request.authority.as_ref(),
             )
             .map_err(of)?;
+        // Where the member says it is reached now (iteration 05, C8): answered, so the member's.
+        self.store
+            .note_endpoints(&id, request.endpoints.as_ref(), self.time.now_secs());
         // The member holds the manifest in force now: what the activation gate waits for
         // (WP-4.5).
         if let Some(epoch) = self

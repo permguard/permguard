@@ -1370,6 +1370,10 @@ fn membership_samples() -> Vec<Sample> {
                 "permguard",
             )
         }),
+        endpoints: held.map(|_| permguard_host::membership::record::Endpoints {
+            admin: Some("https://dp-eu-1.acme:5443".to_owned()),
+            telemetry: Some("https://dp-eu-1.acme:5444".to_owned()),
+        }),
     };
     let decoder =
         |decode: fn(&[u8]) -> Result<(), String>| -> Option<Decoder> { Some(Box::new(decode)) };
@@ -1930,6 +1934,10 @@ fn membership_samples() -> Vec<Sample> {
                     Some("https://authority.acme"),
                     "permguard",
                 )),
+                endpoints: Some(permguard_host::membership::record::Endpoints {
+                    admin: Some("https://dp-eu-1.acme:5443".to_owned()),
+                    telemetry: Some("https://dp-eu-1.acme:5444".to_owned()),
+                }),
             }
             .encode()
             .expect("encodes"),
@@ -1938,6 +1946,9 @@ fn membership_samples() -> Vec<Sample> {
                 "enroll_request.groups",
                 "enroll_request.authority",
                 "authority.issuer",
+                "enroll_request.endpoints",
+                "endpoints.admin",
+                "endpoints.telemetry",
             ],
             decoder(|bytes| verdict(EnrollRequest::decode(bytes))),
         ),
@@ -1958,6 +1969,35 @@ fn membership_samples() -> Vec<Sample> {
                 name: None,
                 groups: None,
                 authority: None,
+                // Reported by a member bound on every interface: the map, with neither address.
+                endpoints: Some(permguard_host::membership::record::Endpoints {
+                    admin: None,
+                    telemetry: None,
+                }),
+            }
+            .encode()
+            .expect("encodes"),
+            &["enroll_request.endpoints"],
+            decoder(|bytes| verdict(EnrollRequest::decode(bytes))),
+        ),
+        sample(
+            "enroll_request",
+            EnrollRequest {
+                capabilities: vec![permguard_host::membership::record::Capability {
+                    task_type: permguard_host::membership::record::TaskType::DecisionsShip,
+                    version: 1,
+                    role: permguard_host::membership::record::ContractRole::Provider,
+                }],
+                invite_id: SCOPE_ID,
+                token_proof: [1; 64],
+                selector: Selector::parse("plane/data/*").expect("a selector"),
+                tasks: vec![task.clone()],
+                member: host(ZONE_ID),
+                ring_statements: vec![statement.clone()],
+                name: None,
+                groups: None,
+                authority: None,
+                endpoints: None,
             }
             .encode()
             .expect("encodes"),
@@ -2000,6 +2040,9 @@ fn membership_samples() -> Vec<Sample> {
             &[
                 "membership_request.held_epoch",
                 "membership_request.authority",
+                "membership_request.endpoints",
+                "endpoints.admin",
+                "endpoints.telemetry",
                 "authority.issuer",
             ],
             decoder(|bytes| verdict(MembershipRequest::decode(bytes))),

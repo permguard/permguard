@@ -288,6 +288,7 @@ fn request(
     exporter: &[u8; 32],
 ) -> EnrollRequest {
     EnrollRequest {
+        endpoints: None,
         capabilities: member_capabilities(),
         invite_id: invitation.invite_id,
         token_proof: token_proof(
@@ -1386,6 +1387,7 @@ fn a_member_may_be_orphaned_and_a_terminal_membership_may_not() {
 #[test]
 fn the_request_actions_read_back() {
     let request = MembershipRequest {
+        endpoints: None,
         action: Action::Fetch,
         membership_id: [1; 16],
         held_epoch: None,
@@ -2267,6 +2269,88 @@ pub(crate) mod protocol {
         assert!(m.host.store.authority_drift().is_empty());
     }
 
+    /// C8: a member reports where it is reached at its enrollment and at every fetch, and its
+    /// coordinator keeps the last report; a coordinator that named no pair, an older one, is sent
+    /// none (iteration 05, WP-38.4).
+    #[tokio::test]
+    async fn a_member_reports_where_it_is_reached_at_enrollment_and_every_fetch() {
+        let (c, m) = (Side::new("reach-c", true), Side::new("reach-m", false));
+        trusting(&c, Some("https://authority.acme"), "permguard");
+        trusting(&m, Some("https://authority.acme"), "permguard");
+        let first = record::Endpoints::dialable(
+            Some("https://member.acme.example:5444".to_owned()),
+            Some("http://member.acme.example:5443".to_owned()),
+        );
+        m.host.store.hold_endpoints(first.clone());
+        let (invitation, token) = invite(
+            &c.host,
+            Some(m.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m,
+            coordinator: &c,
+            tamper: false,
+        };
+        let who = || Who::Principal("spiffe://acme/operators/member".to_owned());
+        let id = member(&m, &loopback)
+            .join(who(), join_of(&c, &invitation, &token))
+            .await
+            .expect("joined")
+            .request
+            .membership_id;
+        assert_eq!(
+            c.host
+                .store
+                .reported_endpoints(&id)
+                .map(|(endpoints, _)| endpoints),
+            Some(first),
+            "reported at the enrollment"
+        );
+
+        let moved =
+            record::Endpoints::dialable(Some("https://member.acme.example:6444".to_owned()), None);
+        m.host.store.hold_endpoints(moved.clone());
+        member(&m, &loopback)
+            .sync(who(), &id)
+            .await
+            .expect("synced");
+        assert_eq!(
+            c.host
+                .store
+                .reported_endpoints(&id)
+                .map(|(endpoints, _)| endpoints),
+            Some(moved),
+            "the last report kept"
+        );
+
+        // A coordinator that named no pair reads no label of iteration 05: nothing is sent.
+        let (older, m2) = (Side::new("reach-older", true), Side::new("reach-m2", false));
+        m2.host.store.hold_endpoints(record::Endpoints::dialable(
+            Some("https://m2.acme.example:5444".to_owned()),
+            None,
+        ));
+        let (invitation, token) = invite(
+            &older.host,
+            Some(m2.host.identity.first_fingerprint().to_owned()),
+        );
+        let loopback = Loopback {
+            member: &m2,
+            coordinator: &older,
+            tamper: false,
+        };
+        let id = member(&m2, &loopback)
+            .join(who(), join_of(&older, &invitation, &token))
+            .await
+            .expect("joined")
+            .request
+            .membership_id;
+        member(&m2, &loopback)
+            .sync(who(), &id)
+            .await
+            .expect("synced");
+        assert_eq!(older.host.store.reported_endpoints(&id), None);
+    }
+
     /// C3 and C4: a member holding a `control` membership sends a second coordinator nothing:
     /// the join is refused before the enrollment, and that coordinator holds no membership
     /// (iteration 05, WP-38.1).
@@ -3044,6 +3128,7 @@ fn enroll_task(
         .map(|(_, ring)| member.statement(ring))
         .collect();
     let request = EnrollRequest {
+        endpoints: None,
         capabilities: declared,
         invite_id: invitation.invite_id,
         token_proof: token_proof(

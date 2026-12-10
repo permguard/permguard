@@ -432,6 +432,25 @@ message Member {
   repeated string groups = 21;
   // The member's audit trails whose checkpoint the coordinator refused as a fork (BUG-0154).
   repeated AuditFork audit_forks = 22;
+  // `control`; absent for a membership of no kind (iteration 05).
+  optional string kind = 23;
+  // On a member, for a live `control` membership: `in_force` or `ignored` (iteration 05).
+  optional string control_state = 24;
+  // On a member, the address it dials its coordinator at (iteration 05).
+  optional string coordinator_address = 25;
+  // The other Host's Authority Plane, as the enrollment carried it (iteration 05).
+  MembershipAuthority authority = 26;
+  // The difference the last pass found between the two Authority Planes (iteration 05).
+  optional string authority_mismatch = 27;
+  // On a coordinator, where the member last said it is reached (iteration 05).
+  MemberEndpoints member_endpoints = 28;
+}
+// Where a member said it is reached: informative, never dialed by the coordinator (iteration 05).
+message MemberEndpoints {
+  optional string admin = 1;
+  optional string telemetry = 2;
+  // When the coordinator received them, RFC 3339.
+  string reported_at = 3;
 }
 // One audit trail of a member whose checkpoint the coordinator refused as a fork (BUG-0154).
 message AuditFork {

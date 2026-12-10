@@ -1527,6 +1527,82 @@ fn optional_authority(map: &mut Labelled, label: i64) -> Result<Option<Authority
     map.optional_value(label)?.map(Authority::read).transpose()
 }
 
+/// The longest endpoint a member reports, in bytes (iteration 05, decision I6).
+pub const ENDPOINT_MAX_BYTES: usize = 512;
+
+/// Where a member is reached, as its own discovery publishes it (iteration 05, decision C8):
+/// its Host listener and its Server Host, each absent when it has none a peer can dial.
+/// Informative: a coordinator never dials them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Endpoints {
+    pub admin: Option<String>,
+    pub telemetry: Option<String>,
+}
+
+impl Endpoints {
+    /// The endpoints `admin` and `telemetry` name, each kept only when a peer can dial it: an
+    /// `http` or `https` URL of at most [`ENDPOINT_MAX_BYTES`], not bound on every interface.
+    pub fn dialable(admin: Option<String>, telemetry: Option<String>) -> Self {
+        let dialable = |url: Option<String>| {
+            url.filter(|url| {
+                endpoint(url).is_ok()
+                    && !url.split_once("://").is_some_and(|(_, rest)| {
+                        permguard_core::planes::discovery::is_wildcard_address(
+                            rest.split('/').next().unwrap_or(rest),
+                        )
+                    })
+            })
+        };
+        Self {
+            admin: dialable(admin),
+            telemetry: dialable(telemetry),
+        }
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        let mut pairs = Vec::new();
+        if let Some(admin) = &self.admin {
+            pairs.push((Value::Int(1), Value::Text(admin.clone())));
+        }
+        if let Some(telemetry) = &self.telemetry {
+            pairs.push((Value::Int(2), Value::Text(telemetry.clone())));
+        }
+        Value::Map(pairs)
+    }
+
+    pub(crate) fn read(value: Value) -> Result<Self, RecordError> {
+        let mut map = Labelled::from_value(value, "the endpoints")?;
+        let endpoints = Self {
+            admin: map.optional_text(1)?.map(endpoint).transpose()?,
+            telemetry: map.optional_text(2)?.map(endpoint).transpose()?,
+        };
+        map.finish()?;
+        Ok(endpoints)
+    }
+}
+
+/// `url`, when it is an endpoint a member may report: `http` or `https`, at most
+/// [`ENDPOINT_MAX_BYTES`], no whitespace or control character.
+fn endpoint(url: impl AsRef<str> + Into<String>) -> Result<String, RecordError> {
+    let text = url.as_ref();
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"));
+    if text.len() > ENDPOINT_MAX_BYTES
+        || rest.is_none_or(str::is_empty)
+        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(RecordError(format!(
+            "an endpoint is an `http` or `https` URL of at most {ENDPOINT_MAX_BYTES} bytes"
+        )));
+    }
+    Ok(url.into())
+}
+
+fn optional_endpoints(map: &mut Labelled, label: i64) -> Result<Option<Endpoints>, RecordError> {
+    map.optional_value(label)?.map(Endpoints::read).transpose()
+}
+
 /// An invitation, as the coordinator keeps it: never the token, only its hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invitation {
@@ -1620,6 +1696,9 @@ pub struct EnrollRequest {
     /// The Authority Plane the member trusts, when the invitation named the coordinator's
     /// (iteration 05, decision C7).
     pub authority: Option<Authority>,
+    /// Where the member is reached, when the invitation named the coordinator's pair: a
+    /// coordinator of iteration 05 (decisions C8 and I5).
+    pub endpoints: Option<Endpoints>,
 }
 
 impl EnrollRequest {
@@ -1642,6 +1721,9 @@ impl EnrollRequest {
         if let Some(authority) = &self.authority {
             pairs.push((Value::Int(10), authority.value()));
         }
+        if let Some(endpoints) = &self.endpoints {
+            pairs.push((Value::Int(11), endpoints.value()));
+        }
         encode(pairs)
     }
 
@@ -1659,6 +1741,7 @@ impl EnrollRequest {
             name: map.optional_text(8)?.map(member_name).transpose()?,
             groups: map.optional_array(9)?.map(read_groups).transpose()?,
             authority: optional_authority(&mut map, 10)?,
+            endpoints: optional_endpoints(&mut map, 11)?,
         };
         map.finish()?;
         Ok(request)
@@ -1826,6 +1909,9 @@ pub struct MembershipRequest {
     /// The Authority Plane the member trusts, when it holds its coordinator's (iteration 05,
     /// decision C7).
     pub authority: Option<Authority>,
+    /// Where the member is reached, when it holds its coordinator's pair (iteration 05,
+    /// decisions C8 and I5).
+    pub endpoints: Option<Endpoints>,
 }
 
 impl MembershipRequest {
@@ -1840,6 +1926,9 @@ impl MembershipRequest {
         if let Some(authority) = &self.authority {
             pairs.push((Value::Int(4), authority.value()));
         }
+        if let Some(endpoints) = &self.endpoints {
+            pairs.push((Value::Int(5), endpoints.value()));
+        }
         encode(pairs)
     }
 
@@ -1851,6 +1940,7 @@ impl MembershipRequest {
             membership_id: map.id(2)?,
             held_epoch: map.optional_uint(3)?,
             authority: optional_authority(&mut map, 4)?,
+            endpoints: optional_endpoints(&mut map, 5)?,
         };
         map.finish()?;
         Ok(request)

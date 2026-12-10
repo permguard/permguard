@@ -463,6 +463,9 @@ impl Member<'_> {
         // This Host's pair, shown only to a coordinator that named its own: an older one reads
         // no such label.
         let shown = join.authority.as_ref().and(self.store.authority());
+        // Where this Host is reached, reported only to a coordinator that named its pair: one
+        // that reads the label (iteration 05, decisions C8 and I5).
+        let endpoints = join.authority.as_ref().map(|_| self.store.endpoints());
         for task in &join.tasks {
             if !self
                 .capabilities
@@ -528,6 +531,7 @@ impl Member<'_> {
                 name: request_name.clone(),
                 groups: request_groups.clone(),
                 authority: shown.clone(),
+                endpoints: endpoints.clone(),
             }
             .encode()
             .map_err(|error| Refusal {
@@ -642,6 +646,11 @@ impl Member<'_> {
             membership_id: *id,
             held_epoch: Some(held.epoch()),
             authority: held.request.authority.as_ref().and(self.store.authority()),
+            endpoints: held
+                .request
+                .authority
+                .as_ref()
+                .map(|_| self.store.endpoints()),
         }
         .encode()?;
         let exchanged = self

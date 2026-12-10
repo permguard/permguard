@@ -7900,6 +7900,71 @@
             },
             "description": "The member's groups: the manifest's, or while pending the ones requested.",
             "x-grpc-field": "groups"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`control`, or `null` for a membership of no kind (iteration 05).",
+            "x-grpc-field": "kind",
+            "enum": [
+              "control",
+              null
+            ]
+          },
+          "control_state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "On a member, for a live `control` membership: `in_force`, or `ignored` when another coordinator is in force (iteration 05); `null` otherwise.",
+            "x-grpc-field": "control_state",
+            "enum": [
+              "in_force",
+              "ignored",
+              null
+            ]
+          },
+          "coordinator_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "On a member, the address it dials its coordinator at (iteration 05); `null` on a coordinator.",
+            "x-grpc-field": "coordinator_address"
+          },
+          "authority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MembershipAuthority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The other Host's Authority Plane, as the enrollment carried it (iteration 05); `null` for a membership enrolled before.",
+            "x-grpc-field": "authority"
+          },
+          "authority_mismatch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The difference the last pass found between the two Hosts' Authority Planes, both named (iteration 05); `null` when none.",
+            "x-grpc-field": "authority_mismatch"
+          },
+          "member_endpoints": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberEndpoints"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a coordinator, where the member last said it is reached, labelled member-reported (iteration 05); `null` on a member and before the first report.",
+            "x-grpc-field": "member_endpoints"
           }
         },
         "required": [
@@ -7927,6 +7992,39 @@
         "additionalProperties": false,
         "description": "One membership, as an operator reads it: per task, the coordinator's last session and the member-reported progress (WP-4.4); dormancy arrives with WP-4.6.",
         "x-grpc-message": "permguard.host.v1.Member"
+      },
+      "MemberEndpoints": {
+        "type": "object",
+        "properties": {
+          "admin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its Host listener; `null` when it reports none.",
+            "x-grpc-field": "admin"
+          },
+          "telemetry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its Server Host; `null` when it reports none.",
+            "x-grpc-field": "telemetry"
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the coordinator received them.",
+            "x-grpc-field": "reported_at"
+          }
+        },
+        "required": [
+          "reported_at"
+        ],
+        "additionalProperties": false,
+        "description": "Where a member said it is reached: informative, never dialed by the coordinator (iteration 05).",
+        "x-grpc-message": "permguard.host.v1.MemberEndpoints"
       },
       "ProgressResource": {
         "type": "object",

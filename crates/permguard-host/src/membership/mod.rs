@@ -569,6 +569,12 @@ pub struct Store {
     /// The memberships whose other Host trusts another Authority Plane, as the last pass found
     /// them, each with both pairs described.
     authority_drift: Mutex<BTreeMap<[u8; 16], String>>,
+    /// Where this Host is reached, what it reports to its coordinators (iteration 05, decision
+    /// C8).
+    endpoints: RwLock<record::Endpoints>,
+    /// The endpoints each member last reported, with when they arrived, by membership: kept in
+    /// memory, back within one pass after a restart (iteration 05, decision I7).
+    reported: Mutex<BTreeMap<[u8; 16], (record::Endpoints, u64)>>,
     /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
     /// hold the memberships such a build left behind.
     #[cfg(test)]
@@ -1309,6 +1315,8 @@ impl Store {
             control_plane: std::sync::atomic::AtomicBool::new(false),
             authority: RwLock::new(None),
             authority_drift: Mutex::new(BTreeMap::new()),
+            endpoints: RwLock::new(record::Endpoints::default()),
+            reported: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
@@ -1325,6 +1333,48 @@ impl Store {
     pub fn hold_control_plane(&self, runs: bool) {
         self.control_plane
             .store(runs, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Holds where this Host is reached, as its discovery publishes it (iteration 05, decision
+    /// C8).
+    pub fn hold_endpoints(&self, endpoints: record::Endpoints) {
+        *self
+            .endpoints
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = endpoints;
+    }
+
+    /// Where this Host is reached, what a fetch reports.
+    pub fn endpoints(&self) -> record::Endpoints {
+        self.endpoints
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keeps the endpoints the member of `id` reported at `now`, when it reported any: an older
+    /// member reports none, and what it reported before stays.
+    pub(crate) fn note_endpoints(
+        &self,
+        id: &[u8; 16],
+        reported: Option<&record::Endpoints>,
+        now: u64,
+    ) {
+        if let Some(reported) = reported {
+            self.reported
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(*id, (reported.clone(), now));
+        }
+    }
+
+    /// The endpoints the member of `id` last reported, with when they arrived.
+    pub fn reported_endpoints(&self, id: &[u8; 16]) -> Option<(record::Endpoints, u64)> {
+        self.reported
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
     }
 
     /// Holds the Authority Plane trust of this Host (iteration 05, decision C7).
