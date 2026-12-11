@@ -59,6 +59,9 @@ is cut.
 - **The Control Plane's catalog routes hold `limits.body_bytes`.**
   The plane's surface raises its body ceiling to what a NOTP batch needs (`notp.max_batch_bytes` plus 64 KiB), and the catalog routes read bodies up to that ceiling; a zone or ledger body past `limits.body_bytes` is now refused `413 body_too_large` naming it.
   An import carries a ledger archive and keeps the plane's protocol ceiling, as NOTP, decisions and events do.
+- **A connection that sends nothing is closed after `limits.header_timeout`.**
+  Before the first request the server reads the protocol preface with no timer of its own, so a socket that sent nothing held its connection slot for good, and a few hundred of them from two addresses filled the pool and took the readiness probe and the token endpoint with it.
+  Every surface now closes a connection that sends no byte within `limits.header_timeout` (10 seconds by default) of its handshake.
 
 ## [0.1.39] - 2026-12-10
 

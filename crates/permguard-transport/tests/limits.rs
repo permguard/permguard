@@ -228,6 +228,55 @@ async fn test_a_grpc_body_over_the_limit_is_refused_as_body_too_large() {
         .expect("the listener stops");
 }
 
+/// BUG-0482: sockets that send nothing fill the pool only until the header timeout, after which
+/// they are closed and a new client is served.
+#[tokio::test]
+async fn test_sockets_that_send_nothing_do_not_hold_the_pool() {
+    let surface = Surface::listener("test", "127.0.0.1:0", router())
+        .limits(
+            Limits::default()
+                .with_connections(4)
+                .with_connections_per_peer(0)
+                .with_header_timeout(Duration::from_millis(300)),
+        )
+        .start()
+        .await
+        .expect("the listener binds");
+    let address = surface.address();
+
+    let mut silent = Vec::new();
+    for _ in 0..4 {
+        silent.push(
+            TcpStream::connect(address)
+                .await
+                .expect("the surface accepts a connection"),
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+
+    let answer = exchange(
+        address,
+        b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status(&answer), "HTTP/1.1 200 OK", "{answer}");
+
+    // And the silent ones were closed, not left open beside it.
+    for mut socket in silent {
+        let mut byte = [0_u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(2), socket.read(&mut byte)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "a silent socket is still open: {read:?}"
+        );
+    }
+
+    surface
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the listener stops");
+}
+
 #[tokio::test]
 async fn test_a_request_that_outlasts_the_timeout_is_given_up_on() {
     let surface = Surface::listener("test", "127.0.0.1:0", router())

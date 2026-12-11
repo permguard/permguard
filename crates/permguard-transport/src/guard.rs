@@ -36,6 +36,14 @@
 //! rotate connections instead of watching one live for a week. And a write-stall bound, always: a
 //! response is written into the peer's TCP window, and a peer that stops reading stalls it forever —
 //! slowloris on the way out, which none of the request-path bounds can see.
+//!
+//! # A connection says something, in time
+//!
+//! And a first-byte bound, always: a connection, once its handshake is done, has `header_timeout`
+//! to send the first byte of a request. hyper's own head timer starts only once it reads a head,
+//! and before that the server reads the protocol preface with no timer at all, so a socket that
+//! sends nothing held its slot for good: enough of them, from two addresses, filled the pool and
+//! took the probes with it (BUG-0482).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -257,6 +265,7 @@ where
             .connection_lifetime()
             .map(|lifetime| Instant::now() + lifetime);
         let stall = self.limits.write_stall_timeout();
+        let first_byte = self.limits.header_timeout();
 
         Box::pin(async move {
             // `?` here would drop `released` — and the peer guard with it — on a failed handshake,
@@ -267,6 +276,8 @@ where
                 Guarded {
                     inner: stream,
                     deadline,
+                    // From the end of the handshake, which `handshake_timeout` bounds.
+                    first_byte: Some(Box::pin(tokio::time::sleep(first_byte))),
                     stall,
                     stalled: None,
                     _permit: permit,
@@ -361,6 +372,8 @@ pub struct Guarded<I> {
     inner: I,
     /// When this connection has lived long enough, whatever it is doing. `None` means unbounded.
     deadline: Option<Instant>,
+    /// Armed until the first byte arrives: a connection that sends nothing by then ends.
+    first_byte: Option<Pin<Box<Sleep>>>,
     /// How long a write may make no progress.
     stall: Duration,
     /// Armed while a write is pending and cleared by the first byte that moves. A write that outlives
@@ -402,7 +415,28 @@ impl<I: AsyncRead + Unpin> AsyncRead for Guarded<I> {
             return Poll::Ready(Err(expired));
         }
 
-        Pin::new(&mut self.inner).poll_read(context, buffer)
+        let before = buffer.filled().len();
+        match Pin::new(&mut self.inner).poll_read(context, buffer) {
+            Poll::Pending => {
+                let silent_too_long = self
+                    .first_byte
+                    .as_mut()
+                    .is_some_and(|timer| timer.as_mut().poll(context).is_ready());
+                if silent_too_long {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the connection sent nothing within the header timeout",
+                    )));
+                }
+                Poll::Pending
+            }
+            ready => {
+                if buffer.filled().len() > before {
+                    self.first_byte = None;
+                }
+                ready
+            }
+        }
     }
 }
 
@@ -474,6 +508,7 @@ mod tests {
         Guarded {
             inner: tokio::io::empty(),
             deadline: None,
+            first_byte: None,
             stall: Duration::from_secs(30),
             stalled: None,
             _permit: Arc::clone(permits)
@@ -550,6 +585,7 @@ mod tests {
         let mut guarded = Guarded {
             inner: NeverWrites,
             deadline: None,
+            first_byte: None,
             stall: Duration::from_secs(30),
             stalled: None,
             _permit: Arc::clone(&permits)
@@ -580,6 +616,7 @@ mod tests {
         let mut guarded = Guarded {
             inner: tokio::io::empty(),
             deadline: Some(Instant::now() + Duration::from_secs(60)),
+            first_byte: None,
             stall: Duration::from_secs(30),
             stalled: None,
             _permit: Arc::clone(&permits)
@@ -656,5 +693,51 @@ mod tests {
 
         drop(streams);
         assert_eq!(held.load(Ordering::SeqCst), 0);
+    }
+
+    /// BUG-0482: a connection that sends nothing ends at the first-byte bound; one that sent a
+    /// byte is past it, and waits as long as the protocol above lets it.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_connection_that_sends_nothing_ends_at_the_first_byte_bound() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let permits = Arc::new(Semaphore::new(2));
+        let held = Arc::new(AtomicI64::new(0));
+        let guard = |inner: tokio::io::DuplexStream| Guarded {
+            inner,
+            deadline: None,
+            first_byte: Some(Box::pin(tokio::time::sleep(Duration::from_secs(10)))),
+            stall: Duration::from_secs(30),
+            stalled: None,
+            _permit: Arc::clone(&permits)
+                .try_acquire_owned()
+                .expect("a slot is free"),
+            _released: Released {
+                held: Arc::clone(&held),
+                surface: "test",
+                metrics: Metrics::none(),
+            },
+            _peer: None,
+        };
+
+        let (silent, _silent_peer) = tokio::io::duplex(64);
+        let mut silent = guard(silent);
+        let mut buffer = [0_u8; 4];
+        let error = silent
+            .read(&mut buffer)
+            .await
+            .expect_err("a connection that sends nothing must end");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+
+        let (speaking, mut speaking_peer) = tokio::io::duplex(64);
+        let mut speaking = guard(speaking);
+        speaking_peer.write_all(b"G").await.expect("a byte is sent");
+        assert_eq!(speaking.read(&mut buffer).await.expect("the byte"), 1);
+        let waited =
+            tokio::time::timeout(Duration::from_secs(60), speaking.read(&mut buffer)).await;
+        assert!(
+            waited.is_err(),
+            "a connection past its first byte is not ended by the bound"
+        );
     }
 }
