@@ -41,6 +41,8 @@ is cut.
   The start is now refused naming the key and the entry (`dataPlane.public.http.tls.allow[0]`), and an allow setting in the environment made only of blank lines is refused the same way.
 - **A plane's TLS block reads `min_version: 1.3` unquoted, as `public.tls` does.**
   YAML reads an unquoted `1.3` as a number, which a plane section refused with `data did not match any variant of untagged enum EndpointSection`; it is now read as the version, and what is wrong inside a plane endpoint is said by key (`unknown field`, `tls.min_version is a TLS version`).
+- **`host.peers` and `host.coordinator_endpoints` refuse a value holding a space or a line break.**
+  The file layer carries them as lines of words, so a `host_id` or an endpoint holding a space or a newline became one more endpoint, coordinator or pin than the file has; the start is now refused naming the key (`host.coordinator_endpoints[0].endpoints[0]`).
 
 ## [0.1.39] - 2026-12-10
 

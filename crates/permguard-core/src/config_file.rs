@@ -1291,6 +1291,24 @@ impl ConfigFile {
         }
         allow_setting("admin.allow", self.admin.allow.as_deref())?;
         allow_setting("public.tls.allow", self.public.tls.allow.as_deref())?;
+        // Each of these travels as one word of a line of words (BUG-0357): a value holding a space
+        // or a line break would be read as more endpoints, coordinators or pins than the file has.
+        for (at, peer) in self.host.peers.iter().enumerate() {
+            one_word(&format!("host.peers[{at}].host_id"), &peer.host_id)?;
+            one_word(&format!("host.peers[{at}].fingerprint"), &peer.fingerprint)?;
+        }
+        for (at, coordinator) in self.host.coordinator_endpoints.iter().enumerate() {
+            one_word(
+                &format!("host.coordinator_endpoints[{at}].host_id"),
+                &coordinator.host_id,
+            )?;
+            for (endpoint, value) in coordinator.endpoints.iter().enumerate() {
+                one_word(
+                    &format!("host.coordinator_endpoints[{at}].endpoints[{endpoint}]"),
+                    value,
+                )?;
+            }
+        }
 
         Ok(())
     }
@@ -2402,6 +2420,16 @@ pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Refuses a value that is not one word: empty, or holding whitespace (BUG-0357).
+fn one_word(key: &str, value: &str) -> Result<()> {
+    if value.is_empty() || value.chars().any(char::is_whitespace) {
+        anyhow::bail!(
+            "`{key}` is {value:?}: it holds exactly one value, with no space or line break"
+        );
+    }
+    Ok(())
 }
 
 /// An allow list as the settings layer carries it, one entry per line, or `None` when the file

@@ -1463,6 +1463,58 @@ fn test_an_allow_list_that_names_no_peer_is_refused() {
     }
 }
 
+/// BUG-0357: a Host id, a fingerprint or an endpoint holding a space or a line break would be read
+/// as more coordinators, endpoints or pins than the file has, so it is refused naming the key.
+#[test]
+fn test_a_host_list_value_that_is_not_one_word_is_refused() {
+    const ID: &str = "0198f2aa-0000-7000-8000-000000000001";
+    const PRINT: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+    for (text, says) in [
+        (
+            format!(
+                "host:\n  coordinator_endpoints:\n    - host_id: \"{ID} https://a:1\"\n      endpoints: [\"https://b:2\"]\n"
+            ),
+            "`host.coordinator_endpoints[0].host_id`",
+        ),
+        (
+            format!(
+                "host:\n  coordinator_endpoints:\n    - host_id: \"{ID}\\n{ID}\"\n      endpoints: [\"https://b:2\"]\n"
+            ),
+            "`host.coordinator_endpoints[0].host_id`",
+        ),
+        (
+            format!(
+                "host:\n  coordinator_endpoints:\n    - host_id: \"{ID}\"\n      endpoints: [\"https://a:1 https://b:2\"]\n"
+            ),
+            "`host.coordinator_endpoints[0].endpoints[0]`",
+        ),
+        (
+            format!(
+                "host:\n  peers:\n    - host_id: \"{ID}\\n{ID}\"\n      fingerprint: \"{PRINT}\"\n"
+            ),
+            "`host.peers[0].host_id`",
+        ),
+        (
+            format!("host:\n  peers:\n    - host_id: \"{ID}\"\n      fingerprint: \"{PRINT} x\"\n"),
+            "`host.peers[0].fingerprint`",
+        ),
+    ] {
+        let refused = format!(
+            "{:#}",
+            permguard_core::ConfigFile::parse(&text).expect_err(&text)
+        );
+        assert!(refused.contains(says), "{text}: {refused}");
+    }
+    let file = permguard_core::ConfigFile::parse(&format!(
+        "host:\n  coordinator_endpoints:\n    - host_id: \"{ID}\"\n      endpoints: [\"https://a:1\", \"https://b:2\"]\n"
+    ))
+    .expect("one word each");
+    assert!(file.settings().contains(&(
+        SETTING_HOST_COORDINATOR_ENDPOINTS.to_owned(),
+        format!("{ID} https://a:1 https://b:2")
+    )));
+}
+
 #[test]
 fn test_build_disclosure_is_on_unless_switched_off() {
     let default = config(&[], &[], &[]);
