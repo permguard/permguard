@@ -1371,6 +1371,26 @@ fn test_an_exempt_entry_that_is_not_an_address_is_refused() {
     assert!(refused.is_err(), "an unreadable exemption was accepted");
 }
 
+/// BUG-0495: a head bound below 8k, which hyper's HTTP/1 server panics on, is refused at start
+/// naming the setting; 8k itself is served.
+#[test]
+fn test_a_header_bound_below_8k_is_refused() {
+    let refused = Config::from_layers(
+        build_settings(),
+        NO_DECLARED,
+        Layers::new().with_file(pairs(&[(SETTING_LIMITS_HEADER_BYTES, "8191")])),
+    )
+    .expect_err("hyper cannot bound a head below 8k");
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains(SETTING_LIMITS_HEADER_BYTES) && said.contains("below 8192 bytes"),
+        "{said}"
+    );
+
+    let floor = config(&[(SETTING_LIMITS_HEADER_BYTES, "8k")], &[], &[]);
+    assert_eq!(floor.limits().header_bytes(), 8192);
+}
+
 /// A list with no identity to check it against is a list nothing can satisfy — a misconfiguration,
 /// refused at startup rather than discovered as every client getting 403.
 #[test]

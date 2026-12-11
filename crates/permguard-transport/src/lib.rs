@@ -75,4 +75,4 @@ pub use measure::{
 pub use permguard_tls::{CIPHER_SUITES, provider};
 pub use reload::{Reloaded, reload_all};
 pub use request::RequestId;
-pub use surface::{Listener, Surface};
+pub use surface::{Listener, Surface, bound_body};

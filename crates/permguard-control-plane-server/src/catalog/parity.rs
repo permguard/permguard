@@ -24,9 +24,9 @@ mod tests {
     /// The routes behind the boundary every served surface has (WP-2.4): anonymous requests,
     /// admitted by the permissive authorization.
     fn routed(facade: CatalogFacade) -> axum::Router {
-        crate::catalog::http::routes(facade).layer(permguard_transport::ActorLayer::new(Arc::new(
-            permguard_core::NoRules,
-        )))
+        crate::catalog::http::routes(facade, permguard_core::Limits::new().body_bytes()).layer(
+            permguard_transport::ActorLayer::new(Arc::new(permguard_core::NoRules)),
+        )
     }
 
     /// The interceptor a served surface's boundary stands in for: every request anonymous.

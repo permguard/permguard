@@ -51,6 +51,14 @@ is cut.
 - **A revocation list the client authority did not sign is refused.**
   A list from another authority (another environment's, a rotated authority's, or one with the same name) was loaded, logged as a successful reload, and then refused every client certificate at the handshake.
   It is now refused at start naming the file, and a reload keeps the material in use and logs `transport.tls_reload_failed`; the peer client checks the list it is given the same way.
+- **An oversized request is answered `body_too_large` over both transports.**
+  Over gRPC a body past `limits.body_bytes` broke off inside the service and was answered `UNKNOWN` `length limit exceeded` (the CLI said `internal`, exit 70); it is now answered `INVALID_ARGUMENT` with class `validation` and code `body_too_large`, naming the bound.
+  Over HTTP a body declared past the bound was refused before it was read and the connection closed with the body still arriving, so a client still sending saw a reset connection (`transport_failed`, exit 69); a body up to 4 MiB is now read off and discarded, for at most 5 seconds, before the refusal is sent.
+- **A `limits.header_bytes` below 8k is refused at start.**
+  hyper's HTTP/1 server cannot bound a request head below 8 KiB and panicked on every connection, so every plane listener served nothing while the process logged `listening`; the start is now refused naming the setting and the minimum.
+- **The Control Plane's catalog routes hold `limits.body_bytes`.**
+  The plane's surface raises its body ceiling to what a NOTP batch needs (`notp.max_batch_bytes` plus 64 KiB), and the catalog routes read bodies up to that ceiling; a zone or ledger body past `limits.body_bytes` is now refused `413 body_too_large` naming it.
+  An import carries a ledger archive and keeps the plane's protocol ceiling, as NOTP, decisions and events do.
 
 ## [0.1.39] - 2026-12-10
 

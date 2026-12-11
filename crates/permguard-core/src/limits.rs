@@ -97,6 +97,11 @@ const DEFAULT_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// number in hyper's documentation into a number of ours, with a test on it.
 const DEFAULT_HEADER_BYTES: usize = 64 * 1024;
 
+/// The smallest `header_bytes` a surface serves with: hyper's HTTP/1 server reads a request head
+/// into a buffer it will not make smaller than this, and panics on every connection asked to
+/// (BUG-0495).
+pub const MIN_HEADER_BYTES: usize = 8 * 1024;
+
 /// How many fields one request head may carry, on HTTP/1.1 and HTTP/2 alike (BUG-0329).
 ///
 /// A hundred is hyper's own HTTP/1 bound, kept and named: above it hyper allocates every request's

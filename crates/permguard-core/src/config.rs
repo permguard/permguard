@@ -5938,11 +5938,17 @@ produce: use `EdDSA` or `ES256`"
         }
 
         if let Some(value) = settings.get(SETTING_LIMITS_HEADER_BYTES) {
-            self.limits = self.limits.clone().with_header_bytes(
-                parse_bytes(value)
-                    .with_context(|| format!("reading {SETTING_LIMITS_HEADER_BYTES}"))?
-                    as usize,
-            );
+            let bytes = parse_bytes(value)
+                .with_context(|| format!("reading {SETTING_LIMITS_HEADER_BYTES}"))?
+                as usize;
+            if bytes < crate::limits::MIN_HEADER_BYTES {
+                bail!(
+                    "reading {SETTING_LIMITS_HEADER_BYTES}: `{value}` is below {} bytes (8k), the \
+                     smallest request head the HTTP/1 server can be bounded to",
+                    crate::limits::MIN_HEADER_BYTES
+                );
+            }
+            self.limits = self.limits.clone().with_header_bytes(bytes);
         }
 
         if let Some(value) = settings.get(SETTING_LIMITS_HEADER_FIELDS) {

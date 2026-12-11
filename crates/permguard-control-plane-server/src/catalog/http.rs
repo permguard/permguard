@@ -22,8 +22,13 @@ use super::{CatalogFacade, exports, imports, ledgers, zones};
 use crate::wire;
 
 /// The routes the control plane answers about its catalog.
-pub(crate) fn routes(facade: CatalogFacade) -> Router {
-    Router::new()
+///
+/// Their bodies are bounded at `body_bytes`, `limits.body_bytes`: the plane's surface carries the
+/// larger ceiling its protocol batches need, and a zone or a ledger name needs none of it
+/// (BUG-0496). An import is the exception: it carries a ledger archive, as a NOTP push carries
+/// objects, and keeps the plane's protocol ceiling.
+pub(crate) fn routes(facade: CatalogFacade, body_bytes: usize) -> Router {
+    let bounded = Router::new()
         .route("/catalog/v1/zones", get(list_zones).post(create_zone))
         .route(
             "/catalog/v1/zones/{zone}",
@@ -50,8 +55,11 @@ pub(crate) fn routes(facade: CatalogFacade) -> Router {
             post(export_ledger),
         )
         .route("/catalog/v1/zones/{zone}/export", post(export_zone))
+        .with_state(facade.clone());
+    let import = Router::new()
         .route("/catalog/v1/zones/{zone}/import", post(import))
-        .with_state(facade)
+        .with_state(facade);
+    permguard_transport::bound_body(bounded, body_bytes).merge(import)
 }
 
 /// What a create or rename carries (WP-7.3a, owner decision of 2026-10-20): the name, the request
@@ -541,9 +549,13 @@ mod tests {
     /// The routes behind the boundary every served surface has (WP-2.4): nobody presents a
     /// credential here, so every request is anonymous and the permissive authorization admits it.
     fn routes(facade: CatalogFacade) -> Router {
-        super::routes(facade).layer(permguard_transport::ActorLayer::new(std::sync::Arc::new(
-            permguard_core::NoRules,
-        )))
+        bounded_routes(facade, permguard_core::Limits::new().body_bytes())
+    }
+
+    fn bounded_routes(facade: CatalogFacade, body_bytes: usize) -> Router {
+        super::routes(facade, body_bytes).layer(permguard_transport::ActorLayer::new(
+            std::sync::Arc::new(permguard_core::NoRules),
+        ))
     }
     use axum::body::Body;
     use http::Request as HttpRequest;
@@ -553,6 +565,10 @@ mod tests {
     use tower::util::ServiceExt;
 
     fn testing_routes(disclosure: Disclosure) -> Router {
+        bounded_testing_routes(disclosure, permguard_core::Limits::new().body_bytes())
+    }
+
+    fn bounded_testing_routes(disclosure: Disclosure, body_bytes: usize) -> Router {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // One directory per call, or two tests running together delete each other's store.
@@ -565,21 +581,71 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
 
-        routes(CatalogFacade {
-            host: None,
-            authorization: std::sync::Arc::new(
-                permguard_host::composition::Authorization::permissive(),
-            ),
-            mutations: Some(crate::testing::catalog_mutations_for_tests(
-                &root.join("host"),
-            )),
-            catalog: Arc::new(FileCatalog::new(root)),
-            recorder: None,
-            disclosure,
-            audit_refusals: false,
-            metrics: permguard_core::metrics::Metrics::none(),
-            exports: None,
-        })
+        bounded_routes(
+            CatalogFacade {
+                host: None,
+                authorization: std::sync::Arc::new(
+                    permguard_host::composition::Authorization::permissive(),
+                ),
+                mutations: Some(crate::testing::catalog_mutations_for_tests(
+                    &root.join("host"),
+                )),
+                catalog: Arc::new(FileCatalog::new(root)),
+                recorder: None,
+                disclosure,
+                audit_refusals: false,
+                metrics: permguard_core::metrics::Metrics::none(),
+                exports: None,
+            },
+            body_bytes,
+        )
+    }
+
+    /// BUG-0496: a catalog body past `limits.body_bytes` is refused `413 body_too_large` naming
+    /// the bound, whether it declares its length or not, before it is parsed; the plane's larger
+    /// protocol ceiling does not reach these routes.
+    #[tokio::test]
+    async fn a_catalog_body_past_the_body_bound_is_refused_naming_it() {
+        let routes = bounded_testing_routes(Disclosure::Full, 2048);
+        let oversized = format!(r#"{{"name":"{}"}}"#, "a".repeat(5000));
+
+        for declared in [true, false] {
+            let mut request = HttpRequest::builder()
+                .method("POST")
+                .uri("/catalog/v1/zones")
+                .header("content-type", "application/json");
+            if declared {
+                request = request.header("content-length", oversized.len());
+            }
+            let answer = routes
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::from(oversized.clone()))
+                        .expect("a request"),
+                )
+                .await
+                .expect("an answer");
+            let status = answer.status().as_u16();
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                .await
+                .expect("the body");
+            let said = String::from_utf8_lossy(&body);
+            assert_eq!(status, 413, "declared {declared}: {said}");
+            assert!(
+                said.contains("body_too_large") && said.contains("2048 bytes"),
+                "declared {declared}: {said}"
+            );
+        }
+
+        let (status, said) = send(
+            &routes,
+            "POST",
+            "/catalog/v1/zones",
+            Some(r#"{"name":"small","request_id":"r-1"}"#),
+        )
+        .await;
+        assert_eq!(status, 201, "a body within the bound is served: {said}");
     }
 
     async fn send(routes: &Router, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
