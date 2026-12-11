@@ -524,6 +524,8 @@ fn test_an_issuer_that_offers_no_protection_is_refused() {
             (SETTING_PUBLIC_HTTP_ADDR, "0.0.0.0:5556"),
             (SETTING_ISSUER, "http://localhost:6443"),
             (SETTING_DEVELOPMENT_MODE, "true"),
+            // Development mode stands only under its own profile (BUG-0488).
+            (SETTING_ASSURANCE_PROFILE, "development"),
         ],
         &[],
         &[],
@@ -2193,6 +2195,7 @@ fn test_peer_sessions_default_by_the_listener_and_end_to_end_needs_mutual_tls() 
             (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
             (SETTING_ADMIN_PEER_SESSIONS, "end_to_end"),
             (SETTING_DEVELOPMENT_MODE, "true"),
+            (SETTING_ASSURANCE_PROFILE, "development"),
         ],
         &[],
         &[],

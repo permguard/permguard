@@ -1983,6 +1983,15 @@ dataPlane:
     );
 }
 
+/// BUG-0488: the server refuses development mode from `production` up, and so does the chart.
+#[test]
+fn a_production_host_is_not_served_in_development_mode() {
+    refused(
+        "developmentMode: true\ncontrolPlane: { assurance: { profile: development } }\n",
+        "the `production` profile is not served in developmentMode",
+    );
+}
+
 #[test]
 fn a_regulated_host_is_not_served_in_development_mode() {
     refused(
@@ -2505,7 +2514,7 @@ fn every_host_keeps_its_volume_in_a_directory_inside_the_mount_under_its_claim()
     // Without a volume, which only `development` runs on, there is no claim to move, and the
     // directory is still inside the mount.
     let rendered = render(
-        "developmentMode: true\npersistence: { enabled: false }\ncontrolPlane: { assurance: { profile: development } }\n",
+        "developmentMode: true\npersistence: { enabled: false }\ncontrolPlane: { assurance: { profile: development } }\ndataPlane: { groupDefaults: { assurance: { profile: development } } }\n",
     );
     let pod = &rendered.get("Deployment", "permguard-control-plane")["spec"]["template"]["spec"];
     assert!(pod.get("initContainers").is_none());

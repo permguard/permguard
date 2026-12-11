@@ -19,8 +19,8 @@ use permguard_core::authz::{
     Actor, ActorContext, Authenticator, Principal, Resource, Selector, operations,
 };
 use permguard_core::config::{
-    SETTING_ADMIN_ADDR, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_KEY, SETTING_AUTOGENERATE,
-    SETTING_DEVELOPMENT_MODE, SETTING_WORKING_DIR,
+    SETTING_ADMIN_ADDR, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_KEY, SETTING_ASSURANCE_PROFILE,
+    SETTING_AUTOGENERATE, SETTING_DEVELOPMENT_MODE, SETTING_WORKING_DIR,
 };
 use permguard_core::{
     AccessDenial, BuildSettings, Config, Disclosure, Health, Layers, PeerIdentity, ProductIdentity,
@@ -2905,6 +2905,7 @@ fn listener_config(root: &std::path::Path, address: &str, tls: bool) -> Config {
         (SETTING_ADMIN_ADDR, address.to_owned()),
         (SETTING_AUTOGENERATE, "true".to_owned()),
         (SETTING_DEVELOPMENT_MODE, "true".to_owned()),
+        (SETTING_ASSURANCE_PROFILE, "development".to_owned()),
     ];
     if tls {
         settings.push((SETTING_ADMIN_TLS_CERT, "tls/server.pem".to_owned()));

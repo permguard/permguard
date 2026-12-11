@@ -17,6 +17,14 @@ is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- **`development_mode` is refused under the `production` and `regulated` assurance profiles.**
+  It turns refusals into acceptances (an unencrypted or plain-HTTP bucket, PostgreSQL without TLS on loopback, keys retained less than the audit, a key published inside the cache horizon), and under a profile that promises them discovery published that profile with none drawn and no relaxation named.
+  The process now refuses to start, naming both settings: set `assurance.profile: development` for a local run, as every shipped `config.local*.yml` already does.
+  The Helm chart refuses `developmentMode` for any unit above `development` at render, where it refused only `regulated`.
+  A process in development mode says so once at start, `server.development_mode` at WARN.
+
 ### Fixed
 
 - **A Cedar policy chains at most 128 operators along one path, refused where it is pushed.**

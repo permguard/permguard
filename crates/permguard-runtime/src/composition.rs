@@ -3457,6 +3457,17 @@ pub fn record_build(identity: &ProductIdentity, config: &Config, host: &str) {
         process.pid = std::process::id(),
         "build"
     );
+    // Development mode turns refusals into acceptances, and it is allowed only under the
+    // `development` profile: said once, at the head of the stream, by its setting's name
+    // (BUG-0488).
+    if config.development_mode() {
+        tracing::warn!(
+            event.name = "server.development_mode",
+            setting = "development_mode",
+            assurance = config.assurance().profile().as_str(),
+            "development mode is on: configurations a production profile refuses are accepted"
+        );
+    }
 }
 
 /// The service objectives judged under the profile (TS-5): missing or inconsistent ones refused

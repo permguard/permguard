@@ -480,6 +480,10 @@ above). Dual control is in force by the `regulated` profile itself and has no va
 {{- if not (has $profile (list "development" "production" "regulated")) }}
 {{- fail (printf "%s: %q is not an assurance profile: development, production or regulated." $label $profile) }}
 {{- end }}
+{{- /* Development mode lifts refusals the server draws from `production` up, and the server refuses it there (BUG-0488). */ -}}
+{{- if and $.Values.developmentMode (ne $profile "development") }}
+{{- fail (printf "%s: the `%s` profile is not served in developmentMode, which is somebody's laptop: state assurance.profile development, or turn developmentMode off." $label $profile) }}
+{{- end }}
 {{- $env := dict }}
 {{- range $e := $unit.extraEnv }}
 {{- $_ := set $env (toString $e.name) (toString $e.value) }}
@@ -578,9 +582,6 @@ above). Dual control is in force by the `regulated` profile itself and has no va
 {{- end }}
 {{- end }}
 {{- if eq $profile "regulated" }}
-{{- if $.Values.developmentMode }}
-{{- fail (printf "%s: the `regulated` profile is not served in developmentMode, which is somebody's laptop." $label) }}
-{{- end }}
 {{- range $ring := (ternary (list "host.identity" "host.operations" "authority.tokens") (list "host.identity" "host.operations") $authorityHost) }}
 {{- if not (has (get $rings $ring) (list "pkcs11" "kms")) }}
 {{- fail (printf "%s: the `regulated` profile keeps `%s` in HSM or KMS custody (pkcs11 or kms), and its custody is `%s`: state assurance.custody (provider, or the ring's own identity/operations/tokens) with its references." $label $ring (get $rings $ring)) }}

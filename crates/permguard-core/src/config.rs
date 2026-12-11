@@ -2380,6 +2380,10 @@ produce: use `EdDSA` or `ES256`"
     }
 
     fn validate_for(&self, listening: bool) -> Result<()> {
+        // First of all: every refusal below that development mode lifts would otherwise be lifted
+        // under a profile that promises it is drawn (BUG-0488).
+        self.validate_development_profile()?;
+
         // Before anything that touches the filesystem: this is a mistake in the configuration's
         // shape, and the message should name it rather than whichever file check fires first.
         if let Some(tls) = self.public_tls.as_ref()
@@ -2605,6 +2609,31 @@ produce: use `EdDSA` or `ES256`"
                 self.max_blocking
             );
         }
+        Ok(())
+    }
+
+    /// Refuses development mode under a profile from `production` up (BUG-0488).
+    ///
+    /// Development mode turns refusals into acceptances: plain S3 and PostgreSQL on loopback, an
+    /// unencrypted bucket, keys retained less than the audit, a key published inside the cache
+    /// horizon. A `production` or `regulated` profile promises those refusals, and discovery would
+    /// publish it with none of them drawn and no relaxation named. Somebody's laptop says so with
+    /// `assurance.profile: development`.
+    fn validate_development_profile(&self) -> Result<()> {
+        if self.development_mode
+            && self
+                .assurance_profile
+                .at_least(crate::assurance::AssuranceProfile::Production)
+        {
+            bail!(
+                "`development_mode` ({SETTING_DEVELOPMENT_MODE}) is on under the `{}` assurance \
+                 profile ({SETTING_ASSURANCE_PROFILE}), whose refusals it would lift: set \
+                 `assurance.profile: development` if this is somebody's laptop, or turn \
+                 development mode off",
+                self.assurance_profile
+            );
+        }
+
         Ok(())
     }
 
