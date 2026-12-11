@@ -333,7 +333,8 @@ impl PeerClient {
             .client_ca()
             .ok_or_else(|| anyhow::anyhow!("the peer client has no client CA"))?;
         let mut roots = rustls::RootCertStore::empty();
-        for certificate in permguard_tls::load_certificates(client_ca)? {
+        let authorities = permguard_tls::load_certificates(client_ca)?;
+        for certificate in authorities.iter().cloned() {
             roots.add(certificate).map_err(|error| {
                 anyhow::anyhow!(
                     "adding {} to the peer anchors: {error}",
@@ -350,7 +351,10 @@ impl PeerClient {
             // authority above it is trusted by configuration, and a list past its `nextUpdate`
             // refuses rather than vouches.
             verifier = verifier
-                .with_crls(permguard_tls::load_revocations(crl)?)
+                .with_crls(permguard_tls::load_revocations_signed_by(
+                    crl,
+                    &authorities,
+                )?)
                 .only_check_end_entity_revocation()
                 .enforce_revocation_expiration();
         }

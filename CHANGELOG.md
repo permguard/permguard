@@ -48,6 +48,9 @@ is cut.
   A file value that the environment or the command line overrides is no longer parsed, so a stale value under an override no longer stops the start.
 - **A plane's own startup refusals name a file value by its key.**
   A refusal from a plane's startup check, for example of its TLS settings, named only the environment variable even when the configuration file set the value; it now names the file and the key the operator wrote, as the other refusals do.
+- **A revocation list the client authority did not sign is refused.**
+  A list from another authority (another environment's, a rotated authority's, or one with the same name) was loaded, logged as a successful reload, and then refused every client certificate at the handshake.
+  It is now refused at start naming the file, and a reload keeps the material in use and logs `transport.tls_reload_failed`; the peer client checks the list it is given the same way.
 
 ## [0.1.39] - 2026-12-10
 

@@ -19,5 +19,5 @@ pub mod material;
 pub mod policy;
 
 pub use binding::{EXPORTER_LABEL, channel_binding};
-pub use material::{load_certificates, load_key, load_revocations};
+pub use material::{load_certificates, load_key, load_revocations, load_revocations_signed_by};
 pub use policy::{CIPHER_SUITES, provider};
