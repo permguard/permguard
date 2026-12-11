@@ -1991,6 +1991,11 @@ impl Config {
     ///
     /// A value a layer cannot be read as its type is an error rather than a silent fallback: a build
     /// asked for `debug` and given `verbose` should say so, not quietly log less than it was told to.
+    ///
+    /// The layers are merged key by key before any value is read (BUG-0416, BUG-0351): a value a
+    /// later layer overrides is never read, so it can never refuse the start; and the keys of one
+    /// block, a listener's TLS, combine whichever layer states each, which is what the origins
+    /// report shows.
     pub fn from_layers<D, S>(
         build_settings: BuildSettings,
         declared_settings: D,
@@ -2006,21 +2011,26 @@ impl Config {
         };
 
         config.apply_build_settings(build_settings);
+        let mut merged: BTreeMap<String, String> = BTreeMap::new();
         for (origin, pairs) in [
             (SettingOrigin::File, layers.file),
             (SettingOrigin::Environment, layers.environment),
             (SettingOrigin::CommandLine, layers.command_line),
         ] {
-            for (key, value) in &pairs {
-                if !value.is_empty()
-                    && (is_known_setting(key, &config.declared)
-                        || experimental_setting_name(key).is_some())
+            for (key, value) in pairs {
+                // An empty value is a setting not supplied (see `apply_pairs`): it overrides nothing.
+                if value.is_empty() {
+                    continue;
+                }
+                if is_known_setting(&key, &config.declared)
+                    || experimental_setting_name(&key).is_some()
                 {
                     config.origins.insert(key.clone(), (value.clone(), origin));
                 }
+                merged.insert(key, value);
             }
-            config.apply_pairs(pairs)?;
         }
+        config.apply_pairs(merged)?;
         config.check_cache_bounds()?;
         config.check_host_join()?;
 
@@ -5804,7 +5814,6 @@ produce: use `EdDSA` or `ES256`"
                 allow: Some(SETTING_PUBLIC_TLS_ALLOW),
                 min_version: SETTING_PUBLIC_TLS_MIN_VERSION,
             },
-            self.public_tls.take(),
         )?;
 
         self.admin_tls = tls_of(
@@ -5820,7 +5829,6 @@ produce: use `EdDSA` or `ES256`"
                 allow: None,
                 min_version: SETTING_ADMIN_TLS_MIN_VERSION,
             },
-            self.admin_tls.take(),
         )?;
 
         self.telemetry_tls = tls_of(
@@ -5836,7 +5844,6 @@ produce: use `EdDSA` or `ES256`"
                 allow: None,
                 min_version: SETTING_TELEMETRY_TLS_MIN_VERSION,
             },
-            self.telemetry_tls.take(),
         )?;
 
         if let Some(value) = settings.get(SETTING_TLS_RELOAD) {
@@ -7113,11 +7120,6 @@ produce: use `EdDSA` or `ES256`"
     }
 }
 
-/// Assembles the TLS material of one surface out of the flat settings that describe it.
-///
-/// A certificate without its key — or a key without its certificate — is refused rather than ignored:
-/// it is always a half-finished configuration change, and serving in the clear because one line was
-/// missing is the failure mode this check exists to prevent.
 /// The setting names one surface's TLS block reads, beyond the certificate and key every one has.
 struct TlsKeys<'a> {
     client_ca: Option<&'a str>,
@@ -7127,12 +7129,18 @@ struct TlsKeys<'a> {
     min_version: &'a str,
 }
 
+/// Assembles the TLS material of one surface out of the flat settings that describe it, every layer
+/// already merged key by key, so a block split across the file and the environment is one block
+/// (BUG-0416).
+///
+/// A certificate without its key — or a key without its certificate — is refused rather than ignored:
+/// it is always a half-finished configuration change, and serving in the clear because one line was
+/// missing is the failure mode this check exists to prevent.
 fn tls_of(
     settings: &BTreeMap<String, String>,
     cert_key: &str,
     key_key: &str,
     keys: TlsKeys<'_>,
-    previous: Option<TlsSettings>,
 ) -> Result<Option<TlsSettings>> {
     let TlsKeys {
         client_ca: client_ca_key,
@@ -7145,11 +7153,11 @@ fn tls_of(
     let certificate = settings.get(cert_key);
     let key = settings.get(key_key);
 
-    let mut tls = match (certificate, key, previous) {
-        (Some(certificate), Some(key), _) => TlsSettings::new(certificate, key),
-        (None, None, previous) => return Ok(previous),
-        (Some(_), None, _) => bail!("{cert_key} is set but {key_key} is not"),
-        (None, Some(_), _) => bail!("{key_key} is set but {cert_key} is not"),
+    let mut tls = match (certificate, key) {
+        (Some(certificate), Some(key)) => TlsSettings::new(certificate, key),
+        (None, None) => return Ok(None),
+        (Some(_), None) => bail!("{cert_key} is set but {key_key} is not"),
+        (None, Some(_)) => bail!("{key_key} is set but {cert_key} is not"),
     };
 
     if let Some(client_ca_key) = client_ca_key

@@ -1347,45 +1347,13 @@ impl Composition {
                 .with_command_line(command_line.clone()),
         )
         .map_err(|error| {
-            // A value refused from the file is reported by the file and the key the operator
-            // wrote, never only by an environment variable they did not set (BUG-0121).
-            let Some((path, _)) = &file else {
-                return error;
-            };
-            let mut said = format!("{error:#}");
-            // Every name the message carries that the file set, each by its own key: a refusal
-            // that weighs two settings names both as the operator wrote them (BUG-0177). Longest
-            // first, and only as a whole name: `PERMGUARD_LOG` is inside `PERMGUARD_LOG_LEVEL`.
-            let mut from_file: Vec<&(String, String)> = file_inputs
-                .iter()
-                .filter(|(key, _)| {
-                    whole_name_at(&said, key).is_some()
-                        && !environment.iter().any(|(set, _)| set == key)
-                        && !command_line.iter().any(|(set, _)| set == key)
-                })
-                .collect();
-            if from_file.is_empty() {
-                return error;
-            }
-            from_file.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
-            let text = std::fs::read_to_string(path).ok();
-            for (key, value) in from_file {
-                let Some(at) = whole_name_at(&said, key) else {
-                    continue;
-                };
-                let yaml = text
-                    .as_deref()
-                    .and_then(|text| permguard_core::config_file::yaml_key_of(text, key, value));
-                let named = match yaml {
-                    Some(yaml) => format!(
-                        "`{yaml}` in the configuration file {} ({key})",
-                        path.display()
-                    ),
-                    None => format!("{key}, set in the configuration file {}", path.display()),
-                };
-                said.replace_range(at..at + key.len(), &named);
-            }
-            anyhow::anyhow!("{said}")
+            named_by_file(
+                error,
+                file.as_ref().map(|(path, _)| *path),
+                &file_inputs,
+                &environment,
+                &command_line,
+            )
         })?;
         if let Some(planes) = &self.planes {
             config = config.with_planes(planes.iter().copied());
@@ -1424,8 +1392,18 @@ impl Composition {
         let names: Vec<String> = env::vars().map(|(name, _)| name).collect();
         config.check_environment(names.iter().map(String::as_str))?;
 
+        // A plane's own checks read settings too, and name a file value by its key the same way
+        // (BUG-0422).
         for check in &self.startup_checks {
-            check(&config)?;
+            check(&config).map_err(|error| {
+                named_by_file(
+                    error,
+                    file.as_ref().map(|(path, _)| *path),
+                    &file_inputs,
+                    &environment,
+                    &command_line,
+                )
+            })?;
         }
 
         Ok(config)
@@ -4044,6 +4022,58 @@ fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// A refusal that names settings the configuration file set, said by the file and the key the
+/// operator wrote, never only by an environment variable they did not set (BUG-0121, BUG-0177).
+/// Applied to every refusal that reads the settings: the layers' own and each plane's startup
+/// checks (BUG-0422). A setting the environment or the command line also states is theirs.
+fn named_by_file(
+    error: anyhow::Error,
+    file: Option<&Path>,
+    file_inputs: &[(String, String)],
+    environment: &[(String, String)],
+    command_line: &[(String, String)],
+) -> anyhow::Error {
+    // A value refused from the file is reported by the file and the key the operator
+    // wrote, never only by an environment variable they did not set (BUG-0121).
+    let Some(path) = file else {
+        return error;
+    };
+    let mut said = format!("{error:#}");
+    // Every name the message carries that the file set, each by its own key: a refusal
+    // that weighs two settings names both as the operator wrote them (BUG-0177). Longest
+    // first, and only as a whole name: `PERMGUARD_LOG` is inside `PERMGUARD_LOG_LEVEL`.
+    let mut from_file: Vec<&(String, String)> = file_inputs
+        .iter()
+        .filter(|(key, _)| {
+            whole_name_at(&said, key).is_some()
+                && !environment.iter().any(|(set, _)| set == key)
+                && !command_line.iter().any(|(set, _)| set == key)
+        })
+        .collect();
+    if from_file.is_empty() {
+        return error;
+    }
+    from_file.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
+    let text = std::fs::read_to_string(path).ok();
+    for (key, value) in from_file {
+        let Some(at) = whole_name_at(&said, key) else {
+            continue;
+        };
+        let yaml = text
+            .as_deref()
+            .and_then(|text| permguard_core::config_file::yaml_key_of(text, key, value));
+        let named = match yaml {
+            Some(yaml) => format!(
+                "`{yaml}` in the configuration file {} ({key})",
+                path.display()
+            ),
+            None => format!("{key}, set in the configuration file {}", path.display()),
+        };
+        said.replace_range(at..at + key.len(), &named);
+    }
+    anyhow::anyhow!("{said}")
 }
 
 /// Where `name` first stands in `text` as a whole setting name, not inside a longer one: neither

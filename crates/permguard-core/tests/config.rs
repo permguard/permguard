@@ -1515,6 +1515,80 @@ fn test_a_host_list_value_that_is_not_one_word_is_refused() {
     )));
 }
 
+/// BUG-0416: a listener's TLS block split across layers is one block, merged key by key: the
+/// environment's client CA, CRL, client authentication and minimum version stand beside the file's
+/// certificate, and the other way round; the origins report names the layer of each key.
+#[test]
+fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
+    let split = config(
+        &[
+            (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
+            (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
+        ],
+        &[
+            (SETTING_PUBLIC_TLS_CLIENT_CA, "tls/clients.pem"),
+            (SETTING_PUBLIC_TLS_CRL, "tls/clients.crl"),
+            (SETTING_PUBLIC_TLS_CLIENT_AUTH, "optional"),
+            (SETTING_PUBLIC_TLS_MIN_VERSION, "1.2"),
+        ],
+        &[],
+    );
+    let tls = split.public_tls().expect("TLS");
+    assert!(
+        tls.client_ca()
+            .is_some_and(|path| path.ends_with("tls/clients.pem"))
+    );
+    assert!(
+        tls.crl()
+            .is_some_and(|path| path.ends_with("tls/clients.crl"))
+    );
+    assert_eq!(tls.client_auth().as_str(), "optional");
+    assert_eq!(tls.min_version(), permguard_core::TlsVersion::V1_2);
+    let origin = |key: &str| {
+        split
+            .supplied_settings()
+            .find(|(name, _, _)| *name == key)
+            .map(|(_, _, origin)| origin)
+    };
+    assert_eq!(origin(SETTING_PUBLIC_TLS_CERT), Some(SettingOrigin::File));
+    assert_eq!(
+        origin(SETTING_PUBLIC_TLS_CLIENT_CA),
+        Some(SettingOrigin::Environment)
+    );
+
+    // A certificate the environment rotates keeps the file's client CA.
+    let rotated = config(
+        &[
+            (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
+            (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
+            (SETTING_ADMIN_TLS_CLIENT_CA, "tls/clients.pem"),
+        ],
+        &[
+            (SETTING_ADMIN_TLS_CERT, "tls/next.pem"),
+            (SETTING_ADMIN_TLS_KEY, "tls/next.key"),
+        ],
+        &[],
+    );
+    let tls = rotated.admin_tls().expect("TLS");
+    assert!(tls.certificate().ends_with("tls/next.pem"));
+    assert!(
+        tls.client_ca()
+            .is_some_and(|path| path.ends_with("tls/clients.pem"))
+    );
+}
+
+/// BUG-0351: a file value the environment overrides is never read, so it cannot refuse the start;
+/// the value in force is the environment's.
+#[test]
+fn test_a_file_value_the_environment_overrides_is_never_read() {
+    let config = config(
+        &[(SETTING_LOG_LEVEL, "verbose")],
+        &[(SETTING_LOG_LEVEL, "debug")],
+        &[],
+    );
+    assert_eq!(config.log_level().as_str(), "debug");
+}
+
 #[test]
 fn test_build_disclosure_is_on_unless_switched_off() {
     let default = config(&[], &[], &[]);

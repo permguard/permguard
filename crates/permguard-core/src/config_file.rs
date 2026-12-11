@@ -2335,7 +2335,9 @@ fn push_endpoint_settings(
 /// when one leaf answers both: its value is `value`, and its path names the setting's words
 /// (`dataPlane.decisions.log.spool.bytes` for `PERMGUARD_DECISIONS_LOG_SPOOL_BYTES`). What lets a
 /// value refused from the file be reported by the key the operator wrote, not by an environment
-/// variable they never set (BUG-0121). `None` when no leaf, or more than one, answers.
+/// variable they never set (BUG-0121). A list of scalars is a leaf too, standing for its entries one
+/// per line or comma-separated, the two ways the file layer carries a list (BUG-0422). `None` when no
+/// leaf, or more than one, answers.
 pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
     fn words(name: &str) -> Vec<String> {
         let mut words = Vec::new();
@@ -2368,7 +2370,7 @@ pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
     fn walk(
         value: &serde_norway::Value,
         path: &mut Vec<String>,
-        leaves: &mut Vec<(Vec<String>, String)>,
+        leaves: &mut Vec<(Vec<String>, Vec<String>)>,
     ) {
         match value {
             serde_norway::Value::Mapping(mapping) => {
@@ -2381,9 +2383,15 @@ pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
                     path.pop();
                 }
             }
+            serde_norway::Value::Sequence(items) => {
+                let entries: Option<Vec<String>> = items.iter().map(scalar).collect();
+                if let Some(entries) = entries {
+                    leaves.push((path.clone(), vec![entries.join("\n"), entries.join(",")]));
+                }
+            }
             other => {
                 if let Some(text) = scalar(other) {
-                    leaves.push((path.clone(), text));
+                    leaves.push((path.clone(), vec![text]));
                 }
             }
         }
@@ -2398,7 +2406,7 @@ pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
     walk(&document, &mut Vec::new(), &mut leaves);
     let mut best: Vec<(usize, String)> = leaves
         .into_iter()
-        .filter(|(_, held)| held == value)
+        .filter(|(_, held)| held.iter().any(|text| text == value))
         .filter_map(|(path, _)| {
             let last = path.last()?;
             if !words(last).iter().all(|word| wanted.contains(word)) {
