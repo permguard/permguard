@@ -1548,6 +1548,46 @@ fn test_reports_an_unknown_profile_the_way_a_plane_reports_it() {
     );
 }
 
+/// BUG-0179: a profile with whitespace around it is refused as the plane refuses it,
+/// `invalid_argument`, never looked up as `profile_unknown`, whether the case or the request
+/// names it.
+#[test]
+fn test_refuses_a_padded_profile_the_way_a_plane_refuses_it() {
+    let dir = scratch("test-padded-profile");
+    write_sources(&dir);
+    run(&dir, &["init"]);
+    std::fs::create_dir_all(dir.join("tests")).expect("the cases directory is created");
+    std::fs::create_dir_all(dir.join("requests")).expect("the requests directory is created");
+    std::fs::write(
+        dir.join("requests/probe.json"),
+        r#"{"subject":{"type":"u","id":"a"},"action":{"name":"read"},
+            "resource":{"type":"d","id":"b"}}"#,
+    )
+    .expect("the request is written");
+    std::fs::write(
+        dir.join("requests/padded.json"),
+        r#"{"profile":"default ","subject":{"type":"u","id":"a"},"action":{"name":"read"},
+            "resource":{"type":"d","id":"b"}}"#,
+    )
+    .expect("the request is written");
+
+    for (request, profile) in [("probe", "  profile: \"default \"\n"), ("padded", "")] {
+        std::fs::write(
+            dir.join("tests/cases.yml"),
+            format!(
+                "- name: probe\n  request: ../requests/{request}.json\n{profile}  expect: {{ error: invalid_argument }}\n"
+            ),
+        )
+        .expect("the cases are written");
+        let output = run(&dir, &["test"]);
+        assert!(
+            output.status.success(),
+            "{request}: the case expects the plane's refusal: {}",
+            stdout(&output)
+        );
+    }
+}
+
 /// Inside a boxcarred batch, every evaluation's policies are named — and an identity this
 /// workspace does not contain is reported as drift.
 ///

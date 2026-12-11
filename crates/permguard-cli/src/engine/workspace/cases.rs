@@ -581,6 +581,23 @@ pub fn aliases(snapshot: &Snapshot) -> BTreeMap<String, String> {
 pub fn run(compiled: &Compiled, store: &dyn Store, located: &Located) -> Result<Outcome> {
     let (payload, profile) = request_of(store, located)?;
 
+    // A profile with whitespace around it is refused before it is looked up, with the plane's own
+    // `invalid_argument` (DEC-0004 option B, BUG-0179): read as `profile_unknown` here, the same
+    // case would expect one code offline and another from `--remote`.
+    if let Err(refusal) = languages::request::verbatim(&Some(profile.clone()), "profile") {
+        return Ok(judge(
+            located,
+            &profile,
+            Answered {
+                permitted: false,
+                policies: Vec::new(),
+                error: Some(format!("{}: {}", refusal.code, refusal.message)),
+                evaluations: Vec::new(),
+            },
+            &compiled.aliases,
+        ));
+    }
+
     // The plane answers this with `profile_unknown`, and so does this: a case that
     // expects the refusal has to pass in both modes, or the two are not the same test.
     let Some(declared) = compiled.manifest.profiles.get(&profile) else {

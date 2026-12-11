@@ -26,6 +26,8 @@ is cut.
 - **A Rego chain of rules through computed names is measured across packages.**
   Rules of two packages reading each other by a computed name (`data.pb[k]` in one, `data.pa[k]` in the other) passed `validate` and the push, and their first decision aborted the server.
   Every rule of such a cycle now counts toward the chain of at most 64 rules, whichever packages hold them.
+- **`permguard test` refuses a padded profile as the plane does.**
+  A profile with whitespace around it (`"gateway "`) was looked up and answered `profile_unknown` offline, while the Data Plane refuses it with `invalid_argument`; `test` now refuses it with `invalid_argument` too, whether the case or the request names it.
 
 ## [0.1.39] - 2026-12-10
 
