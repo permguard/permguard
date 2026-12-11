@@ -39,6 +39,8 @@ is cut.
 - **An allow list that names no peer is refused at start.**
   `admin.allow`, `public.tls.allow` and a plane listener's `tls.allow` written as `[]`, or with an entry that is empty or only whitespace (`- ""`), reached the listener as no list, which answers every certificate the client CA signed.
   The start is now refused naming the key and the entry (`dataPlane.public.http.tls.allow[0]`), and an allow setting in the environment made only of blank lines is refused the same way.
+- **A plane's TLS block reads `min_version: 1.3` unquoted, as `public.tls` does.**
+  YAML reads an unquoted `1.3` as a number, which a plane section refused with `data did not match any variant of untagged enum EndpointSection`; it is now read as the version, and what is wrong inside a plane endpoint is said by key (`unknown field`, `tls.min_version is a TLS version`).
 
 ## [0.1.39] - 2026-12-10
 
