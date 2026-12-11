@@ -599,6 +599,64 @@ deny if input.subject.id == "bob"
         );
     }
 
+    /// BUG-0236: a chain through computed names can cross packages: each rule of `pa` reads the next
+    /// of `pb` as `data.pb[k]`, and each of `pb` the next of `pa`, so no package reads itself. The
+    /// rules of the cycle are measured all the same, refused at the set check and at load past the
+    /// bound, on a thread with a small stack, and accepted within it.
+    #[test]
+    fn a_computed_rule_chain_across_two_packages_is_measured_and_refused() {
+        use permguard_language_core::role::Language as _;
+
+        let packages = |links: usize| {
+            let mut pa = String::from("package pa\n\nimport rego.v1\n\nallow if r0\n\n");
+            let mut pb = String::from("package pb\n\nimport rego.v1\n\n");
+            for at in 0..links {
+                let (module, other) = if at % 2 == 0 {
+                    (&mut pa, "pb")
+                } else {
+                    (&mut pb, "pa")
+                };
+                if at + 1 == links {
+                    module.push_str(&format!("r{at} if input.subject.id == \"alice\"\n"));
+                } else {
+                    module.push_str(&format!(
+                        "r{at} if {{\n    k := \"r{}\"\n    data.{other}[k]\n}}\n",
+                        at + 1
+                    ));
+                }
+            }
+            (pa, pb)
+        };
+
+        let (pa, pb) = packages(1000);
+        let refused = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn({
+                let (pa, pb) = (pa.clone(), pb.clone());
+                move || Rego.validate_set(&[("pa", pa.as_bytes()), ("pb", pb.as_bytes())], None)
+            })
+            .expect("a thread")
+            .join()
+            .expect("no overflow")
+            .expect_err("past the bound");
+        assert!(
+            refused.contains("by a computed name") && refused.contains("more than the 64"),
+            "{refused}"
+        );
+        let refused = Rego
+            .compile(
+                &[stored("01a0-pa", &pa), stored("01a0-pb", &pb)],
+                &permguard_language_core::artifact::Artifacts::default(),
+            )
+            .err()
+            .expect("refused at load too");
+        assert!(refused.contains("by a computed name"), "{refused}");
+
+        let (pa, pb) = packages(super::super::parsed::MAX_RULE_DEPTH - 2);
+        Rego.validate_set(&[("pa", pa.as_bytes()), ("pb", pb.as_bytes())], None)
+            .expect("within the bound");
+    }
+
     /// BUG-0016: a set-valued or function `deny` or `allow` is refused at validation and at load,
     /// naming the rule; a boolean one is accepted and decides as before.
     #[test]

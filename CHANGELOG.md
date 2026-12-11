@@ -17,7 +17,15 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **A Cedar policy chains at most 128 operators along one path, refused where it is pushed.**
+  `a || b || c …` nests one node per operator without a bracket, which the nesting bound did not count: a chain of tens of thousands of terms aborted the server that accepted the push, and again after every restart, and a chain of a thousand made every decision of its ledger indeterminate on the Data Plane while `permguard test` passed it.
+  `validate`, `test`, the push and the load now refuse a policy whose `||`, `&&`, `+`, `-` and `*` chain past 128 along one path, naming the bound; what they accept evaluates the same on every thread.
+  A long list of alternatives is a set: `[User::"a", User::"b"].contains(principal)`.
+- **A Rego chain of rules through computed names is measured across packages.**
+  Rules of two packages reading each other by a computed name (`data.pb[k]` in one, `data.pa[k]` in the other) passed `validate` and the push, and their first decision aborted the server.
+  Every rule of such a cycle now counts toward the chain of at most 64 rules, whichever packages hold them.
 
 ## [0.1.39] - 2026-12-10
 

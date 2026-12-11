@@ -348,16 +348,36 @@ fn alias_of(policy: &str) -> Result<Option<String>, String> {
 /// down the process that reads it. Real policies nest a handful of levels.
 pub const MAX_NESTING: usize = 32;
 
+/// How many binary operators a policy may chain along one path (BUG-0393, BUG-0394).
+///
+/// `a || b || c` nests one node per operator without a bracket, and Cedar's evaluator recurses once
+/// per node: with the megabyte of stack every evaluation is guaranteed
+/// (`permguard_language_core::headroom`), about 230 chained operators evaluate and about 260 are
+/// declined as "recursion limit reached", on debug and release builds alike, while the parser
+/// overflows its segment and aborts the process at some tens of thousands. Half of what evaluates,
+/// so a policy the push accepts answers the same on every thread, the [`MAX_NESTING`] levels
+/// around the chain included. A long list of alternatives is a set: `[User::"a", User::"b"]`.
+pub const MAX_OPERATORS: usize = 128;
+
 pub(crate) use permguard_language_core::nesting::Grammar;
 
-/// Refuses a text that nests deeper than [`MAX_NESTING`] (see
-/// [`permguard_language_core::nesting`]).
+/// Refuses a text that nests deeper than [`MAX_NESTING`], or a policy that chains more than
+/// [`MAX_OPERATORS`] operators (see [`permguard_language_core::nesting`]).
 pub(crate) fn check_nesting(text: &str, grammar: Grammar) -> Result<(), String> {
     let deepest = permguard_language_core::nesting::depth(text, grammar);
     if deepest > MAX_NESTING {
         return Err(format!(
             "nests {deepest} levels deep, beyond the {MAX_NESTING} a Cedar text may"
         ));
+    }
+    if grammar == Grammar::Policy {
+        let chained = permguard_language_core::nesting::operators(text);
+        if chained > MAX_OPERATORS {
+            return Err(format!(
+                "chains {chained} operators, beyond the {MAX_OPERATORS} a Cedar expression may: \
+                 write a long list of alternatives as a set"
+            ));
+        }
     }
 
     Ok(())

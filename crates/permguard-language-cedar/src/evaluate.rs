@@ -739,13 +739,52 @@ mod tests {
             permguard_language_core::headroom::with(|| evaluator.evaluate(query))
         };
 
-        let chain = vec!["true"; 2_000].join(" && ");
-        let long = compile(
-            "01a0-chain",
-            format!("permit (principal, action, resource) when {{ {chain} }};"),
+        // A chain of operators nests without a bracket, one node per operator (BUG-0393). The
+        // bound compiles, inside the nesting bound too, and is answered on a thread holding only
+        // the headroom every evaluation is guaranteed, the thread the Data Plane may run it on
+        // (BUG-0394). One operator more is refused before the parser runs, and so is a chain
+        // long enough to overflow the parser's own segment.
+        let chain = |operators: usize, around: usize| {
+            // `operators` of `||`: between the alternatives, and before Alice.
+            let alternatives = vec![r#"principal == User::"u""#; operators].join(" || ");
+            format!(
+                r#"permit (principal, action, resource) when {{ {}{alternatives} || principal == User::"alice"{} }};"#,
+                "if true then (".repeat(around),
+                ") else false".repeat(around),
+            )
+        };
+        let around = (crate::MAX_NESTING - 2) / 2;
+        let at_bound =
+            compile("01a0-chain", chain(crate::MAX_OPERATORS, around)).expect("the bound compiles");
+        let starved = std::thread::Builder::new()
+            .stack_size(1024 * 1024 + 64 * 1024)
+            .spawn(move || at_bound.evaluate(&query("alice", "read", "budget")))
+            .expect("a thread")
+            .join()
+            .expect("it answered");
+        assert!(starved.permitted(), "{starved:?}");
+        for operators in [crate::MAX_OPERATORS + 1, 30_000] {
+            let Err(error) = compile("01a0-chain", chain(operators, 0)) else {
+                panic!("a chain of {operators} operators compiled");
+            };
+            assert!(error.contains("beyond the 128"), "{error}");
+        }
+        let sum = format!(
+            "permit (principal, action, resource) when {{ {} > 0 }};",
+            vec!["1"; crate::MAX_OPERATORS + 2].join(" + ")
+        );
+        assert!(compile("01a0-sum", sum).is_err(), "arithmetic chains too");
+        // A long list of alternatives is a set: its elements are not a chain.
+        let users: Vec<String> = (0..5_000).map(|n| format!(r#"User::"u{n}""#)).collect();
+        let set = compile(
+            "01a0-set",
+            format!(
+                r#"permit (principal, action, resource) when {{ [{}, User::"alice"].contains(principal) }};"#,
+                users.join(", ")
+            ),
         )
-        .expect("a long conjunction compiles");
-        assert!(ask(&query("alice", "read", "budget"), long.as_ref()).permitted());
+        .expect("a long set compiles");
+        assert!(ask(&query("alice", "read", "budget"), set.as_ref()).permitted());
 
         // Nesting is bounded before the parser runs: the bound itself compiles, one level more is
         // refused, and a nesting deep enough to exhaust any stack is refused the same way rather
@@ -835,7 +874,7 @@ mod tests {
         deep_context
             .context
             .insert("deep".to_owned(), nested_context);
-        let _ = ask(&deep_context, long.as_ref());
+        let _ = ask(&deep_context, set.as_ref());
 
         let members: Vec<String> = (0..10_000).map(|i| format!("\"v{i}\"")).collect();
         let large = compile(
