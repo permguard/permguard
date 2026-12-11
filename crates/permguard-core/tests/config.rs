@@ -1418,6 +1418,51 @@ fn test_the_allow_list_reads_every_entry_form() {
     assert_eq!(tls.allow().len(), 3);
 }
 
+/// BUG-0418: an allow list written with no entry, or with an empty or blank one, is refused naming
+/// its key, in the file and in the environment, never read as no list: no list answers every
+/// certificate the client CA signed.
+#[test]
+fn test_an_allow_list_that_names_no_peer_is_refused() {
+    for (text, says) in [
+        ("admin:\n  allow: [\"\"]\n", "`admin.allow[0]` is empty"),
+        (
+            "admin:\n  allow: [\"cn:a\", \"  \"]\n",
+            "`admin.allow[1]` is empty",
+        ),
+        ("admin:\n  allow: []\n", "`admin.allow` lists no peer"),
+        (
+            "public:\n  tls:\n    allow: [\" \"]\n",
+            "`public.tls.allow[0]` is empty",
+        ),
+        (
+            "public:\n  tls:\n    allow: []\n",
+            "`public.tls.allow` lists no peer",
+        ),
+    ] {
+        let refused = format!(
+            "{:#}",
+            permguard_core::ConfigFile::parse(text).expect_err(text)
+        );
+        assert!(refused.contains(says), "{text}: {refused}");
+    }
+    for setting in [SETTING_ADMIN_ALLOW, SETTING_PUBLIC_TLS_ALLOW] {
+        let refused = Config::from_layers(
+            build_settings(),
+            NO_DECLARED,
+            Layers::new().with_file(pairs(&[
+                (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
+                (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
+                (setting, "  \n "),
+            ])),
+        )
+        .expect_err("a list of blank lines");
+        assert!(
+            format!("{refused:#}").contains("names no peer"),
+            "{setting}: {refused:#}"
+        );
+    }
+}
+
 #[test]
 fn test_build_disclosure_is_on_unless_switched_off() {
     let default = config(&[], &[], &[]);

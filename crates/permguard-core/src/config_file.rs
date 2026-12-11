@@ -1057,7 +1057,7 @@ struct AdminSection {
     /// Kept as written and joined for the settings layer, so the same list can arrive from a file as
     /// YAML and from the environment as lines without either form being the special case.
     #[serde(default)]
-    allow: Vec<String>,
+    allow: Option<Vec<String>>,
     /// Whether the listener serves peer Host sessions: `end_to_end` or `disabled` (WP-2.3).
     #[serde(default)]
     peer_sessions: Option<String>,
@@ -1289,6 +1289,8 @@ impl ConfigFile {
                  proxy or sidecar that terminates TLS"
             );
         }
+        allow_setting("admin.allow", self.admin.allow.as_deref())?;
+        allow_setting("public.tls.allow", self.public.tls.allow.as_deref())?;
 
         Ok(())
     }
@@ -1391,7 +1393,7 @@ impl ConfigFile {
     pub fn settings(&self) -> Vec<(String, String)> {
         // A list is one setting whose value happens to have lines in it, so it travels through the
         // same precedence layers as everything else instead of needing a mechanism of its own.
-        let allow = (!self.admin.allow.is_empty()).then(|| self.admin.allow.join("\n"));
+        let allow = self.admin.allow.as_ref().map(|entries| entries.join("\n"));
         let peers = (!self.host.peers.is_empty()).then(|| {
             self.host
                 .peers
@@ -1430,7 +1432,6 @@ impl ConfigFile {
             .tls
             .allow
             .as_ref()
-            .filter(|entries| !entries.is_empty())
             .map(|entries| entries.join("\n"));
         let trusted_proxies = self
             .public
@@ -2401,6 +2402,31 @@ pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// An allow list as the settings layer carries it, one entry per line, or `None` when the file
+/// does not state it.
+///
+/// A list written with no entry, or with an entry that is empty or only whitespace, is refused
+/// naming its key (BUG-0418): it would reach the listener as no list at all, and no list answers
+/// every certificate the client CA signed, the opposite of what writing one asks.
+pub(crate) fn allow_setting(key: &str, entries: Option<&[String]>) -> Result<Option<String>> {
+    let Some(entries) = entries else {
+        return Ok(None);
+    };
+    if entries.is_empty() {
+        anyhow::bail!(
+            "`{key}` lists no peer: remove it to answer every certificate the client CA signed, \
+             or list the peers (`cn:`, `dn:` or `sha256:`)"
+        );
+    }
+    if let Some(at) = entries.iter().position(|entry| entry.trim().is_empty()) {
+        anyhow::bail!(
+            "`{key}[{at}]` is empty: an entry names one peer (`cn:`, `dn:` or `sha256:`), and an \
+             empty one would leave the list answering every certificate the client CA signed"
+        );
+    }
+    Ok(Some(entries.join("\n")))
 }
 
 #[cfg(test)]

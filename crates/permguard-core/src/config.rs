@@ -7363,13 +7363,22 @@ pub(crate) fn parse_bytes(value: &str) -> Result<u64> {
 ///
 /// Blank lines are skipped, because a YAML list rendered into a block of text ends with one and
 /// refusing it would make a correct configuration file an error.
-fn parse_allowed(value: &str) -> Result<Vec<AllowedPeer>> {
-    value
+/// Reads an allow list, one entry per line. A blank line between entries is no entry, but a list
+/// that names no peer at all is refused (BUG-0418): read as no list, it would answer every
+/// certificate the client CA signed.
+pub(crate) fn parse_allowed(value: &str) -> Result<Vec<AllowedPeer>> {
+    let allow: Vec<AllowedPeer> = value
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(str::parse)
-        .collect()
+        .collect::<Result<_>>()?;
+    if allow.is_empty() {
+        bail!(
+            "the list names no peer: an empty allow list would answer every certificate the client CA signed"
+        );
+    }
+    Ok(allow)
 }
 
 /// Reports whether an address can only be reached from this host.

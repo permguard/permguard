@@ -551,8 +551,19 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
     let mut settings = Vec::new();
 
     if let Some(public) = section.public {
-        push_endpoint_settings(&mut settings, keys.http, public.http.as_ref());
-        push_endpoint_settings(&mut settings, keys.grpc, public.grpc.as_ref());
+        let plane = format!("{}Plane.public", keys.id);
+        push_endpoint_settings(
+            &mut settings,
+            keys.http,
+            public.http.as_ref(),
+            &format!("{plane}.http"),
+        )?;
+        push_endpoint_settings(
+            &mut settings,
+            keys.grpc,
+            public.grpc.as_ref(),
+            &format!("{plane}.grpc"),
+        )?;
 
         if matches!(public.http, Some(EndpointSection::Addr(_)))
             && public.grpc.is_none()
@@ -658,13 +669,15 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
     Ok(settings)
 }
 
+/// The settings an endpoint section states; `path` is where the file states it, for a refusal.
 fn push_endpoint_settings(
     settings: &mut Vec<(String, String)>,
     keys: PlaneEndpointKeys,
     endpoint: Option<&EndpointSection>,
-) {
+    path: &str,
+) -> Result<()> {
     let Some(endpoint) = endpoint else {
-        return;
+        return Ok(());
     };
 
     if let Some(enabled) = endpoint.enabled() {
@@ -680,11 +693,17 @@ fn push_endpoint_settings(
     }
 
     if let Some(tls) = endpoint.tls() {
-        push_tls_settings(settings, keys.tls, tls);
+        push_tls_settings(settings, keys.tls, tls, &format!("{path}.tls"))?;
     }
+    Ok(())
 }
 
-fn push_tls_settings(settings: &mut Vec<(String, String)>, keys: PlaneTlsKeys, tls: &TlsSection) {
+fn push_tls_settings(
+    settings: &mut Vec<(String, String)>,
+    keys: PlaneTlsKeys,
+    tls: &TlsSection,
+    path: &str,
+) -> Result<()> {
     if let Some(enabled) = &tls.enabled {
         settings.push((keys.enabled.to_owned(), enabled.as_setting_value()));
     }
@@ -697,11 +716,7 @@ fn push_tls_settings(settings: &mut Vec<(String, String)>, keys: PlaneTlsKeys, t
 
     // A list is one setting whose value has lines in it: `dn:` entries contain commas, so the
     // newline is the only safe separator.
-    let allow = tls
-        .allow
-        .as_ref()
-        .filter(|entries| !entries.is_empty())
-        .map(|entries| entries.join("\n"));
+    let allow = crate::config_file::allow_setting(&format!("{path}.allow"), tls.allow.as_deref())?;
 
     for (key, value) in [
         (keys.cert, tls.cert.as_ref()),
@@ -716,6 +731,7 @@ fn push_tls_settings(settings: &mut Vec<(String, String)>, keys: PlaneTlsKeys, t
             settings.push((key.to_owned(), value.clone()));
         }
     }
+    Ok(())
 }
 
 /// A plane section read whole. A retired key is a field only so it is refused by name, so an
@@ -943,12 +959,7 @@ pub fn tls_for(config: &Config, keys: PlaneTlsKeys) -> Result<Option<TlsSettings
     }
 
     if let Some(value) = config.setting(keys.allow) {
-        let allow: Vec<crate::AllowedPeer> = value
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::parse)
-            .collect::<Result<_>>()
+        let allow = crate::config::parse_allowed(value)
             .with_context(|| format!("reading {}", keys.allow))?;
 
         if !allow.is_empty() && tls.client_ca().is_none() {
@@ -1360,6 +1371,40 @@ mod tests {
             );
             assert!(refused.contains(says), "{block}: {refused}");
         }
+    }
+
+    /// BUG-0418: a plane listener's `tls.allow` written with no entry, or with an empty or blank
+    /// one, is refused naming its key, never read as no list; a written list reaches the settings.
+    #[test]
+    fn an_empty_allow_list_or_entry_is_refused_naming_its_key() {
+        for (allow, says) in [
+            ("[\"\"]", "`dataPlane.public.http.tls.allow[0]` is empty"),
+            ("[\"  \"]", "`dataPlane.public.http.tls.allow[0]` is empty"),
+            (
+                "[\"cn:a\", \"\"]",
+                "`dataPlane.public.http.tls.allow[1]` is empty",
+            ),
+            ("[]", "`dataPlane.public.http.tls.allow` lists no peer"),
+        ] {
+            let block = format!(
+                "public:\n  http:\n    addr: 127.0.0.1:9094\n    tls:\n      allow: {allow}\n"
+            );
+            let refused = format!(
+                "{:#}",
+                plane_settings(&value(&block), PlaneSettingKeys::DATA).expect_err(allow)
+            );
+            assert!(refused.contains(says), "{allow}: {refused}");
+        }
+        let block = "public:\n  http:\n    addr: 127.0.0.1:9094\n    tls:\n      allow: [\"cn:a\", \"cn:b\"]\n";
+        let settings =
+            plane_settings(&value(block), PlaneSettingKeys::DATA).expect("a written list reads");
+        assert!(
+            settings.contains(&(
+                PlaneSettingKeys::DATA.http.tls.allow.to_owned(),
+                "cn:a\ncn:b".to_owned()
+            )),
+            "{settings:?}"
+        );
     }
 
     /// `controlPlane.decisions.accept`: absent is `None`, declared is its three lists, a member the

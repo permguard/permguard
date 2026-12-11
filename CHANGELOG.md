@@ -36,6 +36,9 @@ is cut.
   Every rule of such a cycle now counts toward the chain of at most 64 rules, whichever packages hold them.
 - **`permguard test` refuses a padded profile as the plane does.**
   A profile with whitespace around it (`"gateway "`) was looked up and answered `profile_unknown` offline, while the Data Plane refuses it with `invalid_argument`; `test` now refuses it with `invalid_argument` too, whether the case or the request names it.
+- **An allow list that names no peer is refused at start.**
+  `admin.allow`, `public.tls.allow` and a plane listener's `tls.allow` written as `[]`, or with an entry that is empty or only whitespace (`- ""`), reached the listener as no list, which answers every certificate the client CA signed.
+  The start is now refused naming the key and the entry (`dataPlane.public.http.tls.allow[0]`), and an allow setting in the environment made only of blank lines is refused the same way.
 
 ## [0.1.39] - 2026-12-10
 
