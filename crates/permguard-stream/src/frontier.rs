@@ -17,11 +17,18 @@
 //! A producer that appears after a finite snapshot began is outside that snapshot, and that is the
 //! correct answer rather than a gap: the export captured a frontier, and a producer absent from it
 //! contributes nothing to it.
+//!
+//! # Opaque, and sealed
+//!
+//! A client must not compare frontiers numerically: for a merged view there is no number to
+//! compare, and a client that learned to read the single-producer case would silently do the wrong
+//! thing the day a second producer appeared. It echoes what it was given, and the server does the
+//! comparing. What it echoes is sealed and bound to the read that issued it
+//! ([`crate::cursor::seal_watermark`]), so a bound of another ledger, or one edited by hand, is
+//! refused rather than read as a snapshot the scope can never reach (BUG-0490).
 
 use std::collections::BTreeMap;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use serde::{Deserialize, Serialize};
 
 /// How far a read observed, across whatever contributes to its scope.
@@ -84,29 +91,6 @@ impl Frontier {
             .all(|(stream, sequence)| self.covered_through(stream) >= *sequence)
     }
 
-    /// The opaque token a client echoes.
-    ///
-    /// Opaque because a client must not compare frontiers numerically: for a merged view there is
-    /// no number to compare, and a client that learned to read the single-producer case would
-    /// silently do the wrong thing the day a second producer appeared. It echoes what it was
-    /// given, and the server does the comparing.
-    pub fn encode(&self) -> String {
-        let body = serde_json::to_vec(self).unwrap_or_default();
-
-        B64.encode(body)
-    }
-
-    /// Reads a token back, or `None` for something this build did not issue.
-    pub fn decode(token: &str) -> Option<Self> {
-        let bytes = B64.decode(token).ok()?;
-        let frontier: Self = serde_json::from_slice(&bytes).ok()?;
-        if frontier.v != VERSION {
-            return None;
-        }
-
-        Some(frontier)
-    }
-
     /// Whether this frontier names exactly one producer, and which.
     ///
     /// A single-producer read may present its frontier as the number it is; a merged view may not.
@@ -163,16 +147,6 @@ mod tests {
             read.reached(&bound),
             "the snapshot bounded `a`, and `a` is done"
         );
-    }
-
-    /// A client echoes the token; it does not read it.
-    #[test]
-    fn a_frontier_round_trips_through_its_opaque_token() {
-        let mut frontier = Frontier::of("a", 10);
-        frontier.cover("b", 3);
-
-        assert_eq!(Frontier::decode(&frontier.encode()), Some(frontier));
-        assert_eq!(Frontier::decode("not-a-frontier!!"), None);
     }
 
     #[test]

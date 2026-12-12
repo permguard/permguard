@@ -119,6 +119,9 @@ pub mod digest {
     pub const STREAM_CURSOR_V1: &str = "permguard.stream.cursor.v1\n";
     /// The v2 cursor MAC, carrying key id and expiry.
     pub const STREAM_CURSOR_V2: &str = "permguard.stream.cursor.v2\n";
+    /// The MAC of a sealed watermark, a page's `high_watermark` an export echoes as `until`
+    /// (BUG-0490).
+    pub const STREAM_WATERMARK_V1: &str = "permguard.stream.watermark.v1\n";
     /// The digest of a normalized filter set bound into a cursor.
     pub const STREAM_FILTERS: &str = "permguard.stream.filters.v1\n";
     /// A NOTP ref-state digest.
@@ -488,6 +491,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         ("digest.KEY_FINGERPRINT", digest::KEY_FINGERPRINT),
         ("digest.STREAM_CURSOR_V1", digest::STREAM_CURSOR_V1),
         ("digest.STREAM_CURSOR_V2", digest::STREAM_CURSOR_V2),
+        ("digest.STREAM_WATERMARK_V1", digest::STREAM_WATERMARK_V1),
         ("digest.STREAM_FILTERS", digest::STREAM_FILTERS),
         ("digest.NOTP_REF_STATE", digest::NOTP_REF_STATE),
         ("digest.LANGUAGE_DESCRIPTOR", digest::LANGUAGE_DESCRIPTOR),

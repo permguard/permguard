@@ -153,9 +153,11 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
         // caller states it, and the older `limit` where it does not.
         let window = permguard_stream::Window {
             from: (!asked.from.is_empty()).then_some(asked.from),
-            until: (!asked.until.is_empty())
-                .then(|| permguard_stream::Frontier::decode(&asked.until))
-                .flatten(),
+            // As presented, shaped as a watermark or refused as validation, then opened by the
+            // read with its own key, scope and filters, and refused there when this server did
+            // not seal it for exactly this read: never a tail (BUG-0490).
+            until: crate::query::until_of((!asked.until.is_empty()).then(|| asked.until.clone()))
+                .map_err(|error| api_status(&error, self.0.disclosure))?,
             limit_records: usize::try_from(if asked.limit_records > 0 {
                 asked.limit_records
             } else {
@@ -311,6 +313,8 @@ mod tests {
         for (error, code) in [
             (CursorError::Forged, codes::common::FORGED),
             (CursorError::WrongScope, codes::common::FORGED),
+            // BUG-0490: an `until` this server did not seal for this read.
+            (CursorError::UntilNotIssued, codes::common::FORGED),
             (CursorError::Malformed, codes::stream::OFFSET_INVALID),
         ] {
             let status = refused_read(

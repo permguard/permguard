@@ -27,7 +27,9 @@
 
 use std::collections::BTreeMap;
 
-use permguard_stream::cursor::{Cursor, CursorError, Position, filter_digest};
+use permguard_stream::cursor::{
+    Cursor, CursorError, Position, filter_digest, open_watermark, seal_watermark,
+};
 
 use crate::decisions::cursorkey::CursorKeys;
 use permguard_stream::{Block, Coverage, Frontier, Window};
@@ -408,6 +410,15 @@ pub fn read_with(
         .for_resource(&stream)
         .map_err(|error| ReadError::Unavailable(error.to_string()))?;
 
+    // The export's bound, when this read is one: a watermark this server sealed for exactly this
+    // read, or refused like a `from` of another (BUG-0490).
+    let until = window
+        .until
+        .as_deref()
+        .map(|token| open_watermark(token, key, API, &stream, &bound))
+        .transpose()
+        .map_err(ReadError::Offset)?;
+
     let beginning = |until: Option<Frontier>| {
         let mut cursor = Cursor::beginning(API, &stream, &bound, until);
         cursor.advance(
@@ -420,23 +431,23 @@ pub fn read_with(
 
         cursor
     };
-    let oldest_available = beginning(window.until.clone())
+    let oldest_available = beginning(until.clone())
         .seal_v2(key, keys.now(), keys.lifetime())
         .map_err(ReadError::Offset)?;
 
     let mut cursor = match &window.from {
         Some(token) => Cursor::open_any(token, key, API, &stream, &bound, keys.now())
             .map_err(ReadError::Offset)?,
-        None => beginning(window.until.clone()),
+        None => beginning(until.clone()),
     };
     // An export declares its bound on its second page — the first could not have, because the
     // bound is that page's own watermark. Once declared it cannot be changed or dropped.
-    match (&cursor.until, &window.until) {
+    match (&cursor.until, &until) {
         (Some(held), Some(asked)) if held != asked => {
             return Err(ReadError::Offset(CursorError::WrongFilters));
         }
         (Some(_), None) => return Err(ReadError::Offset(CursorError::WrongFilters)),
-        _ => cursor.until.clone_from(&window.until),
+        _ => cursor.until.clone_from(&until),
     }
 
     let mut records: Vec<Value> = Vec::new();
@@ -470,7 +481,10 @@ pub fn read_with(
                 filters,
                 &segments,
                 position,
-                window,
+                Bounds {
+                    window,
+                    until: until.as_ref(),
+                },
                 cursor.frontier.clone(),
             )?
         } else {
@@ -479,14 +493,17 @@ pub fn read_with(
                 &segments,
                 filters,
                 position,
-                window,
+                Bounds {
+                    window,
+                    until: until.as_ref(),
+                },
                 cursor.frontier.clone(),
             )?
         };
 
         cursor.advance(&stream, walked.position);
         cursor.frontier = walked.frontier;
-        let target = window.until.as_ref().unwrap_or(&legacy_end);
+        let target = until.as_ref().unwrap_or(&legacy_end);
         if !walked.stopped_early && !walked.scan_bounded {
             let through = target.covered_through(&stream);
             cursor.frontier.cover(&stream, through);
@@ -526,7 +543,7 @@ pub fn read_with(
         let run = &held.run;
         // An export reads a run up to the end its bound names, and a run its bound does not name
         // belongs to a later export (after the review).
-        let last = match &window.until {
+        let last = match &until {
             Some(bound) => match bound.covered_through(&held.key) {
                 0 => continue,
                 through => run.acked.min(through - 1),
@@ -607,8 +624,9 @@ pub fn read_with(
     }
 
     let observed_frontier = cursor.frontier.clone();
-    let more =
-        permguard_stream::more(window, &observed_frontier, &end) || stopped_early || scan_bounded;
+    let more = permguard_stream::more(until.as_ref(), &observed_frontier, &end)
+        || stopped_early
+        || scan_bounded;
 
     let (proof, inclusion) = if window.proof {
         let legacy_records: Vec<Value> = records
@@ -654,7 +672,8 @@ pub fn read_with(
         // A finite export keeps echoing the snapshot it is bounded by. Returning the moving
         // current end on later pages invites a client to replace its bound and create an export
         // that never finishes on a busy ledger.
-        high_watermark: window.until.clone().unwrap_or(end).encode(),
+        high_watermark: seal_watermark(until.as_ref().unwrap_or(&end), key, API, &stream, &bound)
+            .map_err(ReadError::Offset)?,
         more,
         proof,
         inclusion,
@@ -692,11 +711,8 @@ fn position_of(progress: u64) -> Position {
     }
 }
 
-fn at_bound(scope: &Scope, position: Position, window: &Window) -> bool {
-    window
-        .until
-        .as_ref()
-        .is_some_and(|bound| progress(position) >= bound.covered_through(&scope.key()))
+fn at_bound(scope: &Scope, position: Position, until: Option<&Frontier>) -> bool {
+    until.is_some_and(|bound| progress(position) >= bound.covered_through(&scope.key()))
 }
 
 fn observe(scope: &Scope, frontier: &mut Frontier, position: Position, record: &Value) {
@@ -743,7 +759,7 @@ pub fn get(
             return Ok(Some(found));
         }
         if snapshot.is_none() {
-            snapshot = Frontier::decode(&page.high_watermark);
+            snapshot = Some(page.high_watermark);
             window.until.clone_from(&snapshot);
         }
         if !page.more {
@@ -776,15 +792,23 @@ struct Walked {
     stopped_early: bool,
 }
 
+/// What a walk stops at: the window's limits, and the bound an export's `until` opened to.
+#[derive(Clone, Copy)]
+struct Bounds<'a> {
+    window: &'a Window,
+    until: Option<&'a Frontier>,
+}
+
 /// Walks the segments, matching as it goes.
 fn scanned(
     scope: &Scope,
     segments: &[(u64, std::path::PathBuf)],
     filters: &Filters,
     mut position: Position,
-    window: &Window,
+    bounds: Bounds<'_>,
     mut frontier: Frontier,
 ) -> Result<Walked, ReadError> {
+    let Bounds { window, until } = bounds;
     let limit = window.records();
     let budget = window.bytes();
     let mut records = Vec::new();
@@ -801,7 +825,7 @@ fn scanned(
             position.offset = 0;
         }
         loop {
-            if at_bound(scope, position, window) {
+            if at_bound(scope, position, until) {
                 break 'segments;
             }
             let (found, next_offset) = read_segment(path, position.offset, 64)
@@ -810,7 +834,7 @@ fn scanned(
                 break;
             }
             for record in found {
-                if at_bound(scope, position, window) {
+                if at_bound(scope, position, until) {
                     break 'segments;
                 }
                 examined += 1;
@@ -864,9 +888,10 @@ fn indexed(
     filters: &Filters,
     segments: &[(u64, std::path::PathBuf)],
     mut position: Position,
-    window: &Window,
+    bounds: Bounds<'_>,
     mut frontier: Frontier,
 ) -> Result<Walked, ReadError> {
+    let Bounds { window, until } = bounds;
     let limit = window.records();
     let budget = window.bytes();
     let paths: BTreeMap<u64, &std::path::PathBuf> = segments
@@ -904,7 +929,7 @@ fn indexed(
                 segment,
                 offset: line,
             },
-            window,
+            until,
         ) {
             break;
         }

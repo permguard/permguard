@@ -396,6 +396,125 @@ impl Cursor {
     }
 }
 
+/// The prefix of a sealed watermark (BUG-0490): what tells it from a cursor, which is never
+/// accepted as one.
+pub const WATERMARK_PREFIX: &str = "w1.";
+
+/// What a sealed watermark carries: the frontier a page reports as its `high_watermark`, bound to
+/// the read that issued it as a cursor is, and the key it was sealed under. No expiry: it bounds a
+/// whole export, which outlives any one page's cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatermarkPayload {
+    version: u32,
+    api: String,
+    concrete_resource: String,
+    filter_digest: String,
+    frontier: Frontier,
+    issued_key_id: String,
+}
+
+impl CursorKey {
+    /// The MAC of a watermark payload under `key`, under its own domain: never a cursor's.
+    fn tag_watermark(key: &[u8], payload: &[u8]) -> Vec<u8> {
+        let domain = permguard_core::domains::digest::STREAM_WATERMARK_V1;
+        let mut message = Vec::with_capacity(domain.len() + payload.len());
+        message.extend_from_slice(domain.as_bytes());
+        message.extend_from_slice(payload);
+        Self::tag(key, &message)
+    }
+}
+
+/// The `high_watermark` a page answers: `frontier`, sealed under the issuing key and bound to
+/// `api`, `scope` and `filters`, so an export echoing it as `until` presents a bound this server
+/// issued for exactly this read (BUG-0490).
+pub fn seal_watermark(
+    frontier: &Frontier,
+    key: &CursorKey,
+    api: &str,
+    scope: &str,
+    filters: &str,
+) -> Result<String, CursorError> {
+    let payload = WatermarkPayload {
+        version: 1,
+        api: api.to_owned(),
+        concrete_resource: scope.to_owned(),
+        filter_digest: filters.to_owned(),
+        frontier: frontier.clone(),
+        issued_key_id: CursorKey::key_id(key.issuing()),
+    };
+    let value = serde_json::to_value(&payload).map_err(|_| CursorError::Malformed)?;
+    let canonical = crate::jcs::canonicalize(&value).map_err(|_| CursorError::Malformed)?;
+    let tag = CursorKey::tag_watermark(key.issuing(), &canonical);
+
+    Ok(format!(
+        "{WATERMARK_PREFIX}{}.{}",
+        B64.encode(&canonical),
+        B64.encode(tag)
+    ))
+}
+
+/// Whether `token` has a sealed watermark's shape, its prefix and two base64url parts, before
+/// anything about it is trusted: what a strict request parser refuses as malformed, the key and
+/// the bindings left to [`open_watermark`].
+pub fn watermark_shaped(token: &str) -> bool {
+    let base64url = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    };
+    token
+        .strip_prefix(WATERMARK_PREFIX)
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(payload, mac)| base64url(payload) && base64url(mac))
+}
+
+/// The frontier an `until` bounds a read by, when it is a watermark this server sealed for
+/// exactly this read: its key among the accepted ones, its MAC, its canonical form, its API,
+/// resource and filter set. Anything else is [`CursorError::UntilNotIssued`], never a bound read
+/// as given (BUG-0490).
+// conformance: boundary
+pub fn open_watermark(
+    token: &str,
+    key: &CursorKey,
+    api: &str,
+    scope: &str,
+    filters: &str,
+) -> Result<Frontier, CursorError> {
+    let refused = CursorError::UntilNotIssued;
+    let rest = token.strip_prefix(WATERMARK_PREFIX).ok_or(refused)?;
+    let (payload, mac) = rest.split_once('.').ok_or(refused)?;
+    if mac.contains('.') {
+        return Err(refused);
+    }
+    let payload = B64.decode(payload).map_err(|_| refused)?;
+    let presented = B64.decode(mac).map_err(|_| refused)?;
+    let parsed: WatermarkPayload = serde_json::from_slice(&payload).map_err(|_| refused)?;
+    let held = key
+        .keys
+        .iter()
+        .find(|held| CursorKey::key_id(held) == parsed.issued_key_id)
+        .ok_or(refused)?;
+    if !constant_time_eq(&CursorKey::tag_watermark(held, &payload), &presented) {
+        return Err(refused);
+    }
+    // Authentic: the canonical form the issuer wrote, nothing else.
+    let canonical = serde_json::to_value(&parsed)
+        .ok()
+        .and_then(|value| crate::jcs::canonicalize(&value).ok());
+    if canonical.as_deref() != Some(payload.as_slice())
+        || parsed.version != 1
+        || parsed.frontier.v != crate::frontier::VERSION
+        || parsed.api != api
+        || parsed.concrete_resource != scope
+        || parsed.filter_digest != filters
+    {
+        return Err(refused);
+    }
+    Ok(parsed.frontier)
+}
+
 /// The digest of a normalized filter set, as a cursor binds it: SHA-256 over
 /// `permguard.stream.filters.v1\n` and the RFC 8785 form of the filters, like every other evidence
 /// digest of this product.
@@ -461,6 +580,8 @@ pub enum CursorError {
     WrongFilters,
     /// A key too short to authenticate with.
     KeyTooShort,
+    /// An `until` that is not a watermark this server sealed for exactly this read (BUG-0490).
+    UntilNotIssued,
 }
 
 impl std::fmt::Display for CursorError {
@@ -501,6 +622,12 @@ impl std::fmt::Display for CursorError {
                 formatter,
                 "an offset signing key is at least {MIN_KEY_BYTES} bytes"
             ),
+            Self::UntilNotIssued => write!(
+                formatter,
+                "`until` is not a watermark this server issued for this read: an export echoes \
+                 the `high_watermark` of its own first page, which is signed and bound to the \
+                 zone, ledger, stream and filters it was read under"
+            ),
         }
     }
 }
@@ -511,9 +638,11 @@ impl CursorError {
     /// of a version it reads.
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Forged | Self::WrongApi | Self::WrongScope | Self::WrongFilters => {
-                permguard_core::codes::common::FORGED
-            }
+            Self::Forged
+            | Self::WrongApi
+            | Self::WrongScope
+            | Self::WrongFilters
+            | Self::UntilNotIssued => permguard_core::codes::common::FORGED,
             Self::Malformed | Self::WrongVersion { .. } | Self::KeyTooShort => {
                 permguard_core::codes::stream::OFFSET_INVALID
             }
@@ -893,5 +1022,88 @@ mod tests {
                 "{malformed}"
             );
         }
+    }
+
+    /// BUG-0490: a watermark opens only under the read that sealed it, under any accepted key;
+    /// another API, resource, filter set or key, an edited one, a cursor, or the unsealed form a
+    /// client could write by hand is refused.
+    #[test]
+    fn a_watermark_opens_only_for_the_read_that_sealed_it() {
+        let mut frontier = Frontier::of("host:a:1", 4);
+        frontier.cover("host:b:2", 7);
+        let sealed =
+            seal_watermark(&frontier, &key(), API, "zone-a/ledger-a", "f").expect("sealed");
+        assert!(sealed.starts_with(WATERMARK_PREFIX));
+        assert_eq!(
+            open_watermark(&sealed, &key(), API, "zone-a/ledger-a", "f"),
+            Ok(frontier.clone())
+        );
+        // Sealed again, the same bytes: a client may compare what it echoes.
+        assert_eq!(
+            seal_watermark(&frontier, &key(), API, "zone-a/ledger-a", "f"),
+            Ok(sealed.clone())
+        );
+        // A rotation keeps the bound an export already holds.
+        let rotated = CursorKey::new(OTHER, &[KEY]).expect("rotated");
+        assert_eq!(
+            open_watermark(&sealed, &rotated, API, "zone-a/ledger-a", "f"),
+            Ok(frontier.clone())
+        );
+
+        let (payload, mac) = sealed[WATERMARK_PREFIX.len()..]
+            .split_once('.')
+            .expect("payload and MAC");
+        let mut held: serde_json::Value =
+            serde_json::from_slice(&B64.decode(payload).expect("base64")).expect("JSON");
+        held["frontier"]["covered"]["host:a:1"] = json!(1);
+        let edited = format!(
+            "{WATERMARK_PREFIX}{}.{mac}",
+            B64.encode(crate::jcs::canonicalize(&held).expect("canonical"))
+        );
+        let unsealed = B64.encode(serde_json::to_vec(&frontier).expect("JSON"));
+        let cursor = Cursor::beginning(API, "zone-a/ledger-a", "f", None)
+            .seal_v2(&key(), 0, DEFAULT_LIFETIME)
+            .expect("sealed");
+        let other_key = CursorKey::new(OTHER, &[]).expect("a key");
+        for (case, refused) in [
+            (
+                "another API",
+                open_watermark(&sealed, &key(), "permguard.other", "zone-a/ledger-a", "f"),
+            ),
+            (
+                "another resource",
+                open_watermark(&sealed, &key(), API, "zone-b/ledger-a", "f"),
+            ),
+            (
+                "other filters",
+                open_watermark(&sealed, &key(), API, "zone-a/ledger-a", "g"),
+            ),
+            (
+                "another key",
+                open_watermark(&sealed, &other_key, API, "zone-a/ledger-a", "f"),
+            ),
+            (
+                "edited",
+                open_watermark(&edited, &key(), API, "zone-a/ledger-a", "f"),
+            ),
+            (
+                "unsealed",
+                open_watermark(&unsealed, &key(), API, "zone-a/ledger-a", "f"),
+            ),
+            (
+                "a cursor",
+                open_watermark(&cursor, &key(), API, "zone-a/ledger-a", "f"),
+            ),
+            (
+                "garbage",
+                open_watermark("w1.garbage", &key(), API, "zone-a/ledger-a", "f"),
+            ),
+        ] {
+            assert_eq!(refused, Err(CursorError::UntilNotIssued), "{case}");
+        }
+        assert_eq!(
+            CursorError::UntilNotIssued.code(),
+            permguard_core::codes::common::FORGED
+        );
     }
 }

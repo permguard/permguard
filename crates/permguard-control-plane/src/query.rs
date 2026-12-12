@@ -122,17 +122,18 @@ impl Query {
             ))),
         }
     }
+}
 
-    /// `until`, a frontier this build issued, when given: refused when it is not one, rather than
-    /// turning the read into a tail.
-    pub fn frontier(&self, name: &str) -> Result<Option<permguard_stream::Frontier>, ApiError> {
-        self.value(name)
-            .map(|value| {
-                permguard_stream::Frontier::decode(&value).ok_or_else(|| {
-                    invalid(format!("`{name}` is not a frontier this server issued"))
-                })
-            })
-            .transpose()
+/// `until` as presented, on every transport: refused as validation when it is not even shaped as
+/// a watermark, rather than read as a tail (WP-5.5); the read opens it with its own key, scope and
+/// filters, and refuses one not sealed for it as `forged` (BUG-0490).
+pub fn until_of(value: Option<String>) -> Result<Option<String>, ApiError> {
+    match value {
+        Some(token) if !permguard_stream::cursor::watermark_shaped(&token) => Err(invalid(
+            "`until` is not a frontier this server issued: echo the `high_watermark` of the \
+             export's first page",
+        )),
+        held => Ok(held),
     }
 }
 
@@ -265,7 +266,7 @@ mod tests {
         assert_eq!(query.limit_records().expect("a number"), Some(5));
         assert_eq!(query.values("event_type"), vec!["a", "b"]);
         assert!(query.flag("proof").expect("a flag"));
-        assert_eq!(query.frontier("until").expect("absent"), None);
+        assert_eq!(query.value("until"), None);
 
         for (case, text) in [
             ("unknown", "from=a&color=red"),
@@ -279,9 +280,8 @@ mod tests {
                 "{case}"
             );
         }
-        let malformed = parse(Some("limit=many&proof=yes&until=x"), &allowed, &[]).expect("parses");
+        let malformed = parse(Some("limit=many&proof=yes"), &allowed, &[]).expect("parses");
         assert!(malformed.limit_records().is_err());
         assert!(malformed.flag("proof").is_err());
-        assert!(malformed.frontier("until").is_err());
     }
 }

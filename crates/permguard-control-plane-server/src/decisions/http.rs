@@ -66,7 +66,9 @@ async fn document(State(facade): State<DecisionFacade>) -> Response {
 #[derive(Debug, Default)]
 struct Asked {
     from: Option<String>,
-    until: Option<permguard_stream::Frontier>,
+    /// The export's bound as presented: the read opens it with its own key, scope and filters
+    /// (BUG-0490).
+    until: Option<String>,
     limit_records: Option<usize>,
     limit_bytes: Option<u64>,
     proof: bool,
@@ -99,7 +101,7 @@ fn window_of(
     let query = crate::query::parse(query, &allowed, &[])?;
     let asked = Asked {
         from: query.value("from"),
-        until: query.frontier("until")?,
+        until: crate::query::until_of(query.value("until"))?,
         limit_records: query.limit_records()?,
         limit_bytes: query.number("limit_bytes")?,
         proof: query.flag("proof")?,
@@ -1680,5 +1682,18 @@ mod strict {
         let (status, body) = get(&router, &format!("{path}?from=v2.abc")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["code"], "offset_invalid", "{body}");
+
+        // BUG-0490: a bound this server sealed for another read is `forged`, never a tail.
+        let bound = permguard_stream::cursor::seal_watermark(
+            &permguard_stream::Frontier::of("host:a:1", 4),
+            &key,
+            "events",
+            "tenant:acme/main",
+            "f",
+        )
+        .expect("sealed");
+        let (status, body) = get(&router, &format!("{path}?until={bound}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "forged", "{body}");
     }
 }

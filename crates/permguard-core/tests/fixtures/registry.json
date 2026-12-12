@@ -99,6 +99,7 @@
     "digest.STREAM_CURSOR_V1": "permguard.stream.cursor.v1\n",
     "digest.STREAM_CURSOR_V2": "permguard.stream.cursor.v2\n",
     "digest.STREAM_FILTERS": "permguard.stream.filters.v1\n",
+    "digest.STREAM_WATERMARK_V1": "permguard.stream.watermark.v1\n",
     "event.DOGWOOD_V1": "permguard.dogwood.event.v1",
     "event.DOGWOOD_V2": "permguard.dogwood.event.v2",
     "format.AUTHZ_SNAPSHOT_V1": "permguard.host.authz.snapshot.v1",

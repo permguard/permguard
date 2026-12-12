@@ -27,7 +27,9 @@ use serde_json::Value;
 use permguard_core::authz::Resource;
 use permguard_decisions::{merkle, record};
 use permguard_host::composition::{ConsumedRun, StreamConsumer};
-use permguard_stream::cursor::{Cursor, CursorError, Position, filter_digest};
+use permguard_stream::cursor::{
+    Cursor, CursorError, Position, filter_digest, open_watermark, seal_watermark,
+};
 use permguard_stream::engine::batch::{SealedBatch, digest_string};
 
 use crate::decisions::cursorkey::CursorKeys;
@@ -369,9 +371,17 @@ pub fn read_with(
         .for_resource(&stream)
         .map_err(|error| ReadError::Unavailable(error.to_string()))?;
     let filters = filters();
+    // The export's bound, when this read is one: a watermark this server sealed for exactly this
+    // read, or refused like a `from` of another (BUG-0490).
+    let until = window
+        .until
+        .as_deref()
+        .map(|token| open_watermark(token, key, API, &stream, &filters))
+        .transpose()
+        .map_err(ReadError::Offset)?;
 
     let oldest_available = {
-        let mut beginning = Cursor::beginning(API, &stream, &filters, window.until.clone());
+        let mut beginning = Cursor::beginning(API, &stream, &filters, until.clone());
         beginning.advance(
             &stream,
             Position {
@@ -389,7 +399,7 @@ pub fn read_with(
         Some(token) => Cursor::open_any(token, key, API, &stream, &filters, keys.now())
             .map_err(ReadError::Offset)?,
         None => {
-            let mut beginning = Cursor::beginning(API, &stream, &filters, window.until.clone());
+            let mut beginning = Cursor::beginning(API, &stream, &filters, until.clone());
             beginning.advance(
                 &stream,
                 Position {
@@ -409,12 +419,12 @@ pub fn read_with(
     // been answered. So a cursor carrying no bound may take one — that is the second page of an
     // export declaring what it is — and a cursor already carrying one must be presented with the
     // same one. Changing it afterwards, or dropping it, is a different read.
-    match (&cursor.until, &window.until) {
+    match (&cursor.until, &until) {
         (Some(held), Some(asked)) if held != asked => {
             return Err(ReadError::Offset(CursorError::WrongFilters));
         }
         (Some(_), None) => return Err(ReadError::Offset(CursorError::WrongFilters)),
-        _ => cursor.until.clone_from(&window.until),
+        _ => cursor.until.clone_from(&until),
     }
 
     let limit = window.records();
@@ -578,7 +588,7 @@ pub fn read_with(
     }
 
     let observed_frontier = cursor.frontier.clone();
-    let more = permguard_stream::more(window, &observed_frontier, &end);
+    let more = permguard_stream::more(until.as_ref(), &observed_frontier, &end);
 
     let (proof, inclusion) = if window.proof {
         // One source a page: a legacy stream's or the consumer's runs (WP-6.3a), so paths never
@@ -610,7 +620,8 @@ pub fn read_with(
         // The snapshot a bounded read is of: the one it was given, or every producer's end at
         // this page, never the frontier this page reached, which a later page has always passed
         // (BUG-0029, BUG-0151). The events read answers the same.
-        high_watermark: window.until.clone().unwrap_or_else(|| end.clone()).encode(),
+        high_watermark: seal_watermark(until.as_ref().unwrap_or(&end), key, API, &stream, &filters)
+            .map_err(ReadError::Offset)?,
         more,
         proof,
         inclusion,
@@ -1918,7 +1929,7 @@ mod host_reads {
                 },
             )
             .expect("a page");
-        let until = Frontier::decode(&first.high_watermark).expect("a frontier");
+        let until = first.high_watermark.clone();
         let mut seen = named(&first);
         let (mut from, mut more) = (Some(first.next.clone()), first.more);
         for _ in 0..20 {
@@ -1945,6 +1956,76 @@ mod host_reads {
             more = page.more;
         }
         assert_eq!(seen, all, "every record of the snapshot, once, in order");
+    }
+
+    /// BUG-0490: an `until` is a watermark this server sealed for exactly this read. Another
+    /// scope's, one edited, one written by hand in the unsealed form, or garbage, is refused
+    /// `forged`, never read as a bound this scope can never reach.
+    #[test]
+    fn an_until_not_sealed_for_this_read_is_refused() {
+        let fixture = Fixture::new("until");
+        let first = fixture
+            .read(
+                &tenant(),
+                &Window {
+                    limit_records: 1,
+                    ..Window::default()
+                },
+            )
+            .expect("a page");
+        let stream = Scope::Stream {
+            pdp_id: "plane-a".to_owned(),
+            instance: "i-1".to_owned(),
+        };
+        let foreign = fixture
+            .read(&stream, &Window::default())
+            .expect("a page")
+            .high_watermark;
+        let (payload, mac) = first
+            .high_watermark
+            .strip_prefix("w1.")
+            .and_then(|rest| rest.split_once('.'))
+            .expect("a sealed watermark");
+        let mut held: Value =
+            serde_json::from_slice(&B64.decode(payload).expect("base64")).expect("JSON");
+        let covered = held["frontier"]["covered"]
+            .as_object_mut()
+            .expect("a frontier");
+        let stream_key = covered.keys().next().cloned().expect("a producer");
+        covered.insert(stream_key.clone(), json!(1));
+        let edited = format!(
+            "w1.{}.{mac}",
+            B64.encode(serde_json::to_vec(&held).expect("JSON"))
+        );
+        let unsealed = B64.encode(
+            serde_json::to_vec(&json!({"v": 1, "covered": {stream_key: 1}})).expect("JSON"),
+        );
+        for until in [foreign, edited, unsealed, "garbage".to_owned()] {
+            let Err(refused) = fixture.read(
+                &tenant(),
+                &Window {
+                    until: Some(until.clone()),
+                    ..Window::default()
+                },
+            ) else {
+                panic!("{until} was read as a bound");
+            };
+            assert!(
+                matches!(refused, ReadError::Offset(CursorError::UntilNotIssued)),
+                "{until}: {refused:?}"
+            );
+        }
+        let bounded = fixture
+            .read(
+                &tenant(),
+                &Window {
+                    from: Some(first.next.clone()),
+                    until: Some(first.high_watermark.clone()),
+                    ..Window::default()
+                },
+            )
+            .expect("its own bound");
+        assert!(!bounded.more, "its own bound is reached");
     }
 
     /// WP-6.1b: a cursor standing in a run behind what the consumer still holds is answered,

@@ -32,6 +32,19 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     root
 }
 
+/// The frontier a sealed watermark carries, read without its MAC: what a test inspects, never what
+/// a read trusts (BUG-0490).
+fn frontier_of(watermark: &str) -> Frontier {
+    let payload = watermark
+        .strip_prefix(permguard_stream::cursor::WATERMARK_PREFIX)
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(payload, _)| payload)
+        .expect("a sealed watermark");
+    let held: serde_json::Value =
+        serde_json::from_slice(&B64.decode(payload).expect("base64")).expect("JSON");
+    serde_json::from_value(held["frontier"].clone()).expect("a frontier")
+}
+
 /// One consumer run the fake holds: its records, batched two at a time.
 struct Run {
     resource: Resource,
@@ -277,7 +290,7 @@ fn the_tenant_view_reads_every_consumer_run_of_its_ledger_in_order() {
         "each run in the order the consumer answers them"
     );
     assert!(!page.more, "read to the end");
-    let watermark = Frontier::decode(&page.high_watermark).expect("a frontier");
+    let watermark = frontier_of(&page.high_watermark);
     assert_eq!(
         watermark.covered_through(&format!("host:{}:{}", hex(&[1; 16]), hex(&[7; 16]))),
         3
@@ -646,7 +659,7 @@ fn a_lookup_past_the_examination_bound_finds_the_record_and_more_holds() {
     };
     let first = read_with(&sources, &tenant(), &filters, &keys, &Window::default()).expect("read");
     assert!(first.records.is_empty() && first.coverage.scan_bounded && first.more);
-    let bound = Frontier::decode(&first.high_watermark).expect("a frontier");
+    let bound = first.high_watermark.clone();
     let second = read_with(
         &sources,
         &tenant(),
@@ -738,7 +751,7 @@ fn an_export_reads_the_consumer_runs_to_its_bound_and_no_further() {
         },
     );
     assert_eq!(ids(&first), ["h-2-9-1", "h-2-9-2"]);
-    let bound = Frontier::decode(&first.high_watermark).expect("a frontier");
+    let bound = first.high_watermark.clone();
     {
         // The ledger moves on: a run grows, and another opens.
         let resource = Resource::ledger("data", ZONE, LEDGER);
@@ -756,11 +769,7 @@ fn an_export_reads_the_consumer_runs_to_its_bound_and_no_further() {
     let mut seen = Vec::new();
     for _ in 0..10 {
         let page = fixture.read(&tenant(), &Filters::default(), &window);
-        assert_eq!(
-            Frontier::decode(&page.high_watermark).as_ref(),
-            Some(&bound),
-            "every page echoes its bound"
-        );
+        assert_eq!(page.high_watermark, bound, "every page echoes its bound");
         seen.extend(ids(&page));
         if !page.more {
             break;
@@ -830,7 +839,7 @@ fn an_export_reads_a_run_longer_than_two_examination_bounds_to_its_end() {
         if !page.more || pages > 5 {
             break;
         }
-        window.until = Frontier::decode(&page.high_watermark);
+        window.until = Some(page.high_watermark);
         window.from = Some(page.next);
     }
     assert_eq!(

@@ -199,7 +199,9 @@ async fn document(State(facade): State<EventFacade>) -> Response {
 #[derive(Debug, Default)]
 struct Asked {
     from: Option<String>,
-    until: Option<permguard_stream::Frontier>,
+    /// The export's bound as presented: the read opens it with its own key, scope and filters
+    /// (BUG-0490).
+    until: Option<String>,
     limit_records: Option<usize>,
     limit_bytes: Option<u64>,
     proof: bool,
@@ -234,7 +236,7 @@ fn asked_of(query: Option<&str>, names: &[&str]) -> Result<Asked, ApiError> {
     let mut asked = Asked::default();
     if names.contains(&"from") {
         asked.from = query.value("from");
-        asked.until = query.frontier("until")?;
+        asked.until = crate::query::until_of(query.value("until"))?;
         asked.limit_records = query.limit_records()?;
         asked.limit_bytes = query.number("limit_bytes")?;
         asked.proof = query.flag("proof")?;

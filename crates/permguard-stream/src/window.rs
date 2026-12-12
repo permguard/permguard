@@ -49,10 +49,12 @@ pub const MAX_EXAMINED: usize = 50_000;
 pub struct Window {
     /// Where to start. `None` is the oldest position still held.
     pub from: Option<String>,
-    /// The fixed end of a finite snapshot, echoed from the first page's watermark.
+    /// The fixed end of a finite snapshot, echoed from the first page's watermark, as presented:
+    /// the read opens it with its own key, scope and filters, as it opens `from`
+    /// ([`crate::cursor::open_watermark`], BUG-0490).
     ///
     /// Present, this read is part of an export and finishes. Absent, it is a tail.
-    pub until: Option<Frontier>,
+    pub until: Option<String>,
     /// How many records at most. Clamped to [`MAX_RECORDS`].
     pub limit_records: usize,
     /// How many bytes at most. Clamped to [`MAX_BYTES`].
@@ -183,11 +185,11 @@ impl Expired {
     }
 }
 
-/// Whether a read that reached `frontier` has finished, for this window.
+/// Whether a read that reached `frontier` has finished, under the bound its `until` opened to.
 ///
 /// The whole of the `more` rule, in one place so the two stores cannot answer it differently.
-pub fn more(window: &Window, reached: &Frontier, stream_end: &Frontier) -> bool {
-    match &window.until {
+pub fn more(until: Option<&Frontier>, reached: &Frontier, stream_end: &Frontier) -> bool {
+    match until {
         // A finite snapshot: finished when every producer the snapshot bounded has been read to
         // the position it recorded. A record that arrives after belongs to a later export.
         Some(bound) => !reached.reached(bound),
@@ -227,17 +229,14 @@ mod tests {
     #[test]
     fn an_export_finishes_against_its_own_bound_rather_than_a_moving_end() {
         let bound = Frontier::of("p1", 100);
-        let window = Window {
-            until: Some(bound.clone()),
-            ..Window::default()
-        };
+        let until = Some(&bound);
         // The stream has moved well past the snapshot, and the export still ends.
         let moved_on = Frontier::of("p1", 5_000);
 
-        assert!(more(&window, &Frontier::of("p1", 50), &moved_on));
-        assert!(!more(&window, &Frontier::of("p1", 100), &moved_on));
+        assert!(more(until, &Frontier::of("p1", 50), &moved_on));
+        assert!(!more(until, &Frontier::of("p1", 100), &moved_on));
         assert!(
-            !more(&window, &Frontier::of("p1", 120), &moved_on),
+            !more(until, &Frontier::of("p1", 120), &moved_on),
             "reading past the bound does not reopen the snapshot"
         );
     }
@@ -245,15 +244,13 @@ mod tests {
     /// A tail is finished only when it has caught up with the stream.
     #[test]
     fn a_tail_is_measured_against_the_stream_rather_than_a_bound() {
-        let window = Window::default();
-
         assert!(more(
-            &window,
+            None,
             &Frontier::of("p1", 50),
             &Frontier::of("p1", 100)
         ));
         assert!(!more(
-            &window,
+            None,
             &Frontier::of("p1", 100),
             &Frontier::of("p1", 100)
         ));

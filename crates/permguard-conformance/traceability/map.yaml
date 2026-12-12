@@ -4404,9 +4404,11 @@ sections:
   "7-contracts/5-contract-stream-common.md#frontier":
     paths:
       - crates/permguard-stream/src/frontier.rs
+      - crates/permguard-stream/src/cursor.rs
       - crates/permguard-core/src/frontier.rs
     tests:
-      - crates/permguard-stream/src/frontier.rs::a_frontier_round_trips_through_its_opaque_token
+      - crates/permguard-stream/src/cursor.rs::a_watermark_opens_only_for_the_read_that_sealed_it
+      - crates/permguard-control-plane/src/decisions/read.rs::an_until_not_sealed_for_this_read_is_refused
       - crates/permguard-stream/src/frontier.rs::a_merged_view_has_no_single_number_and_says_so
       - crates/permguard-stream/src/frontier.rs::an_export_finishes_when_it_reaches_the_bound_it_captured
       - crates/permguard-stream/src/frontier.rs::a_producer_the_snapshot_never_saw_is_outside_it

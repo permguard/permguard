@@ -222,13 +222,13 @@
     },
     {
       "crate": "permguard-stream",
-      "source": "crates/permguard-stream/src/frontier.rs",
-      "item": "Frontier::decode",
-      "entry": "permguard_stream::frontier::Frontier::decode",
+      "source": "crates/permguard-stream/src/cursor.rs",
+      "item": "open_watermark",
+      "entry": "permguard_stream::cursor::open_watermark",
       "max_input_bytes": 8388608,
-      "limit": "no length check at the decoder: over HTTP the request line and header limits, over gRPC a message field inside the gRPC decoding ceiling, the larger of the NOTP batch floor and `transport.body_bytes` (default 8 MiB)",
+      "limit": "no length check at the decoder: over HTTP the request line and header limits, over gRPC a message field inside the gRPC decoding ceiling, the larger of the NOTP batch floor and `transport.body_bytes` (default 8 MiB); the key, MAC and canonical form are checked before any member is trusted (BUG-0490)",
       "enforced_at_decoder": false,
-      "fuzz": "text_tokens"
+      "fuzz": "cursor_open"
     },
     {
       "crate": "permguard-stream",
