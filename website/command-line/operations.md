@@ -542,6 +542,7 @@ permguard restore run --volume /var/lib/permguard --mode dr --confirm-file resto
 ```
 
 `plan` proves the fence, scans the volume and opens its keys; `run` is refused when the volume or its claim moved since, or when its `--mode` is not the plan's.
+A server started on the volume after the plan, or an offline command that opened its identity, moves it: raise the claim again with `volume claim` and plan again.
 
 ## migrate
 

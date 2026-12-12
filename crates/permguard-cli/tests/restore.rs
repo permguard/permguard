@@ -185,27 +185,16 @@ impl Snapshot {
         permguard_host::restore::marked(&self.held()).expect("reads")
     }
 
-    /// Appends `decisions` decision records and `events` event records to the Data Plane's
-    /// streams of one ledger, as the server would, under the volume's own identity and
-    /// `host.operations` ring: the receipts of each.
-    fn append(
-        &self,
-        decisions: usize,
-        events: usize,
-    ) -> (
-        Vec<permguard_stream::engine::Receipt>,
-        Vec<permguard_stream::engine::Receipt>,
-    ) {
+    /// Opens the identity as a start does, which records a new `BOOT` under the volume's claim.
+    fn open_identity(
+        held: &permguard_host::storage::volume::Volume,
+        custodian: &permguard_host::keys::custody::Custodian,
+    ) -> permguard_host::identity::Identity {
         use permguard_host::identity::{self, Identity};
-        use permguard_server::offline;
-        let config =
-            offline::config(env!("CARGO_PKG_VERSION"), Some(&self.config)).expect("the config");
-        let held = self.held();
-        let custodian = offline::custodian(&config, &held).expect("the custody");
-        let host_id = identity::host_id_of(&held)
+        let host_id = identity::host_id_of(held)
             .expect("read")
             .expect("provisioned");
-        let (_, keys) = identity::directories(&held).expect("the identity directory");
+        let (_, keys) = identity::directories(held).expect("the identity directory");
         let stored = identity::stored_public(
             permguard_host::storage::Dir::open(keys.path()).expect("the keys"),
         );
@@ -218,7 +207,40 @@ impl Snapshot {
                 identity::Suite::Ed25519Sha256V1,
             )
             .expect("the identity's custody");
-        let opened = Identity::open(&held, custodied.provider).expect("the identity opens");
+        Identity::open(held, custodied.provider).expect("the identity opens")
+    }
+
+    /// A start under the volume's current claim: the identity opened, a new `BOOT` recorded.
+    fn start(&self) {
+        let config =
+            permguard_server::offline::config(env!("CARGO_PKG_VERSION"), Some(&self.config))
+                .expect("the config");
+        let held = self.held();
+        let custodian = permguard_server::offline::custodian(&config, &held).expect("the custody");
+        Self::open_identity(&held, &custodian);
+    }
+
+    /// Appends `decisions` decision records and `events` event records to the Data Plane's
+    /// streams of one ledger, as the server would, under the volume's own identity and
+    /// `host.operations` ring: the receipts of each.
+    fn append(
+        &self,
+        decisions: usize,
+        events: usize,
+    ) -> (
+        Vec<permguard_stream::engine::Receipt>,
+        Vec<permguard_stream::engine::Receipt>,
+    ) {
+        use permguard_host::identity;
+        use permguard_server::offline;
+        let config =
+            offline::config(env!("CARGO_PKG_VERSION"), Some(&self.config)).expect("the config");
+        let held = self.held();
+        let custodian = offline::custodian(&config, &held).expect("the custody");
+        let host_id = identity::host_id_of(&held)
+            .expect("read")
+            .expect("provisioned");
+        let opened = Self::open_identity(&held, &custodian);
         let time = std::sync::Arc::new(permguard_host::time::TimeGuard::system(
             config.time_max_clock_skew(),
         ));
@@ -450,6 +472,44 @@ fn a_restore_planned_under_another_claim_is_refused() {
     assert!(!moved.status.success());
     assert!(stderr(&moved).contains("plan again"), "{}", stderr(&moved));
     assert_eq!(snapshot.marker(), None);
+}
+
+/// BUG-0402: a start under the claim the plan proved, between the plan and the run, moves the
+/// fence: the run is refused as `restore plan` would be, and nothing is recorded.
+#[test]
+fn a_start_after_the_plan_refuses_the_run() {
+    let snapshot = Snapshot::new("started", "");
+    let previous = snapshot.boot();
+    let plan = snapshot.dir.join("restore.plan");
+    snapshot.claim(previous.generation + 1);
+    json(&snapshot.plan("dr", &plan));
+    let planned = snapshot.boot();
+    snapshot.start();
+    let started = snapshot.boot();
+    assert_eq!(started.generation, planned.generation, "the same claim");
+    assert_ne!(started.boot_id, planned.boot_id);
+    let refused = snapshot.restore("dr", &plan);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("since the plan"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(snapshot.marker(), None);
+    assert_eq!(
+        snapshot.boot().boot_id,
+        started.boot_id,
+        "the refused run leaves the start's BOOT"
+    );
+    // Fenced again and planned again, the restore runs and names the start it replaces.
+    snapshot.claim(previous.generation + 2);
+    json(&snapshot.plan("dr", &plan_again(&snapshot)));
+    let ran = json(&snapshot.restore("dr", &plan_again(&snapshot)));
+    assert_eq!(ran["previous_boot_id"], hex(&started.boot_id));
+}
+
+fn plan_again(snapshot: &Snapshot) -> PathBuf {
+    snapshot.dir.join("restore-again.plan")
 }
 
 /// WP-7.9: a `forensic` restore is never served: the marker refuses the server's start.

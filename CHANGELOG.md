@@ -71,6 +71,9 @@ is cut.
 - **A key made offline for `admin` is recorded in the audit trail.**
   `permguard authority admin-key` leaves a mark for the next start to record, but the registry declared no fact for that record, so it was refused and dropped in silence after the mark was removed.
   The record now carries the key's identifier as `access_key_id`, the mark stays until the record is written, and a record that cannot be written is logged as `authority.admin_key.offline_unrecorded` and tried again at the next start.
+- **`restore run` is refused after a start under the claim its plan proved.**
+  `restore plan` refuses a volume a start or an offline open already recorded a boot on under the current claim, but `run` did not check it again: a server started after the plan, under the same claim, was restored over, and the marker named the snapshot's boot as the previous incarnation.
+  The plan now binds the boot its own open recorded, and `run` refuses with "a start or an offline open recorded a boot on the volume … since the plan: raise it again with `volume claim` and plan again"; a refused run leaves that boot in place, so it can run again under the same plan.
 
 ## [0.1.39] - 2026-12-10
 

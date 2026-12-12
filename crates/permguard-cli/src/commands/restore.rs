@@ -195,13 +195,21 @@ pub(super) fn unhex16(text: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-/// What the plan stores for the run to read back: `<mode>\n<volume_id>\n<previous boot id>`.
-fn stored_target(mode: Mode, volume: &Volume, previous_boot_id: &[u8; 16]) -> String {
+/// What the plan stores for the run to read back:
+/// `<mode>\n<volume_id>\n<previous boot id>\n<the plan's boot id>`, the last the `BOOT` the plan's
+/// own open of the identity recorded, which the run finds on the volume when nothing opened it since.
+fn stored_target(
+    mode: Mode,
+    volume: &Volume,
+    previous_boot_id: &[u8; 16],
+    planned_boot_id: &[u8; 16],
+) -> String {
     format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         mode.as_str(),
         volume.id_hex(),
-        hex(previous_boot_id)
+        hex(previous_boot_id),
+        hex(planned_boot_id)
     )
 }
 
@@ -354,7 +362,7 @@ fn plan(
         Issue {
             kind: RESTORE,
             internal: RESTORE,
-            stored_target: stored_target(mode, &held, &boot.boot_id),
+            stored_target: stored_target(mode, &held, &boot.boot_id, &opened.boot_id()),
             target: held.id_hex(),
             revision: held.generation(),
             parameters: &[
@@ -443,6 +451,9 @@ fn run(
     not_restored(&held, mode)?;
     // The scan before anything writes: opening the identity, the journal or the plans store does.
     scan(&held, trace)?;
+    // The `BOOT` on the volume before this run's open of the identity records its own: the plan's,
+    // unless a start or an offline open came since (BUG-0402).
+    let found_boot = restore::previous_boot(&held).map_err(Failure::unavailable)?;
     let receipt = crate::confirm::read_bytes(
         confirm_file,
         "restore receipt",
@@ -456,6 +467,9 @@ fn run(
         config.time_max_clock_skew(),
     ));
     let mut opened = open_identity(&held, server_config)?;
+    if let Some(found) = &found_boot {
+        restore::put_back_boot(&held, found).map_err(Failure::unavailable)?;
+    }
     if mode == Mode::Clone {
         let suite = permguard_host::identity::suite_of(&held)
             .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
@@ -506,13 +520,19 @@ fn run(
         return Err(Failure::usage("--confirm-file is not a restore's receipt"));
     }
     let mut bound = plan.target.split('\n');
-    let (Some(planned), Some(volume_id), Some(previous), None) =
-        (bound.next(), bound.next(), bound.next(), bound.next())
+    let (Some(planned), Some(volume_id), Some(previous), Some(plan_boot), None) = (
+        bound.next(),
+        bound.next(),
+        bound.next(),
+        bound.next(),
+        bound.next(),
+    ) else {
+        return Err(Failure::usage("--confirm-file is not a restore's receipt"));
+    };
+    let (Some(previous_boot_id), Some(plan_boot_id)) = (unhex16(previous), unhex16(plan_boot))
     else {
         return Err(Failure::usage("--confirm-file is not a restore's receipt"));
     };
-    let previous_boot_id = unhex16(previous)
-        .ok_or_else(|| Failure::usage("--confirm-file is not a restore's receipt"))?;
     if planned != mode.as_str() {
         return Err(Failure::usage(format!(
             "the plan restores in `{planned}` mode, not `{}`",
@@ -527,6 +547,15 @@ fn run(
             "the plan proved the fence under the claim generation {}, the volume is held under \
              {}: plan again",
             plan.revision,
+            held.generation()
+        )));
+    }
+    // The fence the plan proved holds only while no one opened the volume under its claim since:
+    // a start, or an offline open, recorded another `BOOT`, as `restore plan` would refuse.
+    if found_boot.map(|boot| boot.boot_id) != Some(plan_boot_id) {
+        return Err(Failure::usage(format!(
+            "a start or an offline open recorded a boot on the volume under the claim generation \
+             {} since the plan: raise it again with `volume claim` and plan again",
             held.generation()
         )));
     }
