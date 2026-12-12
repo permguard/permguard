@@ -27,6 +27,14 @@ is cut.
 
 ### Fixed
 
+- **An event submission after a carried run is answered, and a wedged ledger no longer stops every decision.**
+  When the stream engine carried a ledger's event run into a fenced run (`host.stream.run_carried`), the carried copies took ordinals no submission was handed, and the next submission to that ledger waited for their turn for ever: `408` after 30 s, its blocking permit held, and after 64 of them every decision on every ledger answered `load_at_capacity` and the process no longer stopped on SIGTERM.
+  On an all-in-one this followed its first events with the default configuration.
+  The ledger now names those ordinals to its sequencer, which passes over them, and the next submission is answered at once (BUG-0407).
+  No submission waits for its turn longer than `limits.request_timeout`: past it the occurrence, already durable, is refused `history_unorderable`, its history marked for replay, and a retry answers it; `temporal.turn_abandoned` is logged at WARN.
+- **A task limit or lease bound above 2^63 - 1 is refused, and stops no later mutation.**
+  A value from `9223372036854775808` up to the `uint64` maximum passed validation and failed only when the record was signed, after its mutation intent was opened: the invitation or approval answered `mutation_unrecorded`, and every later Host and catalog mutation was refused until a restart.
+  Each task limit and lease bound is now refused above `9223372036854775807`, `invalid_argument` naming it, before anything is journaled; `host.json` and `host.proto` state that maximum (BUG-0361).
 - **A member mirrors a change of any size over its `policy.mirror` task.**
   A fetch answer over the 448 KiB a task message carries was refused by the coordinator (`host.membership.task_answer_oversized`) at every round, so a change of about 2000 policies never reached a member, and a ledger whose first commit was that large stayed `ledger_empty` there.
   The coordinator now answers a fetch over the task within the task's bound, the longest prefix of the objects asked, and the member asks the rest again; an object that alone is larger than one answer is refused naming its size (BUG-0443).

@@ -349,7 +349,8 @@ message MembershipTask {
   // The contract version both sides speak (WP-4.4); 0 on a request means 1.
   uint64 version = 10;
 }
-// A task's limits.
+// A task's limits: each at least 1 and at most 9223372036854775807 (2^63 - 1), the
+// largest a signed record carries; a value outside is refused as `invalid_argument`.
 message TaskLimits {
   uint64 max_body_bytes = 1;
   uint64 max_concurrency = 2;
@@ -584,7 +585,9 @@ message MembershipHost {
   // The first fingerprint: the identity's pin.
   string fingerprint = 3;
 }
-// The lease policy a manifest signs.
+// The lease policy a manifest signs: each bound at least 1 and at most 9223372036854775807
+// (2^63 - 1), the largest a signed manifest carries; a value outside is refused as
+// `invalid_argument`.
 message LeasePolicy {
   uint64 max_session_seconds = 1;
   uint64 offline_grace_seconds = 2;

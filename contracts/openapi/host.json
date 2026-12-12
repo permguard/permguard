@@ -7441,30 +7441,35 @@
           "max_body_bytes": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The largest message body, in bytes.",
             "x-grpc-field": "max_body_bytes"
           },
           "max_concurrency": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The most concurrent task sessions.",
             "x-grpc-field": "max_concurrency"
           },
           "max_rate_per_minute": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The most messages a minute.",
             "x-grpc-field": "max_rate_per_minute"
           },
           "max_batch_records": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The most records a batch carries.",
             "x-grpc-field": "max_batch_records"
           },
           "retention_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "How long the consumer keeps what it receives, in seconds.",
             "x-grpc-field": "retention_seconds"
           }
@@ -7902,30 +7907,35 @@
           "max_session_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The longest task session.",
             "x-grpc-field": "max_session_seconds"
           },
           "offline_grace_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "How long a member keeps serving unreached.",
             "x-grpc-field": "offline_grace_seconds"
           },
           "clock_skew_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The clock skew tolerated.",
             "x-grpc-field": "clock_skew_seconds"
           },
           "dormant_after_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "Silence after which the membership is dormant.",
             "x-grpc-field": "dormant_after_seconds"
           },
           "revoke_after_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "Silence after which it is revoked: longer than dormancy.",
             "x-grpc-field": "revoke_after_seconds"
           }

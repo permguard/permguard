@@ -3537,6 +3537,140 @@ async fn a_submission_without_event_submit_is_refused_before_anything_is_recorde
     assert_eq!(records[0]["source"], "anonymous");
 }
 
+/// BUG-0407: after the stream engine carries a ledger's run into a fenced one, the next
+/// submissions are answered at once: no turn waits for the carried copies, which no submission was
+/// handed.
+#[tokio::test]
+async fn a_submission_after_a_carried_run_is_answered() {
+    let plane = plane("carried-run");
+    let router = surface(&plane);
+    for (at, server) in [(0, "s1"), (1, "s2")] {
+        let (status, answered) = post(
+            &router,
+            submission(
+                at,
+                "Drupe::Action::Login",
+                "response",
+                "alice",
+                json!({"user": "alice", "server": server}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+    }
+    permguard_data_plane::temporal::testing::producer_at(&plane.events).carry(
+        &permguard_core::authz::Resource::ledger("data", ZONE_ID, LEDGER_ID),
+        2,
+    );
+    for (at, server) in [(2, "s3"), (3, "s4")] {
+        let (status, answered) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            post(
+                &router,
+                submission(
+                    at,
+                    "Drupe::Action::Login",
+                    "response",
+                    "alice",
+                    json!({"user": "alice", "server": server}),
+                ),
+            ),
+        )
+        .await
+        .expect("answered, not held behind the carried copies");
+        assert_eq!(status, StatusCode::OK, "{answered}");
+    }
+    assert_eq!(
+        plane
+            .streams
+            .sequencer(ZONE_ID, LEDGER_ID)
+            .expect("the ledger is open")
+            .applied_through(),
+        6,
+        "the mark covers the two carried copies"
+    );
+}
+
+/// BUG-0407: a submission whose turn does not come within its wait is refused, durable and not
+/// applied, rather than holding its blocking permit for good; once the sequence ahead of it is
+/// applied, its retry is answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_does_not_come_is_refused_within_the_wait() {
+    let built = plane("turn-wait");
+    let decider = Arc::new(Decider::new(
+        built.mirrors.clone(),
+        Arc::new(Cache::new(64, 32 * 1024 * 1024)),
+        Metrics::none(),
+        None,
+        256,
+    ));
+    let plane = Plane {
+        submitter: Arc::new(
+            Submitter::new(
+                decider,
+                Arc::clone(&built.streams),
+                blocking(),
+                Metrics::none(),
+            )
+            .with_turn_wait(std::time::Duration::from_millis(200)),
+        ),
+        ..built
+    };
+    let router = surface(&plane);
+    let login = |at: i64, server: &str| {
+        submission(
+            at,
+            "Drupe::Action::Login",
+            "response",
+            "alice",
+            json!({"user": "alice", "server": server}),
+        )
+    };
+    let (status, body) = post(&router, login(0, "s1")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A sequence appended and its turn not yet given up: the next submission waits behind it.
+    let held = plane
+        .streams
+        .read_from(ZONE_ID, LEDGER_ID, 0, 10)
+        .expect("the journal reads");
+    let mut planted: permguard_events::record::Record =
+        serde_json::from_value(held[0].clone()).expect("a durable record deserializes");
+    planted.event_id = "planted".to_owned();
+    planted.event["event_id"] = json!("planted");
+    planted.occurrence_digest = permguard_events::record::occurrence_digest_of(&planted.event)
+        .expect("the planted occurrence canonicalizes");
+    planted.seq = 0;
+    planted.prev = String::new();
+    let (written, _) = plane
+        .streams
+        .append(ZONE_ID, LEDGER_ID, planted)
+        .expect("the planted record appends");
+    let permguard_data_plane::temporal::streams::Written::Appended { seq, .. } = written else {
+        panic!("the plant is a new record");
+    };
+    let sequencer = plane
+        .streams
+        .sequencer(ZONE_ID, LEDGER_ID)
+        .expect("the ledger is open");
+    let pending = sequencer.turn(seq);
+
+    let started = std::time::Instant::now();
+    let (status, refused) = post(&router, login(1, "s2")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(refused["code"], "history_unorderable", "{refused}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "refused within its wait"
+    );
+
+    drop(pending);
+    let (status, retried) = post(&router, login(1, "s2")).await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    let (status, next) = post(&router, login(2, "s3")).await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+}
+
 /// WP-6.2a, after the review: the receipt names the record's own place on the stream it names,
 /// its run and its sequence there, past the first run too.
 #[tokio::test]

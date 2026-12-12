@@ -456,6 +456,34 @@ async fn an_invitation_shows_its_token_once_lists_by_hash_and_keeps_it_in_no_fil
     assert_eq!(code(&wide), codes::common::INVALID_ARGUMENT);
 }
 
+/// BUG-0361: a limit the signed record cannot carry is refused naming it, before anything is
+/// journaled, so the next mutation is applied as usual.
+#[tokio::test]
+async fn a_limit_beyond_what_is_signed_is_refused_and_stops_no_later_mutation() {
+    let root = scratch("members-invite-bound");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let mut task = task_view();
+    task.limits.retention_seconds = crate::membership::record::MAX_BOUND + 1;
+    let refused = api
+        .create_invite(
+            &admin(),
+            CreateInvite {
+                tasks: vec![task],
+                ..create("invite-1", None)
+            },
+        )
+        .await
+        .expect_err("beyond the signed range");
+    assert_eq!(code(&refused), codes::common::INVALID_ARGUMENT);
+    let message = refused.error().expect("a domain refusal").to_string();
+    assert!(message.contains("retention_seconds"), "{message}");
+
+    api.create_invite(&admin(), create("invite-2", None))
+        .await
+        .expect("the next mutation is applied");
+    assert_eq!(api.invites(&admin()).expect("listed").invites.len(), 1);
+}
+
 #[tokio::test]
 async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_member() {
     let root = scratch("members-lifecycle");

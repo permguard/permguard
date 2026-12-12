@@ -338,6 +338,10 @@ impl HostRef {
     }
 }
 
+/// The largest task limit or lease bound: a signed record carries its integers as signed 64-bit
+/// CBOR, so `2^63 - 1`, as the contract's `TaskLimits` and `LeasePolicy` state (BUG-0361).
+pub const MAX_BOUND: u64 = i64::MAX.unsigned_abs();
+
 /// A task's limits, signed with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -485,7 +489,8 @@ impl Task {
         }
         // Every limit is enforced (WP-4.4) and at least 1, as the contract's `TaskLimits` states:
         // a 0 would refuse every session, every message or every record, or keep nothing
-        // (BUG-0094).
+        // (BUG-0094). None is above `MAX_BOUND`, which the signed record cannot carry: refused
+        // here, before anything is journaled, not when the record is written (BUG-0361).
         for (limit, value) in [
             ("max_body_bytes", self.limits.max_body_bytes),
             ("max_concurrency", self.limits.max_concurrency),
@@ -493,8 +498,10 @@ impl Task {
             ("max_batch_records", self.limits.max_batch_records),
             ("retention_seconds", self.limits.retention_seconds),
         ] {
-            if value == 0 {
-                return Err(RecordError(format!("a task's `{limit}` is at least 1")));
+            if value == 0 || value > MAX_BOUND {
+                return Err(RecordError(format!(
+                    "a task's `{limit}` is at least 1 and at most {MAX_BOUND}"
+                )));
             }
         }
         check_version(self.version)
@@ -701,7 +708,8 @@ impl LeasePolicy {
 
     /// `revoke_after` is greater than `dormant_after`, and no bound is zero: every one is at
     /// least 1, as the contract's `LeasePolicy` states (BUG-0093). A zero grace or skew would end
-    /// a lease the moment it is issued, or accept no clock but the coordinator's.
+    /// a lease the moment it is issued, or accept no clock but the coordinator's. None is above
+    /// `MAX_BOUND`, which the signed manifest cannot carry (BUG-0361).
     pub fn check(&self) -> Result<(), RecordError> {
         for (bound, seconds) in [
             ("max_session_seconds", self.max_session_seconds),
@@ -710,9 +718,9 @@ impl LeasePolicy {
             ("dormant_after_seconds", self.dormant_after_seconds),
             ("revoke_after_seconds", self.revoke_after_seconds),
         ] {
-            if seconds == 0 {
+            if seconds == 0 || seconds > MAX_BOUND {
                 return Err(RecordError(format!(
-                    "a lease policy's `{bound}` is at least 1"
+                    "a lease policy's `{bound}` is at least 1 and at most {MAX_BOUND}"
                 )));
             }
         }
