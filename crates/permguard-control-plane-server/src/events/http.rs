@@ -187,6 +187,7 @@ async fn document(State(facade): State<EventFacade>) -> Response {
             &facade.base_url,
             &facade.base_url,
             &facade.accepted_types(),
+            facade.arrivals.max_wait_ms(),
             header,
         ))
         .into_response(),
@@ -783,6 +784,7 @@ mod openapi {
             "http://plane.example",
             "plane.example",
             &[permguard_languages::event::EVENT_TYPE],
+            permguard_control_plane::arrivals::Arrivals::default().max_wait_ms(),
             permguard_core::stages::Describer::detached("control-plane")
                 .header(permguard_core::domains::interface::EVENTS_NATIVE_V1ALPHA1)
                 .expect("served"),
@@ -795,6 +797,7 @@ mod openapi {
                 "http://plane.example",
                 "plane.example",
                 &[permguard_languages::event::EVENT_TYPE],
+                permguard_control_plane::arrivals::Arrivals::default().max_wait_ms(),
                 permguard_core::stages::Header::of(
                     &permguard_core::stages::Registered {
                         id: permguard_core::domains::interface::EVENTS_NATIVE_V1ALPHA1,

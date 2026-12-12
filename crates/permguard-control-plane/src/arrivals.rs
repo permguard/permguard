@@ -4,11 +4,13 @@
 //! A tail that waits for its next record (iteration 04, WP-33.1; `3-control-plane/3` Reads,
 //! `7-contracts/5` Request).
 //!
-//! | Rule              | Here                                                                                   |
-//! | ----------------- | -------------------------------------------------------------------------------------- |
-//! | bound             | `wait_ms` clamped to [`MAX_WAIT`], 25 s, under a usual proxy's idle timeout            |
+//! | Rule              | Here                                                                                    |
+//! | ----------------- | -------------------------------------------------------------------------------------- -|
+//! | bound             | `wait_ms` clamped to [`MAX_WAIT`], 25 s, and to [`ANSWER_MARGIN`] under the surface's   |
+//! |                   | `request_timeout`, so a wait ends in an answer, never in the surface's `408`            |
 //! | wake              | an ingest that acknowledged a batch moves the counter; every waiting read reads again   |
-//! | bounded waiters   | at most [`MAX_WAITERS`] reads wait at once; past them a read is answered at once        |
+//! | bounded waiters   | at most [`MAX_WAITERS`] reads wait at once, and at most a quarter of the surface's      |
+//! |                   | `concurrent_requests`; past them a read is answered at once                             |
 //! | a lost wake       | costs a read its wait at most: it then answers what it holds                            |
 //! | coalesced         | a waiting read reads again at most every [`REREAD`], however many batches arrive        |
 //! | authorization     | the read itself is authorized at every reading, so a wait reveals nothing new           |
@@ -16,6 +18,10 @@
 //!
 //! The counter says only that something arrived somewhere: a woken read reads its own scope again,
 //! and goes on waiting when nothing of it came.
+//!
+//! Two streams wait on one Control Plane surface, decisions and events, each with its own
+//! arrivals: a quarter of the request slots each keeps waiting reads to half of the surface, and
+//! the other half for catalog changes, pushes and plain reads (BUG-0403).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -24,8 +30,11 @@ use std::time::Duration;
 /// The longest a read waits, whatever it asks.
 pub const MAX_WAIT: Duration = Duration::from_secs(25);
 
-/// The most reads waiting at once on one plane.
+/// The most reads waiting at once on one stream of a plane.
 pub const MAX_WAITERS: usize = 256;
+
+/// How much of the surface's `request_timeout` a wait leaves for its last reading and its answer.
+pub const ANSWER_MARGIN: Duration = Duration::from_secs(5);
 
 /// The least time between two readings of one waiting read: the arrivals meanwhile are read once.
 pub const REREAD: Duration = Duration::from_millis(100);
@@ -38,6 +47,8 @@ pub const DRAIN_CHECK: Duration = Duration::from_millis(250);
 pub struct Arrivals {
     arrived: tokio::sync::watch::Sender<u64>,
     waiting: Arc<tokio::sync::Semaphore>,
+    /// The longest one read waits.
+    longest: Duration,
     /// The Plane's health: a Plane that no longer serves, its Host draining, holds no read.
     health: Option<permguard_core::plane::PlaneHealth>,
 }
@@ -47,15 +58,22 @@ impl Default for Arrivals {
         Self {
             arrived: tokio::sync::watch::channel(0).0,
             waiting: Arc::new(tokio::sync::Semaphore::new(MAX_WAITERS)),
+            longest: MAX_WAIT,
             health: None,
         }
     }
 }
 
 impl Arrivals {
-    /// The arrivals of a Plane whose waiting reads answer once it stops serving.
-    pub fn of(health: permguard_core::plane::PlaneHealth) -> Self {
+    /// The arrivals of a Plane whose waiting reads answer once it stops serving, within the limits
+    /// its surface serves under.
+    pub fn of(health: permguard_core::plane::PlaneHealth, limits: &permguard_core::Limits) -> Self {
+        let waiters = usize::try_from(limits.concurrent_requests() / 4)
+            .unwrap_or(MAX_WAITERS)
+            .min(MAX_WAITERS);
         Self {
+            waiting: Arc::new(tokio::sync::Semaphore::new(waiters)),
+            longest: MAX_WAIT.min(limits.request_timeout().saturating_sub(ANSWER_MARGIN)),
             health: Some(health),
             ..Self::default()
         }
@@ -80,8 +98,8 @@ impl Arrivals {
     }
 
     /// The longest a read waits, in milliseconds: what discovery publishes as `max_wait_ms`.
-    pub fn max_wait_ms() -> u64 {
-        u64::try_from(MAX_WAIT.as_millis()).unwrap_or(u64::MAX)
+    pub fn max_wait_ms(&self) -> u64 {
+        u64::try_from(self.longest.as_millis()).unwrap_or(u64::MAX)
     }
 
     /// Reads with `read` until what it answers `holds` something, or `wait` passes: then the last
@@ -91,7 +109,7 @@ impl Arrivals {
         R: FnMut() -> std::pin::Pin<Box<dyn Future<Output = T> + Send>>,
         F: Fn(&T) -> bool,
     {
-        let wait = wait.min(MAX_WAIT);
+        let wait = wait.min(self.longest);
         let permit = if wait.is_zero() || !self.serving() {
             None
         } else {
@@ -138,7 +156,7 @@ mod tests {
 
     fn reader(
         held: &Arc<AtomicU64>,
-    ) -> impl FnMut() -> std::pin::Pin<Box<dyn Future<Output = u64> + Send>> {
+    ) -> impl FnMut() -> std::pin::Pin<Box<dyn Future<Output = u64> + Send>> + Send + use<> {
         let held = Arc::clone(held);
         move || {
             let held = Arc::clone(&held);
@@ -203,10 +221,10 @@ mod tests {
         health
             .lifecycle()
             .enter("control", Kind::Plane, true, Phase::Serving);
-        let arrivals = Arc::new(Arrivals::of(permguard_core::plane::PlaneHealth::new(
-            health.clone(),
-            "control",
-        )));
+        let arrivals = Arc::new(Arrivals::of(
+            permguard_core::plane::PlaneHealth::new(health.clone(), "control"),
+            &permguard_core::Limits::default(),
+        ));
         let held = Arc::new(AtomicU64::new(0));
         let draining = health.clone();
         tokio::spawn(async move {
@@ -231,6 +249,74 @@ mod tests {
             started.elapsed() < Duration::from_millis(200),
             "no new wait"
         );
+    }
+
+    /// BUG-0403, BUG-0414: waiting reads keep to a quarter of the surface's request slots, and a
+    /// wait ends [`ANSWER_MARGIN`] before the surface's request timeout, in what it holds.
+    #[tokio::test]
+    async fn waiting_reads_stay_within_the_limits_of_their_surface() {
+        use permguard_core::lifecycle::{HOST, Kind, Phase};
+
+        let health = permguard_core::server::Health::default();
+        health
+            .lifecycle()
+            .enter(HOST, Kind::Host, true, Phase::Serving);
+        health
+            .lifecycle()
+            .enter("control", Kind::Plane, true, Phase::Serving);
+        let limits = permguard_core::Limits::default()
+            .with_concurrent_requests(8)
+            .with_request_timeout(ANSWER_MARGIN + Duration::from_millis(400));
+        let arrivals = Arc::new(Arrivals::of(
+            permguard_core::plane::PlaneHealth::new(health, "control"),
+            &limits,
+        ));
+        assert_eq!(arrivals.max_wait_ms(), 400);
+        assert_eq!(Arrivals::default().max_wait_ms(), 25_000);
+
+        let held = Arc::new(AtomicU64::new(0));
+        let started = std::time::Instant::now();
+        let waiting: Vec<_> = (0..2)
+            .map(|_| {
+                let arrivals = Arc::clone(&arrivals);
+                let read = reader(&held);
+                tokio::spawn(async move {
+                    arrivals
+                        .read_waiting(Duration::from_secs(20), read, |count| *count > 0)
+                        .await
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Two of eight slots wait: a third read is answered at once.
+        arrivals
+            .read_waiting(Duration::from_secs(20), reader(&held), |count| *count > 0)
+            .await;
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "{:?}",
+            started.elapsed()
+        );
+        for read in waiting {
+            assert_eq!(read.await.expect("the read ends"), 0);
+        }
+        let waited = started.elapsed();
+        assert!(
+            (Duration::from_millis(400)..Duration::from_secs(2)).contains(&waited),
+            "{waited:?}"
+        );
+    }
+
+    /// A request timeout no longer than the margin leaves no wait: every read is answered at once.
+    #[test]
+    fn a_short_request_timeout_leaves_no_wait() {
+        let limits = permguard_core::Limits::default().with_request_timeout(ANSWER_MARGIN);
+        let health = permguard_core::server::Health::default();
+        let arrivals = Arrivals::of(
+            permguard_core::plane::PlaneHealth::new(health, "control"),
+            &limits,
+        );
+        assert_eq!(arrivals.max_wait_ms(), 0);
     }
 
     /// Many batches arriving while a read waits are read once per [`REREAD`], not once each.
@@ -271,6 +357,6 @@ mod tests {
             .await;
         assert_eq!(answer, 0);
         assert!(started.elapsed() < Duration::from_millis(100));
-        assert_eq!(Arrivals::max_wait_ms(), 25_000);
+        assert_eq!(arrivals.max_wait_ms(), 25_000);
     }
 }

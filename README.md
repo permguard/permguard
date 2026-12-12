@@ -396,6 +396,7 @@ The examples are about those.
 
 A plane parses a request into many times its bytes, so the memory to provision follows the request bytes it holds in flight, not the requests alone.
 `limits.body_bytes` (1 MiB) bounds one body, `limits.concurrent_requests` (256) how many are served at once, and `limits.inflight_body_bytes` (16 MiB, never less than one body) how many body bytes every request in flight holds together: past it a request declaring its length is refused `overloaded`, and the frames of one that does not wait for room.
+A decision or event tail that waits for its next record holds a request slot while it waits: each of the two streams lets at most a quarter of `limits.concurrent_requests` wait, so half of the Control Plane's slots stay for everything else, and a wait ends 5 s before `limits.request_timeout`, at most 25 s, which discovery announces as `max_wait_ms`.
 Provision for `inflight_body_bytes` times the parse amplification `scripts/sec/stress-payload.sh` measures, some ninety for JSON; on Linux the data plane's binaries allocate with jemalloc, whose background threads return the memory of a burst to the system once the plane is idle.
 
 ## Five minutes

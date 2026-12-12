@@ -46,7 +46,12 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
             .describer
             .header(permguard_core::domains::interface::DECISIONS_NATIVE_V1)
             .map_err(|refused| api_status(&refused, self.0.disclosure))?;
-        let document = super::configuration::document(&self.0.base_url, &self.0.base_url, header);
+        let document = super::configuration::document(
+            &self.0.base_url,
+            &self.0.base_url,
+            self.0.arrivals.max_wait_ms(),
+            header,
+        );
         let document_json = serde_json::to_string(&document)
             .map_err(|error| Status::internal(format!("the document did not render: {error}")))?;
         Ok(Response::new(GetDecisionConfigurationResponse {

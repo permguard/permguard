@@ -1114,7 +1114,7 @@
           "max_wait_ms": {
             "type": "integer",
             "minimum": 0,
-            "description": "The longest a tail waits for its next event, in milliseconds; present once the wait is served."
+            "description": "The longest a tail waits for its next event, in milliseconds: 25 s at most, and 5 s under the surface's `limits.request_timeout`, so a wait ends in an answer; present once the wait is served."
           }
         },
         "required": [

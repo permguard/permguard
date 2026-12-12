@@ -323,6 +323,7 @@ impl EventLog for crate::served::Served<EventFacade> {
             &self.0.base_url,
             &self.0.base_url,
             &self.0.accepted_types(),
+            self.0.arrivals.max_wait_ms(),
             header,
         );
 

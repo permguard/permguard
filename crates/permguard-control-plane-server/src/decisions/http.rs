@@ -54,6 +54,7 @@ async fn document(State(facade): State<DecisionFacade>) -> Response {
         Ok(header) => Json(super::configuration::document(
             &facade.base_url,
             &facade.base_url,
+            facade.arrivals.max_wait_ms(),
             header,
         ))
         .into_response(),
@@ -564,6 +565,7 @@ mod openapi {
             &super::super::configuration::document(
                 "http://host",
                 "store",
+                permguard_control_plane::arrivals::Arrivals::default().max_wait_ms(),
                 permguard_core::stages::Header::of(
                     &permguard_core::stages::Registered {
                         id: permguard_core::domains::interface::DECISIONS_NATIVE_V1,
@@ -583,6 +585,7 @@ mod openapi {
             &super::super::configuration::document(
                 "http://host",
                 "store",
+                permguard_control_plane::arrivals::Arrivals::default().max_wait_ms(),
                 permguard_core::stages::Describer::detached("control-plane")
                     .header(permguard_core::domains::interface::DECISIONS_NATIVE_V1)
                     .expect("served"),

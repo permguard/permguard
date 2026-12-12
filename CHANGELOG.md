@@ -89,6 +89,9 @@ is cut.
 - **A waiting tail read stops at a token revoked or an account suspended meanwhile.**
   A decision or event read with `wait_ms` (`decisions tail --follow`, `events tail --follow`) authorized its scopes again at every reading but not the token, so it still delivered the next record after its token was revoked or its account suspended, while a plain read was already refused.
   Every evidence read now reads the token's standing in its status list again at each reading, and a token ended since it was verified is answered `401`, "the access token is not valid".
+- **Waiting tail reads keep within the Control Plane's request bounds.**
+  The reads waiting for their next record could number 256 per stream, the whole default `limits.concurrent_requests`, so 256 held tails refused every other request of the Control Plane, catalog changes and pushes included, `overloaded`; and a wait ran to 25 s whatever `limits.request_timeout` said, so under a timeout of 10 s a caught-up tail was answered `408` and `tail --follow` ended.
+  Decisions and events now each let at most a quarter of `limits.concurrent_requests` wait, past which a read is answered at once with what it holds, and a wait ends 5 s before `limits.request_timeout`, at most 25 s; the discovery documents announce that bound as `max_wait_ms`.
 
 ## [0.1.39] - 2026-12-10
 
