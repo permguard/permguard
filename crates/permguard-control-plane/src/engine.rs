@@ -1666,12 +1666,11 @@ impl Engine<'_> {
                     // The engine's warnings, after its errors: refused under `regulated`, each by
                     // its code, where the push can still be fixed; logged below it by code and
                     // policy, never by the engine's sentence, which can quote policy text.
-                    let schema = permguard_languages::registry::schema_of(plugin, &bundle);
                     let warnings = permguard_languages::registry::check_warnings_of(
                         plugin,
                         self.enabled.refuses_warnings(),
                         &named,
-                        schema,
+                        &bundle,
                     )
                     .map_err(|error| {
                         invalid(

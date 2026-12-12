@@ -363,10 +363,8 @@ pub fn compile(
         .iter()
         .map(|policy| (policy.id.as_str(), policy.source.as_slice()))
         .collect();
-    let schema = registry::schema_type(&language_name)
-        .and_then(|type_name| collected.artifacts.bytes(type_name));
     let refused = profile.at_least(permguard_core::assurance::AssuranceProfile::Regulated);
-    let warnings = registry::check_warnings(&language_name, refused, &named, schema)
+    let warnings = registry::check_warnings(&language_name, refused, &named, &collected.artifacts)
         .map_err(Refusal::BelowFloor)?;
     // By code and policy id only: an engine's sentence can quote policy text, which a log does
     // not carry; `permguard validate` and the push refusal give the author the whole of it.

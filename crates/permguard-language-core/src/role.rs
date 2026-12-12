@@ -182,6 +182,28 @@ pub trait Language: Send + Sync {
         self.validate_set(policies, schema)
     }
 
+    /// The warnings of a whole partition, drawn from **every artifact it carries**.
+    ///
+    /// The generalisation of [`Language::set_warnings`], as [`Language::validate_bundle`] is of
+    /// [`Language::validate_set`], and the one `validate`, push acceptance and load ask: a runtime
+    /// whose validator reads an action schema, an event schema and a macro library, Dogwood's,
+    /// warns of what only all of them together say (BUG-0381). The default finds this runtime's
+    /// single schema in `artifacts` and defers to `set_warnings`.
+    fn bundle_warnings(
+        &self,
+        policies: &[(&str, &[u8])],
+        artifacts: &std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> Vec<Warning> {
+        let schema = self
+            .artifacts()
+            .iter()
+            .find(|held| held.role() == crate::artifact::ArtifactRole::Schema)
+            .and_then(|held| artifacts.get(held.name()))
+            .map(Vec::as_slice);
+
+        self.set_warnings(policies, schema)
+    }
+
     /// The alias this source declares through the language's own marker —
     /// Cedar's `@alias("…")`, Rego's `# METADATA custom.alias`. The ingest
     /// path needs it too: it checks that the annotation mirrors the source.

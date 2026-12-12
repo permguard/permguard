@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 use cedar_policy::Schema;
 use dogwood_language::{
     Authorizer, EventFieldType, EventPinRoot, LoweredPolicySet, ParsedPolicySet, PolicySchema,
-    ProviderDeclarations, ServiceSchema, Validator,
+    ProviderDeclarations, ServiceSchema, ValidationResult, ValidationWarning, Validator,
 };
 use permguard_language_core::artifact::Artifacts;
 use permguard_language_core::evaluate::StoredPolicy;
+use permguard_language_core::role::Warning;
 use permguard_language_core::temporal::{Contract, Field, Pin, PinSource, Signature};
 
 use super::artifacts as registry;
@@ -47,6 +48,9 @@ pub(crate) struct Analyzed {
     pub(crate) context: BTreeMap<String, super::projection::Side>,
     /// The one-sided fields `projections.json` declares, when the partition carries it.
     pub(crate) projections: Option<super::projection::Projections>,
+    /// What the validator warned of, in a set it passed: the partition's
+    /// [`Language::bundle_warnings`](permguard_language_core::role::Language::bundle_warnings).
+    pub(crate) warnings: Vec<Warning>,
 }
 
 /// Parses, lowers and validates a partition's policies against the artifacts it carries: every
@@ -81,6 +85,8 @@ fn analyze_bounded(policies: &[StoredPolicy], artifacts: &Artifacts) -> Result<A
     // what the partition means.
     let mut source = String::new();
     let mut owners: Vec<String> = Vec::new();
+    // Where each policy starts in the joined source, which a dialect's warning points into.
+    let mut starts: Vec<(usize, String)> = Vec::new();
     for stored in policies {
         let text = super::source_of(&stored.source, "a Dogwood policy")?;
         let parsed = ParsedPolicySet::parse(text, &service)
@@ -92,6 +98,7 @@ fn analyze_bounded(policies: &[StoredPolicy], artifacts: &Artifacts) -> Result<A
             stored.id.clone(),
             parsed.policy_count(),
         ));
+        starts.push((source.len(), stored.id.clone()));
         source.push_str(text);
         if !text.ends_with('\n') {
             source.push('\n');
@@ -150,6 +157,9 @@ fn analyze_bounded(policies: &[StoredPolicy], artifacts: &Artifacts) -> Result<A
             errors.join("; ")
         ));
     }
+    // Its warnings are not advisory either: said by `validate`, logged at push and load, and
+    // refused under `regulated`, as a Cedar partition's are (BUG-0381).
+    let warnings = warnings_of(&result, &lowered, &owners, &starts, &source);
 
     let contract = contract_of(&lowered, artifacts)?;
     check_pins_are_injectable(&contract)?;
@@ -205,7 +215,85 @@ fn analyze_bounded(policies: &[StoredPolicy], artifacts: &Artifacts) -> Result<A
         footprint,
         context,
         projections,
+        warnings,
     })
+}
+
+/// The validator's warnings, each named by the policy it is about (BUG-0381).
+///
+/// A Cedar warning keeps the code a Cedar partition reports for it, so one finding reads the same
+/// in either language, and names the policy owning the rule it cites. A dialect's warning is
+/// `dogwood.<dialect>` and names the policy its span falls in; one pointing outside the joined
+/// policies, into a macro library, names none.
+fn warnings_of(
+    result: &ValidationResult,
+    lowered: &LoweredPolicySet,
+    owners: &[String],
+    starts: &[(usize, String)],
+    source: &str,
+) -> Vec<Warning> {
+    result
+        .validation_warnings()
+        .map(|warning| {
+            let (code, policy) = match warning {
+                ValidationWarning::Cedar(cedar) => {
+                    let cited = cedar.policy_id().to_string();
+                    let owner = lowered
+                        .rule_ref(&cited)
+                        .and_then(|rule| owners.get(rule.rule_index))
+                        .cloned();
+                    (cedar_warning_code(cedar), Some(owner.unwrap_or(cited)))
+                }
+                ValidationWarning::Extension {
+                    code, span, src, ..
+                } => {
+                    let owner = (src.as_ref() == source)
+                        .then(|| {
+                            starts
+                                .iter()
+                                .rev()
+                                .find(|(start, _)| *start <= span.offset())
+                                .map(|(_, id)| id.clone())
+                        })
+                        .flatten();
+                    (dialect_warning_code(code), owner)
+                }
+                _ => ("dogwood.warning", None),
+            };
+
+            Warning {
+                code,
+                policy,
+                message: warning.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// The code of a Cedar validator warning, as a Cedar partition reports it
+/// (`permguard-language-cedar`): `cedar.warning` for one this build does not know by name.
+fn cedar_warning_code(warning: &cedar_policy::ValidationWarning) -> &'static str {
+    use cedar_policy::ValidationWarning as W;
+
+    match warning {
+        W::MixedScriptString(_) => "cedar.mixed_script_string",
+        W::BidiCharsInString(_) => "cedar.bidi_chars_in_string",
+        W::BidiCharsInIdentifier(_) => "cedar.bidi_chars_in_identifier",
+        W::MixedScriptIdentifier(_) => "cedar.mixed_script_identifier",
+        W::ConfusableIdentifier(_) => "cedar.confusable_identifier",
+        W::ImpossiblePolicy(_) => "cedar.impossible_policy",
+        _ => "cedar.warning",
+    }
+}
+
+/// The code of a dialect's warning, by the dialect's marker: `dogwood.warning` for one this
+/// build does not know by name, reported all the same.
+fn dialect_warning_code(marker: &str) -> &'static str {
+    match marker {
+        "provider" => "dogwood.provider",
+        "temporal" => "dogwood.temporal",
+        _ => "dogwood.warning",
+    }
 }
 
 /// Whether the partition's contents fit the input its manifest declares: a version 2 partition

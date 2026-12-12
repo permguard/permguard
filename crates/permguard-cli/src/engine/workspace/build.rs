@@ -252,8 +252,7 @@ pub(crate) fn build_snapshot(
             // The check push acceptance and every plane's load run, reported here where the
             // author can act on it: the same code, never refused at this end, since the profile
             // that refuses warnings is the deployment's.
-            let schema = permguard_languages::registry::schema_of(plugin, &artifacts);
-            for warning in plugin.set_warnings(&named, schema) {
+            for warning in plugin.bundle_warnings(&named, &artifacts) {
                 warnings.push(format!("partition `{partition_name}`: {warning}"));
             }
         }

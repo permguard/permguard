@@ -764,7 +764,7 @@ pub fn language_of(media_type: &str) -> Option<&'static dyn Language> {
 }
 
 pub use permguard_language_core::registry::{
-    EVERY_ARTIFACT, check_artifact_floor_of, check_schema_floor_of, check_warnings_of, schema_of,
+    EVERY_ARTIFACT, check_artifact_floor_of, check_schema_floor_of, check_warnings_of,
 };
 
 /// Refuses a partition that carries no schema where its language requires one at `profile`.
@@ -799,30 +799,29 @@ pub fn check_artifact_floor(
     check_artifact_floor_of(language, profile, artifacts)
 }
 
-/// The type name of the schema a partition of `language_name` validates against, when its
-/// language has one: where a caller holding the partition's artifacts finds it.
-pub fn schema_type(language_name: &str) -> Option<&'static str> {
-    crate::lookup::language(language_name)?
-        .artifacts()
-        .iter()
-        .find(|held| held.role() == crate::artifact::ArtifactRole::Schema)
-        .map(|held| held.name())
-}
-
 /// The warnings a partition of `language_name` draws, or its refusal where `refused` makes them
 /// errors: the `regulated` profile (the Cedar compile gate). One check for `validate`, push
-/// acceptance and load, so the three cannot disagree about what a partition warns of.
+/// acceptance and load, so the three cannot disagree about what a partition warns of. Asked of
+/// every artifact the partition carries, as push acceptance asks it (BUG-0381).
 pub fn check_warnings(
     language_name: &str,
     refused: bool,
     policies: &[(&str, &[u8])],
-    schema: Option<&[u8]>,
+    artifacts: &crate::artifact::Artifacts,
 ) -> Result<Vec<crate::role::Warning>, String> {
     let Some(language) = crate::lookup::language(language_name) else {
         return Ok(Vec::new());
     };
+    let bundle: std::collections::BTreeMap<String, Vec<u8>> = artifacts
+        .types()
+        .filter_map(|type_name| {
+            artifacts
+                .bytes(type_name)
+                .map(|bytes| (type_name.to_owned(), bytes.to_vec()))
+        })
+        .collect();
 
-    check_warnings_of(language, refused, policies, schema)
+    check_warnings_of(language, refused, policies, &bundle)
 }
 
 /// Whether a partition of `language_name` must run in a supervised worker under `profile`.

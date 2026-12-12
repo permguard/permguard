@@ -725,12 +725,14 @@ permit (principal, action == Action::"list", resource);
         );
         assert!(Cedar.set_warnings(&policies, None).is_empty());
 
+        // Asked of the partition's bundle, the schema found in it by its role (BUG-0381).
+        let bundle = std::collections::BTreeMap::from([(
+            SCHEMA_ARTIFACT.to_owned(),
+            schema.as_bytes().to_vec(),
+        )]);
         let check = |refused| {
             permguard_language_core::registry::check_warnings_of(
-                &Cedar,
-                refused,
-                &policies,
-                Some(schema.as_bytes()),
+                &Cedar, refused, &policies, &bundle,
             )
         };
         assert_eq!(check(false).expect("reported, not refused").len(), 1);

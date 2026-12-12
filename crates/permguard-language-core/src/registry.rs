@@ -61,32 +61,19 @@ pub fn check_artifact_floor_of(
     ))
 }
 
-/// The schema `language` validates a set against, found among a partition's artifacts by role,
-/// as [`Language::validate_bundle`] finds it.
-pub fn schema_of<'a>(
-    language: &dyn Language,
-    artifacts: &'a std::collections::BTreeMap<String, Vec<u8>>,
-) -> Option<&'a [u8]> {
-    language
-        .artifacts()
-        .iter()
-        .find(|held| held.role() == crate::artifact::ArtifactRole::Schema)
-        .and_then(|held| artifacts.get(held.name()))
-        .map(Vec::as_slice)
-}
-
 /// The warnings a partition of `language` draws, or its refusal where `refused` says warnings
 /// are errors: under the `regulated` profile (the Cedar compile gate).
 ///
 /// `Ok` carries the warnings for the caller to report; `Err` names every one, by code, so the
-/// refusal says what to fix.
+/// refusal says what to fix. Asked of every artifact the partition carries
+/// ([`Language::bundle_warnings`]), never of one schema alone (BUG-0381).
 pub fn check_warnings_of(
     language: &dyn Language,
     refused: bool,
     policies: &[(&str, &[u8])],
-    schema: Option<&[u8]>,
+    artifacts: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<crate::role::Warning>, String> {
-    let warnings = language.set_warnings(policies, schema);
+    let warnings = language.bundle_warnings(policies, artifacts);
     if !refused || warnings.is_empty() {
         return Ok(warnings);
     }

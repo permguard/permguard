@@ -162,6 +162,21 @@ impl<L: Language + 'static> Language for Guarded<L> {
         })
     }
 
+    /// As `set_warnings`: a check that came apart is a warning, never silence.
+    fn bundle_warnings(
+        &self,
+        policies: &[(&str, &[u8])],
+        artifacts: &std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> Vec<crate::role::Warning> {
+        contained(|| self.0.bundle_warnings(policies, artifacts)).unwrap_or_else(|_| {
+            vec![crate::role::Warning {
+                code: WARNINGS_CAME_APART,
+                policy: None,
+                message: self.came_apart("collecting a partition's warnings"),
+            }]
+        })
+    }
+
     fn validate_bundle(
         &self,
         partition: &str,
