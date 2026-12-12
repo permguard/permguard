@@ -708,6 +708,8 @@ pub enum Refused {
     InvalidSnapshotId(String),
     /// The barrier, the signing ring or the volume could not serve it.
     Unavailable(String),
+    /// A credential was cut off while the backup was prepared: it is aborted (BUG-0389).
+    Spoiled,
 }
 
 impl std::fmt::Display for Refused {
@@ -717,6 +719,10 @@ impl std::fmt::Display for Refused {
             Self::Unknown => f.write_str("no prepared backup answers to this token"),
             Self::InvalidSnapshotId(detail) => write!(f, "the snapshot id: {detail}"),
             Self::Unavailable(detail) => f.write_str(detail),
+            Self::Spoiled => f.write_str(
+                "a credential was cut off while the backup was prepared, and the snapshot may not \
+                 hold it: the backup is aborted, prepare it again",
+            ),
         }
     }
 }
@@ -1054,6 +1060,22 @@ impl Backups {
         now: u64,
     ) -> Result<Ended, Refused> {
         check_snapshot_id(snapshot_id)?;
+        // A cut-off that passed the barrier may be in the snapshot or not: the backup is aborted.
+        if mutations.barrier_spoiled() {
+            self.end(
+                mutations,
+                initiator,
+                Ending::Token(token),
+                ABORT,
+                ABORTED_ACTION,
+                State {
+                    state: ABORTED.to_owned(),
+                    at: now,
+                    snapshot_id: None,
+                },
+            )?;
+            return Err(Refused::Spoiled);
+        }
         self.end(
             mutations,
             initiator,

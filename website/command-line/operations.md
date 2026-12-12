@@ -476,6 +476,9 @@ permguard host backup finalize --backup-token-file backup.token --snapshot-id sn
 
 `--backup-token-file` is the file `prepare` wrote, not `--token-file`, the bearer the command line authenticates with.
 
+A prepared backup never holds a credential's cut-off: revoking a token, deleting an access key, suspending or deleting an account and changing its scopes still apply.
+One that does makes `finalize` refuse the backup and abort it, since its snapshot may not hold the cut-off: prepare it again.
+
 ## host holds
 
 Legal and incident holds that keep a ledger, or every ledger of a zone, from garbage collection; offline, on a stopped server's volume.

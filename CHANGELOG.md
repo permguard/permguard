@@ -83,6 +83,9 @@ is cut.
 - **`admin` always keeps an access key that never expires.**
   `authority keys delete` counted a key made with `--expires` as `admin`'s live key, so `admin` could be left with only that one and, once it expired, locked out until an offline `admin-key`.
   The delete is now refused unless `admin` keeps another live key with no expiry, "make another without `--expires` first".
+- **A prepared backup no longer holds a credential's cut-off.**
+  `host backup prepare` holds every mutation for up to ten minutes, so revoking a token (a bearer's own included), deleting an access key, suspending or deleting an account and `scopes set --revoke-tokens` were refused `unavailable`, while the same key kept obtaining tokens.
+  Those operations now pass the barrier; one that does makes `host backup finalize` refuse the backup, `conflict`, and abort it, since its snapshot may not hold the cut-off: prepare it again.
 
 ## [0.1.39] - 2026-12-10
 

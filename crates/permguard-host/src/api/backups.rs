@@ -133,7 +133,7 @@ fn unavailable(detail: impl Into<String>) -> Refusal {
 
 fn refusal_of(refused: Refused) -> Refusal {
     match refused {
-        Refused::Busy => Refusal::new(
+        Refused::Busy | Refused::Spoiled => Refusal::new(
             ErrorClass::Conflict,
             codes::common::CONFLICT,
             refused.to_string(),

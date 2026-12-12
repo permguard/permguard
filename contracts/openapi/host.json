@@ -186,6 +186,16 @@
               }
             }
           },
+          "409": {
+            "description": "A credential was cut off while the backup was prepared: the backup is aborted, prepare it again (`conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
           "503": {
             "description": "This Host keeps no backups, or the record could not be written (`unavailable`); the principal is over its bound (`principal_bound_exceeded`).",
             "content": {

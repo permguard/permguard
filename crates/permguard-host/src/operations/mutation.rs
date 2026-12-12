@@ -961,6 +961,9 @@ struct Gate {
     held: Option<Instant>,
     /// The operations admitted and not yet answered.
     active: usize,
+    /// Whether a cut-off passed the barrier raised last: the snapshot taken under it may not
+    /// hold it, and its backup is not finalized (BUG-0389).
+    spoiled: bool,
 }
 
 impl Gate {
@@ -991,6 +994,17 @@ impl crate::keys::ring::MaintenanceHold for BarrierView {
 pub const BARRIER_DOMAIN: &str = "backup";
 /// The operations of [`BARRIER_DOMAIN`] the barrier lets through, and no other.
 pub const BARRIER_OPERATIONS: [&str; 3] = ["backup.prepare", "backup.finalize", "backup.abort"];
+
+/// The operations a backup barrier never holds: each can cut a credential off, which never waits
+/// for a backup (BUG-0389). One that passes a barrier spoils its backup, which is then not
+/// finalized: the snapshot may not hold it.
+pub const CUT_OFF_OPERATIONS: [&str; 5] = [
+    "authority.tokens.revoke",
+    "authority.keys.delete",
+    "authority.accounts.suspend",
+    "authority.accounts.delete",
+    "authority.accounts.scopes",
+];
 
 /// An operation admitted past the barrier; dropping it lets a waiting barrier go on.
 struct Admitted<'a> {
@@ -1376,10 +1390,13 @@ impl Mutations {
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
         let exempt = domain == BARRIER_DOMAIN && BARRIER_OPERATIONS.contains(&operation);
         if !exempt && gate.holds(Instant::now()) {
-            return Err(
-                "a backup is being prepared: mutations resume when it is finalized or aborted"
-                    .to_owned(),
-            );
+            if !CUT_OFF_OPERATIONS.contains(&operation) {
+                return Err(
+                    "a backup is being prepared: mutations resume when it is finalized or aborted"
+                        .to_owned(),
+                );
+            }
+            gate.spoiled = true;
         }
         gate.active += 1;
         Ok(Admitted { engine: self })
@@ -1396,6 +1413,7 @@ impl Mutations {
             return Err("a backup barrier is already held".to_owned());
         }
         gate.held = Some(until);
+        gate.spoiled = false;
         while gate.active > 0 {
             let left = wait.saturating_sub(started.elapsed());
             if left.is_zero() {
@@ -1413,6 +1431,14 @@ impl Mutations {
                 .0;
         }
         Ok(())
+    }
+
+    /// Whether a cut-off passed the barrier raised last (BUG-0389).
+    pub fn barrier_spoiled(&self) -> bool {
+        self.gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .spoiled
     }
 
     /// Lowers the backup barrier: mutations resume.

@@ -362,6 +362,64 @@ async fn an_abandoned_backup_aborts_when_its_barrier_expires() {
     );
 }
 
+/// BUG-0389: a credential cut off while a backup is prepared is never refused for it; the backup
+/// it passed is aborted at its finalize, since its snapshot may not hold the cut-off.
+#[tokio::test]
+async fn a_cut_off_passes_the_barrier_and_its_backup_is_not_finalized() {
+    use crate::operations::journal::Initiator;
+    use crate::operations::mutation::{Applied, Begin, CUT_OFF_OPERATIONS, Failure};
+    let (api, _root, _trail) = backed("backup-cut-off", None);
+    let prepared = api
+        .prepare_backup(&admin(), PrepareBackup {})
+        .expect("prepared");
+    assert_eq!(
+        code(&mutate(&api, "held").await.expect_err("held")),
+        codes::common::UNAVAILABLE,
+        "any other mutation waits"
+    );
+    let mutations = &api.backups.as_ref().expect("backups").1;
+    for operation in CUT_OFF_OPERATIONS {
+        mutations
+            .run(
+                Begin {
+                    domain: "authority",
+                    operation,
+                    action: "authority.token.revoked",
+                    initiator: Initiator::System("test".to_owned()),
+                    request: None,
+                    target: None,
+                },
+                |applying| {
+                    Ok::<_, Failure<String>>(Applied {
+                        revision: 1,
+                        target: None,
+                        value: applying.operation_id().to_string(),
+                    })
+                },
+            )
+            .unwrap_or_else(|error| panic!("{operation} passes the barrier: {error}"));
+    }
+    let spoiled = api
+        .finalize_backup(
+            &admin(),
+            FinalizeBackup {
+                token: prepared.token,
+                snapshot_id: "snap".to_owned(),
+            },
+        )
+        .expect_err("not finalized");
+    assert_eq!(code(&spoiled), codes::common::CONFLICT);
+    let message = spoiled
+        .error()
+        .expect("a domain refusal")
+        .disclosed_message(permguard_core::api::Disclosure::Full);
+    assert!(message.contains("prepare it again"), "{message}");
+    let listed = api.list_backups(&admin()).expect("listed");
+    assert_eq!(listed.backups[0].operation_id, prepared.operation_id);
+    assert_eq!(listed.backups[0].state, "aborted");
+    mutate(&api, "after").await.expect("the barrier is lowered");
+}
+
 /// WP-7.8: prepare, finalize and abort need `backup.manage`, the list `backup.read`.
 #[tokio::test]
 async fn backups_need_their_grants() {
