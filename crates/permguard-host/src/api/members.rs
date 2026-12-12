@@ -2822,8 +2822,9 @@ impl HostApi {
         Ok((memberships, connector))
     }
 
-    /// Re-pins every ring of this Host its memberships as a member pin at an older epoch
-    /// (WP-4.5): the server's periodic pass. Nothing without a peer client.
+    /// Re-pins every ring of this Host its memberships as a member pin at an older epoch, or
+    /// under a binding the ring has since issued again (WP-4.5, BUG-0442): the server's periodic
+    /// pass. Nothing without a peer client.
     pub async fn repin_due(&self) -> usize {
         let Ok((memberships, connector)) = self.member_side() else {
             return 0;

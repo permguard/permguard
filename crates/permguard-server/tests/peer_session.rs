@@ -648,7 +648,17 @@ async fn side(
     ring: &'static str,
     capabilities: permguard_host::membership::Capabilities,
 ) -> Side {
-    side_with(root, pki, stem, ring, capabilities, None, false).await
+    side_with(
+        root,
+        pki,
+        stem,
+        ring,
+        capabilities,
+        None,
+        false,
+        "127.0.0.1:0",
+    )
+    .await
 }
 
 /// A side running the Host's stream engine as the server composes it: the decision log's
@@ -661,10 +671,34 @@ async fn streaming_side(
     ring: &'static str,
     capabilities: permguard_host::membership::Capabilities,
 ) -> Side {
-    side_with(root, pki, stem, ring, capabilities, None, true).await
+    side_with(
+        root,
+        pki,
+        stem,
+        ring,
+        capabilities,
+        None,
+        true,
+        "127.0.0.1:0",
+    )
+    .await
 }
 
-/// A side whose listener, and peer client, check `crl` (WP-2.11).
+/// A streaming side whose listener binds `address`: restarted there, it serves where its members
+/// reach it.
+async fn streaming_side_at(
+    root: &Path,
+    pki: &Pki,
+    stem: &str,
+    ring: &'static str,
+    capabilities: permguard_host::membership::Capabilities,
+    address: &str,
+) -> Side {
+    side_with(root, pki, stem, ring, capabilities, None, true, address).await
+}
+
+/// A side whose listener, and peer client, check `crl` (WP-2.11), its listener bound to `address`.
+#[allow(clippy::too_many_arguments)]
 async fn side_with(
     root: &Path,
     pki: &Pki,
@@ -673,6 +707,7 @@ async fn side_with(
     capabilities: permguard_host::membership::Capabilities,
     crl: Option<PathBuf>,
     streaming: bool,
+    address: &str,
 ) -> Side {
     let host = host(root);
     // One audit engine for the mutations and the checkpoints, as the server composes it.
@@ -914,7 +949,7 @@ async fn side_with(
     let api = Arc::new(api);
     let listener = Surface::listener(
         "host-api",
-        "127.0.0.1:0",
+        address,
         permguard_server::host_api::routes(Arc::clone(&api), Disclosure::Full),
     )
     .tls(Some(&settings))
@@ -2420,6 +2455,7 @@ async fn an_expired_or_revoked_member_cannot_open_a_task_session() {
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
         Some(crl),
         false,
+        "127.0.0.1:0",
     )
     .await;
     let member = side(
@@ -2677,6 +2713,221 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
         1,
         "one session kept for the stream"
     );
+}
+
+/// What a coordinator does once its member's identity rotated (BUG-0442).
+#[derive(Clone, Copy)]
+enum CoordinatorAfter {
+    /// Rotates its own identity, its rings maintained.
+    Rotates,
+    /// Restarts on its volume, at the address its member reaches.
+    Restarts,
+}
+
+/// BUG-0442: once a member's identity rotates, the key maintenance binds its rings' sets again
+/// under the new identity, and the coordinator's pin, which fixed the old binding, answered every
+/// batch `unverifiable`. The member's re-pin, which each shipping round runs first, carries the
+/// new binding to the coordinator in place, so the next record ships. The coordinator rotating its
+/// own identity is the same in the other direction: its re-pin pass revises the membership for
+/// its rings bound again, the member adopts it, and what it appends next is acknowledged.
+#[tokio::test]
+async fn a_member_keeps_shipping_after_its_rotation_and_then_its_coordinators() {
+    ships_across_rotations(CoordinatorAfter::Rotates).await;
+}
+
+/// BUG-0442: the member's rotation re-pinned, the coordinator restarting on its volume changes
+/// nothing of it: what the member appends next is acknowledged.
+#[tokio::test]
+async fn a_member_keeps_shipping_after_its_rotation_and_its_coordinators_restart() {
+    ships_across_rotations(CoordinatorAfter::Restarts).await;
+}
+
+/// A member ships, rotates its identity and ships again, then its coordinator does as `after`
+/// says and the member ships a third record.
+async fn ships_across_rotations(after: CoordinatorAfter) {
+    use permguard_host::api::identity::RotateIdentity;
+    use permguard_host::membership::Capabilities;
+    use permguard_host::membership::record::{Role, TaskType};
+
+    let root = scratch(match after {
+        CoordinatorAfter::Rotates => "rotations",
+        CoordinatorAfter::Restarts => "rotation-restart",
+    });
+    let pki = Pki::new(&root);
+    let coordinator = streaming_side(
+        &root.join("coordinator"),
+        &pki,
+        "coordinator",
+        "host.operations",
+        Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+    )
+    .await;
+    let member = streaming_side(
+        &root.join("member"),
+        &pki,
+        "member",
+        "data.attest",
+        Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+    )
+    .await;
+    let id = approved_pair(&coordinator, &member).await;
+    let membership_id = only_membership(&coordinator);
+    let epoch = member.api.member(&admin(), &id).expect("read").epoch;
+    let resource = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-1");
+    let producer = member.producer.clone().expect("a producer");
+    producer
+        .open_run(
+            &resource,
+            Some(permguard_stream::engine::Fence {
+                membership_id,
+                task_id: "decisions".to_owned(),
+                epoch,
+            }),
+        )
+        .expect("the run opens");
+    member
+        .api
+        .register_subscriptions()
+        .expect("the subscriptions are kept");
+    let _shipping =
+        permguard_server::shipping::drive(Arc::clone(&member.api), Duration::from_millis(50))
+            .expect("the member ships");
+    let append = |seq: u64| {
+        producer
+            .append(&resource, &decision_record(seq))
+            .expect("appended");
+    };
+    // Every run the stream produced, a run fenced at a later membership epoch included, is
+    // acknowledged through its last record, and together they hold `through` records.
+    let acked = |through: u64| {
+        let producer = Arc::clone(&producer);
+        let resource = resource.clone();
+        async move {
+            let started = std::time::Instant::now();
+            loop {
+                let runs = producer.produced_runs(&resource).expect("the runs");
+                let held: u64 = runs.iter().map(|produced| produced.last_seq).sum();
+                if held == through
+                    && runs.iter().all(|produced| {
+                        producer_acked(&producer, &resource, &produced.run) == produced.last_seq
+                    })
+                {
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(15),
+                    "record {through} not acknowledged after {:?}",
+                    started.elapsed()
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    let rotate = |side: &Side, tag: &str| {
+        let api = Arc::clone(&side.api);
+        let request_id = format!("rotate-{tag}");
+        async move {
+            api.rotate_identity(
+                &admin(),
+                RotateIdentity {
+                    request_id,
+                    expected_epoch: 1,
+                },
+            )
+            .await
+            .expect("the identity rotates");
+        }
+    };
+    // What the server's key maintenance does after a rotation: each ring's binding is issued
+    // again under the identity that signs now.
+    let maintain = |side: &Side| {
+        for ring in side.keys.rings() {
+            permguard_core::KeyManager::maintain(ring.as_ref()).expect("the ring is maintained");
+        }
+    };
+
+    append(1);
+    acked(1).await;
+    rotate(&member, "member").await;
+    maintain(&member);
+    // The round re-pins the set bound again before it ships (BUG-0409): the batch is verified
+    // under the binding the coordinator now pins, never answered `unverifiable`.
+    append(2);
+    acked(2).await;
+    assert_eq!(
+        member.api.repin_due().await,
+        0,
+        "the round re-pinned the bound set"
+    );
+    let _coordinator = match after {
+        CoordinatorAfter::Rotates => {
+            rotate(&coordinator, "coordinator").await;
+            maintain(&coordinator);
+            // The coordinator's own re-pin pass revises the membership for its rings bound again.
+            let coordinating = permguard_host::membership::service::Coordinating {
+                store: Arc::clone(&coordinator.members),
+                mutations: Arc::clone(&coordinator.mutations) as _,
+                identity: Arc::clone(&coordinator.host.identity),
+                keys: Arc::clone(&coordinator.keys),
+                capabilities: Capabilities::default()
+                    .declare(TaskType::DecisionsShip, Role::Coordinator),
+                time: Arc::clone(&coordinator.host.time),
+                tasks: Arc::clone(&coordinator.tasks),
+            };
+            assert_eq!(
+                coordinating.revise_coordinated().expect("revised"),
+                1,
+                "the membership is revised for the coordinator's rings bound again"
+            );
+            // The member's pass adopts the revision before it ships again.
+            member.api.sync_due().await;
+            coordinator
+        }
+        CoordinatorAfter::Restarts => {
+            let address = format!("127.0.0.1:{}", coordinator.listener.address().port());
+            let Side {
+                host,
+                api,
+                listener,
+                members,
+                mutations,
+                keys,
+                connector,
+                tasks,
+                producer,
+                audit,
+                authorization,
+                context,
+                settings: _,
+            } = coordinator;
+            listener.stop(Duration::from_secs(5)).await.expect("stops");
+            drop((
+                host,
+                api,
+                members,
+                mutations,
+                keys,
+                connector,
+                tasks,
+                producer,
+                audit,
+                authorization,
+                context,
+            ));
+            streaming_side_at(
+                &root.join("coordinator"),
+                &pki,
+                "coordinator",
+                "host.operations",
+                Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+                &address,
+            )
+            .await
+        }
+    };
+    append(3);
+    acked(3).await;
+    assert_eq!(member.api.repin_due().await, 0, "nothing left to re-pin");
 }
 
 /// What `producer` holds acknowledged of `run` on `resource`.

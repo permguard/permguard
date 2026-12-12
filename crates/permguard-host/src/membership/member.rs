@@ -1628,8 +1628,9 @@ impl Member<'_> {
     }
 
     /// Re-pins every ring of this Host that an active membership it is a member of pins at an
-    /// older epoch (WP-4.5): one task session per ring and membership, on the first task that
-    /// takes one. A failure is logged and the next one tried; answers how many were re-pinned.
+    /// older epoch, or under a binding the ring has since issued again (WP-4.5, BUG-0442): one
+    /// task session per ring and membership, on the first task that takes one. A failure is
+    /// logged and the next one tried; answers how many were re-pinned.
     pub async fn repin_due(&self, initiator: Initiator) -> usize {
         let mut done = 0;
         for (id, held) in self.store.memberships() {
@@ -1644,12 +1645,18 @@ impl Member<'_> {
                 .iter()
                 .filter(|pin| pin.owner == Role::Member && !pin.retiring)
             {
+                // A set at a later epoch, or the pinned set bound again: an identity rotation,
+                // or a renewal, has the ring issue the binding of the same set anew, which the
+                // coordinator's pin must carry before it verifies a batch again (BUG-0442).
                 let lagging = self
                     .rings
                     .iter()
                     .find(|ring| ring.id() == pin.ring)
                     .and_then(|ring| super::statement_of(ring).ok())
-                    .is_some_and(|statement| statement.epoch > pin.epoch);
+                    .is_some_and(|statement| {
+                        statement.epoch > pin.epoch
+                            || (statement.epoch == pin.epoch && statement.binding != pin.binding)
+                    });
                 if !lagging {
                     continue;
                 }
