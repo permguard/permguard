@@ -255,37 +255,68 @@ pub struct Established {
 
 /// Runs the initiator's handshake over `connection`, bounded by [`HANDSHAKE`].
 pub async fn initiate(
-    mut connection: Connection,
+    connection: Connection,
     context: Context,
     request: Request,
 ) -> Result<Established, PeerError> {
+    handshake(connection, context, request)
+        .await
+        .map_err(|unestablished| unestablished.error)
+}
+
+/// Why a handshake did not establish, and whether the responder had proved the identity asked
+/// for when it ended.
+struct Unestablished {
+    error: PeerError,
+    proved: bool,
+}
+
+/// [`initiate`], saying whether the responder had proved the identity asked for when it failed.
+async fn handshake(
+    mut connection: Connection,
+    context: Context,
+    request: Request,
+) -> Result<Established, Unestablished> {
+    let unproved = |error| Unestablished {
+        error,
+        proved: false,
+    };
     let mut initiator = Initiator::new(context, connection.exporter(), request);
-    for frame in initiator.start().map_err(PeerError::Refused)? {
-        connection.send(frame).await?;
+    for frame in initiator
+        .start()
+        .map_err(|refusal| unproved(PeerError::Refused(refusal)))?
+    {
+        connection.send(frame).await.map_err(unproved)?;
     }
     let deadline = tokio::time::Instant::now() + HANDSHAKE;
     while initiator.session().is_none() {
+        let proved = initiator.proved();
+        let ended = |error| Unestablished { error, proved };
         let frame = match tokio::time::timeout_at(deadline, connection.receive()).await {
             Ok(Ok(Some(frame))) => frame,
             Ok(Ok(None)) => {
-                return Err(PeerError::Refused(initiator.abort(
+                return Err(ended(PeerError::Refused(initiator.abort(
                     "the responder closed the channel before the session was established",
-                )));
+                ))));
             }
             Ok(Err(error)) => {
                 initiator.abort(error.to_string());
-                return Err(error);
+                return Err(ended(error));
             }
             Err(_) => {
-                return Err(PeerError::Refused(
+                return Err(ended(PeerError::Refused(
                     initiator.abort("the handshake took too long"),
-                ));
+                )));
             }
         };
         match initiator.receive(frame) {
             Ok(frames) => {
+                let proved = initiator.proved();
                 for frame in frames {
-                    connection.send(frame).await?;
+                    connection
+                        .send(frame)
+                        .await
+                        .map_err(|error| Unestablished { error, proved })?;
                 }
             }
             Err(refusal) => {
@@ -294,18 +325,18 @@ pub async fn initiate(
                         code: refusal.code.to_owned(),
                     })
                     .await;
-                return Err(PeerError::Refused(refusal));
+                return Err(ended(PeerError::Refused(refusal)));
             }
         }
     }
-    let session = initiator
-        .session()
-        .cloned()
-        .ok_or_else(|| transport("no session"))?;
-    let peer = initiator
-        .peer()
-        .cloned()
-        .ok_or_else(|| transport("no verified peer"))?;
+    let session = initiator.session().cloned().ok_or_else(|| Unestablished {
+        error: transport("no session"),
+        proved: true,
+    })?;
+    let peer = initiator.peer().cloned().ok_or_else(|| Unestablished {
+        error: transport("no verified peer"),
+        proved: true,
+    })?;
     Ok(Established {
         session,
         peer,
@@ -491,9 +522,10 @@ impl PeerConnector {
         HANDSHAKE.saturating_mul(attempts.saturating_add(2))
     }
 
-    /// A connection to `target`, at the first of its candidates that opens one, each attempt
-    /// bounded: resolution, TCP and TLS. The endpoint that opened is where the next starts.
-    async fn connect(&self, target: &Target, late: &str) -> Result<Connection, Refusal> {
+    /// A connection to `target`, and the endpoint it opened at: the first of its candidates that
+    /// opens one, each attempt bounded: resolution, TCP and TLS. The endpoint that opened is where
+    /// the next starts.
+    async fn connect(&self, target: &Target, late: &str) -> Result<(Connection, String), Refusal> {
         let (candidates, start) = self.candidates(target);
         let mut failed = None;
         for step in 0..candidates.len() {
@@ -536,7 +568,7 @@ impl PeerConnector {
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner) = Some(address.clone());
                     }
-                    return Ok(connection);
+                    return Ok((connection, address.clone()));
                 }
                 // The peer client's own material refuses on every endpoint alike.
                 Err(refusal) if refusal.code == codes::host::PEER_CLIENT_UNCONFIGURED => {
@@ -581,7 +613,7 @@ impl PeerConnector {
         }
         // Resolution, TCP, TLS and the stream bounded together: an address that drops packets
         // never holds a request.
-        let connection = self
+        let (connection, address) = self
             .connect(&target, "the coordinator could not be reached in time")
             .await?;
         let bytes = (exchange.build)(&connection.exporter())?;
@@ -603,9 +635,7 @@ impl PeerConnector {
             peer,
             mut connection,
             ..
-        } = initiate(connection, self.context.clone(), request)
-            .await
-            .map_err(refusal_of)?;
+        } = initiate_at(connection, self.context.clone(), request, &address).await?;
         connection
             .send(Frame::Task(bytes))
             .await
@@ -629,7 +659,7 @@ impl PeerConnector {
     }
 
     async fn prove_once(&self, target: Target) -> Result<ProvedPeer, Refusal> {
-        let connection = self
+        let (connection, address) = self
             .connect(&target, "the peer could not be reached in time")
             .await?;
         let request = Request {
@@ -642,9 +672,8 @@ impl PeerConnector {
             request_digest: Some(permguard_host::membership::record::request_digest(b"")),
             pin: Some((target.host_id, target.fingerprint)),
         };
-        let Established { peer, .. } = initiate(connection, self.context.clone(), request)
-            .await
-            .map_err(refusal_of)?;
+        let Established { peer, .. } =
+            initiate_at(connection, self.context.clone(), request, &address).await?;
         Ok(ProvedPeer {
             host_id: peer.host_id,
             epoch: peer.epoch,
@@ -652,6 +681,35 @@ impl PeerConnector {
             first_fingerprint: peer.first_fingerprint().to_owned(),
         })
     }
+}
+
+/// [`initiate`] over a connection opened at the endpoint `address`. A failure before the
+/// endpoint proved the coordinator's identity, another Host answering there or refusing first, is
+/// said as the endpoint's, not as the coordinator's answer (BUG-0436). The session does not move to
+/// the next endpoint for it: it moves only when a connection cannot be opened, and a refusal is
+/// answered as it is (owner decision X164).
+async fn initiate_at(
+    connection: Connection,
+    context: Context,
+    request: Request,
+    address: &str,
+) -> Result<Established, Refusal> {
+    handshake(connection, context, request)
+        .await
+        .map_err(|unestablished| {
+            let refusal = refusal_of(unestablished.error);
+            if unestablished.proved {
+                return refusal;
+            }
+            Refusal {
+                code: refusal.code,
+                reason: format!(
+                    "the endpoint `{address}` did not prove the coordinator's identity, and a \
+                     session moves to the next endpoint only when one cannot connect: {}",
+                    refusal.reason
+                ),
+            }
+        })
 }
 
 /// The refusal a coordinator answered, its code kept when registered.
@@ -712,7 +770,7 @@ impl TaskChannel for PeerTask {
 
 impl PeerConnector {
     async fn open_task_once(&self, target: Target, open: TaskOpen) -> Result<TaskOpened, Refusal> {
-        let connection = self
+        let (connection, address) = self
             .connect(&target, "the coordinator could not be reached in time")
             .await?;
         // A task session reaches the coordinator by the pin its membership holds, and names the
@@ -731,9 +789,7 @@ impl PeerConnector {
             peer,
             mut connection,
             ..
-        } = initiate(connection, self.context.clone(), request)
-            .await
-            .map_err(refusal_of)?;
+        } = initiate_at(connection, self.context.clone(), request, &address).await?;
         let exporter = connection.exporter();
         connection
             .send(Frame::Task(open.request))

@@ -1083,12 +1083,26 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
             coordinator.host.identity.first_fingerprint()
         );
     }
-    // Another Host at an endpoint answers for itself, and the pin refuses it: never passed over.
+    // Another Host at an endpoint answers for itself, and the pin refuses it: never passed over,
+    // and said as the endpoint's, not as the coordinator's answer (BUG-0436).
     let refused = connector(&[&elsewhere, &live])
         .prove(target(&elsewhere))
         .await
         .expect_err("another Host than the pinned one");
     assert_ne!(refused.code, permguard_core::codes::common::UNAVAILABLE);
+    assert!(
+        refused.reason.starts_with(&format!(
+            "the endpoint `{elsewhere}` did not prove the coordinator's identity"
+        )),
+        "{}",
+        refused.reason
+    );
+    // The coordinator itself, proved, answers for itself: nothing is said of its endpoint.
+    let proved = connector(&[&live])
+        .prove(target(&live))
+        .await
+        .expect("the coordinator proves the pin");
+    assert_eq!(proved.host_id, coordinator.host.identity.host_id());
     // None that connects: said, with how many were tried.
     let none = connector(&[&first, &second])
         .prove(target(&first))

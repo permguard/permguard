@@ -856,6 +856,16 @@ impl Initiator {
         }
     }
 
+    /// Whether the responder proved the identity asked for: from its identity on, whatever comes
+    /// after is the pinned Host's answer, and before it no Host has proved to be that one
+    /// (BUG-0436).
+    pub fn proved(&self) -> bool {
+        matches!(
+            self.state,
+            Initiating::Challenge { .. } | Initiating::Proof { .. } | Initiating::Established(..)
+        )
+    }
+
     /// The opening frames: this Host's identity and its `hello`.
     pub fn start(&mut self) -> Result<Vec<Frame>, Refusal> {
         if !matches!(self.state, Initiating::Start) {

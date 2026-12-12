@@ -170,6 +170,7 @@ Given with `--volume` too, they still act on the database: the server reads no v
 
 A Data Plane reaches the instances of its Control Plane at the endpoints its configuration names, `host.coordinator_endpoints`, or `PERMGUARD_HOST_COORDINATOR_ENDPOINTS`: one line `<host_id> <endpoint> ...` per Control Plane, each endpoint `https://<host>:<port>`.
 A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; whichever answers proves the same pinned identity.
+An endpoint where another Host answers is not passed over: the session is refused, and the refusal names that endpoint as one that did not prove the Control Plane's identity, so the entry is corrected or removed.
 
 ## host status and config
 
