@@ -3040,6 +3040,28 @@ pub trait StreamConsumerReads: Send + Sync {
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String>;
 
+    /// The batch files, as admitted, covering `seqs` of `producer`'s run `run` over `resource`,
+    /// each once, by first sequence; a sequence no batch held covers has none. What a page's
+    /// proof reads: a consumer answers it reading the run's batch names once, not once a batch
+    /// (BUG-0413). By default, [`Self::batch`] for each sequence, `seqs` taken in ascending order.
+    fn batches(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<Vec<u8>>, String> {
+        let mut found: Vec<Vec<u8>> = Vec::new();
+        for seq in seqs {
+            if let Some(bytes) = self.batch(resource, producer, run, *seq)?
+                && found.last() != Some(&bytes)
+            {
+                found.push(bytes);
+            }
+        }
+        Ok(found)
+    }
+
     /// The signing-key spans of each run over `resource` the consumer holds, with what it
     /// acknowledged (WP-6.2b): what a verifier checks a run's batches against.
     fn signers(&self, resource: &Resource) -> Result<Vec<ConsumedSigners>, String> {
@@ -3213,6 +3235,16 @@ impl StreamConsumer {
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String> {
         self.reads.batch(resource, producer, run, seq)
+    }
+
+    pub fn batches(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<Vec<u8>>, String> {
+        self.reads.batches(resource, producer, run, seqs)
     }
 }
 

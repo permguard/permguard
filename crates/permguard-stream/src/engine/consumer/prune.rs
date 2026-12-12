@@ -22,7 +22,7 @@ use permguard_core::encoding::hex;
 use super::super::anchor::{ANCHOR, Anchor, envelope_digest};
 use super::super::batch::SealedBatch;
 use super::super::producer::{RECORDS, Spans, decode_group};
-use super::super::retention::{Audit, MAX_PRUNE_BATCHES, Pruned};
+use super::super::retention::{Audit, Pruned, prune_bound};
 use super::super::{RecordCodec, Retention, StreamError, StreamKey};
 use super::store::RunFiles;
 use super::{
@@ -207,7 +207,7 @@ impl<C: RecordCodec> Consumer<C> {
                 if last < held.oldest_retained {
                     continue;
                 }
-                if first != expected || last > bound || files.len() == MAX_PRUNE_BATCHES {
+                if first != expected || last > bound || files.len() == prune_bound() {
                     break;
                 }
                 expected = last + 1;

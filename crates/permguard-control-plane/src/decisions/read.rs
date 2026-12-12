@@ -696,7 +696,9 @@ pub const HOST_FORMAT: &str = "host-batch-v1";
 
 /// The sealed batch of every consumer run's records in the page, each once, and each record's
 /// RFC 6962 path to the root its batch's envelope signs, its leaves digested under `domain`: what
-/// the decision and the event reads both prove a Host record with (WP-6.2b).
+/// the decision and the event reads both prove a Host record with (WP-6.2b). Each run's batches
+/// are read once for the page, so a page costs what it holds, not what its runs held before it
+/// (BUG-0413).
 pub fn host_proof(
     host: Option<&StreamConsumer>,
     runs: &[HostRun],
@@ -704,80 +706,119 @@ pub fn host_proof(
     origins: &[Option<usize>],
     domain: &str,
 ) -> Result<(Vec<Value>, Vec<Value>), ReadError> {
-    let mut proof = Vec::new();
-    let mut inclusion = Vec::new();
-    // `(run index, first, last)` of each batch already in the proof, with its leaves and root.
-    let mut batches: Vec<(usize, u64, u64, Vec<String>, String)> = Vec::new();
+    // The sequence of each record a run proves, by run.
+    let mut seqs: Vec<(usize, u64)> = Vec::new();
     for (record, origin) in records.iter().zip(origins) {
         let Some(index) = origin else {
             continue;
         };
-        let held = &runs[*index];
         let seq = record
             .get("seq")
             .and_then(Value::as_u64)
             .ok_or_else(|| ReadError::Unavailable("a record names no sequence".to_owned()))?;
-        let known = batches
+        seqs.push((*index, seq));
+    }
+    // Each run's batches covering them, read and decoded once.
+    let mut held: Vec<(usize, Vec<HostBatch>)> = Vec::new();
+    for &(index, _) in &seqs {
+        if held.iter().any(|(run, _)| *run == index) {
+            continue;
+        }
+        let host =
+            host.ok_or_else(|| ReadError::Unavailable("no consumer is composed".to_owned()))?;
+        let run = &runs[index];
+        let wanted: Vec<u64> = seqs
             .iter()
-            .position(|(run, first, last, ..)| run == index && (*first..=*last).contains(&seq));
-        let at = match known {
-            Some(at) => at,
-            None => {
-                let host = host
-                    .ok_or_else(|| ReadError::Unavailable("no consumer is composed".to_owned()))?;
-                let bytes = host
-                    .batch(&held.resource, &held.run.producer, &held.run.run, seq)
-                    .map_err(ReadError::Unavailable)?
-                    .ok_or_else(|| {
-                        ReadError::Unavailable(format!(
-                            "no batch covers sequence {seq} of run {}: a proof missing part of \
-                             itself must not be returned as one",
-                            hex(&held.run.run)
-                        ))
-                    })?;
-                let sealed = SealedBatch::decode(&bytes)
-                    .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-                let envelope = sealed
-                    .envelope_unverified()
-                    .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-                let mut leaves = Vec::with_capacity(sealed.records.len());
-                for encoded in &sealed.records {
-                    use base64::Engine as _;
-                    let record = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                        .decode(encoded)
-                        .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-                    leaves.push(digest_string(domain, &record));
-                }
-                proof.push(serde_json::json!({
-                    "format": HOST_FORMAT,
-                    "signature": sealed.signature,
-                }));
-                batches.push((
-                    *index,
-                    envelope.first_seq,
-                    envelope.last_seq,
-                    leaves,
-                    envelope.merkle_root,
-                ));
-                batches.len() - 1
-            }
-        };
-        let (_, first, _, leaves, root) = &batches[at];
-        let position = (seq - first) as usize;
-        let path = merkle::path(leaves, position).ok_or_else(|| {
+            .filter(|(at, _)| *at == index)
+            .map(|(_, seq)| *seq)
+            .collect();
+        let decoded = host
+            .batches(&run.resource, &run.run.producer, &run.run.run, &wanted)
+            .map_err(ReadError::Unavailable)?
+            .iter()
+            .map(|bytes| HostBatch::decode(bytes, domain))
+            .collect::<Result<Vec<_>, _>>()?;
+        held.push((index, decoded));
+    }
+    let mut proof = Vec::new();
+    let mut inclusion = Vec::new();
+    // `(run index, position in its run's batches)` of each batch already in the proof.
+    let mut proved: Vec<(usize, usize)> = Vec::new();
+    for (index, seq) in seqs {
+        let batches = held
+            .iter()
+            .find(|(run, _)| *run == index)
+            .map(|(_, batches)| batches.as_slice())
+            .unwrap_or_default();
+        let at = batches
+            .iter()
+            .position(|batch| (batch.first..=batch.last).contains(&seq))
+            .ok_or_else(|| {
+                ReadError::Unavailable(format!(
+                    "no batch covers sequence {seq} of run {}: a proof missing part of itself \
+                     must not be returned as one",
+                    hex(&runs[index].run.run)
+                ))
+            })?;
+        let batch = &batches[at];
+        if !proved.contains(&(index, at)) {
+            proved.push((index, at));
+            proof.push(serde_json::json!({
+                "format": HOST_FORMAT,
+                "signature": batch.signature,
+            }));
+        }
+        let position = (seq - batch.first) as usize;
+        let path = merkle::path(&batch.leaves, position).ok_or_else(|| {
             ReadError::Unavailable(format!("no inclusion path for sequence {seq}"))
         })?;
         inclusion.push(
             serde_json::to_value(Inclusion {
                 seq,
-                leaf: leaves[position].clone(),
-                root: root.clone(),
+                leaf: batch.leaves[position].clone(),
+                root: batch.root.clone(),
                 path,
             })
             .map_err(|error| ReadError::Unavailable(error.to_string()))?,
         );
     }
     Ok((proof, inclusion))
+}
+
+/// A sealed batch as a proof uses it: the span it covers, its signature, and its records'
+/// leaves under the read's domain with the root they make.
+struct HostBatch {
+    first: u64,
+    last: u64,
+    signature: Value,
+    leaves: Vec<String>,
+    root: String,
+}
+
+impl HostBatch {
+    fn decode(bytes: &[u8], domain: &str) -> Result<Self, ReadError> {
+        use base64::Engine as _;
+        let sealed = SealedBatch::decode(bytes)
+            .map_err(|error| ReadError::Unavailable(error.to_string()))?;
+        let envelope = sealed
+            .envelope_unverified()
+            .map_err(|error| ReadError::Unavailable(error.to_string()))?;
+        let mut leaves = Vec::with_capacity(sealed.records.len());
+        for encoded in &sealed.records {
+            let record = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|error| ReadError::Unavailable(error.to_string()))?;
+            leaves.push(digest_string(domain, &record));
+        }
+        Ok(Self {
+            first: envelope.first_seq,
+            last: envelope.last_seq,
+            signature: serde_json::to_value(sealed.signature)
+                .map_err(|error| ReadError::Unavailable(error.to_string()))?,
+            leaves,
+            root: envelope.merkle_root,
+        })
+    }
 }
 
 /// The exclusive end of a scope right now: one past its highest sequence.
@@ -959,6 +1000,9 @@ mod host_reads {
         runs: Mutex<Vec<Run>>,
         /// Whether its reads answer records past a run's acknowledgement too.
         past_acked: std::sync::atomic::AtomicBool,
+        /// The lookups asked of it: of one batch, and of a page's batches.
+        batch_lookups: std::sync::atomic::AtomicUsize,
+        batches_lookups: std::sync::atomic::AtomicUsize,
     }
 
     impl Held {
@@ -1074,11 +1118,40 @@ mod host_reads {
             run: &[u8; 16],
             seq: u64,
         ) -> Result<Option<Vec<u8>>, String> {
+            self.batch_lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let runs = self.runs.lock().unwrap();
             Ok(runs
                 .iter()
                 .find(|held| held.run.producer == *producer && held.run.run == *run)
                 .and_then(|held| Self::batch_of(held, seq)))
+        }
+
+        fn batches(
+            &self,
+            _: &Resource,
+            producer: &[u8; 16],
+            run: &[u8; 16],
+            seqs: &[u64],
+        ) -> Result<Vec<Vec<u8>>, String> {
+            self.batches_lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let runs = self.runs.lock().unwrap();
+            let Some(held) = runs
+                .iter()
+                .find(|held| held.run.producer == *producer && held.run.run == *run)
+            else {
+                return Ok(Vec::new());
+            };
+            let mut found: Vec<Vec<u8>> = Vec::new();
+            for seq in seqs {
+                if let Some(bytes) = Self::batch_of(held, *seq)
+                    && found.last() != Some(&bytes)
+                {
+                    found.push(bytes);
+                }
+            }
+            Ok(found)
         }
     }
 
@@ -1153,6 +1226,8 @@ mod host_reads {
                     run(&Resource::ledger("data", "z", "l"), 0xc3, 0x03, 4),
                 ]),
                 past_acked: std::sync::atomic::AtomicBool::new(false),
+                batch_lookups: std::sync::atomic::AtomicUsize::new(0),
+                batches_lookups: std::sync::atomic::AtomicUsize::new(0),
             });
             // Shipped whole: what a legacy stream read reads.
             store
@@ -1648,6 +1723,17 @@ mod host_reads {
             .expect("a page");
         assert_eq!(page.records.len(), 3);
         assert_eq!(page.proof.len(), 2, "records 1-2 and 3, each batch once");
+        // BUG-0413: the run's batches are asked once for the page, never one by one.
+        let asked = |count: &std::sync::atomic::AtomicUsize| {
+            count.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!(
+            (
+                asked(&fixture.held.batches_lookups),
+                asked(&fixture.held.batch_lookups)
+            ),
+            (1, 0)
+        );
         for entry in &page.proof {
             assert_eq!(entry["format"], json!(HOST_FORMAT));
             assert!(entry["signature"]["payload"].is_string());

@@ -5666,6 +5666,139 @@ fn a_history_stream_is_kept_above_its_floor() {
     assert_eq!(gc(&producer)[0].through, 8);
 }
 
+/// The `.jws` batch files left in `dir`.
+fn batch_files_in(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .expect("the run's batches")
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".jws")
+        })
+        .count()
+}
+
+/// BUG-0412: one pass deletes every acknowledged batch, in steps of at most the bound (here 4,
+/// [`super::retention::MAX_PRUNE_BATCHES`] in a build), each audited before it deletes: a stream
+/// that made more batches than a step deletes keeps none.
+#[test]
+fn a_producer_pass_deletes_more_than_one_step_of_acknowledged_batches() {
+    let bound = 4;
+    super::retention::TEST_PRUNE_BOUND.with(|held| held.set(Some(4)));
+    let host = Host::new("prune-producer-steps");
+    let consumer = consumer_on(&host);
+    let producer = host.sealer();
+    let run = acknowledged(&producer, &consumer, &host, 2 * (bound as usize + 3));
+    let audited = std::sync::Mutex::new(Vec::new());
+    let pruned = super::retention::Prunable::run(&producer, 0, &|record| {
+        audited.lock().expect("held").push(record.clone());
+        Ok(())
+    })
+    .expect("a pass")
+    .expect("no pass running");
+    let steps: Vec<_> = pruned
+        .iter()
+        .map(|step| (step.run, step.through, step.batches))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            (Some(run), 2 * bound, bound),
+            (Some(run), 2 * (bound + 3), 3)
+        ]
+    );
+    assert_eq!(pruned, audited.into_inner().expect("held"));
+    let batches = host
+        .producer_dir(&ledger(1))
+        .join("batches")
+        .join(hex(&run));
+    assert_eq!(batch_files_in(&batches), 0);
+}
+
+/// BUG-0412: a consumer's pass, as a producer's, steps until every batch past its retention went.
+#[test]
+fn a_consumer_pass_deletes_more_than_one_step_past_its_retention() {
+    struct Source;
+    impl super::retention::RetentionSource for Source {
+        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+            Some(60)
+        }
+    }
+    let bound = 4;
+    super::retention::TEST_PRUNE_BOUND.with(|held| held.set(Some(4)));
+    let (host, wall, mono) = manual_host("prune-consumer-steps");
+    let (producer, run, batches) = shipped(&host, bound as usize + 3, 1);
+    drop(producer);
+    let consumer = consumer_on(&host).with_retention_source(Arc::new(Source));
+    for body in &batches {
+        ingest(&consumer, &host, &ship_of(&host, body)).expect("ingested");
+    }
+    let now = host.time.now_secs();
+    wall.jump(61);
+    mono.advance(Duration::from_secs(61));
+    let pruned = gc_at(&consumer, now + 61);
+    let steps: Vec<_> = pruned
+        .iter()
+        .map(|step| (step.run, step.through, step.batches))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![(Some(run), bound, bound), (Some(run), bound + 3, 3)]
+    );
+    assert_eq!(batch_files_in(&run_dir_of(&host, run).join("batches")), 0);
+}
+
+/// BUG-0413: a page's batches in one lookup: those covering the sequences asked, each once, by
+/// first sequence, whatever order the sequences came in; a sequence nothing held covers has none.
+#[test]
+fn a_consumer_answers_the_batches_covering_a_page_at_once() {
+    use permguard_host::composition::StreamConsumerReads as _;
+    let host = Host::new("consumer-batches");
+    let consumer = consumer_on(&host);
+    let (_producer, run, batches) = shipped(&host, 7, 2);
+    for body in &batches {
+        ingest(&consumer, &host, &ship_of(&host, body)).expect("ingested");
+    }
+    let producer = host.identity.host_id();
+    let spans = |seqs: &[u64]| -> Vec<(u64, u64)> {
+        consumer
+            .batches(&ledger(1), &producer, &run, seqs)
+            .expect("read")
+            .iter()
+            .map(|bytes| {
+                let envelope = batch::SealedBatch::decode(bytes)
+                    .expect("a batch file")
+                    .envelope_unverified()
+                    .expect("an envelope");
+                (envelope.first_seq, envelope.last_seq)
+            })
+            .collect()
+    };
+    assert_eq!(spans(&[3, 4, 5]), vec![(3, 4), (5, 6)]);
+    assert_eq!(spans(&[6, 1, 9]), vec![(1, 2), (5, 6)]);
+    assert_eq!(spans(&[7]), vec![(7, 7)]);
+    assert!(spans(&[]).is_empty());
+    assert!(
+        consumer
+            .batches(&ledger(1), &producer, &[9; 16], &[1])
+            .expect("read")
+            .is_empty()
+    );
+    let one = consumer
+        .batch(&ledger(1), &producer, &run, 5)
+        .expect("read")
+        .expect("a batch covers it");
+    assert_eq!(
+        consumer
+            .batches(&ledger(1), &producer, &run, &[5])
+            .expect("read"),
+        vec![one]
+    );
+}
+
 /// WP-5.6b: a consumer deletes the batches admitted at least its task's retention ago, after
 /// its anchor and the record; below them a batch is `gone`; reopened, it holds what it kept.
 #[test]

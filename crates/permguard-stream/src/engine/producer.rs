@@ -1812,19 +1812,31 @@ impl<C: RecordCodec> super::retention::Prunable for Producer<C> {
         // One stream that fails does not stop the others, nor their records (after the review).
         let mut pruned = Vec::new();
         for physical in self.every()? {
-            match self.prune_stream(&physical, Some(audit)) {
-                Ok(done) => pruned.extend(done),
-                Err(error) => {
-                    if matches!(error, StreamError::Corruption(_)) {
-                        self.note_corruption(&physical.key.resource, Some(&error));
+            // Step after bounded step, each under the stream's lock alone and audited, until one
+            // deletes less than the bound: a pass keeps up with what the stream made since the
+            // last, however many batches that was (BUG-0412).
+            loop {
+                match self.prune_stream(&physical, Some(audit)) {
+                    Ok(done) => {
+                        let full = super::retention::filled_the_bound(&done);
+                        pruned.extend(done);
+                        if !full {
+                            break;
+                        }
                     }
-                    tracing::error!(
-                        event.name = "host.stream.prune_failed",
-                        component = "host",
-                        stream = %Self::pruned_name(&physical),
-                        error = %error,
-                        "a stream's garbage collection pass failed; the others go on"
-                    );
+                    Err(error) => {
+                        if matches!(error, StreamError::Corruption(_)) {
+                            self.note_corruption(&physical.key.resource, Some(&error));
+                        }
+                        tracing::error!(
+                            event.name = "host.stream.prune_failed",
+                            component = "host",
+                            stream = %Self::pruned_name(&physical),
+                            error = %error,
+                            "a stream's garbage collection pass failed; the others go on"
+                        );
+                        break;
+                    }
                 }
             }
         }

@@ -8,11 +8,12 @@
 //! | `evidence` | at or below `truncate_safe`                      | past its task's retention, after the anchor         |
 //! | `history`  | at or below `min(truncate_safe, retention_safe)` | the same, never below a registered floor            |
 //!
-//! Every producer and consumer handle is [`Prunable`]: `plan` says what a pass would delete and
-//! changes nothing; `run` deletes, at most [`MAX_PRUNE_BATCHES`] batch files per stream, holding
-//! the stream's own lock for that stream alone. For each run it writes the [`Anchor`] first,
-//! then the audit record the caller writes, then deletes; a record that cannot be written
-//! deletes nothing. A stream with nothing to delete is audited too. A pass that finds another of
+//! Every producer and consumer handle is [`Prunable`]: `plan` says what a pass's first step would
+//! delete and changes nothing; `run` deletes in steps of at most [`MAX_PRUNE_BATCHES`] batch
+//! files per stream, each holding the stream's own lock for that stream alone, and takes another
+//! step while one deletes the whole bound, so a pass deletes everything due (BUG-0412). For each
+//! run a step writes the [`Anchor`] first, then the audit record the caller writes, then deletes;
+//! a record that cannot be written deletes nothing. A stream with nothing to delete is audited too. A pass that finds another of
 //! the same handle running does nothing ([`Lease`]). A deletion stops at the end of a whole batch
 //! file, and a journal segment goes only when nothing it holds is still kept.
 //!
@@ -22,10 +23,33 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::StreamError;
 
-/// The most batch files one pass deletes of one stream (owner decision of 2026-10-17).
+/// The most batch files one step of a pass deletes of one stream (owner decision of 2026-10-17).
 pub const MAX_PRUNE_BATCHES: usize = 1024;
 
-/// What one pass deleted, or would delete, of one stream.
+/// The bound a step applies: [`MAX_PRUNE_BATCHES`], or the smaller one a test of this crate set
+/// on its thread, so that stepping is proved without making a thousand batches.
+pub(crate) fn prune_bound() -> usize {
+    #[cfg(test)]
+    if let Some(bound) = TEST_PRUNE_BOUND.with(std::cell::Cell::get) {
+        return bound;
+    }
+    MAX_PRUNE_BATCHES
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The bound of [`prune_bound`] on this test's thread, when it sets one.
+    pub(crate) static TEST_PRUNE_BOUND: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether one step over a stream deleted as many batch files as a step may: then more may be
+/// due, and the pass takes another step (BUG-0412).
+pub(crate) fn filled_the_bound(step: &[Pruned]) -> bool {
+    step.iter().map(|pruned| pruned.batches).sum::<u64>() >= prune_bound() as u64
+}
+
+/// What one step deleted, or would delete, of one stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pruned {
     /// The stream: plane, type, resource digest, producer and, for a consumer, run.
@@ -98,8 +122,8 @@ pub trait Prunable: Send + Sync {
     /// What a pass at `now` would delete; deletes nothing and writes no anchor, mark or record.
     /// Opening a stream to plan may still finish what a crash left, as any open does.
     fn plan(&self, now: u64) -> Result<Vec<Pruned>, StreamError>;
-    /// One bounded pass at `now`, each stream audited through `audit` before it deletes; `None`
-    /// when another pass of this handle is running.
+    /// One pass at `now`, in bounded steps, each audited through `audit` before it deletes;
+    /// `None` when another pass of this handle is running.
     fn run(&self, now: u64, audit: Audit<'_>) -> Result<Option<Vec<Pruned>>, StreamError>;
 }
 

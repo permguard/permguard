@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The streams' garbage collection (WP-5.6b, owner decisions of 2026-10-15 and 2026-10-17): at
-//! start and every hour, every producer and consumer the engine serves runs one bounded pass on a
-//! blocking thread, never on a request path. Each stream's pass is a `host.stream.pruned`
-//! security record, written after its anchor and before anything goes; a record the trail
-//! refuses deletes nothing.
+//! start and every hour, every producer and consumer the engine serves runs one pass, in bounded
+//! steps, on a blocking thread, never on a request path. Each step over a stream is a
+//! `host.stream.pruned` security record, written after its anchor and before anything goes; a
+//! record the trail refuses deletes nothing.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;

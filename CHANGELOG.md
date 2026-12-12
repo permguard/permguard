@@ -207,6 +207,12 @@ is cut.
 - **The chart takes the Control Plane's backend from one value.**
   A `storage.backend` in `controlPlane.extraConfig`, or `PERMGUARD_STORAGE_BACKEND` in `controlPlane.extraEnv`, ran the server on another backend than `controlPlane.storage.backend`, which the replica guard, the volume and the `identity` init container follow: `postgresql-s3` there and `files` in either rendered three replicas, each with its own catalog on its own `emptyDir`.
   A backend stated there that differs from `controlPlane.storage.backend` is now refused (BUG-0386).
+- **A stream's garbage collection deletes everything due at each pass.**
+  One pass deleted at most 1024 batch files of a stream, once an hour, while a member shipping continuously makes one batch a decision: at one decision a second about 2,600 acknowledged batch files stayed behind every hour, on the member and, past the retention, on the coordinator.
+  A pass now goes on in steps of at most 1024 batch files, each under the stream's lock alone and each its own `host.stream.pruned` record, until a step deletes fewer (BUG-0412).
+- **A decision or event page with a proof costs what the page holds.**
+  Each batch a proof page covered listed and sorted every batch file of its run, so a page slowed as the run grew and `decisions export -o json` took the square of the run's batches: 21.9 s for 6,005 single-record batches.
+  A page now reads the batch names of each run once, and keeps only those covering its records (BUG-0413).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).
