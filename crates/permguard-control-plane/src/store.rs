@@ -142,6 +142,9 @@ pub enum StoreError {
     /// The on-disk layout was written by a different version: refused,
     /// never reinterpreted.
     Incompatible { found: String },
+    /// The store did not answer, or not in time: a retry later is reasonable. A write it did not
+    /// answer may have landed all the same (BUG-0452).
+    Unavailable { detail: String },
     /// The filesystem failed.
     Backend { detail: String },
 }
@@ -157,6 +160,7 @@ impl std::fmt::Display for StoreError {
                 f,
                 "the store layout is `{found}`; this build speaks `{FORMAT}`"
             ),
+            StoreError::Unavailable { detail } => write!(f, "the store does not answer: {detail}"),
             StoreError::Backend { detail } => write!(f, "the object store failed: {detail}"),
         }
     }

@@ -59,6 +59,38 @@ pub type AuditCursorRoot =
 /// process on it (decision E28, WP-29.1).
 pub type Ready = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
+/// Whether the backend does not answer, as the running check last found it, and why (BUG-0383):
+/// while it does not, the process makes no change and issues no token, whichever of the database
+/// and the bucket is the one gone. One for the process, shared by what holds and what reads it.
+#[derive(Debug, Clone, Default)]
+pub struct Outage(Arc<std::sync::Mutex<Option<String>>>);
+
+impl Outage {
+    /// Holds the outage, `reason` saying what did not answer.
+    pub fn hold(&self, reason: String) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
+    }
+
+    /// Releases it: both answer again.
+    pub fn release(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Why the backend does not answer, while it does not.
+    pub fn held(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// Every store of a Host on a shared backend, and the connection a Plane's server composes its
 /// own stores over.
 pub struct Shared {
@@ -83,6 +115,9 @@ pub struct Shared {
     pub trails: Arc<dyn Trails>,
     pub audit_cursor_root: AuditCursorRoot,
     pub ready: Ready,
+    /// Whether the backend does not answer now: held by the check that asks [`Shared::ready`],
+    /// read by the mutation engine and the token endpoint.
+    pub outage: Outage,
     /// The catalog of zones and ledgers the Control Plane serves.
     pub catalog: Arc<dyn permguard_core::catalog::Catalog>,
     pub mutations: Mutations,

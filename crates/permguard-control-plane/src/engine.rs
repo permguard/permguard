@@ -88,6 +88,9 @@ pub enum EngineError {
     /// The head statement cannot be signed now and can later: the Host's clock is in anomaly
     /// (WP-2.12), or the ring is not ready yet.
     SigningUnavailable { message: String },
+    /// The store did not answer: nothing was applied by this request, and a retry later is
+    /// reasonable (BUG-0452).
+    StoreUnavailable { detail: String },
     /// The store or the signer failed.
     Internal { detail: String },
 }
@@ -118,6 +121,9 @@ impl std::fmt::Display for EngineError {
             EngineError::SigningUnavailable { message } => {
                 write!(f, "signing is unavailable: {message}")
             }
+            EngineError::StoreUnavailable { detail } => {
+                write!(f, "the ledger store does not answer: {detail}")
+            }
             EngineError::Internal { detail } => write!(f, "internal: {detail}"),
         }
     }
@@ -143,6 +149,7 @@ impl From<StoreError> for EngineError {
             StoreError::Incompatible { found } => EngineError::Internal {
                 detail: format!("the store layout is `{found}`; this build speaks another"),
             },
+            StoreError::Unavailable { detail } => EngineError::StoreUnavailable { detail },
             StoreError::Backend { detail } => EngineError::Internal { detail },
         }
     }
@@ -765,6 +772,11 @@ impl Engine<'_> {
                 // A write that failed may have landed: recovery asks the record.
                 Err(StoreError::Backend { detail }) => {
                     Err(Failure::Indeterminate(EngineError::Internal { detail }))
+                }
+                Err(StoreError::Unavailable { detail }) => {
+                    Err(Failure::Indeterminate(EngineError::StoreUnavailable {
+                        detail,
+                    }))
                 }
                 Err(other) => Err(Failure::Refused(other.into())),
             },

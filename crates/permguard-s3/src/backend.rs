@@ -587,6 +587,8 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
     claim_prefix(&connected.bucket, &home, deployment.minted)?;
     let delivered = database.clone();
     let mutations = database.clone();
+    let outage = permguard_host::backend::Outage::default();
+    let held_off = outage.clone();
     Ok(Shared {
         backend: permguard_core::volume::Backend::PostgresqlS3.as_str(),
         home,
@@ -643,12 +645,13 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                 bucket.ready().map_err(|error| format!("S3: {error}"))
             })
         },
+        outage: outage.clone(),
         catalog: Arc::new(pg::catalog::PostgresCatalog::new(database.clone())),
         mutations: Box::new(move |projection| {
-            Arc::new(pg::mutations::PostgresMutations::new(
-                mutations.clone(),
-                projection,
-            ))
+            Arc::new(
+                pg::mutations::PostgresMutations::new(mutations.clone(), projection)
+                    .with_outage(held_off.clone()),
+            )
         }),
         handles: vec![
             Arc::new(connected.clone()),
@@ -701,6 +704,7 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                     ),
                 ),
                 database: database.clone(),
+                outage: outage.clone(),
             }),
         ],
     })

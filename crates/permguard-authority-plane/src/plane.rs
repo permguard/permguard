@@ -80,6 +80,8 @@ pub struct AuthorityStores {
     /// accounts and writes the tokens in one of its units, so an instance that changes them
     /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
     pub database: permguard_postgres::Database,
+    /// Whether the backend does not answer: no token is issued while it does not (BUG-0383).
+    pub outage: permguard_host::backend::Outage,
 }
 
 fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
@@ -304,7 +306,10 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         },
         plane_operations,
     }) {
-        Ok(authority) => Arc::new(authority),
+        Ok(authority) => Arc::new(match &shared {
+            Some(stores) => authority.with_outage(stores.outage.clone()),
+            None => authority,
+        }),
         Err(error) => {
             fail("its status lists do not read", &error);
             return None;

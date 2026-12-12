@@ -446,6 +446,177 @@ fn a_unit_of_work_runs_from_inside_a_runtime() {
     assert_eq!(one, 1);
 }
 
+/// A proxy to `target` that forwards both ways until it is frozen: then it holds what it reads,
+/// accepting and acknowledging all the while, as a database server that is paused does, and
+/// forwards it once thawed.
+fn freezing_proxy(target: (String, u16)) -> (u16, Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::{Read as _, Write as _};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+
+    let frozen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("bound").port();
+    let pump =
+        |mut from: TcpStream, mut to: TcpStream, frozen: Arc<std::sync::atomic::AtomicBool>| {
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 16 * 1024];
+                while let Ok(read) = from.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    while frozen.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    if to.write_all(&buffer[..read]).is_err() {
+                        break;
+                    }
+                }
+                let _ = to.shutdown(Shutdown::Write);
+            });
+        };
+    let held = Arc::clone(&frozen);
+    std::thread::spawn(move || {
+        for inbound in listener.incoming().flatten() {
+            let Ok(outbound) = TcpStream::connect((target.0.as_str(), target.1)) else {
+                continue;
+            };
+            let (Ok(inbound_back), Ok(outbound_back)) = (inbound.try_clone(), outbound.try_clone())
+            else {
+                continue;
+            };
+            pump(inbound, outbound, Arc::clone(&held));
+            pump(outbound_back, inbound_back, Arc::clone(&held));
+        }
+    });
+    (port, frozen)
+}
+
+/// BUG-0382: a database that accepts and never answers holds no worker of the runtime: with
+/// more units of work waiting on it than the runtime has workers, a task still runs at once, so
+/// the listeners those workers drive, health and readiness among them, keep answering. Once the
+/// database answers, every unit of work ends.
+#[test]
+fn a_database_that_never_answers_holds_no_worker_of_the_runtime() {
+    let Some(server) = server("a_database_that_never_answers_holds_no_worker_of_the_runtime")
+    else {
+        return;
+    };
+    let scratch = scratch_with(&server, 1, false);
+    let mut through = config(&server, Some(scratch.schema.clone()), 2);
+    let (port, frozen) = freezing_proxy((through.host.clone(), through.port));
+    through.host = "127.0.0.1".to_owned();
+    through.port = port;
+    let database = Arc::new(Database::connect(through).expect("connects through the proxy"));
+    database
+        .write(|unit| Ok(unit.query_one("SELECT 1", &[])?.get::<_, i32>(0)))
+        .expect("answered before the freeze");
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    frozen.store(true, Ordering::SeqCst);
+    // Two units on the pool's two connections, the others waiting for one: more than the
+    // runtime's workers.
+    let waiting: Vec<_> = (0..4)
+        .map(|_| {
+            let database = Arc::clone(&database);
+            runtime.spawn(async move {
+                database.write(|unit| Ok(unit.query_one("SELECT 1", &[])?.get::<_, i32>(0)))
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    let (ran, answered) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+        let _ = ran.send(());
+    });
+    let ran = answered.recv_timeout(Duration::from_secs(2));
+    frozen.store(false, Ordering::SeqCst);
+    assert!(
+        ran.is_ok(),
+        "a task waited behind the units the database holds"
+    );
+    for unit in waiting {
+        assert_eq!(
+            runtime
+                .block_on(unit)
+                .expect("the task ended")
+                .expect("answered once the database answers"),
+            1
+        );
+    }
+}
+
+/// BUG-0368: a database dropped inside an asynchronous task, as a start refused after its backend
+/// was opened drops it, closes every connection apart, its readiness one too, and does not panic.
+#[test]
+fn a_database_dropped_inside_a_runtime_closes_its_connections_apart() {
+    let Some(server) = server("a_database_dropped_inside_a_runtime_closes_its_connections_apart")
+    else {
+        return;
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let database = Database::connect(config(&server, None, 2)).expect("connects");
+        database
+            .write(|transaction| Ok(transaction.query_one("SELECT 1", &[])?.get::<_, i32>(0)))
+            .expect("answered");
+        drop(database);
+    });
+}
+
+/// BUG-0432: a listener told to stop stops while notifications keep coming, never waiting for a
+/// pause in them that a busy deployment does not have.
+#[test]
+fn a_listener_stops_while_notifications_keep_coming() {
+    let Some(server) = server("a_listener_stops_while_notifications_keep_coming") else {
+        return;
+    };
+    let database = Database::connect(config(&server, None, 2)).expect("connects");
+    let (sender, heard) = std::sync::mpsc::channel::<()>();
+    let sender = std::sync::Mutex::new(sender);
+    let listening = database
+        .listen(
+            "permguard_test_busy",
+            Box::new(move |_| {
+                let _ = sender.lock().expect("held").send(());
+            }),
+            Box::new(|_| {}),
+        )
+        .expect("listening");
+    let notifying = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let notifier = {
+        let (database, notifying) = (database.clone(), Arc::clone(&notifying));
+        std::thread::spawn(move || {
+            // Bounded, so that a listener that never stops fails the test rather than hangs it.
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while notifying.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                let _ = database.write(|unit| {
+                    unit.execute("SELECT pg_notify('permguard_test_busy', 'x')", &[])
+                        .map(|_| ())
+                });
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    };
+    heard
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the listener hears");
+    let started = std::time::Instant::now();
+    drop(listening);
+    let stopped = started.elapsed();
+    notifying.store(false, Ordering::SeqCst);
+    notifier.join().expect("the notifier ends");
+    assert!(
+        stopped < Duration::from_secs(5),
+        "stopped after {stopped:?}, notifications coming every 50 ms"
+    );
+}
+
 const CHILD_SCHEMA: &str = "PERMGUARD_TEST_POSTGRES_CHILD_SCHEMA";
 
 /// The kill test's child: writes inside a unit of work and dies before the work ends.

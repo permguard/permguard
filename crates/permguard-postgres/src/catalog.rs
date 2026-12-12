@@ -22,7 +22,7 @@ use permguard_core::catalog::{
 use permguard_host::identity::record::{uuid_text, uuid_v7};
 use postgres::Row;
 
-use crate::database::{Database, Failure, Unit};
+use crate::database::{Database, DbError, Failure, Unit};
 
 type Step<T> = Result<T, Failure<CatalogError>>;
 
@@ -41,6 +41,17 @@ const LEDGER: &str = "id, zone_id, name, default_ref, created_at, updated_at, re
 #[derive(Debug, Clone)]
 pub struct PostgresCatalog {
     database: Database,
+}
+
+/// A database that did not answer is unavailable, as its error says, not a failure of the
+/// catalog (BUG-0452).
+fn unanswered(error: DbError) -> CatalogError {
+    match error {
+        DbError::Unavailable(_) => CatalogError::Unavailable {
+            detail: error.to_string(),
+        },
+        error => CatalogError::backend(error),
+    }
 }
 
 fn refused<T>(error: CatalogError) -> Step<T> {
@@ -260,9 +271,7 @@ impl PostgresCatalog {
     }
 
     fn unit<T>(&self, work: impl Fn(&Unit) -> Step<T>) -> Result<T, CatalogError> {
-        self.database
-            .transaction(work)
-            .map_err(CatalogError::backend)?
+        self.database.transaction(work).map_err(unanswered)?
     }
 
     /// Writes `ledger` over the row of its id and answers it.
@@ -374,7 +383,7 @@ impl PostgresCatalog {
                 }
                 Ok(())
             })
-            .map_err(|error| CatalogError::backend(error.to_string()))?
+            .map_err(unanswered)?
     }
 }
 
@@ -758,5 +767,25 @@ impl Catalog for PostgresCatalog {
             found.operation = write.operation.map(str::to_owned);
             Self::rewrite(unit, found)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BUG-0452: a database that does not answer leaves the catalog unavailable, which a retry
+    /// later serves; one that answered unreadably is a failure of the catalog.
+    #[test]
+    fn a_database_that_does_not_answer_leaves_the_catalog_unavailable() {
+        let unavailable = unanswered(DbError::Unavailable("connection closed".to_owned()));
+        assert!(
+            matches!(&unavailable, CatalogError::Unavailable { detail } if detail.contains("connection closed")),
+            "{unavailable:?}"
+        );
+        assert!(matches!(
+            unanswered(DbError::Record("a row".to_owned())),
+            CatalogError::Backend { .. }
+        ));
     }
 }

@@ -49,16 +49,30 @@ fn backend(context: &str, error: impl std::fmt::Display) -> StoreError {
     }
 }
 
+/// A database or a bucket that did not answer is unavailable, as their own errors say, not a
+/// failure of the store (BUG-0452).
+fn unanswered(context: &str, error: impl std::fmt::Display) -> StoreError {
+    StoreError::Unavailable {
+        detail: format!("{context}: {error}"),
+    }
+}
+
 fn database(error: DbError) -> StoreError {
-    backend("the database", error)
+    match error {
+        DbError::Unavailable(_) => unanswered("the database", error),
+        error => backend("the database", error),
+    }
 }
 
 fn statement(error: SqlError) -> StoreError {
-    backend("the database", error)
+    database(error.into())
 }
 
 fn bucket(error: S3Error) -> StoreError {
-    backend("the object store", error)
+    match error {
+        S3Error::Unavailable(_) => unanswered("the object store", error),
+        error => backend("the object store", error),
+    }
 }
 
 /// The ledgers of one database and one bucket.

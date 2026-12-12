@@ -6,7 +6,8 @@
 //! On `postgresql-s3` a Host's state is the database's and the bucket's, and when either does
 //! not answer the process cannot change anything: every change, and every token, is refused,
 //! never served from a copy in memory. Readiness says so too, so a load balancer sends the work
-//! to an instance that can do it. A check every [`PASS`] asks both whether they answer.
+//! to an instance that can do it. A check every [`PASS`] asks both whether they answer, and holds
+//! the backend's [`Outage`], which the mutation engine and the token endpoint read (BUG-0383).
 //!
 //! | What the check finds                              | What the Host does                                   |
 //! | ------------------------------------------------- | ---------------------------------------------------- |
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use permguard_host::backend::Ready;
+use permguard_host::backend::{Outage, Ready};
 
 /// How often the backend is asked.
 pub const PASS: Duration = Duration::from_secs(5);
@@ -40,15 +41,16 @@ impl Drop for Watching {
 }
 
 /// Asks `ready` now and every [`PASS`] until the handle is dropped, holding readiness on
-/// `health` while it does not answer.
-pub fn watch(ready: Ready, health: permguard_core::Health) -> Watching {
-    watch_every(ready, health, PASS, BOUND)
+/// `health` and `outage` while it does not answer.
+pub fn watch(ready: Ready, health: permguard_core::Health, outage: Outage) -> Watching {
+    watch_every(ready, health, outage, PASS, BOUND)
 }
 
 /// [`watch`], a check every `pass`, unanswered past `bound`.
 fn watch_every(
     ready: Ready,
     health: permguard_core::Health,
+    outage: Outage,
     pass: Duration,
     bound: Duration,
 ) -> Watching {
@@ -64,6 +66,7 @@ fn watch_every(
             if running.load(Ordering::SeqCst) {
                 judge(
                     &health,
+                    &outage,
                     &mut held,
                     Err(format!(
                         "the backend has not answered a check for over {bound:?}"
@@ -84,7 +87,7 @@ fn watch_every(
                 Ok(Err(_)) => Err("the check did not run to its end".to_owned()),
                 Err(_) => Err(format!("the backend did not answer within {bound:?}")),
             };
-            judge(&health, &mut held, answer);
+            judge(&health, &outage, &mut held, answer);
         }
     }))
 }
@@ -99,10 +102,16 @@ impl Drop for Done {
 }
 
 /// Holds or releases readiness on what a check answered, saying a change once.
-fn judge(health: &permguard_core::Health, held: &mut bool, answer: Result<(), String>) {
+fn judge(
+    health: &permguard_core::Health,
+    outage: &Outage,
+    held: &mut bool,
+    answer: Result<(), String>,
+) {
     let lifecycle = health.lifecycle();
     match answer {
         Ok(()) => {
+            outage.release();
             if *held {
                 lifecycle.release_as(HOLD, HOLD);
                 *held = false;
@@ -114,6 +123,7 @@ fn judge(health: &permguard_core::Health, held: &mut bool, answer: Result<(), St
             }
         }
         Err(reason) => {
+            outage.hold(reason.clone());
             lifecycle.hold_as(HOLD, HOLD, reason.clone());
             if !*held {
                 *held = true;
@@ -165,13 +175,20 @@ mod tests {
         });
         let health = permguard_core::Health::new();
         let lifecycle = health.lifecycle();
-        let _watching = watch_every(ready, health.clone(), TEST_PASS, TEST_BOUND);
+        let outage = Outage::default();
+        let _watching = watch_every(ready, health.clone(), outage.clone(), TEST_PASS, TEST_BOUND);
         tokio::time::sleep(TEST_PASS * 5).await;
         assert!(!lifecycle.holds().contains_key(HOLD), "answering: not held");
+        assert_eq!(outage.held(), None);
         answering.store(false, Ordering::SeqCst);
         assert!(until_held(lifecycle, true).await, "not answering: held");
         assert_eq!(
             lifecycle.holds().get(HOLD).map(String::as_str),
+            Some("PostgreSQL: connection refused")
+        );
+        // BUG-0383: and the outage the mutation engine and the token endpoint read.
+        assert_eq!(
+            outage.held().as_deref(),
             Some("PostgreSQL: connection refused")
         );
         answering.store(true, Ordering::SeqCst);
@@ -179,6 +196,7 @@ mod tests {
             until_held(lifecycle, false).await,
             "answering again: released"
         );
+        assert_eq!(outage.held(), None, "released with readiness");
     }
 
     /// A check that does not answer within the bound holds readiness, and no second check is
@@ -197,7 +215,13 @@ mod tests {
         });
         let health = permguard_core::Health::new();
         let lifecycle = health.lifecycle();
-        let _watching = watch_every(ready, health.clone(), TEST_PASS, TEST_BOUND);
+        let _watching = watch_every(
+            ready,
+            health.clone(),
+            Outage::default(),
+            TEST_PASS,
+            TEST_BOUND,
+        );
         assert!(until_held(lifecycle, true).await, "unanswered: held");
         tokio::time::sleep(TEST_BOUND * 2).await;
         assert_eq!(started.load(Ordering::SeqCst), 1, "one check at a time");
@@ -223,7 +247,13 @@ mod tests {
         });
         let health = permguard_core::Health::new();
         let lifecycle = health.lifecycle();
-        let _watching = watch_every(ready, health.clone(), TEST_PASS, TEST_BOUND);
+        let _watching = watch_every(
+            ready,
+            health.clone(),
+            Outage::default(),
+            TEST_PASS,
+            TEST_BOUND,
+        );
         assert!(until_held(lifecycle, true).await, "the panic: held");
         assert!(until_held(lifecycle, false).await, "asked again: released");
         assert!(asked.load(Ordering::SeqCst) >= 2);

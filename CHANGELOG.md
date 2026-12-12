@@ -27,6 +27,21 @@ is cut.
 
 ### Fixed
 
+- **A start refused on `postgresql-s3` exits with its refusal, not a panic.**
+  A start refused after the backend was opened, a key-encryption key that does not resolve or no longer matches among others, ended in exit 101 and a panic of the `postgres` driver whose message was withheld: the database's readiness connection was closed inside the runtime.
+  Every connection is now closed apart, and the start exits 1 naming what refused it, as on `files` (BUG-0368).
+- **A `postgresql-s3` instance stopped while members ship exits once it has drained.**
+  Its notification listeners looked at their stop only after half a second with no notification, which steady shipping never leaves: the process logged `server.drained` and went on running for minutes.
+  A listener now stops after the notification it is handling (BUG-0432).
+- **An instance on `postgresql-s3` that holds readiness for its backend makes no change and issues no token.**
+  With the bucket down, readiness was held as `degraded: storage_backend` while zones, ledgers and service accounts were still created and access tokens still issued: nothing on those paths read the hold.
+  While the database or the bucket does not answer, every change is now refused `unavailable` before it begins, as under a barrier, and every token request `temporarily_unavailable`; an operation that cuts a credential off is still applied, as a barrier lets it through (BUG-0383).
+- **A push or a pull that meets a database or a bucket that does not answer exits `69`, not `70`.**
+  On `postgresql-s3`, `apply` and `pull` were answered `internal`, `catalog_failed` or `notp_failed`, exit `70`, while the instance itself reported the outage as `degraded: storage_backend`.
+  A database or a bucket that does not answer is now answered `unavailable`, exit `69`, which a retry later serves; a store that answered and failed is still `internal` (BUG-0452).
+- **A database that accepts and never answers no longer stops an instance from answering on every listener.**
+  On `postgresql-s3`, with PostgreSQL frozen, or a scope held elsewhere during a push or a pull, the work waiting on the database held the runtime's workers: `/healthz`, `/readyz` and every Plane listener stopped answering until the database did.
+  Every wait on the database, its statements, the pool, the queue and the pauses between attempts, now moves the runtime off the worker it holds: liveness keeps answering `200` and readiness `503` for as long as the database does not answer (BUG-0382).
 - **An offline command given a `postgresql-s3` server configuration never acts on the volume it is also given.**
   `host holds add|release|list|verify`, `host identity reset plan|run` and `migrate status` with `--volume` and a `--server-config` naming `postgresql-s3` acted on the directory, where that server never looks, and reported success.
   They now answer `storage_backend_unsupported` and leave the volume as it was; `host identity provision` and `host grants bootstrap` act on the database, as they did without `--volume` (BUG-0347).

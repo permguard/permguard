@@ -656,6 +656,9 @@ pub struct Authority {
     mark_store: Option<Arc<dyn MarkStore>>,
     plane_operations: BTreeSet<String>,
     limiter: Limiter,
+    /// Whether the shared backend does not answer: no token is issued while it does not
+    /// (BUG-0383). `None` on a volume.
+    outage: Option<permguard_host::backend::Outage>,
     /// Every Argon2id verification, one bound.
     pub hashing: Arc<tokio::sync::Semaphore>,
 }
@@ -709,8 +712,16 @@ impl Authority {
             plane_operations: parts.plane_operations,
             signed: Mutex::default(),
             limiter: Limiter::default(),
+            outage: None,
             hashing: Arc::new(tokio::sync::Semaphore::new(CONCURRENT_HASHES)),
         })
+    }
+
+    /// Issues no token while `outage` is held (BUG-0383).
+    #[must_use]
+    pub fn with_outage(mut self, outage: permguard_host::backend::Outage) -> Self {
+        self.outage = Some(outage);
+        self
     }
 
     /// The issuer every token names.
@@ -961,6 +972,18 @@ impl Authority {
         source: &str,
     ) -> Result<Issued, TokenRefusal> {
         let now = self.now();
+        // While the database or the bucket does not answer, no token is issued, whichever of the
+        // two is gone (BUG-0383).
+        if let Some(reason) = self
+            .outage
+            .as_ref()
+            .and_then(permguard_host::backend::Outage::held)
+        {
+            return Err(TokenRefusal::Unavailable(format!(
+                "the database or the bucket does not answer, and no token is issued until both \
+                 do: {reason}"
+            )));
+        }
         if request.grant_type != CLIENT_CREDENTIALS {
             return Err(TokenRefusal::UnsupportedGrantType(format!(
                 "`{}` is not a grant this Authority Plane serves: {CLIENT_CREDENTIALS}",

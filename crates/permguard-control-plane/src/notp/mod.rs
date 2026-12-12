@@ -839,6 +839,13 @@ pub(crate) fn api_error(error: EngineError) -> ApiError {
             permguard_core::codes::common::UNAVAILABLE,
             format!("the head statement cannot be signed now: {message}"),
         ),
+        // The database or the bucket did not answer (BUG-0452): a retry later is served.
+        EngineError::StoreUnavailable { detail } => ApiError::new(
+            ErrorClass::Unavailable,
+            permguard_core::codes::common::UNAVAILABLE,
+            "the ledger store does not answer: retrying later is reasonable",
+        )
+        .with_internal(detail),
         EngineError::Internal { detail } => ApiError::new(
             ErrorClass::Internal,
             permguard_core::codes::notp::NOTP_FAILED,
@@ -984,5 +991,40 @@ mod tests {
         assert_eq!(answer.class(), ErrorClass::Unavailable);
         assert_eq!(answer.code(), permguard_core::codes::common::UNAVAILABLE);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// BUG-0452: a database or a bucket that does not answer is answered `unavailable`, which a
+    /// retry later serves, by the ledger store and by the catalog alike; a store that failed is
+    /// still `internal`.
+    #[test]
+    fn a_store_that_does_not_answer_is_unavailable_and_one_that_failed_internal() {
+        let unanswered = api_error(EngineError::from(crate::store::StoreError::Unavailable {
+            detail: "the object store: connection refused".to_owned(),
+        }));
+        assert_eq!(unanswered.class(), ErrorClass::Unavailable);
+        assert_eq!(
+            unanswered.code(),
+            permguard_core::codes::common::UNAVAILABLE
+        );
+        let failed = api_error(EngineError::from(crate::store::StoreError::Backend {
+            detail: "the object store: unreadable".to_owned(),
+        }));
+        assert_eq!(failed.class(), ErrorClass::Internal);
+        assert_eq!(failed.code(), permguard_core::codes::notp::NOTP_FAILED);
+
+        let unanswered = crate::catalog::api_error(CatalogError::Unavailable {
+            detail: "PostgreSQL is not available: connection closed".to_owned(),
+        });
+        assert_eq!(unanswered.class(), ErrorClass::Unavailable);
+        assert_eq!(
+            unanswered.code(),
+            permguard_core::codes::common::UNAVAILABLE
+        );
+        let failed = crate::catalog::api_error(CatalogError::backend("unreadable"));
+        assert_eq!(failed.class(), ErrorClass::Internal);
+        assert_eq!(
+            failed.code(),
+            permguard_core::codes::catalog::CATALOG_FAILED
+        );
     }
 }

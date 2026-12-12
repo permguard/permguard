@@ -558,7 +558,9 @@ impl CatalogFacade {
                     }),
                     // A write that failed may have landed: recovery asks the record. One the
                     // storage refused before writing did not, and is closed as failed (BUG-0345).
-                    Err(error @ CatalogError::Backend { .. }) => Err(Failure::Indeterminate(error)),
+                    Err(
+                        error @ (CatalogError::Backend { .. } | CatalogError::Unavailable { .. }),
+                    ) => Err(Failure::Indeterminate(error)),
                     Err(error) => Err(Failure::Refused(error)),
                 }
             },
@@ -848,6 +850,13 @@ pub(crate) fn api_error(error: CatalogError) -> ApiError {
             codes::common::UNAVAILABLE,
             "the catalog's storage refused the write, below its floor or past its quota: nothing \
              was changed",
+        )
+        .with_internal(detail.clone()),
+        // The database did not answer (BUG-0452): a retry later is served.
+        CatalogError::Unavailable { detail } => ApiError::new(
+            ErrorClass::Unavailable,
+            codes::common::UNAVAILABLE,
+            "the catalog store does not answer: retrying later is reasonable",
         )
         .with_internal(detail.clone()),
         CatalogError::Backend { detail } => {
