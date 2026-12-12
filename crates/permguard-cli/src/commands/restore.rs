@@ -98,6 +98,9 @@ struct RestoreReport {
     /// What a `dr` restore did to the producer runs (WP-7.7).
     #[serde(skip_serializing_if = "Option::is_none")]
     streams: Option<StreamsReport>,
+    /// The `authority.tokens` keys a `dr` restore revoked (BUG-0400).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_keys_revoked: Option<Vec<String>>,
 }
 
 /// The producer runs a `dr` restore rolled over, and the forked streams it left to their operator.
@@ -125,6 +128,21 @@ impl Report for RestoreReport {
             for forked in &streams.forked {
                 writeln!(out, "left forked       {forked}")?;
             }
+            writeln!(out)?;
+        }
+        if let Some(revoked) = self
+            .token_keys_revoked
+            .as_ref()
+            .filter(|kids| !kids.is_empty())
+        {
+            for kid in revoked {
+                writeln!(out, "revoked           {kid}")?;
+            }
+            writeln!(
+                out,
+                "Every access token issued before the restore is refused: clients obtain new ones \
+                 with their access keys, as the snapshot holds them."
+            )?;
             writeln!(out)?;
         }
         writeln!(
@@ -570,6 +588,10 @@ fn run(
         Arc::clone(&time),
     )
     .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
+    // A revocation an earlier run stopped inside is finished or undone before this one revokes.
+    mutations
+        .recover(&permguard_host::keys::ring::Rings(&rings))
+        .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
 
     let plan_id =
         unhex16(&plan.plan_id).ok_or_else(|| Failure::internal("the plan's id is not 16 bytes"))?;
@@ -602,6 +624,12 @@ fn run(
         Mode::Dr => Some(roll_over_streams(&held, &opened, &rings, &time)?),
         Mode::Forensic | Mode::Clone => None,
     };
+    // The token keys too, before the marker: a crash between leaves the run to be done again,
+    // which revokes the key the first run made active, one that never signed.
+    let token_keys_revoked = match mode {
+        Mode::Dr => Some(revoke_token_keys(&mutations, &rings)?),
+        Mode::Forensic | Mode::Clone => None,
+    };
     let reset = match mode {
         // The marker is the rest of the transition, so it comes next: a crash before the plan is
         // spent leaves the marker, which refuses a second run and, for `forensic`, every start.
@@ -630,6 +658,7 @@ fn run(
             plan_id: plan.plan_id.clone(),
             reset: reset.as_ref().map(|done| reset_report(done, &rings)),
             streams,
+            token_keys_revoked,
         },
         globals.output,
         trace,
@@ -652,6 +681,67 @@ fn rolled_over() -> [permguard_stream::engine::Descriptor; 2] {
 /// at its snapshot's last durable record and its successor opens under the boot id the restore's
 /// identity open recorded. Every producer directory is read first: one of a stream this restore
 /// does not know refuses it, nothing written.
+/// Revokes every published key of `authority.tokens` in a `dr` restore (BUG-0400). The Host lost
+/// may have issued tokens after the snapshot, and revoked some, that the restored Authority does
+/// not know: neither can be revoked, or refused, one by one, so every token a key of the ring
+/// signed is refused. The prepublished key goes too, which the Host lost may have activated and
+/// signed with; the active one last, replaced by a key generated now. Answers the kids revoked.
+fn revoke_token_keys(
+    mutations: &Mutations,
+    rings: &[Arc<permguard_host::keys::ring::Ring>],
+) -> Result<Vec<String>, Failure> {
+    use permguard_host::keys::record::State;
+    use permguard_host::keys::ring::{AUDIT_REVOKED, AUTHORITY_TOKENS, DOMAIN, REVOKE_RUN};
+    use permguard_host::operations::mutation::{Applied, Begin, Failure as Refused};
+
+    let Some(ring) = rings.iter().find(|ring| ring.id() == AUTHORITY_TOKENS) else {
+        return Ok(Vec::new());
+    };
+    let view = ring
+        .view()
+        .map_err(|error| Failure::unavailable(format!("reading `{AUTHORITY_TOKENS}`: {error}")))?;
+    let mut published: Vec<_> = view
+        .keys
+        .into_iter()
+        .filter(|key| key.state.is_published())
+        .collect();
+    published.sort_by_key(|key| key.state == State::Active);
+    let mut revoked = Vec::with_capacity(published.len());
+    for key in published {
+        let target = Some(key.kid.clone());
+        mutations
+            .run(
+                Begin {
+                    domain: DOMAIN,
+                    operation: REVOKE_RUN,
+                    action: AUDIT_REVOKED,
+                    initiator: Initiator::System(INITIATOR.to_owned()),
+                    request: None,
+                    target: target.clone(),
+                },
+                |applying| {
+                    let transition = ring
+                        .revoke(
+                            applying,
+                            &key.kid,
+                            "a dr restore: the Host lost may have signed tokens after the snapshot",
+                            None,
+                            ring.epoch(),
+                        )
+                        .map_err(|error| Refused::Refused(error.to_string()))?;
+                    Ok(Applied {
+                        revision: transition.epoch,
+                        target: target.clone(),
+                        value: (),
+                    })
+                },
+            )
+            .map_err(|error| Failure::unavailable(format!("revoking `{}`: {error}", key.kid)))?;
+        revoked.push(key.kid);
+    }
+    Ok(revoked)
+}
+
 fn roll_over_streams(
     held: &Volume,
     opened: &permguard_host::identity::Identity,

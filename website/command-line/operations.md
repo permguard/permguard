@@ -543,6 +543,7 @@ permguard restore run --volume /var/lib/permguard --mode dr --confirm-file resto
 
 `plan` proves the fence, scans the volume and opens its keys; `run` is refused when the volume or its claim moved since, or when its `--mode` is not the plan's.
 A server started on the volume after the plan, or an offline command that opened its identity, moves it: raise the claim again with `volume claim` and plan again.
+A `dr` restore revokes every key of `authority.tokens`: the Host lost may have issued tokens, or revoked some, after the snapshot, so every access token issued before the restore is refused and clients obtain new ones with their access keys.
 
 ## migrate
 

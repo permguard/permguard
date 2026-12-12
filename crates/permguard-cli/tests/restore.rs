@@ -210,6 +210,43 @@ impl Snapshot {
         Identity::open(held, custodied.provider).expect("the identity opens")
     }
 
+    /// The keys of `authority.tokens`, each with its state, the ring laid out first as a server
+    /// with the Authority Plane lays it out, its first key active, when `lay_out`.
+    fn token_keys(&self, lay_out: bool) -> Vec<(String, permguard_host::keys::record::State)> {
+        use permguard_server::offline;
+        let config =
+            offline::config(env!("CARGO_PKG_VERSION"), Some(&self.config)).expect("the config");
+        let held = self.held();
+        let time = std::sync::Arc::new(permguard_host::time::TimeGuard::system(
+            config.time_max_clock_skew(),
+        ));
+        let opener = permguard_host::keys::registry::Opener {
+            home: Box::new(permguard_host::keys::migration::VolumeHome {
+                volume: &held,
+                profile: permguard_core::assurance::AssuranceProfile::Development,
+                time: std::sync::Arc::clone(&time),
+            }),
+            host_id: permguard_host::identity::host_id_of(&held)
+                .expect("read")
+                .expect("provisioned"),
+            custodian: offline::custodian(&config, &held).expect("the custody"),
+            time,
+            binder: None,
+            recorder: None,
+        };
+        let ring = permguard_offline::factories::authority_tokens_keys_for(&config, &opener)
+            .expect("the ring");
+        if lay_out {
+            ring.maintain_now().expect("its first key");
+        }
+        ring.view()
+            .expect("the view")
+            .keys
+            .into_iter()
+            .map(|key| (key.kid, key.state))
+            .collect()
+    }
+
     /// A start under the volume's current claim: the identity opened, a new `BOOT` recorded.
     fn start(&self) {
         let config =
@@ -472,6 +509,48 @@ fn a_restore_planned_under_another_claim_is_refused() {
     assert!(!moved.status.success());
     assert!(stderr(&moved).contains("plan again"), "{}", stderr(&moved));
     assert_eq!(snapshot.marker(), None);
+}
+
+/// BUG-0400: a `dr` restore revokes every published key of `authority.tokens`, so no token the
+/// Host lost signed after the snapshot, or revoked after it, is accepted again; a new key signs.
+#[test]
+fn a_dr_restore_revokes_the_token_keys() {
+    use permguard_host::keys::record::State;
+    let snapshot = Snapshot::new("dr-tokens", "");
+    let published: Vec<String> = snapshot
+        .token_keys(true)
+        .into_iter()
+        .filter(|(_, state)| state.is_published())
+        .map(|(kid, _)| kid)
+        .collect();
+    assert!(!published.is_empty(), "a key signs before the restore");
+    snapshot.claim(snapshot.boot().generation + 1);
+    let plan = snapshot.dir.join("restore.plan");
+    json(&snapshot.plan("dr", &plan));
+    let ran = json(&snapshot.restore("dr", &plan));
+    let mut revoked: Vec<String> = ran["token_keys_revoked"]
+        .as_array()
+        .expect("the keys revoked")
+        .iter()
+        .map(|kid| kid.as_str().expect("a kid").to_owned())
+        .collect();
+    revoked.sort();
+    let mut expected = published.clone();
+    expected.sort();
+    assert_eq!(revoked, expected, "{ran}");
+    let after = snapshot.token_keys(false);
+    for kid in &published {
+        assert!(
+            after.contains(&(kid.clone(), State::Revoked)),
+            "{kid} revoked: {after:?}"
+        );
+    }
+    assert!(
+        after
+            .iter()
+            .any(|(kid, state)| *state == State::Active && !published.contains(kid)),
+        "a new key signs: {after:?}"
+    );
 }
 
 /// BUG-0402: a start under the claim the plan proved, between the plan and the run, moves the

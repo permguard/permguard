@@ -77,6 +77,9 @@ is cut.
 - **A crash during a key rotation no longer leaves a ring binding twice in every bundle.**
   A server stopped after a new epoch's binding was journaled and before `binding.cose` was rewritten opened on the binding before, and issued the new epoch's again: in the same second the two are the same bytes, so `host keys bundle export` carried one item twice and `backup verify` and `ledgers import` refused every bundle of that Host, "an item appears twice".
   A ring now holds the binding kept for its journal's last `bound` entry, the view counting only where none is kept, and a bundle carries a binding journaled twice once, which makes a Host it already happened to verify again.
+- **A `dr` restore refuses every access token the Host lost issued.**
+  Tokens are verified by their signature and status list, so a token issued after the snapshot kept working on the restored Host, whose Authority neither listed nor could revoke it, and a token revoked after the snapshot was accepted again.
+  `restore run --mode dr` now revokes every published key of `authority.tokens`, the prepublished one included, which the Host lost may have activated; a new key signs from the next start, the report lists the keys revoked, and clients obtain new tokens with their access keys.
 
 ## [0.1.39] - 2026-12-10
 
