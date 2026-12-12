@@ -111,6 +111,8 @@ permguard authority keys list billing
 permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST
 ```
 
+`admin` always keeps a live key that never expires: its last one is not deleted, so make another without `--expires` first.
+
 ## Tokens
 
 `whoami` shows the token in use; `token` writes a token for the configured client to a file, or forgets or revokes the one it keeps; `tokens` lists and revokes the tokens issued.

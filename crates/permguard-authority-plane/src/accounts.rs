@@ -134,6 +134,14 @@ impl Account {
     pub fn key(&self, access_key: &str) -> Option<&AccessKey> {
         self.keys.iter().find(|key| key.access_key == access_key)
     }
+
+    /// Whether, without the key `access_key`, it still holds a live key that never expires: what
+    /// `admin` always keeps. A key that expires does not count, or once it did `admin` would be
+    /// locked out until an offline `admin-key` (BUG-0362).
+    pub fn keeps_a_lasting_key_without(&self, access_key: &str, now: u64) -> bool {
+        self.live_keys(now)
+            .any(|key| key.access_key != access_key && key.expires_at.is_none())
+    }
 }
 
 /// The administrator's scopes: every registered operation on every resource, one scope per
@@ -411,5 +419,32 @@ mod tests {
                 "{operation}"
             );
         }
+    }
+
+    #[test]
+    fn a_key_that_expires_is_not_a_lasting_key() {
+        let key = |access_key: &str, expires_at: Option<u64>| AccessKey {
+            access_key: access_key.to_owned(),
+            secret_hash: String::new(),
+            created_at: 1,
+            expires_at,
+        };
+        let mut admin = Account::new(ADMIN, "", admin_scopes(), 1);
+        admin.keys = vec![key("lasting", None), key("expiring", Some(100))];
+        assert!(admin.keeps_a_lasting_key_without("expiring", 10));
+        assert!(
+            !admin.keeps_a_lasting_key_without("lasting", 10),
+            "only a key that expires would be left"
+        );
+        admin.keys.push(key("second", None));
+        assert!(
+            admin.keeps_a_lasting_key_without("lasting", 10),
+            "another lasts"
+        );
+        admin.keys = vec![key("lasting", None), key("expired", Some(5))];
+        assert!(
+            !admin.keeps_a_lasting_key_without("lasting", 10),
+            "an expired key is not live"
+        );
     }
 }

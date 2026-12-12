@@ -1847,7 +1847,7 @@ impl Authority {
     }
 
     /// `DELETE /authority/v1/service-accounts/{name}/keys/{access_key}`: every live token it
-    /// obtained `INVALID`; `admin`'s last live key is never deleted.
+    /// obtained `INVALID`; `admin`'s last live key that does not expire is never deleted.
     pub fn delete_key(
         &self,
         actor: &Actor,
@@ -1859,20 +1859,17 @@ impl Authority {
         let held = self.held(name)?;
         let now = self.now();
         // Decided again on the account as it stands when the key is removed: `admin`'s last
-        // live key is judged among the keys it holds then.
+        // live key that never expires is judged among the keys it holds then.
         let without_key = |current: &Account| {
             if current.key(access_key).is_none() {
                 return Err(AccountsError::NotFound(format!(
                     "`{name}` holds no access key {access_key}"
                 )));
             }
-            if current.is_admin()
-                && current
-                    .live_keys(now)
-                    .all(|key| key.access_key == access_key)
-            {
+            if current.is_admin() && !current.keeps_a_lasting_key_without(access_key, now) {
                 return Err(AccountsError::Conflict(
-                    "`admin`'s last live access key is never deleted: make another first"
+                    "`admin`'s last live access key that does not expire is never deleted: make \
+                     another without `--expires` first"
                         .to_owned(),
                 ));
             }

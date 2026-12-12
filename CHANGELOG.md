@@ -80,6 +80,9 @@ is cut.
 - **A `dr` restore refuses every access token the Host lost issued.**
   Tokens are verified by their signature and status list, so a token issued after the snapshot kept working on the restored Host, whose Authority neither listed nor could revoke it, and a token revoked after the snapshot was accepted again.
   `restore run --mode dr` now revokes every published key of `authority.tokens`, the prepublished one included, which the Host lost may have activated; a new key signs from the next start, the report lists the keys revoked, and clients obtain new tokens with their access keys.
+- **`admin` always keeps an access key that never expires.**
+  `authority keys delete` counted a key made with `--expires` as `admin`'s live key, so `admin` could be left with only that one and, once it expired, locked out until an offline `admin-key`.
+  The delete is now refused unless `admin` keeps another live key with no expiry, "make another without `--expires` first".
 
 ## [0.1.39] - 2026-12-10
 
