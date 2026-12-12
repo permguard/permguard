@@ -86,6 +86,9 @@ is cut.
 - **A prepared backup no longer holds a credential's cut-off.**
   `host backup prepare` holds every mutation for up to ten minutes, so revoking a token (a bearer's own included), deleting an access key, suspending or deleting an account and `scopes set --revoke-tokens` were refused `unavailable`, while the same key kept obtaining tokens.
   Those operations now pass the barrier; one that does makes `host backup finalize` refuse the backup, `conflict`, and abort it, since its snapshot may not hold the cut-off: prepare it again.
+- **A waiting tail read stops at a token revoked or an account suspended meanwhile.**
+  A decision or event read with `wait_ms` (`decisions tail --follow`, `events tail --follow`) authorized its scopes again at every reading but not the token, so it still delivered the next record after its token was revoked or its account suspended, while a plain read was already refused.
+  Every evidence read now reads the token's standing in its status list again at each reading, and a token ended since it was verified is answered `401`, "the access token is not valid".
 
 ## [0.1.39] - 2026-12-10
 

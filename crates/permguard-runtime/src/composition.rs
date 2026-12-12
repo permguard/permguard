@@ -1555,7 +1555,13 @@ impl Composition {
             "the Host verifies the Authority Plane's tokens"
         );
         let authorization = Arc::new(
-            Authorization::public_only(&public).with_bootstrap(held.map(|held| held.principal)),
+            Authorization::public_only(&public)
+                .with_bootstrap(held.map(|held| held.principal))
+                .with_standing(
+                    Arc::clone(&trust)
+                        as Arc<dyn permguard_host::authz::access_tokens::TokenStanding>,
+                    Arc::clone(time),
+                ),
         );
         let authenticator: Arc<dyn permguard_core::authz::Authenticator> =
             Arc::new(TokenAuthenticator {

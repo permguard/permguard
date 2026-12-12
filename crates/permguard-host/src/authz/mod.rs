@@ -29,6 +29,8 @@ pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
+use std::sync::Arc;
+
 use permguard_core::AccessDenial;
 use permguard_core::authz::{
     Actor, Allow, AllowSet, Principal, Resource, Selector, TokenGrant, per_host_reach,
@@ -87,6 +89,12 @@ pub struct Authorization {
     /// The Host's bootstrap principal, `cert:sha256:<hex>`: the only principal that is not a
     /// token's, for break-glass on its own Host.
     bootstrap: Option<Principal>,
+    /// Where a token's standing is read again after it was verified, and the clock it is read at
+    /// (BUG-0396).
+    standing: Option<(
+        Arc<dyn access_tokens::TokenStanding>,
+        Arc<crate::time::TimeGuard>,
+    )>,
 }
 
 impl std::fmt::Debug for Authorization {
@@ -104,6 +112,7 @@ impl Authorization {
         Self {
             public: AllowSet::new(public.iter().flat_map(PublicGrant::allows).collect(), 0),
             bootstrap: None,
+            standing: None,
         }
     }
 
@@ -133,6 +142,37 @@ impl Authorization {
     pub fn with_bootstrap(mut self, principal: Option<Principal>) -> Self {
         self.bootstrap = principal;
         self
+    }
+
+    /// Reads a token's standing again from `standing`, at `time`: what
+    /// [`Authorization::token_stands`] asks.
+    pub fn with_standing(
+        mut self,
+        standing: Arc<dyn access_tokens::TokenStanding>,
+        time: Arc<crate::time::TimeGuard>,
+    ) -> Self {
+        self.standing = Some((standing, time));
+        self
+    }
+
+    /// Refuses `actor` when its token was revoked, or its account suspended, since the token was
+    /// verified: what a read that waits asks before each reading, which a token ended meanwhile
+    /// must not get (BUG-0396). A list not held now answers nothing and refuses nothing: the
+    /// token was verified when the request came.
+    pub fn token_stands(&self, actor: &Actor) -> Result<(), AccessDenial> {
+        let (Actor::Authenticated(context), Some((standing, time))) = (actor, &self.standing)
+        else {
+            return Ok(());
+        };
+        let Some(grant) = context.token() else {
+            return Ok(());
+        };
+        match standing.standing(&grant.list_uri, grant.list_index, time.now_secs()) {
+            Some(false) => Err(AccessDenial::unauthenticated(
+                "the access token is not valid",
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The token's verdict for `actor`, when it bears one: refused when the token does not allow
@@ -517,5 +557,45 @@ mod tests {
 
     fn actor_of_certificate(hex: &str) -> Actor {
         actor(&format!("cert:sha256:{hex}"))
+    }
+
+    /// The standing of every token in one list: `answer` for each.
+    struct OneList(Option<bool>);
+
+    impl access_tokens::TokenStanding for OneList {
+        fn standing(&self, uri: &str, index: u64, _now: u64) -> Option<bool> {
+            assert_eq!((uri, index), ("u", 0), "the token's own list and index");
+            self.0
+        }
+    }
+
+    /// BUG-0396: a token revoked or suspended since it was verified no longer stands; one whose
+    /// list is not held now, and a caller with no token, are not refused for it.
+    #[test]
+    fn a_token_ended_since_it_was_verified_no_longer_stands() {
+        let bearer = token(&[operations::EVIDENCE_READ], "plane/control/*");
+        let time = Arc::new(crate::time::TimeGuard::system(
+            std::time::Duration::from_secs(30),
+        ));
+        let with = |answer: Option<bool>| {
+            Authorization::closed().with_standing(Arc::new(OneList(answer)), Arc::clone(&time))
+        };
+        let ended = with(Some(false))
+            .token_stands(&bearer)
+            .expect_err("revoked or suspended");
+        assert!(
+            matches!(&ended, AccessDenial::Unauthenticated { .. }),
+            "{ended:?}"
+        );
+        with(Some(true)).token_stands(&bearer).expect("valid");
+        with(None)
+            .token_stands(&bearer)
+            .expect("a list not held refuses nothing");
+        with(Some(false))
+            .token_stands(&actor_of_certificate("ab"))
+            .expect("no token");
+        Authorization::closed()
+            .token_stands(&bearer)
+            .expect("no standing to read");
     }
 }
