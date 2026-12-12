@@ -303,10 +303,12 @@ impl Trails for PostgresTrails {
         }
         .encode()
         .map_err(|error| error.to_string())?;
-        // Run again when the database could not serialize the transaction with another's: the
-        // work is then given the trail as that one left it.
+        // Every holder of a trail writes its one row, on every instance: held alone, holders
+        // take their turn under the trail's scope rather than race and run again until they
+        // give up (BUG-0433). Inside a unit of work it joins the unit, which the database
+        // serializes, and is run again with it.
         let work = std::cell::RefCell::new(work);
-        let held = self.database.transaction(|unit| {
+        let hold = |unit: &Unit| -> Result<(), Failure<StorageError>> {
             // The trail's row is its name in the listing, written before any record of it.
             unit.execute(
                 "INSERT INTO permguard_audit_trails
@@ -370,7 +372,15 @@ impl Trails for PostgresTrails {
                 )?;
             }
             Ok(())
-        });
+        };
+        let held = if self.database.in_unit() {
+            self.database.transaction(hold)
+        } else {
+            self.database.under_scope(
+                &format!("audit-trail/{}/{}", store.class, store.digest),
+                hold,
+            )
+        };
         match held {
             Ok(Ok(())) => Ok(()),
             // The work said the trail is not as it says: nothing of it was kept.

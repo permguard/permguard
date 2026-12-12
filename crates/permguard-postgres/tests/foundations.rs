@@ -256,6 +256,74 @@ fn a_unit_whose_statement_failed_is_not_committed() {
     assert_eq!(kept, 1, "nothing of the failed unit is kept");
 }
 
+/// BUG-0433: work that refuses after one of its statements could not be serialized refused
+/// because of it: the unit is run again, alone and when the work joined a unit, never answered
+/// as the work's own refusal with the change lost.
+#[test]
+fn a_refusal_after_a_serialization_failure_runs_the_unit_again() {
+    let Some(server) = server("a_refusal_after_a_serialization_failure_runs_the_unit_again") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    let raise = "DO $$ BEGIN RAISE EXCEPTION 'raced' USING ERRCODE = '40001'; END $$";
+    let marks = |database: &Database| -> i64 {
+        database
+            .write(|unit| {
+                Ok(unit
+                    .query_one("SELECT count(*) FROM permguard_clock_marks", &[])?
+                    .get(0))
+            })
+            .expect("read")
+    };
+
+    // Alone: the first attempt meets the failure and refuses, the second writes.
+    let attempts = AtomicUsize::new(0);
+    let answered = database.transaction(|unit| {
+        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = unit.execute(raise, &[]);
+            return Err(Failure::Refused("the work could not go on"));
+        }
+        unit.execute(
+            "INSERT INTO permguard_clock_marks (scope, mark) VALUES ('alone', 1)",
+            &[],
+        )?;
+        Ok(())
+    });
+    assert!(matches!(answered, Ok(Ok(()))), "{answered:?}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(marks(database), 1);
+
+    // Joined: the work inside refuses after the failure, the unit it joined is run again, and
+    // what both wrote is kept once.
+    let attempts = AtomicUsize::new(0);
+    let answered = database.transaction(|unit| {
+        unit.execute(
+            "INSERT INTO permguard_clock_marks (scope, mark) VALUES ('outer', 1)",
+            &[],
+        )?;
+        let inner = database.transaction(|unit| {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = unit.execute(raise, &[]);
+                return Err(Failure::Refused("the work could not go on"));
+            }
+            unit.execute(
+                "INSERT INTO permguard_clock_marks (scope, mark) VALUES ('inner', 1)",
+                &[],
+            )?;
+            Ok(())
+        });
+        match inner {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(refusal)) => Err(Failure::Refused(refusal.to_owned())),
+            Err(error) => Err(Failure::Refused(error.to_string())),
+        }
+    });
+    assert!(matches!(answered, Ok(Ok(()))), "{answered:?}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(marks(database), 3);
+}
+
 /// A scope is held by one transaction at a time, to the transaction's end.
 #[test]
 fn a_scope_is_held_by_one_transaction_at_a_time() {

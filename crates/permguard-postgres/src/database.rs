@@ -518,6 +518,18 @@ impl Unit {
         })
     }
 
+    /// What a statement of the unit failed with, when the database could not serialize it with
+    /// another's or chose it as a deadlock's victim: a failure running the unit again cures.
+    fn raced(&self) -> Option<SqlError> {
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        let (code, detail) = failed.as_ref()?;
+        let error = SqlError::Failed {
+            code: code.clone(),
+            detail: detail.clone(),
+        };
+        again(&error).then_some(error)
+    }
+
     /// Runs `ask` on the unit's connection.
     fn with<T>(
         &self,
@@ -1238,6 +1250,11 @@ impl Database {
         })
     }
 
+    /// Whether this thread runs inside a unit of work of this pool, which work it calls joins.
+    pub fn in_unit(&self) -> bool {
+        self.entered().is_some()
+    }
+
     /// Runs `work` in one `SERIALIZABLE` unit of work and commits it. A unit the database could
     /// not serialize changed nothing and is run again; `work` may therefore run more than once
     /// and does everything inside the unit it is given. A refusal of `work` keeps nothing and
@@ -1295,6 +1312,9 @@ impl Database {
                     unit.batch_execute(&format!("RELEASE SAVEPOINT {JOINED}"))?;
                     Ok(Ok(value))
                 }
+                // A refusal that follows a statement the database could not serialize is that
+                // failure's: the unit it joined is run again, not kept without it (BUG-0433).
+                Err(Failure::Refused(_)) if let Some(raced) = unit.raced() => Err(raced.into()),
                 Err(Failure::Refused(refusal)) => {
                     unit.back_to(JOINED)?;
                     Ok(Err(refusal))
@@ -1341,8 +1361,15 @@ impl Database {
                     // The unit is this thread's while the work runs: a store the work calls
                     // reads and writes in it, on its connection, and is kept or not with it.
                     let inside = self.enter(&unit);
-                    let worked = work(&unit);
+                    let mut worked = work(&unit);
                     drop(inside);
+                    // A refusal that follows a statement the database could not serialize is
+                    // that failure's, and the unit is run again (BUG-0433).
+                    if matches!(worked, Err(Failure::Refused(_)))
+                        && let Some(raced) = unit.raced()
+                    {
+                        worked = Err(Failure::Db(raced));
+                    }
                     let value = worked.map_err(|failure| match failure {
                         Failure::Db(error) => Failure::Db(error),
                         Failure::Refused(refusal) => Failure::Refused(Ok(refusal)),
