@@ -2795,10 +2795,16 @@ dataPlane:
     );
 }
 
-/// A Control Plane on the `postgresql-s3` backend (iteration 03, WP-28.1), as a test states it.
+/// A Control Plane on the `postgresql-s3` backend (iteration 03, WP-28.1), as a test states it:
+/// with the secret store its references are resolved from and its keys sealed in the `file`
+/// custody, which the backend needs (BUG-0385).
 const SHARED_BACKEND: &str = "\
 controlPlane:
-  assurance: { profile: development }
+  assurance: { profile: development, custody: { provider: file } }
+  extraConfig:
+    operations:
+      secrets: { provider: directory, directory: /etc/permguard-storage }
+      keys: { kek_ref: kek }
   persistence: { enabled: false }
   storage:
     backend: postgresql-s3
@@ -2867,6 +2873,81 @@ fn a_control_plane_on_postgresql_s3_is_refused_what_its_server_refuses() {
         &SHARED_BACKEND.replace("backend: postgresql-s3", "backend: mysql"),
         "controlPlane.storage.backend=mysql is no backend",
     );
+}
+
+/// BUG-0385: the bucket's scheme and encryption, the secret store and the key custody, refused as
+/// the server refuses them, read as it reads them: the environment over the configuration.
+#[test]
+fn a_control_plane_on_postgresql_s3_is_refused_its_connection_and_keys_as_its_server() {
+    let endpoint = "https://s3.internal:9000";
+    let s3 = "secretRef: s3-secret }";
+    let with_encryption = |value: &str| {
+        SHARED_BACKEND.replace(
+            s3,
+            &format!("secretRef: s3-secret, encryption: \"{value}\" }}"),
+        )
+    };
+    let with_env = |name: &str, value: &str| {
+        format!("{SHARED_BACKEND}  extraEnv: [{{ name: {name}, value: \"{value}\" }}]\n")
+    };
+    refused(
+        &SHARED_BACKEND.replace(endpoint, "http://s3.internal:9000"),
+        "a bucket is reached in the clear only under developmentMode",
+    );
+    refused(
+        &SHARED_BACKEND.replace(endpoint, "s3.internal:9000"),
+        "the bucket is reached at `https://host:port`",
+    );
+    refused(
+        &with_env("PERMGUARD_STORAGE_S3_ENDPOINT", "http://s3.internal:9000"),
+        "a bucket is reached in the clear only under developmentMode",
+    );
+    refused(
+        &with_encryption("none"),
+        "unencrypted only under developmentMode",
+    );
+    refused(
+        &with_env("PERMGUARD_STORAGE_S3_ENCRYPTION", "none"),
+        "unencrypted only under developmentMode",
+    );
+    for wrong in ["aes256", "kms:"] {
+        refused(
+            &with_encryption(wrong),
+            "`managed`, `kms:<key>` or, under developmentMode, `none`",
+        );
+    }
+    render(&with_encryption("kms:alias/permguard"));
+    render(&with_encryption("managed"));
+    refused(
+        &SHARED_BACKEND.replace(
+            "      secrets: { provider: directory, directory: /etc/permguard-storage }\n",
+            "",
+        ),
+        "from the Host's secret store, and none is configured",
+    );
+    refused(
+        &with_env("PERMGUARD_SECRETS_PROVIDER", "none"),
+        "from the Host's secret store, and none is configured",
+    );
+    refused(
+        &SHARED_BACKEND.replace(", custody: { provider: file }", ""),
+        "on controlPlane.storage.backend=postgresql-s3 no key is kept in the clear",
+    );
+    refused(
+        &SHARED_BACKEND.replace(
+            "{ provider: file }",
+            "{ provider: file, identity: development }",
+        ),
+        "on controlPlane.storage.backend=postgresql-s3 no key is kept in the clear",
+    );
+    // In development the bucket may be reached in the clear and keep what it is given as given:
+    // the server alone checks the loopback address.
+    render(&format!(
+        "developmentMode: true\ndataPlane: {{ enabled: false }}\n{}",
+        SHARED_BACKEND
+            .replace(endpoint, "http://127.0.0.1:9000")
+            .replace(s3, "secretRef: s3-secret, encryption: none }")
+    ));
 }
 
 /// From `production` a Control Plane on `postgresql-s3` makes its identity offline in the
@@ -2962,6 +3043,37 @@ fn a_control_plane_on_postgresql_s3_runs_several_replicas() {
         "each instance would mint its own secrets",
     );
     render(&format!("autogenerate: true\n{SHARED_BACKEND}"));
+}
+
+/// BUG-0386: the backend is stated once. The server runs on `extraConfig.storage.backend` and on
+/// `PERMGUARD_STORAGE_BACKEND` over the value the replica guard, the volume and the identity follow,
+/// so a different one stated there is refused, whichever way it points.
+#[test]
+fn a_control_plane_backend_stated_twice_is_refused() {
+    let replicas = format!("{SHARED_BACKEND}  replicaCount: 3\n");
+    refused(
+        &replicas.replace(
+            "  extraConfig:\n",
+            "  extraConfig:\n    storage: { backend: files }\n",
+        ),
+        "controlPlane.extraConfig.storage.backend is files and controlPlane.storage.backend is postgresql-s3",
+    );
+    refused(
+        &format!("{replicas}  extraEnv: [{{ name: PERMGUARD_STORAGE_BACKEND, value: files }}]\n"),
+        "controlPlane.extraEnv sets PERMGUARD_STORAGE_BACKEND to \"files\" and controlPlane.storage.backend is postgresql-s3",
+    );
+    refused(
+        "controlPlane:\n  extraConfig: { storage: { backend: postgresql-s3 } }\n",
+        "controlPlane.extraConfig.storage.backend is postgresql-s3 and controlPlane.storage.backend is files",
+    );
+    // The same backend stated again says nothing new.
+    let rendered = render(&format!(
+        "{replicas}  extraEnv: [{{ name: PERMGUARD_STORAGE_BACKEND, value: postgresql-s3 }}]\n"
+    ));
+    assert_eq!(
+        rendered.get("Deployment", "permguard-control-plane")["spec"]["replicas"],
+        3
+    );
 }
 
 /// Iteration 06, D13: behind a terminator the chart names the proxies the client is read from,

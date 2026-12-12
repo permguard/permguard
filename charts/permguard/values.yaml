@@ -89,8 +89,10 @@ controlPlane:
   # `persistence` below. `postgresql-s3`: a PostgreSQL database and an S3 bucket, and no volume,
   # so `persistence` stays off. Above `development` the `identity` init container makes the
   # identity in the database before the first start, as on a volume. The `*Ref` values name secrets the Host's
-  # secret store resolves (`extraConfig.operations.secrets`, mounted through `extraVolumes`), and
-  # the `file` custody seals its keys under a key-encryption key named the same way:
+  # secret store resolves, so a secret store is required (`extraConfig.operations.secrets`, mounted
+  # through `extraVolumes`). No key is kept in the `development` custody, the default under the
+  # `development` profile: the `file` custody seals its keys under a key-encryption key named the
+  # same way, or keep them in `pkcs11` or `kms`. `templates/checks.yaml` refuses either missing:
   #
   #   extraConfig:
   #     operations:

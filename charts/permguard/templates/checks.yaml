@@ -46,7 +46,25 @@ Service, its single jobs under leases, so it may run several and autoscale. An a
 data plane, which stays on its volume, and stays at one.
 */ -}}
 {{- $authority := "a control plane's catalog, refs and key ring have one maintaining process: replicas either fight over one volume or diverge behind one Service. Keep it at 1, or keep its state on `postgresql-s3` (controlPlane.storage.backend)." }}
-{{- $sharedControlPlane := eq (toString (dig "backend" "files" (.Values.controlPlane.storage | default dict))) "postgresql-s3" }}
+{{- /*
+The backend is stated once, in `controlPlane.storage.backend` (BUG-0386). The replica guard, the
+volume and the `identity` init container follow that value, while the server takes
+`extraConfig.storage.backend` over it and `PERMGUARD_STORAGE_BACKEND` over both: another backend
+stated there would run the process on a backend this chart did not shape it for.
+*/ -}}
+{{- if .Values.controlPlane.enabled }}
+{{- $statedBackend := toString (dig "backend" "files" (.Values.controlPlane.storage | default dict)) }}
+{{- $configBackend := toString (dig "storage" "backend" "" (.Values.controlPlane.extraConfig | default dict)) }}
+{{- if and $configBackend (ne $configBackend $statedBackend) }}
+{{- fail (printf "controlPlane.extraConfig.storage.backend is %s and controlPlane.storage.backend is %s: the server runs on the first, the chart shapes the plane for the second. State the backend once, in controlPlane.storage.backend." $configBackend $statedBackend) }}
+{{- end }}
+{{- range $e := (.Values.controlPlane.extraEnv | default list) }}
+{{- if and (eq (toString $e.name) "PERMGUARD_STORAGE_BACKEND") (ne (trim (toString ($e.value | default ""))) $statedBackend) }}
+{{- fail (printf "controlPlane.extraEnv sets PERMGUARD_STORAGE_BACKEND to %q and controlPlane.storage.backend is %s: the server runs on the first, the chart shapes the plane for the second. State the backend once, in controlPlane.storage.backend." (toString ($e.value | default "")) $statedBackend) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $sharedControlPlane :=eq (toString (dig "backend" "files" (.Values.controlPlane.storage | default dict))) "postgresql-s3" }}
 {{- /*
 Several instances share their secrets: what `autogenerate` mints is one instance's own, and the
 database, which records the material a secret's version was first seen with, refuses another's.
@@ -509,6 +527,10 @@ above). Dual control is in force by the `regulated` profile itself and has no va
 {{- if and (ne $profile "development") (has "development" $custodies) }}
 {{- fail (printf "%s: the `development` custody keeps private keys in plaintext files, which the `%s` profile refuses: use `file` (envelope-encrypted) or, better, `pkcs11` or `kms`." $label $profile) }}
 {{- end }}
+{{- /* On `postgresql-s3` a key in the `development` custody would be a row of the database, read by every instance and every backup of it: the server refuses it at every profile (BUG-0385). */ -}}
+{{- if and (eq (toString $unit.kind) "controlPlane") $sharedControlPlane (has "development" $custodies) }}
+{{- fail (printf "%s: on controlPlane.storage.backend=postgresql-s3 no key is kept in the clear, and the `development` custody, the default under the `development` profile, keeps it so: state assurance.custody.provider `file`, with operations.keys.kek_ref in extraConfig, or `pkcs11` or `kms`." $label) }}
+{{- end }}
 {{- /* Two sources of the same custody: the assurance values and the configuration. */ -}}
 {{- $stated := dig "operations" "keys" dict $unit.extraConfig }}
 {{- $values := $unit.assurance.custody | default dict }}
@@ -679,9 +701,16 @@ The drain controller (TD-2): what it reaches and what it needs.
 
 {{- /*
 The Control Plane on the `postgresql-s3` backend (iteration 03, WP-28.1): its state is the
-database's and the bucket's, so it keeps no volume, and what the server refuses at start is refused
-here first. Above `development` its identity is made offline in the database by the `identity`
-init container, the same for every instance (WP-28.5).
+database's and the bucket's, so it keeps no volume. Above `development` its identity is made
+offline in the database by the `identity` init container, the same for every instance (WP-28.5).
+
+Refused here before the server refuses it at start (BUG-0385): a volume, a connection stated in
+part, a bucket reached by `http://` outside `developmentMode`, an encryption that is not `managed`,
+`kms:<key>` or, under `developmentMode`, `none`, and no secret store to resolve `passwordRef` and
+`secretRef` from. A key in the `development` custody is refused with the other custody checks
+above. The endpoint, the encryption and the secret store are read as the server reads them: the
+environment over the configuration, `extraConfig` over the values. The server alone checks that a
+bucket or a database reached in the clear under `developmentMode` is on a loopback address.
 */ -}}
 {{- $cpStorage := .Values.controlPlane.storage | default dict }}
 {{- $cpBackend := toString ($cpStorage.backend | default "files") }}
@@ -698,6 +727,29 @@ init container, the same for every instance (WP-28.5).
 {{- if not (get ($cpStorage.s3 | default dict) $key) }}
 {{- fail (printf "controlPlane.storage.backend=postgresql-s3 needs controlPlane.storage.s3.%s." $key) }}
 {{- end }}
+{{- end }}
+{{- $cpEnv := dict }}
+{{- range $e := (.Values.controlPlane.extraEnv | default list) }}
+{{- $_ := set $cpEnv (toString $e.name) (trim (toString ($e.value | default ""))) }}
+{{- end }}
+{{- $cpConfig := mergeOverwrite (include "permguard.storageConfig" $cpStorage | fromYaml) (deepCopy (.Values.controlPlane.extraConfig | default dict)) }}
+{{- $endpoint := get $cpEnv "PERMGUARD_STORAGE_S3_ENDPOINT" | default (trim (toString (dig "storage" "s3" "endpoint" "" $cpConfig))) }}
+{{- if not (regexMatch "^https?://." $endpoint) }}
+{{- fail (printf "controlPlane.storage.s3.endpoint is %q: the bucket is reached at `https://host:port`." $endpoint) }}
+{{- end }}
+{{- if and (hasPrefix "http://" $endpoint) (not .Values.developmentMode) }}
+{{- fail (printf "controlPlane.storage.s3.endpoint is %q: a bucket is reached in the clear only under developmentMode, and only on a loopback address. Use `https://host:port`." $endpoint) }}
+{{- end }}
+{{- $encryption := get $cpEnv "PERMGUARD_STORAGE_S3_ENCRYPTION" | default (trim (toString (dig "storage" "s3" "encryption" "" $cpConfig))) | default "managed" }}
+{{- if and (eq $encryption "none") (not .Values.developmentMode) }}
+{{- fail "controlPlane.storage.s3.encryption is `none`: a bucket keeps what it is given unencrypted only under developmentMode. Use `managed` or `kms:<key>`." }}
+{{- end }}
+{{- if not (or (has $encryption (list "managed" "none")) (regexMatch "^kms:.+" $encryption)) }}
+{{- fail (printf "controlPlane.storage.s3.encryption is %q: `managed`, `kms:<key>` or, under developmentMode, `none`." $encryption) }}
+{{- end }}
+{{- $secrets := get $cpEnv "PERMGUARD_SECRETS_PROVIDER" | default (trim (toString (dig "operations" "secrets" "provider" "" $cpConfig))) }}
+{{- if has $secrets (list "" "none") }}
+{{- fail "controlPlane.storage.backend=postgresql-s3 resolves passwordRef and secretRef from the Host's secret store, and none is configured: set controlPlane.extraConfig.operations.secrets (provider `directory`, its directory a Secret mounted through controlPlane.extraVolumes)." }}
 {{- end }}
 {{- else if and .Values.controlPlane.enabled (ne $cpBackend "files") }}
 {{- fail (printf "controlPlane.storage.backend=%s is no backend: `files` or `postgresql-s3`." $cpBackend) }}

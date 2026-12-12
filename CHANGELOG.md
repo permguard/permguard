@@ -201,6 +201,12 @@ is cut.
 - **`scripts/cli-tour.sh` runs on the current release.**
   It defaulted to the `0.1.26` image, which refuses the tour's configuration, and the workspace's remote was pinned to no Host identity, which `checkout` refuses.
   It now defaults to `0.1.39` and pins the remote to the identity the Host's operator reads with `host identity show` (BUG-0332).
+- **The chart refuses on `postgresql-s3` what the Control Plane refuses at start.**
+  It rendered a bucket reached by `http://` outside `developmentMode`, an `s3.encryption` other than `managed`, `kms:<key>` or, under `developmentMode`, `none`, no secret store for `passwordRef` and `secretRef`, and keys in the `development` custody, the default under the `development` profile; the Pod then failed at every start.
+  `helm template` now refuses each, naming the value, read as the server reads it, the environment over `extraConfig` over the values; `values.yaml` states the secret store and the custody the backend needs (BUG-0385).
+- **The chart takes the Control Plane's backend from one value.**
+  A `storage.backend` in `controlPlane.extraConfig`, or `PERMGUARD_STORAGE_BACKEND` in `controlPlane.extraEnv`, ran the server on another backend than `controlPlane.storage.backend`, which the replica guard, the volume and the `identity` init container follow: `postgresql-s3` there and `files` in either rendered three replicas, each with its own catalog on its own `emptyDir`.
+  A backend stated there that differs from `controlPlane.storage.backend` is now refused (BUG-0386).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).
