@@ -761,6 +761,38 @@ async fn a_lease_granted_under_a_backup_barrier_is_written_once_it_lowers() {
     assert_eq!(on_volume(), granted, "written once the barrier lowered");
 }
 
+/// BUG-0164: a sync answered by another Host at the coordinator's address, what a coordinator
+/// whose identity was reset looks like, marks the membership, named with its ship tasks while it
+/// is live; a sync that reaches its coordinator again clears it, and an ended one is not named.
+#[tokio::test]
+async fn a_sync_answered_by_another_host_marks_the_membership_until_its_coordinator_answers() {
+    let (c, m) = (Side::new("changed-c", true), Side::new("changed-m", false));
+    let other = Side::new("changed-o", true);
+    let id = active(&c, &m, None).await;
+    assert!(m.host.store.coordinators_changed().is_empty());
+
+    member(&m, &loopback(&m, &other)).sync_due(who()).await;
+    let changed = m.host.store.coordinators_changed();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert_eq!(changed[0].0, id);
+    assert!(!changed[0].1.is_empty(), "its ship tasks named");
+
+    member(&m, &loopback(&m, &c)).sync_due(who()).await;
+    assert!(
+        m.host.store.coordinators_changed().is_empty(),
+        "its coordinator answered again"
+    );
+
+    member(&m, &loopback(&m, &other)).sync_due(who()).await;
+    assert_eq!(m.host.store.coordinators_changed().len(), 1);
+    move_to(&c, &id, Status::Revoked, 92);
+    member(&m, &loopback(&m, &c)).sync_due(who()).await;
+    assert!(
+        m.host.store.coordinators_changed().is_empty(),
+        "an ended membership is not named"
+    );
+}
+
 #[tokio::test]
 async fn the_member_keeps_its_lease_and_reads_it_back_after_a_restart() {
     let (c, m) = (Side::new("keep-c", true), Side::new("keep-m", false));

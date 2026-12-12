@@ -3251,7 +3251,8 @@ impl HostApi {
     }
 
     /// Names the subscriptions the coordinator refused on the Host's health, `degraded:
-    /// evidence_shipping`, and restores it once none remains (F-08): a refusal never stops
+    /// evidence_shipping`, and the memberships with ship tasks whose coordinator answers as
+    /// another Host (BUG-0164), and restores it once none remains (F-08): a refusal never stops
     /// shipping silently. A stream engine that cannot be read leaves the last report standing.
     fn report_refused(&self) {
         let Some(engine) = self.shipping() else {
@@ -3269,30 +3270,33 @@ impl HostApi {
                 return;
             }
         };
+        let changed = self
+            .memberships()
+            .map(|memberships| memberships.store.coordinators_changed())
+            .unwrap_or_default();
         let lifecycle = self.health.lifecycle();
-        if refused.is_empty() {
+        if refused.is_empty() && changed.is_empty() {
             lifecycle.restore(permguard_core::lifecycle::HOST, EVIDENCE_SHIPPING);
             return;
         }
-        let named: Vec<String> = refused
-            .iter()
-            .take(UNSHIPPED_NAMED)
-            .map(|held| {
-                format!(
-                    "{} {} on task {} of membership {}: {}",
-                    held.stream,
-                    held.resource,
-                    held.task_id,
-                    uuid_text(&held.membership_id),
-                    held.state
-                )
-            })
-            .collect();
-        let more = refused.len().saturating_sub(UNSHIPPED_NAMED);
-        lifecycle.degrade(
-            permguard_core::lifecycle::HOST,
-            EVIDENCE_SHIPPING,
-            format!(
+        let mut said = Vec::new();
+        if !refused.is_empty() {
+            let named: Vec<String> = refused
+                .iter()
+                .take(UNSHIPPED_NAMED)
+                .map(|held| {
+                    format!(
+                        "{} {} on task {} of membership {}: {}",
+                        held.stream,
+                        held.resource,
+                        held.task_id,
+                        uuid_text(&held.membership_id),
+                        held.state
+                    )
+                })
+                .collect();
+            let more = refused.len().saturating_sub(UNSHIPPED_NAMED);
+            said.push(format!(
                 "streams not shipped: {}{}",
                 named.join("; "),
                 if more > 0 {
@@ -3300,7 +3304,31 @@ impl HostApi {
                 } else {
                     String::new()
                 }
-            ),
+            ));
+        }
+        if !changed.is_empty() {
+            let named: Vec<String> = changed
+                .iter()
+                .take(UNSHIPPED_NAMED)
+                .map(|(id, tasks)| format!("{} (tasks {})", uuid_text(id), tasks.join(", ")))
+                .collect();
+            let more = changed.len().saturating_sub(UNSHIPPED_NAMED);
+            said.push(format!(
+                "memberships whose coordinator answers as another Host, so nothing is shipped to \
+                 it: {}{}; if its identity was reset, end each with `permguard host members \
+                 revoke plan <id>` and `revoke run`, and join its new identity",
+                named.join("; "),
+                if more > 0 {
+                    format!("; and {more} more")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            EVIDENCE_SHIPPING,
+            said.join(". "),
         );
     }
 

@@ -2386,6 +2386,64 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     assert!(degraded(&api).is_none(), "restored once it ships");
 }
 
+/// BUG-0164: a membership with a ship task whose coordinator answers as another Host keeps the
+/// Host `degraded: evidence_shipping`, naming it, its tasks and the way out, beside what the
+/// engine refused; restored once its coordinator answers again.
+#[tokio::test]
+async fn a_membership_whose_coordinator_answers_as_another_host_is_named_on_health() {
+    let root = scratch("members-changed");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let engine = Arc::new(Refusing::default());
+    let (c, member) = (
+        Host::new("members-changed-c"),
+        Host::new("members-changed-m"),
+    );
+    let pending =
+        crate::membership::tests::pending_of(0x43, &c, &member, vec![decisions("plane/data/*")]);
+    member
+        .store
+        .join(
+            &Applying::for_tests(0x43),
+            &pending,
+            permguard_core::time::unix_now(),
+        )
+        .expect("joined");
+    {
+        let service = Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+            .expect("the test owns the membership service");
+        service.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
+        service.store = Arc::clone(&member.store);
+    }
+    let degraded = |api: &HostApi| {
+        api.status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|held| held.capability == EVIDENCE_SHIPPING)
+    };
+    api.ship_due().await;
+    assert!(degraded(&api).is_none());
+
+    member
+        .store
+        .note_coordinator_changed(&pending.membership_id, true);
+    api.ship_due().await;
+    let named = degraded(&api).expect("named");
+    for part in [
+        uuid_text(&pending.membership_id).as_str(),
+        "answers as another Host",
+        "revoke plan",
+    ] {
+        assert!(named.reason.contains(part), "{part} in {}", named.reason);
+    }
+
+    member
+        .store
+        .note_coordinator_changed(&pending.membership_id, false);
+    api.ship_due().await;
+    assert!(degraded(&api).is_none(), "restored once it answers again");
+}
+
 /// Iteration 05, decision C6: a `control` membership the Host ignores is named on health with
 /// its coordinator, `degraded: membership_conflict`, and its mirrors are said to end; a Host
 /// running a Control Plane names every remote one; restored once none is held.

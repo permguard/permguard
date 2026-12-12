@@ -790,12 +790,14 @@ impl Member<'_> {
                         status = %synced.status.as_str(),
                         "the coordinator moved this membership, and this Host adopted it"
                     );
+                    self.store.note_coordinator_changed(&id, false);
                     moved += 1;
                 }
-                Ok(_) => {}
+                Ok(_) => self.store.note_coordinator_changed(&id, false),
                 // A coordinator whose identity was reset answers as another Host: said at WARN,
-                // with the way out (BUG-0164).
+                // with the way out, and on the Host's health while it ships for it (BUG-0164).
                 Err(error) if crate::api::members::coordinator_changed(&error.to_string()) => {
+                    self.store.note_coordinator_changed(&id, true);
                     tracing::warn!(
                         event.name = "host.membership.coordinator_changed",
                         component = "host",

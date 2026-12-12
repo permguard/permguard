@@ -596,6 +596,10 @@ pub struct Store {
     /// The leases kept while the barrier held, by membership and task: read from here, and
     /// written once it lowers.
     deferred_leases: Mutex<DeferredLeases>,
+    /// The memberships held as a member whose coordinator, at the last sync, answered as another
+    /// Host or under a key no pin names: kept in memory, found again at the next pass after a
+    /// restart (BUG-0164).
+    coordinator_changed: Mutex<BTreeSet<[u8; 16]>>,
     /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
     /// hold the memberships such a build left behind.
     #[cfg(test)]
@@ -1344,6 +1348,7 @@ impl Store {
             reported: Mutex::new(BTreeMap::new()),
             hold: RwLock::new(None),
             deferred_leases: Mutex::new(BTreeMap::new()),
+            coordinator_changed: Mutex::new(BTreeSet::new()),
             #[cfg(test)]
             before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
@@ -1942,6 +1947,57 @@ impl Store {
             digest.to_string().trim_start_matches("sha256:"),
             envelope,
         )
+    }
+
+    /// Records whether the coordinator of `id`, at its last sync, answered as another Host or
+    /// under a key no pin names (BUG-0164).
+    pub fn note_coordinator_changed(&self, id: &[u8; 16], changed: bool) {
+        let mut held = self
+            .coordinator_changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if changed {
+            held.insert(*id);
+        } else {
+            held.remove(id);
+        }
+    }
+
+    /// The live memberships held as a member whose coordinator, at their last sync, answered as
+    /// another Host or under a key no pin names, each with the ship tasks it grants: what a
+    /// coordinator whose identity was reset looks like, until the membership is ended here
+    /// (BUG-0164).
+    pub fn coordinators_changed(&self) -> Vec<([u8; 16], Vec<String>)> {
+        let changed = self
+            .coordinator_changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        changed
+            .into_iter()
+            .filter_map(|id| {
+                let held = self.membership(&id)?;
+                let live = held.role == Role::Member
+                    && matches!(
+                        held.status,
+                        record::Status::Pending
+                            | record::Status::Active
+                            | record::Status::Suspended
+                    );
+                let ships: Vec<String> = held
+                    .granted()
+                    .iter()
+                    .filter(|task| {
+                        matches!(
+                            task.task_type,
+                            record::TaskType::DecisionsShip | record::TaskType::EventsShip
+                        )
+                    })
+                    .map(|task| task.task_id.clone())
+                    .collect();
+                (live && !ships.is_empty()).then_some((id, ships))
+            })
+            .collect()
     }
 
     /// Asks `hold` before a lease is written: the Host's backup barrier (BUG-0475).
