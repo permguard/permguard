@@ -1214,6 +1214,16 @@ pub struct MirrorTask {
     pub max_body_bytes: u64,
 }
 
+/// A `policy.mirror` task past the offline grace its signed lease policy gives (BUG-0437): its
+/// coordinator has not leased it again since, and what it mirrors is no longer served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LapsedTask {
+    pub membership_id: [u8; 16],
+    pub task_id: String,
+    /// When the grace ended, in Unix seconds.
+    pub since: u64,
+}
+
 /// A `control.attest` set as a membership pins it (WP-7.2b): its epoch, the digest of its keys,
 /// the identity-signed binding the pin names, and the keys, each the RFC 7517 JSON the statement
 /// carries.
@@ -1283,6 +1293,11 @@ pub trait MirrorTasks: Send + Sync {
     /// The `control` memberships this Host ignores, as UUID text (iteration 05, decision C6):
     /// the mirrors their tasks listed end as those of an ended membership do.
     fn ignored_memberships(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The tasks of [`MirrorTasks::mirror_tasks`] past their offline grace (BUG-0437).
+    fn lapsed_tasks(&self) -> Vec<LapsedTask> {
         Vec::new()
     }
 
@@ -1397,6 +1412,10 @@ impl MirrorTasks for crate::api::HostApi {
 
     fn ignored_memberships(&self) -> Vec<String> {
         crate::api::HostApi::ignored_memberships(self)
+    }
+
+    fn lapsed_tasks(&self) -> Vec<LapsedTask> {
+        crate::api::HostApi::lapsed_tasks(self)
     }
 
     fn open_mirror<'a>(

@@ -158,6 +158,42 @@ pub fn clear_diverged(mirror_path: &Path) {
     }
 }
 
+/// The lapse marker: present while the `policy.mirror` task that listed this mirror is past the
+/// offline grace its coordinator signed into the lease policy, and holding the refusal's words
+/// (BUG-0437).
+///
+/// Written by the synchronization loop and removed by the round that finds the task leased again.
+/// While it is there the mirror is not served: the coordinator bounded how long its policies are
+/// served unreached, and the bound has passed.
+pub const LAPSED_FILE: &str = "LAPSED";
+
+/// Marks this mirror as lapsed, `reason` the refusal.
+///
+/// Atomic and flushed, as [`mark_diverged`]: the marker is what stops the mirror from being
+/// served.
+pub fn mark_lapsed(mirror_path: &Path, reason: &str) -> Result<(), String> {
+    permguard_host::storage::Dir::open(mirror_path)
+        .and_then(|dir| {
+            permguard_host::storage::write::replace_bytes(&dir, LAPSED_FILE, reason.as_bytes())
+        })
+        .map_err(|error| format!("marking the mirror lapsed: {error}"))
+}
+
+/// Why this mirror's task is past its offline grace, while it is.
+pub fn lapsed(mirror_path: &Path) -> Option<String> {
+    let bytes = std::fs::read(mirror_path.join(LAPSED_FILE)).ok()?;
+
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Forgets the lapse: the task is leased again.
+pub fn clear_lapsed(mirror_path: &Path) {
+    let path = mirror_path.join(LAPSED_FILE);
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Reads the identity file of one mirror.
 pub fn identity_of(mirror_path: &Path) -> Option<Identity> {
     let bytes = std::fs::read(mirror_path.join(IDENTITY_FILE)).ok()?;

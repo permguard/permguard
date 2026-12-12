@@ -752,6 +752,31 @@ fn no_append_is_answered_before_the_flush_that_covers_it() {
     );
 }
 
+/// BUG-0430: a stream a failed flush stopped is not measured as if it could record: its
+/// pressure is refused, so a Plane refuses its records and holds its readiness.
+#[test]
+fn a_stopped_stream_has_no_pressure_to_measure() {
+    let (host, _wall, _mono) = manual_host("stopped-pressure");
+    let (producer, _run) = streaming(&host, 1);
+    let bounds = PressureBounds {
+        max_bytes: u64::MAX,
+        max_age_secs: u64::MAX,
+    };
+    assert!(producer.measure_pressure(&ledger(1), bounds).is_ok());
+    let records = records_dir(&host.producer_dir(&ledger(1)));
+    {
+        let _failing = fault::inject_exact(segment(&records), Fault::Fsync);
+        assert!(producer.append(&ledger(1), &"b".to_owned()).is_err());
+    }
+    let refused = producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect_err("a stopped stream");
+    assert!(
+        refused.to_string().contains("the stream stopped"),
+        "{refused}"
+    );
+}
+
 /// WP-5.1: recovery re-derives the head from the segments, cutting a torn final frame.
 #[test]
 fn recovery_rederives_the_head_and_truncates_a_torn_tail() {

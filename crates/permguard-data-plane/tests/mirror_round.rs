@@ -433,6 +433,11 @@ async fn the_file_narrows_the_tasks_followed_by_membership_task_and_pattern() {
         "the task the file leaves out is not followed, and still counts for readiness: it is \
          required by its signed manifest"
     );
+    assert_eq!(
+        outcome.left_out,
+        vec![round::source_key(&layout::authority_name(&[0x22; 16]))],
+        "and the round says which coordinator is awaited for a task left out (BUG-0424)"
+    );
     assert!(
         asked
             .lock()

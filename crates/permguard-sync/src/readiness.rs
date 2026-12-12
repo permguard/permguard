@@ -83,6 +83,7 @@ pub fn hold_unservable(
         .iter()
         .filter(|mirror| {
             store::diverged(&mirror.path).is_none()
+                && store::lapsed(&mirror.path).is_none()
                 && store::synced_age(&mirror.path)
                     .is_some_and(|age| expire_after.is_none_or(|bound| age < bound))
         })
@@ -97,9 +98,9 @@ pub fn hold_unservable(
         )
     } else {
         Some(format!(
-            "every mirror this plane holds ({}) is unverified, diverged from its coordinator or \
-             past `mirrors.expire_after`: it can answer no request until a synchronization \
-             succeeds",
+            "every mirror this plane holds ({}) is unverified, diverged from its coordinator, \
+             past `mirrors.expire_after` or past its task's offline grace: it can answer no \
+             request until a synchronization succeeds",
             held.len()
         ))
     };
@@ -154,6 +155,14 @@ fn satisfied(
         .filter(|mirror| follows(&mirror.identity))
         .collect();
     let round = match this_round {
+        // Never asked: the file leaves its required task out, and the signed manifest still makes
+        // the plane wait for it (WP-7.2a, BUG-0424).
+        Some(reported) if !reported.answered && outcome.left_out.iter().any(|left| left == key) => {
+            "its required `policy.mirror` task is left out by `mirrors.tasks`, so no round asks \
+             it, and a required task is awaited whatever the file follows: follow it again, or \
+             end its membership"
+                .to_owned()
+        }
         Some(reported) if !reported.answered => "the coordinator did not answer".to_owned(),
         Some(reported) => format!(
             "{} of its ledgers failed to mirror this round",
@@ -172,6 +181,13 @@ fn satisfied(
         if let Some(reason) = store::diverged(&mirror.path) {
             return Err(format!(
                 "{round}, and the mirror {} diverged from its coordinator: {reason}",
+                mirror.log_id()
+            ));
+        }
+        // Nor one past the offline grace its coordinator signed (BUG-0437).
+        if let Some(reason) = store::lapsed(&mirror.path) {
+            return Err(format!(
+                "{round}, and the mirror {} is not served: {reason}",
                 mirror.log_id()
             ));
         }
@@ -283,6 +299,67 @@ mod tests {
                 .expect("the marker opens");
             synced.set_modified(when).expect("the marker is dated");
         }
+    }
+
+    /// BUG-0437: a round marks the mirrors of a task past its offline grace, which then serve no
+    /// request and satisfy no coordinator, and clears the mark once the task is leased again.
+    #[test]
+    fn a_mirror_past_its_tasks_offline_grace_serves_nothing_until_leased_again() {
+        let (health, plane) = plane_in_load();
+        health
+            .lifecycle()
+            .advance(permguard_core::lifecycle::HOST, Phase::Serving);
+        let root = scratch("lapsed");
+        mirror(&root, CP, "acme", Some(SystemTime::now()));
+        let path = store::mirrors(&root).remove(0).path;
+        let lapsed = permguard_host::composition::LapsedTask {
+            membership_id: [0; 16],
+            task_id: "local".to_owned(),
+            since: 1_700_000_000,
+        };
+
+        super::super::round::mark_lapsed(&root, std::slice::from_ref(&lapsed));
+        let reason = store::lapsed(&path).expect("marked");
+        assert!(reason.contains("offline grace"), "{reason}");
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(health.lifecycle().holds().contains_key(UNSERVABLE));
+        let refused = satisfied(
+            &key(CP),
+            |_| true,
+            None,
+            &round(&[(CP, true, false)]),
+            &store::mirrors(&root),
+        )
+        .expect_err("a lapsed mirror satisfies nothing");
+        assert!(refused.contains("offline grace"), "{refused}");
+
+        super::super::round::mark_lapsed(&root, &[]);
+        assert_eq!(store::lapsed(&path), None);
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(!health.lifecycle().holds().contains_key(UNSERVABLE));
+    }
+
+    /// BUG-0424: a coordinator whose required task `mirrors.tasks` leaves out is awaited all the
+    /// same, and the plane says that is why, not that the coordinator did not answer.
+    #[test]
+    fn a_required_task_left_out_is_named_as_what_the_plane_waits_for() {
+        let root = scratch("left-out");
+        let (health, plane) = plane_in_load();
+        let mut outcome = round(&[(CP, true, true), (OTHER, true, false)]);
+        outcome.left_out.push(key(OTHER));
+        report(
+            &plane,
+            &root,
+            Some(Duration::from_secs(600)),
+            &outcome,
+            SystemTime::now(),
+        );
+        health.lifecycle().settle("data");
+        let data = health.lifecycle().component("data").expect("listed");
+        assert_eq!(data.state.as_str(), "load");
+        let reason = data.reason.unwrap_or_default();
+        assert!(reason.contains("left out by `mirrors.tasks`"), "{reason}");
+        assert!(!reason.contains("did not answer"), "{reason}");
     }
 
     #[test]

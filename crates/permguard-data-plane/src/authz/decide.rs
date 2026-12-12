@@ -159,6 +159,35 @@ impl Loading {
             ));
         }
 
+        // The coordinator's own bound, signed into the lease policy: past its offline grace, a
+        // task's mirrors are not served until it is leased again (BUG-0437).
+        if let Some(reason) = store::lapsed(&mirror.path) {
+            self.metrics.count(
+                &super::measure::REFUSALS,
+                &[(
+                    permguard_core::metrics::labels::REASON,
+                    permguard_core::codes::pdp_native::LEDGER_EXPIRED,
+                )],
+            );
+            warn!(
+                event.name = "authz.ledger_lapsed",
+                component = COMPONENT,
+                ledger = mirror.log_id().as_str(),
+                "this mirror's task is past its offline grace: refusing rather than deciding on \
+                 it"
+            );
+
+            return Err(ApiError::new(
+                ErrorClass::Unavailable,
+                permguard_core::codes::pdp_native::LEDGER_EXPIRED,
+                format!(
+                    "`{}`: {reason}: refusing to decide on a state its coordinator no longer \
+                     lets this plane serve unreached",
+                    mirror.display_name()
+                ),
+            ));
+        }
+
         // Freshness, before anything is read: a deployment that set a bound
         // gets a refusal, not an answer from a state that may have revoked
         // somebody since. A mirror with no marker — a volume fed by other
@@ -2000,9 +2029,9 @@ pub(crate) fn contested_ledger(root: &std::path::Path, zone: &str, ledger: &str)
         )
     } else {
         format!(
-            "more than one mirror answers to `{zone}/{ledger}`: neither is served until one of \
-             them is no longer followed, or an alias in `mirrors.aliases` names the authority it \
-             means"
+            "more than one mirror answers to `{zone}/{ledger}`: neither is served until an alias \
+             in `mirrors.aliases` names the authority it means, or a `mirrors.tasks` entry's \
+             `zones` and `ledgers` leave it out of all but one task"
         )
     };
     ApiError::new(

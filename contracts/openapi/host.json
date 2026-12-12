@@ -6730,7 +6730,7 @@
             "items": {
               "$ref": "#/components/schemas/HostDegraded"
             },
-            "description": "What the Host serves without.",
+            "description": "What the process serves without: the Host's capabilities, then every plane's and service's (BUG-0426).",
             "x-grpc-field": "degraded"
           },
           "components": {

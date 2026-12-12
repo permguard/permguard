@@ -959,6 +959,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Physical {
+    /// What stopped the stream, once a write did: it writes nothing more in this process, whose
+    /// journal is not opened again on what may be only the page cache (WP-5.1).
+    fn stopped(&self) -> Option<String> {
+        lock(&self.queue).failed.clone()
+    }
+
     /// Opens the stream of `key`, recovering it: the head re-derived from the segments, a torn
     /// tail cut by the journal, a rollover a crash interrupted completed, and a STATE naming
     /// another stream or run refused.

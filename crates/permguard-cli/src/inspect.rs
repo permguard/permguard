@@ -87,6 +87,10 @@ pub struct PlaneInspection {
     /// Its lifecycle phase, when it said (WP-7.4b).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// What it serves without, when it said so: a plane that is ready may still refuse part of
+    /// its work (BUG-0426).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub degraded: Vec<DegradedCapability>,
     /// The interfaces its plane document lists, each with its stage (WP-7.4b).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub interfaces: Vec<InterfaceStage>,
@@ -102,6 +106,13 @@ pub struct PlaneInspection {
     /// The commit it was built from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+}
+
+/// One capability a plane serves without, and why (BUG-0426).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DegradedCapability {
+    pub capability: String,
+    pub reason: String,
 }
 
 /// One interface a plane lists, and where it stands (WP-7.4b).
@@ -216,6 +227,7 @@ fn probe(
             live: None,
             ready: None,
             state: None,
+            degraded: Vec::new(),
             interfaces: Vec::new(),
             reported_plane: None,
             product: None,
@@ -235,6 +247,7 @@ fn probe(
                 live: answered.health.live(),
                 ready: answered.health.ready(),
                 state: answered.health.state(),
+                degraded: answered.health.degraded(),
                 interfaces,
                 reported_plane: Some(answered.info.plane),
                 product: Some(answered.info.product),
@@ -301,6 +314,8 @@ enum HealthAnswer {
         state: Option<String>,
         /// What holds readiness, when something does.
         held: Option<String>,
+        /// What it serves without.
+        degraded: Vec<DegradedCapability>,
     },
     Unknown {
         reason: &'static str,
@@ -329,6 +344,13 @@ impl HealthAnswer {
             Self::Unknown { .. } => None,
         }
     }
+
+    fn degraded(&self) -> Vec<DegradedCapability> {
+        match self {
+            Self::Known { degraded, .. } => degraded.clone(),
+            Self::Unknown { .. } => Vec::new(),
+        }
+    }
 }
 
 /// Asks a plane what it is, and then how it is.
@@ -353,6 +375,7 @@ fn read_plane(
             ready: body.ready,
             held: body.held(),
             state: body.state,
+            degraded: body.degraded,
         },
         Err(failure) => HealthAnswer::Unknown {
             reason: permguard_core::codes::client::HEALTH_UNREADABLE,
@@ -430,6 +453,14 @@ fn read_plane_grpc(
                 .and_then(|reason| reason.split_once("readiness held by "))
                 .map(|(_, held)| held.to_owned()),
             state: Some(body.state).filter(|state| !state.is_empty()),
+            degraded: body
+                .degraded
+                .into_iter()
+                .map(|degraded| DegradedCapability {
+                    capability: degraded.capability,
+                    reason: degraded.reason,
+                })
+                .collect(),
         },
         Err(status) => HealthAnswer::Unknown {
             reason: permguard_core::codes::client::HEALTH_UNREADABLE,
@@ -548,6 +579,8 @@ struct HealthBody {
     #[serde(default)]
     state: Option<String>,
     #[serde(default)]
+    degraded: Vec<DegradedCapability>,
+    #[serde(default)]
     components: Vec<ComponentBody>,
 }
 
@@ -623,6 +656,15 @@ impl Report for InspectReport {
 
             if let Some(state) = plane.state.as_deref() {
                 writeln!(out, "  state:    {}", printable(state))?;
+            }
+
+            for degraded in &plane.degraded {
+                writeln!(
+                    out,
+                    "  degraded: {}: {}",
+                    printable(&degraded.capability),
+                    printable(&degraded.reason)
+                )?;
             }
 
             // Every string a server sent is printed escaped: a document cannot write control
@@ -704,10 +746,69 @@ mod tests {
             ready: false,
             state: Some("serving".to_owned()),
             held,
+            degraded: Vec::new(),
         });
         assert!(matches!(status, Status::Degraded));
         let detail = detail.unwrap_or_default();
         assert!(detail.contains("mirror_staleness"), "{detail}");
         assert!(!detail.contains("starting up"), "{detail}");
+    }
+    /// BUG-0426: a plane that is ready and serves without a capability says so, in its report
+    /// and on the terminal, and stays ready.
+    #[test]
+    fn a_ready_plane_names_what_it_serves_without() {
+        let body: HealthBody = serde_json::from_str(
+            r#"{"live": true, "ready": true, "state": "serving", "degraded": [
+                {"capability": "mirrors:host:01a2", "reason": "past `mirrors.expire_after`"}
+            ], "components": []}"#,
+        )
+        .unwrap_or_else(|error| panic!("a health body: {error}"));
+        let health = HealthAnswer::Known {
+            live: body.live,
+            ready: body.ready,
+            state: body.state,
+            held: None,
+            degraded: body.degraded,
+        };
+        assert!(matches!(classify(&health).0, Status::Ready));
+        let report = InspectReport {
+            checked_at: "2026-12-12T00:00:00Z".to_owned(),
+            total: 1,
+            reachable: 1,
+            refused: 0,
+            ready: 1,
+            planes: vec![PlaneInspection {
+                plane: "data",
+                endpoint: Endpoint::parse("https://127.0.0.1:9094")
+                    .unwrap_or_else(|error| panic!("an endpoint: {error:?}")),
+                status: Status::Ready,
+                reason: None,
+                detail: None,
+                latency_ms: 1,
+                live: health.live(),
+                ready: health.ready(),
+                state: health.state(),
+                degraded: health.degraded(),
+                interfaces: Vec::new(),
+                reported_plane: None,
+                product: None,
+                version: None,
+                commit: None,
+            }],
+        };
+        let mut out = Vec::new();
+        report
+            .render_terminal(&mut out)
+            .unwrap_or_else(|error| panic!("renders: {error}"));
+        let out = String::from_utf8_lossy(&out);
+        assert!(
+            out.contains("  degraded: mirrors:host:01a2: past `mirrors.expire_after`"),
+            "{out}"
+        );
+        let json = serde_json::to_value(&report).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            json["planes"][0]["degraded"][0]["capability"],
+            "mirrors:host:01a2"
+        );
     }
 }

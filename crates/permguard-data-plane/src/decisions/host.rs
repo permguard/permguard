@@ -290,6 +290,28 @@ impl HostLog {
         }
     }
 
+    /// Why this log records no decision at all, as last measured: every stream it writes refuses
+    /// its decisions, past `spool.bytes` or `spool.age`, or unmeasurable, a stream a failed write
+    /// stopped among them (BUG-0417, BUG-0430). `None` while one of them still records, and
+    /// before any decision was recorded.
+    pub fn unrecordable(&self) -> Option<String> {
+        let pressure = lock(&self.pressure);
+        let mut reasons = std::collections::BTreeSet::new();
+        for held in pressure.values() {
+            reasons.insert(held.pressure?);
+        }
+        if reasons.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "every decision stream this plane writes refuses its decisions ({}): `spool_full` and \
+             `spool_age` end once its coordinator acknowledges them, `store_unavailable` once the \
+             stream can be measured again, after a restart when a failed write stopped it \
+             (`decisions.pressure_unknown`)",
+            reasons.into_iter().collect::<Vec<_>>().join(", ")
+        ))
+    }
+
     /// The pressure of the stream of `resource` as last measured, measured now the first time
     /// this log sees it or when the last measure is stale: a plane restarted beside a stream
     /// already past its bounds refuses from its first decision.
@@ -466,5 +488,95 @@ mod carry_tests {
             assert_eq!(carried[member], original[member], "{member}");
         }
         assert_eq!(carried["stream"]["id"], original["stream"]["id"]);
+    }
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_host::composition::{BuildRecords, StreamAppender, StreamReceipt};
+
+    use super::*;
+
+    /// A producer whose streams are past their bounds, or unmeasurable, as the test says.
+    #[derive(Default)]
+    struct Pressed(Mutex<BTreeMap<String, Result<&'static str, String>>>);
+
+    impl StreamAppender for Pressed {
+        fn append(&self, _: &Resource, _: &[u8]) -> Result<StreamReceipt, String> {
+            Err("not in this test".to_owned())
+        }
+
+        fn append_with(&self, _: &Resource, _: BuildRecords<'_>) -> Result<StreamReceipt, String> {
+            Err("not in this test".to_owned())
+        }
+
+        fn pressure(
+            &self,
+            resource: &Resource,
+            _: u64,
+            _: u64,
+        ) -> Result<Option<&'static str>, String> {
+            lock(&self.0)
+                .get(&resource.to_string())
+                .cloned()
+                .transpose()
+        }
+    }
+
+    /// BUG-0417: the log records no decision only while every stream it writes refuses its
+    /// decisions; one stream recording, or one acknowledged again, is enough to record.
+    #[test]
+    fn a_log_records_no_decision_only_while_every_stream_refuses() {
+        let pressed = Arc::new(Pressed::default());
+        let log = HostLog::new(
+            StreamProducer::over(pressed.clone()),
+            [1; 16],
+            Epoch {
+                version: "test".to_owned(),
+                build: None,
+                engines: BTreeMap::new(),
+                sampling: "1".to_owned(),
+            },
+            Commitment::new(*b"key", "v1"),
+            Bounds {
+                max_bytes: 1,
+                max_age_secs: 1,
+            },
+            Metrics::none(),
+        );
+        let one = Resource::ledger(crate::PLANE, "zone", "one");
+        let two = Resource::ledger(crate::PLANE, "zone", "two");
+        assert_eq!(log.unrecordable(), None, "nothing recorded yet");
+
+        let full = permguard_core::codes::stream::SPOOL_FULL;
+        lock(&pressed.0).insert(one.to_string(), Ok(full));
+        assert_eq!(log.pressure_of(&one, &one.to_string()), Some(full));
+        assert!(
+            log.unrecordable()
+                .is_some_and(|reason| reason.contains(full)),
+            "its only stream refuses"
+        );
+
+        assert_eq!(log.pressure_of(&two, &two.to_string()), None);
+        assert_eq!(log.unrecordable(), None, "another stream still records");
+
+        lock(&pressed.0).insert(two.to_string(), Err("the stream stopped".to_owned()));
+        log.measure();
+        assert!(
+            log.unrecordable().is_some_and(
+                |reason| reason.contains(permguard_core::codes::stream::STORE_UNAVAILABLE)
+            ),
+            "every stream refuses, one past its bounds and one stopped"
+        );
+
+        lock(&pressed.0).remove(&one.to_string());
+        log.measure();
+        assert_eq!(
+            log.unrecordable(),
+            None,
+            "one stream was acknowledged again"
+        );
     }
 }

@@ -1818,18 +1818,9 @@ impl Member<'_> {
         let Some((manifest, ..)) = &held.manifest else {
             return Ok(TaskState::Unleased);
         };
-        let Some(envelope) = store.lease(id, task_id)? else {
+        let Some(lease) = Self::kept_lease(store, id, task_id, boot_id)? else {
             return Ok(TaskState::Unleased);
         };
-        // This Host verified the lease when it kept it; its own file is read back as kept.
-        let sign1 = permguard_objects::cose::Sign1::decode(&envelope)
-            .map_err(|error| MembershipError::Storage(error.to_string()))?;
-        let lease = Lease::decode(sign1.payload_unverified())?;
-        // A lease of another incarnation, a restored or copied volume's predecessor, is none:
-        // this one leases again before work.
-        if lease.member_boot_id != *boot_id {
-            return Ok(TaskState::Unleased);
-        }
         // A lease of an epoch the membership has moved past grants nothing.
         if lease.epoch != manifest.epoch || held.status != Status::Active {
             return Ok(TaskState::Offline);
@@ -1847,5 +1838,50 @@ impl Member<'_> {
         } else {
             Ok(TaskState::Offline)
         }
+    }
+
+    /// When the offline grace of the task `task_id` of `id` ended, once `now` is past it: the
+    /// last lease this incarnation kept for the task has expired, and the grace the manifest in
+    /// force signs, counted from its issue, has run out (BUG-0437). `None` while the task is
+    /// leased or in its grace, and for a task never leased here.
+    ///
+    /// By time alone: a manifest revised since the lease was kept moves no bound, so a member is
+    /// never cut off by a revision its next session would lease again.
+    pub fn grace_ended(
+        store: &Store,
+        id: &[u8; 16],
+        task_id: &str,
+        boot_id: &[u8; 16],
+        now: u64,
+    ) -> Result<Option<u64>, MembershipError> {
+        let Some((manifest, ..)) = store.membership(id).and_then(|held| held.manifest) else {
+            return Ok(None);
+        };
+        let Some(lease) = Self::kept_lease(store, id, task_id, boot_id)? else {
+            return Ok(None);
+        };
+        let until = lease
+            .issued_at
+            .saturating_add(manifest.lease_policy.offline_grace_seconds);
+        Ok((now >= lease.expires_at && now >= until).then_some(until))
+    }
+
+    /// The lease this incarnation kept for the task `task_id` of `id`, when it kept one.
+    fn kept_lease(
+        store: &Store,
+        id: &[u8; 16],
+        task_id: &str,
+        boot_id: &[u8; 16],
+    ) -> Result<Option<Lease>, MembershipError> {
+        let Some(envelope) = store.lease(id, task_id)? else {
+            return Ok(None);
+        };
+        // This Host verified the lease when it kept it; its own file is read back as kept.
+        let sign1 = permguard_objects::cose::Sign1::decode(&envelope)
+            .map_err(|error| MembershipError::Storage(error.to_string()))?;
+        let lease = Lease::decode(sign1.payload_unverified())?;
+        // A lease of another incarnation, a restored or copied volume's predecessor, is none:
+        // this one leases again before work.
+        Ok((lease.member_boot_id == *boot_id).then_some(lease))
     }
 }

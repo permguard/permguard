@@ -3373,6 +3373,49 @@ impl HostApi {
         tasks
     }
 
+    /// The `policy.mirror` tasks of [`HostApi::mirror_tasks`] past their offline grace: the
+    /// last lease this Host kept for each has expired, and the grace its signed lease policy
+    /// gives has run out (BUG-0437). What they mirror is no longer served.
+    pub fn lapsed_tasks(&self) -> Vec<crate::composition::LapsedTask> {
+        let (Ok(memberships), Ok(identity)) = (self.memberships(), self.host_identity()) else {
+            return Vec::new();
+        };
+        let boot_id = identity.boot_id();
+        let now = self.time.now_secs();
+        self.mirror_tasks()
+            .into_iter()
+            .filter_map(|task| {
+                let ended = crate::membership::member::Member::grace_ended(
+                    &memberships.store,
+                    &task.membership_id,
+                    &task.task_id,
+                    &boot_id,
+                    now,
+                );
+                match ended {
+                    Ok(Some(since)) => Some(crate::composition::LapsedTask {
+                        membership_id: task.membership_id,
+                        task_id: task.task_id,
+                        since,
+                    }),
+                    Ok(None) => None,
+                    Err(error) => {
+                        tracing::warn!(
+                            event.name = "host.membership.lease_unreadable",
+                            component = "host",
+                            membership = %crate::identity::record::uuid_text(&task.membership_id),
+                            task = task.task_id.as_str(),
+                            error = %error,
+                            "the lease this Host kept for a task cannot be read: its offline \
+                             grace is judged at its next session"
+                        );
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
     /// Opens a `policy.mirror` task session for `task` and turns it into a watch from
     /// `positions` (WP-7.2c, `WatchRefs`): the coordinator answers at once, then sends the hints
     /// of refs that move past them, and heartbeats.

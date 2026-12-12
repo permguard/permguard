@@ -66,6 +66,15 @@ pub struct PlaneHealth {
     /// What the Host's line says, which names what holds readiness when something does
     /// (BUG-0195).
     pub host_reason: Option<String>,
+    /// What it serves without (BUG-0426).
+    pub degraded: Vec<Degraded>,
+}
+
+/// One capability a plane serves without, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Degraded {
+    pub capability: String,
+    pub reason: String,
 }
 
 /// How long the probe that diagnoses a failed connection waits.
@@ -438,6 +447,14 @@ impl GrpcChannel {
                             .iter()
                             .find(|component| component.component == "host")
                             .and_then(|host| host.reason.clone()),
+                        degraded: health
+                            .degraded
+                            .into_iter()
+                            .map(|degraded| Degraded {
+                                capability: degraded.capability,
+                                reason: degraded.reason,
+                            })
+                            .collect(),
                         state: health.state,
                     });
                 Ok((
@@ -468,6 +485,14 @@ impl GrpcChannel {
                             .iter()
                             .find(|component| component.component == "host")
                             .and_then(|host| host.reason.clone()),
+                        degraded: health
+                            .degraded
+                            .into_iter()
+                            .map(|degraded| Degraded {
+                                capability: degraded.capability,
+                                reason: degraded.reason,
+                            })
+                            .collect(),
                         state: health.state,
                     });
                 Ok((

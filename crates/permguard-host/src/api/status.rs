@@ -154,12 +154,27 @@ impl HostApi {
 
     /// The status document, once the caller is admitted.
     fn status_view(&self) -> StatusView {
-        let report = self.health.lifecycle().report(HOST);
+        let lifecycle = self.health.lifecycle();
+        let report = lifecycle.report(HOST);
+        // What the process serves without: the Host's own capabilities, then every Plane's and
+        // service's, which their own `/health` reports and an operator reads here (BUG-0426).
+        let degraded = report
+            .degraded
+            .into_iter()
+            .chain(
+                lifecycle
+                    .components()
+                    .into_iter()
+                    .filter(|component| component.name != HOST)
+                    .flat_map(|component| component.degraded),
+            )
+            .map(Into::into)
+            .collect();
         StatusView {
             live: self.health.is_live(),
             ready: self.health.is_ready(),
             state: report.state.to_owned(),
-            degraded: report.degraded.into_iter().map(Into::into).collect(),
+            degraded,
             components: report.components.into_iter().map(Into::into).collect(),
             assurance: self.assurance.clone(),
             peer_sessions: self.peer_sessions(),
@@ -214,5 +229,40 @@ mod tests {
             .status(&actor("spiffe://acme/reader"))
             .expect_err("no grant");
         assert!(matches!(refused, Refusal::Denied(_)));
+    }
+
+    /// BUG-0426: what a Plane serves without is in the Host's status, beside what the Host
+    /// serves without, and leaves it once restored.
+    #[test]
+    fn the_status_names_what_every_plane_serves_without() {
+        let api = facade("status-degraded");
+        let lifecycle = api.health.lifecycle();
+        lifecycle.enter(
+            "data",
+            permguard_core::lifecycle::Kind::Plane,
+            true,
+            permguard_core::lifecycle::Phase::Serving,
+        );
+        lifecycle.degrade("data", "mirrors:host:01a2", "past `mirrors.expire_after`");
+        lifecycle.hold_as("decisions", "decisions.recordable", "spool_full");
+
+        let status = api.status(&admin()).expect("the administrator reads it");
+        assert_eq!(
+            status.degraded,
+            vec![
+                DegradedView {
+                    capability: "decisions.recordable".to_owned(),
+                    reason: "spool_full".to_owned(),
+                },
+                DegradedView {
+                    capability: "mirrors:host:01a2".to_owned(),
+                    reason: "past `mirrors.expire_after`".to_owned(),
+                },
+            ]
+        );
+
+        lifecycle.restore("data", "mirrors:host:01a2");
+        let status = api.status(&admin()).expect("the administrator reads it");
+        assert_eq!(status.degraded.len(), 1, "{:?}", status.degraded);
     }
 }

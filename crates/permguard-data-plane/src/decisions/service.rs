@@ -24,10 +24,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use permguard_core::{BoxFuture, PlaneContext, PlaneTask, future::ready};
+use permguard_core::{BoxFuture, PlaneContext, PlaneHealth, PlaneTask, future::ready};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tracing::error;
+use tracing::{error, info, warn};
 
 const COMPONENT: &str = "data-plane";
 
@@ -123,7 +123,7 @@ impl PlaneTask for DecisionService {
                 ));
             }
             let (stop, stopped) = watch::channel(false);
-            let tasks = vec![tokio::spawn(measure(log, stopped))];
+            let tasks = vec![tokio::spawn(measure(log, context.health(), stopped))];
 
             *self
                 .running
@@ -155,16 +155,110 @@ impl PlaneTask for DecisionService {
     }
 }
 
+/// The key and capability readiness is held under while the log records no decision.
+const UNRECORDABLE: &str = "decisions";
+const UNRECORDABLE_CAPABILITY: &str = "decisions.recordable";
+
 /// Measures `log`'s pressure every [`MEASURE_EVERY`] until stopped, off the runtime's threads:
 /// the measure reads journals.
-async fn measure(log: Arc<super::HostLog>, mut stopped: watch::Receiver<bool>) {
+///
+/// While every stream the log writes refuses its decisions, the plane answers none: the
+/// process's readiness is held, so a balancer sends the requests to a replica that answers, and
+/// released at the first measure that finds a stream recording again (BUG-0417). One stream
+/// still recording keeps the plane ready, as one servable mirror does (BUG-0046).
+async fn measure(
+    log: Arc<super::HostLog>,
+    health: PlaneHealth,
+    mut stopped: watch::Receiver<bool>,
+) {
+    let mut held = false;
     loop {
         tokio::select! {
             _ = tokio::time::sleep(MEASURE_EVERY) => {
                 let log = Arc::clone(&log);
-                let _ = tokio::task::spawn_blocking(move || log.measure()).await;
+                let measured = tokio::task::spawn_blocking(move || {
+                    log.measure();
+                    log.unrecordable()
+                })
+                .await;
+                if let Ok(unrecordable) = measured {
+                    held = hold_unrecordable(&health, held, unrecordable);
+                }
             }
             _ = stopped.changed() => break,
         }
+    }
+    hold_unrecordable(&health, held, None);
+}
+
+/// Holds readiness for `unrecordable`, or releases it, saying so when that changes; answers
+/// whether it is held.
+fn hold_unrecordable(health: &PlaneHealth, held: bool, unrecordable: Option<String>) -> bool {
+    match unrecordable {
+        Some(reason) => {
+            if !held {
+                warn!(
+                    event.name = "decisions.unrecordable",
+                    component = COMPONENT,
+                    reason = reason.as_str(),
+                    "readiness held: this plane records no decision, and refuses every one"
+                );
+            }
+            health.hold(UNRECORDABLE, UNRECORDABLE_CAPABILITY, reason);
+            true
+        }
+        None => {
+            if held {
+                info!(
+                    event.name = "decisions.recordable",
+                    component = COMPONENT,
+                    "readiness released: this plane records decisions again"
+                );
+            }
+            health.release(UNRECORDABLE, UNRECORDABLE_CAPABILITY);
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use permguard_core::Health;
+    use permguard_core::lifecycle::{HOST, Kind, Phase};
+
+    use super::*;
+
+    /// BUG-0417: a plane whose log records no decision is not ready, its Host's line naming why,
+    /// and is ready again once it records; a stopped service leaves nothing held.
+    #[test]
+    fn readiness_is_held_while_the_log_records_no_decision() {
+        let health = Health::new();
+        health
+            .lifecycle()
+            .enter("data", Kind::Plane, true, Phase::Serving);
+        health.lifecycle().advance(HOST, Phase::Serving);
+        let plane = PlaneHealth::new(health.clone(), "data");
+        assert!(plane.is_ready());
+
+        let held = hold_unrecordable(&plane, false, Some("spool_full".to_owned()));
+        assert!(held);
+        assert!(!plane.is_ready(), "a plane refusing every decision");
+        let host = plane
+            .report()
+            .components
+            .into_iter()
+            .find(|component| component.component == HOST)
+            .expect("the Host");
+        assert!(
+            host.reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("readiness held by decisions")),
+            "{:?}",
+            host.reason
+        );
+
+        let held = hold_unrecordable(&plane, held, None);
+        assert!(!held);
+        assert!(plane.is_ready(), "a plane recording again");
     }
 }

@@ -146,6 +146,8 @@ dataPlane:
   #   expire_after: "0s"     # how old it may grow before this plane refuses to answer from the
   #                          # mirror (503). A revocation that matters makes "indefinitely" wrong;
   #                          # a flaky link makes "minutes" wrong — this is the deployment's number.
+  #                          # The coordinator's own bound applies besides: past the offline grace
+  #                          # its lease policy signs, a task's mirrors are refused the same way.
   #   ready_without_mirrors: "false"  # with no mirror it can answer from — no coordinator answered
   #                          # yet, or every mirror past expire_after — this plane is not ready;
   #                          # "true" keeps it ready. A coordinator answering with nothing to
@@ -164,7 +166,8 @@ dataPlane:
   #       ledger: "main-ledger"
   #       authority: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"  # the coordinator Host's id
   #   tasks:                 # the membership tasks, each followed whole unless named here;
-  #                          # naming any follows only those named
+  #                          # naming any follows only those named; a required task left out
+  #                          # still holds the plane in load until its membership ends
   #     - membership: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"  # as `host members list` shows it
   #       task: "policy-mirror"
   #       zones: ["acme"]

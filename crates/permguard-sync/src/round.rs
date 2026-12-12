@@ -69,6 +69,9 @@ pub struct Outcome {
     /// The coordinators, by source key, whose listing stayed incomplete this round: the ledgers
     /// past the ones they named are neither mirrored nor reaped (BUG-0448).
     pub incomplete: Vec<String>,
+    /// The coordinators, by source key, a required task of which `mirrors.tasks` leaves out:
+    /// awaited all the same, and said so (BUG-0424).
+    pub left_out: Vec<String>,
     /// What became of reap candidates this round, each `(action, mirror)`, the mirror by its label
     /// (WP-7.2d): `mirror.tombstoned`, `mirror.restored` or `mirror.reaped`, for the audit trail.
     pub candidacy: Vec<(&'static str, String)>,
@@ -294,6 +297,9 @@ pub async fn run(context: Arc<Context>) -> Outcome {
             outcome.coordinators.push((key, coordinator.required));
         }
         for (key, required) in left_out {
+            if !outcome.left_out.contains(&key) {
+                outcome.left_out.push(key.clone());
+            }
             match outcome
                 .coordinators
                 .iter_mut()
@@ -347,6 +353,11 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     let (reaped, candidacy) = reap(&context, &wanted, &answered, &listed_whole, &known);
     outcome.reaped = reaped;
     outcome.candidacy = candidacy;
+    // Once this round's sessions leased what they could: the mirrors of a task past its offline
+    // grace are not served until its coordinator leases it again (BUG-0437).
+    if let Some(tasks) = &context.tasks {
+        mark_lapsed(&context.root, &tasks.lapsed_tasks());
+    }
     // Two mirrors answering to one name are refused at the decision path: said here too, every
     // round, so the contest is seen before a request is refused over it (WP-7.2a).
     for ((zone, ledger), claimants) in permguard_mirror::held::contests(&context.root) {
@@ -363,7 +374,8 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                 &ledger
             ),
             "more than one mirror answers to this ledger's names: neither is served until one of \
-             them is no longer followed (`mirrors.tasks`, `mirrors.local`); mirrors of two \
+             them is no longer followed, the `zones` and `ledgers` of `mirrors.tasks` or \
+             `mirrors.local` leaving it out of all but one task; mirrors of two \
              authorities are told apart by an alias in `mirrors.aliases`, and two of one \
              authority, a ledger deleted or replaced under the same names, by the round that \
              removes the one its coordinator deleted or replaced"
@@ -692,6 +704,57 @@ pub fn task_label(task: &permguard_host::composition::MirrorTask) -> String {
         permguard_host::identity::record::uuid_text(&task.membership_id),
         task.task_id
     )
+}
+
+/// Marks every mirror a task of `lapsed` listed as lapsed, and clears the mark of every other
+/// (BUG-0437): the coordinator signed how long its policies are served unreached.
+pub(crate) fn mark_lapsed(
+    root: &std::path::Path,
+    lapsed: &[permguard_host::composition::LapsedTask],
+) {
+    for mirror in permguard_mirror::held::mirrors(root) {
+        let lapse = mirror.identity.task.as_deref().and_then(|label| {
+            lapsed.iter().find(|task| {
+                label
+                    == format!(
+                        "{}/{}",
+                        permguard_host::identity::record::uuid_text(&task.membership_id),
+                        task.task_id
+                    )
+            })
+        });
+        let Some(task) = lapse else {
+            permguard_mirror::held::clear_lapsed(&mirror.path);
+            continue;
+        };
+        if permguard_mirror::held::lapsed(&mirror.path).is_some() {
+            continue;
+        }
+        let reason = format!(
+            "its coordinator has not leased its task `{}` since the offline grace its lease \
+             policy signs (`offline_grace_seconds`) ended at {}",
+            task.task_id,
+            permguard_core::time::to_rfc3339(i64::try_from(task.since).unwrap_or(i64::MAX))
+        );
+        warn!(
+            event.name = "sync.mirror_lapsed",
+            component = COMPONENT,
+            ledger = mirror.log_id().as_str(),
+            reason = reason.as_str(),
+            "a mirror's task is past its offline grace: it is not served until its coordinator \
+             leases the task again"
+        );
+        if let Err(error) = permguard_mirror::held::mark_lapsed(&mirror.path, &reason) {
+            error!(
+                event.name = "sync.mirror_lapse_unrecorded",
+                component = COMPONENT,
+                ledger = mirror.log_id().as_str(),
+                error = error.as_str(),
+                "a mirror past its task's offline grace could not be marked: the next round tries \
+                 again"
+            );
+        }
+    }
 }
 
 /// Mirrors one ledger, within its deadline, and prepares it for serving.

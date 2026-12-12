@@ -372,6 +372,24 @@ async fn an_expired_lease_ends_the_session_and_the_member_falls_to_grace_then_of
         Member::task_state(&m.host.store, &id, "events", &boot, lease.issued_at).expect("a state"),
         TaskState::Unleased
     );
+    // BUG-0437: the grace ends once, at the bound the lease policy signs, and only for a task
+    // this incarnation leased.
+    let ended =
+        |at| Member::grace_ended(&m.host.store, &id, "decisions", &boot, at).expect("a bound");
+    assert_eq!(ended(lease.expires_at), None, "in its grace");
+    assert_eq!(ended(lease.issued_at + 599), None, "in its grace");
+    assert_eq!(ended(lease.issued_at + 600), Some(lease.issued_at + 600));
+    assert_eq!(
+        Member::grace_ended(&m.host.store, &id, "events", &boot, u64::MAX).expect("a bound"),
+        None,
+        "never leased"
+    );
+    assert_eq!(
+        Member::grace_ended(&m.host.store, &id, "decisions", &[0xee; 16], u64::MAX)
+            .expect("a bound"),
+        None,
+        "leased by another incarnation"
+    );
 }
 
 #[tokio::test]

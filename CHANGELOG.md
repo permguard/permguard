@@ -51,6 +51,22 @@ is cut.
 - **The sessions an instance killed left open no longer suspend a member or hold its task's concurrency.**
   On `postgresql-s3` a session row outlived an instance killed without closing it until its lease ended, an hour: a member restarted then was taken for a clone and every membership suspended, and a task at its `max_concurrency` refused every new session (`task_busy`).
   Every instance now holds a presence in the database while it runs, which the database lets go when its connection ends; the sessions of an instance that no longer holds it meet no incarnation, count against no concurrency, are not listed by `host members sessions`, and are removed by the next open (BUG-0405, BUG-0406).
+- **A decision stream a failed write stopped is refused, not measured as if it could record.**
+  One append that failed, a full volume among others, stops the stream until the process starts again: its journal is not reopened on what may be only the page cache.
+  Its pressure measure answered as if it could still record; it is now refused, `store_unavailable`, said by `decisions.pressure_unknown`, so the plane's readiness is held as below (BUG-0430).
+- **A data plane that records no decision is not ready.**
+  A plane whose every decision stream refused its decisions, past `spool.bytes` or `spool.age` with its coordinator down, or unmeasurable, answered `ready` while it refused every decision, so a balancer kept sending it requests.
+  Readiness is now held while every stream it writes refuses, a stopped one among them, the Host's line naming `decisions.recordable` and the reason, `decisions.unrecordable` at WARN, and released at the first measure that finds one recording again, `decisions.recordable` at INFO (BUG-0417).
+- **`host status` and `inspect` name what a plane serves without.**
+  A data plane refusing a lost coordinator's ledgers `ledger_expired` said so only in its own `/health`: `host status` listed the Host's degraded capabilities alone, and `inspect` printed none.
+  `host status` now lists in `degraded` the Host's capabilities, then every plane's and service's; `inspect` prints each as a `degraded:` line and adds them to its JSON as `degraded` (BUG-0426).
+- **A required task `mirrors.tasks` leaves out is named as what the plane waits for.**
+  A coordinator whose required `policy.mirror` task the file leaves out is still awaited, as its signed manifest says, but the plane in load blamed it for not answering, and the refusal of a contested ledger advised leaving a task out without saying it keeps the plane in load.
+  The reason now says the required task is left out and how to end the wait, following it again or ending its membership, and the contested refusal names the two ways out that leave the plane ready, an alias in `mirrors.aliases` or a `mirrors.tasks` entry whose `zones` and `ledgers` leave the ledger out of all but one task (BUG-0424).
+- **A member stops serving a coordinator's policies past the offline grace that coordinator signed.**
+  The lease policy's `offline_grace_seconds`, "how long a member keeps serving unreached", was never applied: a data plane cut off from its coordinator served its mirrors for as long as `mirrors.expire_after` allowed, by default forever, and nothing said the task was offline.
+  Once the last lease a member kept for a `policy.mirror` task has expired and the grace counted from its issue has passed, the round marks the task's mirrors, `sync.mirror_lapsed` at WARN: their ledgers are refused `ledger_expired`, naming the grace, they count as unservable for readiness, and the round that leases the task again serves them again.
+  The default grace is 86400 seconds; a task this Host never leased, or leased under another incarnation, is not bounded by it (BUG-0437).
 - **An offline command given a `postgresql-s3` server configuration never acts on the volume it is also given.**
   `host holds add|release|list|verify`, `host identity reset plan|run` and `migrate status` with `--volume` and a `--server-config` naming `postgresql-s3` acted on the directory, where that server never looks, and reported success.
   They now answer `storage_backend_unsupported` and leave the volume as it was; `host identity provision` and `host grants bootstrap` act on the database, as they did without `--volume` (BUG-0347).

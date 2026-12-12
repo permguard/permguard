@@ -991,6 +991,14 @@ impl<C: RecordCodec> Producer<C> {
         use permguard_host::composition::PressureMeasure;
         let signer = self.signer_ring()?;
         let physical = self.physical(resource)?;
+        // A stream a failed write stopped records nothing until the process starts again: not a
+        // pressure that ends with an acknowledgement, a measure that fails, which a Plane refuses
+        // its records on (BUG-0430).
+        if let Some(failed) = physical.stopped() {
+            return Err(StreamError::Invalid(format!(
+                "the stream stopped: {failed}"
+            )));
+        }
         let runs = physical.runs(signer, &self.descriptor)?;
         // What the measure needs of the writer, taken under its lock and released before the
         // journal is read: a measure never stalls the flushes behind it (WP-6.1, after the
