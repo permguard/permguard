@@ -3807,6 +3807,8 @@ impl HostApi {
                 "the invitation's coordinator is not `https://<host>:<port>`",
             ));
         }
+        crate::membership::peer_address(&handoff.coordinator.address)
+            .map_err(|why| invalid(format!("the invitation's coordinator address: {why}")))?;
         if !handoff.coordinator.fingerprint.eq_ignore_ascii_case(pin) {
             return Err(invalid(
                 "the invitation names another coordinator than the pinned fingerprint",

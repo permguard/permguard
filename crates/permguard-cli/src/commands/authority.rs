@@ -69,7 +69,7 @@ fn authority_as(
     bearer: Option<Credential>,
     trace: &Trace,
 ) -> Result<Box<dyn Authority + Send + Sync>, Failure> {
-    let url = crate::client_token::authority_endpoint(globals, store).ok_or_else(|| {
+    let url = crate::client_token::authority_endpoint(globals, store)?.ok_or_else(|| {
         Failure::usage(
             "the Authority Plane is reached at --authority-endpoint or \
              auth.client.authority_endpoint",
@@ -412,7 +412,7 @@ fn token(
                  auth.client.secret_file",
             )
         })?;
-    let url = crate::client_token::authority_endpoint(globals, &store)
+    let url = crate::client_token::authority_endpoint(globals, &store)?
         .ok_or_else(|| Failure::usage("the Authority Plane is reached at --authority-endpoint"))?;
     let tls = crate::client_token::authority_tls(globals, &store, trace)?;
     let reserved = Reserved::claim(&rooted_file(globals, out))?;

@@ -3754,6 +3754,9 @@ fn a_peer_address_is_a_scheme_a_host_and_a_port() {
         ("https://127.0.0.1:5444", "https://127.0.0.1:5444"),
         ("https://[::1]:5444", "https://[::1]:5444"),
         ("https://cp-1:65535", "https://cp-1:65535"),
+        ("https://1.2.3.4:5444", "https://1.2.3.4:5444"),
+        ("https://cp1.internal:5444", "https://cp1.internal:5444"),
+        ("https://9cp.internal:5444", "https://9cp.internal:5444"),
     ] {
         assert_eq!(super::peer_address(address).as_deref(), Ok(canonical));
     }
@@ -3778,10 +3781,23 @@ fn a_peer_address_is_a_scheme_a_host_and_a_port() {
         "https://c p:5444",
         "https://-cp:5444",
         "https://cp..internal:5444",
+        // Numeric hosts that are not IPv4 addresses, and a label past 63 bytes: the member's TLS
+        // client refuses each as a server name, so the invitation is refused too (BUG-0370).
+        "https://999.1.1.1:5444",
+        "https://1.2.3.4.5:5444",
+        "https://127.1:5444",
+        "https://0x7f.0.0.1:5444",
+        "https://5444:5444",
+        "https://cp.internal.1:5444",
     ] {
         let why = super::peer_address(address).expect_err(address);
         assert!(why.contains("https://<host>:<port>"), "{address}: {why}");
     }
+    let long = format!("https://{}.internal:5444", "a".repeat(64));
+    let why = super::peer_address(&long).expect_err("a label of 64 bytes");
+    assert!(why.contains("a DNS name or an IP address"), "{why}");
+    let longest = format!("https://{}.internal:5444", "a".repeat(63));
+    assert!(super::peer_address(&longest).is_ok(), "a label of 63 bytes");
 }
 
 /// BUG-0289: an enrollment asking for a name another live member Host holds is refused

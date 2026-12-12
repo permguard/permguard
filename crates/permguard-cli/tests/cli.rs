@@ -2792,6 +2792,69 @@ fn an_ambiguous_request_is_refused_by_check_and_test() {
     // (BUG-0012).
 }
 
+/// BUG-0420: `check --context` is part of the request, read under the rules `-f` reads it under:
+/// a member named twice and a fraction that rounds to a whole double are refused, exit 64,
+/// before anything is asked, rather than sent as the copy a JSON reader keeps.
+#[test]
+fn an_inline_context_is_refused_as_a_request_file_is() {
+    let dir = scratch("ambiguous-context");
+    let check = |context: &str| {
+        run(
+            &dir,
+            &[
+                "check",
+                "--subject",
+                "User:dave",
+                "--action",
+                "write",
+                "--resource",
+                "Document:budget",
+                "--context",
+                context,
+                "--zone",
+                "z",
+                "--ledger",
+                "l",
+                "--data-endpoint",
+                "http://127.0.0.1:1",
+            ],
+        )
+    };
+
+    for (repeated, path) in [
+        (r#"{"a":1,"a":2}"#, "context.a"),
+        (
+            r#"{"time":"ok","nested":{"b":1,"b":1}}"#,
+            "context.nested.b",
+        ),
+    ] {
+        let checked = check(repeated);
+        assert_eq!(checked.status.code(), Some(64), "{}", stderr(&checked));
+        assert!(
+            stderr(&checked).contains(&format!("member `{path}` appears twice")),
+            "{repeated}: {}",
+            stderr(&checked)
+        );
+    }
+
+    let rounded = check(r#"{"amount":4.9999999999999999}"#);
+    assert_eq!(rounded.status.code(), Some(64), "{}", stderr(&rounded));
+    assert!(
+        stderr(&rounded).contains("`4.9999999999999999` is not a whole number"),
+        "{}",
+        stderr(&rounded)
+    );
+
+    // A context with each member once is sent: it fails at the unreachable endpoint instead.
+    let sent = check(r#"{"a":1,"amount":5}"#);
+    assert!(
+        !stderr(&sent).contains("appears twice") && !stderr(&sent).contains("not a whole number"),
+        "{}",
+        stderr(&sent)
+    );
+    assert_ne!(sent.status.code(), Some(0), "{}", stderr(&sent));
+}
+
 /// DEC-0002 (BUG-0015, BUG-0030, BUG-0048, BUG-0205): a policy is never hidden in silence — not
 /// by a name entry reaching into a partition, not behind a link, not in a folder named like OS
 /// noise, not in a declared partition an entry hides whole.
@@ -3213,6 +3276,183 @@ fn an_invalid_tls_server_name_is_refused_where_it_is_given() {
         let output = run(&dir, &["config", "set", "tls.server_name", value]);
         assert!(output.status.success(), "{value}: {}", stderr(&output));
     }
+}
+
+/// BUG-0371: `auth.client.authority_endpoint` is an endpoint, read by the parser every command
+/// reads it with: `config set` refuses what a command would refuse, naming the key and leaving
+/// the file as it was, and a bad value already stored is refused naming the key and the file.
+#[test]
+fn an_invalid_authority_endpoint_is_refused_where_it_is_given() {
+    let dir = scratch("authority-endpoint");
+    let key = "auth.client.authority_endpoint";
+    for value in [
+        "ftp://127.0.0.1:41403",
+        "https://u:p@127.0.0.1:41403",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:1#frag",
+        "https://127.0.0.1:1?x=1",
+    ] {
+        let output = run(&dir, &["config", "set", key, value]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{value}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(key),
+            "{value}: {}",
+            stderr(&output)
+        );
+        assert!(
+            !dir.join("cli-config.yml").exists()
+                || !std::fs::read_to_string(dir.join("cli-config.yml"))
+                    .expect("read")
+                    .contains("authorityEndpoint"),
+            "{value}: the file is unchanged"
+        );
+    }
+    for value in ["https://127.0.0.1:41403", "grpcs://authority.internal:9443"] {
+        let output = run(&dir, &["config", "set", key, value]);
+        assert!(output.status.success(), "{value}: {}", stderr(&output));
+    }
+
+    // A value written to the file by hand is refused by the command that reads it, naming the key
+    // and the file, before anything is sent.
+    std::fs::write(
+        dir.join("cli-config.yml"),
+        "auth:\n  client:\n    authorityEndpoint: \"https://u:p@127.0.0.1:1\"\n",
+    )
+    .expect("written");
+    let output = run(&dir, &["authority", "service-accounts", "list"]);
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(
+        said.contains("`auth.client.authority_endpoint` in") && said.contains("cli-config.yml"),
+        "{said}"
+    );
+}
+
+/// BUG-0372: `config get` and `config show` report the value a command run with the same flags
+/// would use: a global flag that maps to a key is reported as the flag's, marked `flag`, over the
+/// environment and the file; without the flag the other layers are reported as before.
+#[test]
+fn config_reports_the_flags_of_its_invocation() {
+    let dir = scratch("config-flags");
+    let get = |vars: &[(&str, &str)], args: &[&str]| {
+        let output = run_with(&dir, vars, args);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        let report: serde_json::Value =
+            serde_json::from_str(&stdout(&output)).expect("a JSON report");
+        (
+            report["value"].as_str().expect("a value").to_owned(),
+            report["origin"].as_str().expect("an origin").to_owned(),
+        )
+    };
+    let env_name = [("PERMGUARD_TLS_SERVER_NAME", "env.example")];
+    assert_eq!(
+        get(
+            &env_name,
+            &[
+                "--tls-server-name",
+                "flag.example",
+                "-o",
+                "json",
+                "config",
+                "get",
+                "tls.server_name"
+            ]
+        ),
+        ("flag.example".to_owned(), "flag".to_owned())
+    );
+    assert_eq!(
+        get(
+            &env_name,
+            &["-o", "json", "config", "get", "tls.server_name"]
+        ),
+        ("env.example".to_owned(), "environment".to_owned())
+    );
+    assert_eq!(
+        get(
+            &[("PERMGUARD_AUTHORITY_ENDPOINT", "https://127.0.0.1:41499")],
+            &[
+                "--authority-endpoint",
+                "https://127.0.0.1:41498",
+                "-o",
+                "json",
+                "config",
+                "get",
+                "auth.client.authority_endpoint"
+            ]
+        ),
+        ("https://127.0.0.1:41498".to_owned(), "flag".to_owned())
+    );
+    assert_eq!(
+        get(
+            &[],
+            &[
+                "--access-key",
+                "K1",
+                "-o",
+                "json",
+                "config",
+                "get",
+                "auth.client.access_key"
+            ]
+        ),
+        ("K1".to_owned(), "flag".to_owned())
+    );
+    // A path clap also reads from its variable: the variable's value is the environment's.
+    assert_eq!(
+        get(
+            &[("PERMGUARD_TLS_CA_FILE", "/env/ca.pem")],
+            &["-o", "json", "config", "get", "tls.ca_file"]
+        ),
+        ("/env/ca.pem".to_owned(), "environment".to_owned())
+    );
+    assert_eq!(
+        get(
+            &[("PERMGUARD_TLS_CA_FILE", "/env/ca.pem")],
+            &[
+                "--tls-ca-file",
+                "/flag/ca.pem",
+                "-o",
+                "json",
+                "config",
+                "get",
+                "tls.ca_file"
+            ]
+        ),
+        ("/flag/ca.pem".to_owned(), "flag".to_owned())
+    );
+
+    let output = run_with(
+        &dir,
+        &[],
+        &[
+            "--tls-ca-file",
+            "/flag/ca.pem",
+            "-o",
+            "json",
+            "config",
+            "show",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    let ca = report["settings"]
+        .as_array()
+        .expect("settings")
+        .iter()
+        .find(|setting| setting["key"] == "tls.ca_file")
+        .expect("tls.ca_file");
+    assert_eq!(
+        (&ca["value"], &ca["origin"]),
+        (
+            &serde_json::json!("/flag/ca.pem"),
+            &serde_json::json!("flag")
+        )
+    );
 }
 
 /// BUG-0252, DEC-0006: `--timeout 0` is refused, naming the option, rather than waiting a second
@@ -3734,8 +3974,8 @@ fn completion_ends_cleanly_when_its_reader_stops_early() {
     assert!(stdout(&whole).contains("permguard"), "the whole script");
 }
 
-/// BUG-0243, DEC-0006: `decisions get` and `decisions signers` refuse the options of `list` they
-/// would not apply, naming them, before anything is read.
+/// BUG-0243, DEC-0006: `decisions get` refuses the options of `list` it would not apply, naming
+/// them, before anything is read; `decisions signers` takes none of them (BUG-0378).
 #[test]
 fn decisions_get_and_signers_refuse_what_they_do_not_apply() {
     let dir = scratch("decisions-get-options");
@@ -3763,15 +4003,6 @@ fn decisions_get_and_signers_refuse_what_they_do_not_apply() {
             "--decision",
             "deny",
         ][..],
-        &[
-            "decisions",
-            "signers",
-            "--pdp",
-            "p",
-            "--instance",
-            "i",
-            "--verify",
-        ][..],
     ] {
         let output = run(&dir, args);
         assert_eq!(
@@ -3785,6 +4016,68 @@ fn decisions_get_and_signers_refuse_what_they_do_not_apply() {
             "{}",
             stderr(&output)
         );
+    }
+}
+
+/// BUG-0378: `decisions signers` names the keys of one producer run, so an offset, a page size, a
+/// scope, a filter or a check it would not honour is refused, exit 64, naming it, rather than
+/// answered as if it had been applied; its help lists only what it takes.
+#[test]
+fn decisions_signers_take_only_what_they_honour() {
+    let dir = scratch("decisions-signers-options");
+    for given in [
+        &["--from", "not-an-offset"][..],
+        &["--limit", "1"][..],
+        &["--zone", "nozone"][..],
+        &["--ledger", "noledger"][..],
+        &["--since", "2026-08-01T00:00:00Z"][..],
+        &["--decision", "deny"][..],
+        &["--verify"][..],
+        &["--keys", "k.json"][..],
+        &["--ignore-workspace"][..],
+    ] {
+        let mut args = vec![
+            "decisions",
+            "signers",
+            "--pdp",
+            "p",
+            "--instance",
+            "i",
+            "--control-endpoint",
+            "http://127.0.0.1:1",
+        ];
+        args.extend_from_slice(given);
+        let output = run(&dir, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{given:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(&format!("unexpected argument '{}'", given[0])),
+            "{given:?}: {}",
+            stderr(&output)
+        );
+    }
+    let help = run(&dir, &["decisions", "signers", "--help"]);
+    assert!(help.status.success(), "{}", stderr(&help));
+    let help = stdout(&help);
+    for taken in ["--pdp", "--instance", "--from-seq", "--until-seq"] {
+        assert!(help.contains(taken), "{taken}: {help}");
+    }
+    for refused in [
+        "--from ",
+        "--limit",
+        "--zone",
+        "--ledger",
+        "--since",
+        "--decision",
+        "--verify",
+        "--keys",
+        "--ignore-workspace",
+    ] {
+        assert!(!help.contains(refused), "{refused}: {help}");
     }
 }
 
@@ -3917,8 +4210,9 @@ fn a_decision_export_archive_refuses_the_filters_it_would_ignore() {
     );
 }
 
-/// BUG-0131: `decisions signers` reads one producer run's signers; asked for a ledger it says
-/// why that is not offered and how to name a run, exit 64, before anything is read.
+/// BUG-0131: `decisions signers` reads one producer run's signers; asked without one, as for the
+/// workspace's ledger, it says why a ledger is not offered and how to name a run, exit 64, before
+/// anything is read.
 #[test]
 fn decision_signers_for_a_ledger_say_how_to_name_a_run() {
     let dir = scratch("decision-signers");
@@ -3927,10 +4221,6 @@ fn decision_signers_for_a_ledger_say_how_to_name_a_run() {
         &[
             "decisions",
             "signers",
-            "--zone",
-            "z",
-            "--ledger",
-            "l",
             "--control-endpoint",
             "http://127.0.0.1:1",
         ],

@@ -58,12 +58,19 @@ impl From<settings::Error> for Error {
 ///
 /// The origin is the point. A `show` that prints values alone answers "what is configured" and
 /// leaves the question an operator actually has — *why is it that, and where do I change it* — to be
-/// answered by reading three places by hand.
-pub fn show(store: &Store) -> ShowReport {
+/// answered by reading three places by hand. `flag` is the value a flag of this invocation gives a
+/// key, so the report is what a command run with the same flags would use (BUG-0372).
+pub fn show(store: &Store, flag: &dyn Fn(&str) -> Option<String>) -> ShowReport {
     let settings = settings::SETTINGS
         .iter()
         .map(|setting| {
-            let resolved = settings::resolve(setting, store.file(), None, &settings::environment);
+            let given = flag(setting.key);
+            let resolved = settings::resolve(
+                setting,
+                store.file(),
+                given.as_deref(),
+                &settings::environment,
+            );
 
             SettingReport {
                 key: setting.key,
@@ -83,10 +90,20 @@ pub fn show(store: &Store) -> ShowReport {
     }
 }
 
-/// Reports one value, and nothing else.
-pub fn get(store: &Store, key: &str) -> Result<GetReport, Error> {
+/// Reports one value, and nothing else: a flag's, as [`show`] does.
+pub fn get(
+    store: &Store,
+    key: &str,
+    flag: &dyn Fn(&str) -> Option<String>,
+) -> Result<GetReport, Error> {
     let setting = require(key)?;
-    let resolved = settings::resolve(setting, store.file(), None, &settings::environment);
+    let given = flag(setting.key);
+    let resolved = settings::resolve(
+        setting,
+        store.file(),
+        given.as_deref(),
+        &settings::environment,
+    );
 
     Ok(GetReport {
         key: setting.key,
@@ -183,7 +200,9 @@ fn require(key: &str) -> Result<&'static Setting, Error> {
 /// A configuration file that accepts anything moves the mistake from the command that made it to
 /// whatever command runs next, which is where it is hardest to understand.
 fn validate(setting: &Setting, value: &str) -> Result<(), Error> {
-    if setting.key.ends_with(".endpoint") {
+    // The Authority Plane's endpoint is an endpoint like the planes', read by the same parser
+    // (BUG-0371).
+    if setting.key.ends_with(".endpoint") || setting.key == "auth.client.authority_endpoint" {
         Endpoint::parse(value).map_err(|error| Error::InvalidValue {
             key: setting.key.to_owned(),
             detail: error.to_string(),

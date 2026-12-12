@@ -8,7 +8,9 @@
 //! whatever its shape, never as a malformed archive of this one. A file that begins as JSON is
 //! JSON, and its own error is the one reported. Nesting deeper than an export ever holds is
 //! refused by a single pass before any parser runs: the YAML parser's time grows faster than the
-//! nesting it is given.
+//! nesting it is given. A JSON object naming a member twice is refused, as the YAML parser refuses
+//! a key twice: a JSON reader keeps the last copy, and an archive whose bytes mean two things is
+//! not one a verification can certify (BUG-0366).
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -34,6 +36,11 @@ pub fn read<T: DeserializeOwned>(text: &str, format: &str) -> Result<T, Refused>
         )));
     }
     let value: Value = if text.trim_start().starts_with(['{', '[']) {
+        if let Some(member) = permguard_languages::members::repeated_member(text) {
+            return Err(Refused::Malformed(format!(
+                "the member `{member}` appears twice in one object"
+            )));
+        }
         serde_json::from_str(text).map_err(|error| Refused::Malformed(error.to_string()))?
     } else {
         let yaml: serde_norway::Value =
@@ -118,6 +125,27 @@ mod tests {
             read_as(r#"{"records": []}"#),
             Err(Refused::Malformed(why)) if why.contains("format")
         ));
+        // A member named twice, at any depth, is refused naming it, as YAML refuses a key twice
+        // (BUG-0366): the last copy is not the one silently read.
+        for (repeated, member) in [
+            (
+                r#"{"format": "other.v1", "records": [], "format": "this.v1"}"#,
+                "`format`",
+            ),
+            (
+                r#"{"format": "this.v1", "records": [{"decision": false, "decision": true}]}"#,
+                "`records[0].decision`",
+            ),
+        ] {
+            assert!(
+                matches!(
+                    read_as(repeated),
+                    Err(Refused::Malformed(why)) if why.contains(member)
+                ),
+                "{repeated}"
+            );
+        }
+        assert!(read_as("format: this.v1\nrecords: [1]\nrecords: [2]\n").is_err());
     }
 
     #[test]

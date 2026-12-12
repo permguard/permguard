@@ -35,12 +35,29 @@ fn access_key(globals: &Globals, store: &Store) -> Option<String> {
         .filter(|key| !key.is_empty())
 }
 
-/// Where the Authority Plane is: `--authority-endpoint` or `auth.client.authority_endpoint`.
-pub fn authority_endpoint(globals: &Globals, store: &Store) -> Option<String> {
-    globals.authority_endpoint.clone().or_else(|| {
-        crate::target::setting_value("auth.client.authority_endpoint", store)
-            .map(|(value, _)| value)
-    })
+/// Where the Authority Plane is: `--authority-endpoint` or `auth.client.authority_endpoint`, read
+/// as an endpoint and refused naming where it was given, the flag, the variable or the
+/// configuration file, rather than as a URL whose origin the operator has to guess (BUG-0371).
+pub fn authority_endpoint(globals: &Globals, store: &Store) -> Result<Option<String>, Failure> {
+    let (value, said) = match &globals.authority_endpoint {
+        Some(value) => (value.clone(), "--authority-endpoint".to_owned()),
+        None => match crate::target::setting_value("auth.client.authority_endpoint", store) {
+            Some((value, crate::settings::Origin::Environment)) => {
+                (value, "PERMGUARD_AUTHORITY_ENDPOINT".to_owned())
+            }
+            Some((value, _)) => (
+                value,
+                format!(
+                    "`auth.client.authority_endpoint` in {}",
+                    store.path().display()
+                ),
+            ),
+            None => return Ok(None),
+        },
+    };
+    permguard_client::Endpoint::parse(&value)
+        .map_err(|error| Failure::usage(format!("{said}: {error}")))?;
+    Ok(Some(value))
 }
 
 /// The scope a command's token asks: `PERMGUARD_CLIENT_SCOPE` or `auth.client.scope`, comma or
@@ -139,7 +156,7 @@ fn source(
     let Some((access_key, secret)) = credentials(globals, store)? else {
         return Ok(None);
     };
-    let endpoint = authority_endpoint(globals, store).ok_or_else(|| {
+    let endpoint = authority_endpoint(globals, store)?.ok_or_else(|| {
         Failure::usage(
             "the client obtains its tokens at the Authority Plane: --authority-endpoint or \
              auth.client.authority_endpoint",
@@ -221,7 +238,7 @@ pub fn client_cache(globals: &Globals, store: &Store) -> Result<Option<PathBuf>,
     let Some((access_key, secret)) = credentials(globals, store)? else {
         return Ok(None);
     };
-    let endpoint = authority_endpoint(globals, store).ok_or_else(|| {
+    let endpoint = authority_endpoint(globals, store)?.ok_or_else(|| {
         Failure::usage(
             "the client obtains its tokens at the Authority Plane: --authority-endpoint or \
              auth.client.authority_endpoint",

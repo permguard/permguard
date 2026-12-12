@@ -5,6 +5,7 @@
 //! value came from — the question an operator asks when a command talks to
 //! the wrong server.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::args::{ConfigAction, Globals};
@@ -29,9 +30,14 @@ pub fn config_command(
     }
 
     match action {
-        ConfigAction::Show => render(&config::show(&store), globals.output, trace)?,
+        ConfigAction::Show => render(
+            &config::show(&store, &|key| flag_of(globals, key)),
+            globals.output,
+            trace,
+        )?,
         ConfigAction::Get { key } => {
-            let report = config::get(&store, &key).map_err(Failure::usage)?;
+            let report =
+                config::get(&store, &key, &|key| flag_of(globals, key)).map_err(Failure::usage)?;
 
             render(&report, globals.output, trace)?;
         }
@@ -48,4 +54,34 @@ pub fn config_command(
     }
 
     Ok(ExitCode::from(EXIT_READY))
+}
+
+/// The value a global flag of this invocation gives `key`, as every other command reads it, so
+/// `config get` and `config show` report the value a command run with the same flags would use,
+/// marked `flag` (BUG-0013, BUG-0372). The endpoint flags never reach here: `config` reaches the
+/// workspace alone and refuses them.
+fn flag_of(globals: &Globals, key: &str) -> Option<String> {
+    let path = |given: &Option<PathBuf>| given.as_ref().map(|path| path.display().to_string());
+    // clap reads these from their variable as well, so a value equal to the variable's is the
+    // environment's, which the environment layer reports.
+    let unless_environment = |given: &Option<PathBuf>| {
+        path(given).filter(|value| {
+            crate::settings::setting(key)
+                .and_then(|setting| crate::settings::environment(setting.env))
+                .as_deref()
+                != Some(value.as_str())
+        })
+    };
+    match key {
+        "auth.token_file" => path(&globals.token_file),
+        "auth.client.access_key" => globals.access_key.clone(),
+        "auth.client.secret_file" => path(&globals.secret_key_file),
+        "auth.client.authority_endpoint" => globals.authority_endpoint.clone(),
+        "auth.client.tls_ca_file" => path(&globals.authority_tls_ca_file),
+        "tls.server_name" => globals.tls_server_name.clone(),
+        "tls.ca_file" => unless_environment(&globals.tls_ca_file),
+        "tls.cert_file" => unless_environment(&globals.tls_cert_file),
+        "tls.key_file" => unless_environment(&globals.tls_key_file),
+        _ => None,
+    }
 }

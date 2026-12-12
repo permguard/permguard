@@ -697,7 +697,7 @@ pub enum DecisionsAction {
     )]
     Signers {
         #[command(flatten)]
-        query: DecisionsQuery,
+        query: SignersQuery,
         /// The first offset of the range to name keys for, inclusive.
         #[arg(long, value_name = "SEQ")]
         from_seq: Option<u64>,
@@ -989,6 +989,21 @@ pub struct DecisionsQuery {
     /// Read the document exactly as asked, even inside a workspace.
     #[arg(long)]
     pub ignore_workspace: bool,
+}
+
+/// Which producer run's signers to name. A signer manifest belongs to one run, never to a ledger
+/// (BUG-0131), so `decisions signers` takes the run and nothing of `decisions list` it would not
+/// honour: an offset, a page size or a scope it ignored would answer as if it had (BUG-0378).
+#[derive(Debug, clap::Args)]
+pub struct SignersQuery {
+    /// The producer whose run to name keys for, as the records print it.
+    #[arg(long, value_name = "PDP_ID")]
+    pub pdp: Option<String>,
+
+    /// Which incarnation of that producer. Named alone, the producer's only instance the Host
+    /// listener lists is read.
+    #[arg(long, value_name = "INSTANCE", requires = "pdp")]
+    pub instance: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]

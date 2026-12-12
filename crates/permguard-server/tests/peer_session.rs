@@ -1828,6 +1828,27 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
             "{why}"
         );
     }
+    // A handoff whose address no member can reach is refused as the handoff's, before anything
+    // is sent, never as the coordinator's (BUG-0370).
+    let numeric = InvitationHandoff {
+        coordinator: permguard_host::api::members::CoordinatorView {
+            address: "https://999.1.1.1:5444".to_owned(),
+            ..handoff.coordinator.clone()
+        },
+        ..handoff.clone()
+    };
+    let refused = member
+        .api
+        .join_from_invitation(&numeric, &pin, None, Vec::new())
+        .await
+        .expect_err("an address no member can reach");
+    let said = format!("{refused:?}");
+    assert!(
+        said.contains("the invitation's coordinator address")
+            && said.contains("a DNS name or an IP address")
+            && !said.contains("did not complete it"),
+        "{said}"
+    );
     assert!(
         !member.api.holds_a_membership_as_member(),
         "nothing was made"

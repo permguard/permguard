@@ -115,12 +115,22 @@ fn bounded(
     };
     if read < low || read > high {
         bail!(
-            "objectives.{key}: `{value}` is outside {}s to {}s",
-            low.as_secs(),
-            high.as_secs()
+            "objectives.{key}: `{value}` is outside {} to {}",
+            spoken(low),
+            spoken(high)
         );
     }
     Ok(Some(read))
+}
+
+/// A bound as a duration is written: whole seconds as seconds, a sub-second bound in milliseconds,
+/// so a floor of 100ms is never said as `0s` (BUG-0415).
+fn spoken(bound: Duration) -> String {
+    if bound.subsec_nanos() == 0 {
+        format!("{}s", bound.as_secs())
+    } else {
+        format!("{}ms", bound.as_millis())
+    }
 }
 
 impl ObjectivesSection {
@@ -473,8 +483,29 @@ mod tests {
             complete().read().expect("read").missing().is_empty(),
             "never required"
         );
-        assert!(declared("50ms").read().is_err(), "under 100ms");
+        // A refusal names the floor as it is, 100ms, never the `0s` it rounds to (BUG-0415).
+        for under in ["50ms", "0s"] {
+            let refused = declared(under).read().expect_err("under 100ms").to_string();
+            assert_eq!(
+                refused,
+                format!("objectives.evidence_freshness: `{under}` is outside 100ms to 3600s")
+            );
+        }
+        assert!(declared("100ms").read().is_ok(), "the floor itself");
         assert!(declared("2h").read().is_err(), "over 1h");
+        assert!(declared("3601s").read().is_err(), "over 1h");
+        // The other objectives keep their whole-second bounds.
+        let refused = ObjectivesSection {
+            recovery_time: Some("0s".to_owned()),
+            ..complete()
+        }
+        .read()
+        .expect_err("under 1s")
+        .to_string();
+        assert_eq!(
+            refused,
+            "objectives.recovery_time: `0s` is outside 1s to 2592000s"
+        );
         let tight = declared("300ms").read().expect("read");
         assert_eq!(
             tight.inconsistencies(&limits()),

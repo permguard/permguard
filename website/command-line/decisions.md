@@ -86,6 +86,8 @@ The reading commands share these flags:
 | `--ignore-workspace`        | reads exactly what is asked, even inside a workspace                                |
 | `--from-seq`, `--until-seq` | `signers`: the range of offsets to name keys for, inclusive; to the head by default |
 
+`decisions signers` names the keys of one producer run, so it takes only `--pdp`, `--instance`, `--from-seq` and `--until-seq`, and refuses the others.
+
 Paginate on `more`, not on `next`: every page carries a `next`, even when nothing follows it.
 With `--follow`, a Control Plane that supports it holds the read open until the next decision arrives, so a followed tail shows each decision moments after its answer; an older Control Plane is asked again every second.
 

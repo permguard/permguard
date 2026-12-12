@@ -29,7 +29,7 @@ use permguard_core::Jwk;
 use permguard_decisions::envelope::Signed;
 use serde_json::Value;
 
-use crate::args::{DecisionsAction, DecisionsQuery, Globals};
+use crate::args::{DecisionsAction, DecisionsQuery, Globals, SignersQuery};
 use crate::decision_out::{
     DecisionArchive, DecisionArchiveScope, DecisionArchiveSummary, DecisionReport,
     DecisionSignersReport, DecisionsReport,
@@ -52,10 +52,7 @@ pub fn decisions(globals: &Globals, action: &DecisionsAction) -> Result<ExitCode
             query,
             from_seq,
             until_seq,
-        } => {
-            not_taken("decisions signers", query)?;
-            signers(globals, query, *from_seq, *until_seq)
-        }
+        } => signers(globals, query, *from_seq, *until_seq),
         DecisionsAction::Export(query) => list(globals, query, true),
         DecisionsAction::Verify { file, keys } => verify_file(globals, file, keys),
     }
@@ -563,7 +560,8 @@ fn format_unsupported(declared: &str) -> Failure {
 }
 
 /// Whether `archive` verifies under `keys`, and its report: refused before anything is checked
-/// for another format or a truncated export. Verified means the chain or every inclusion path
+/// for another format or an export that is not whole, `truncated` or declaring `more` held
+/// (BUG-0151, BUG-0377). Verified means the chain or every inclusion path
 /// holds, no signature failed, and a non-empty archive carries at least one envelope the keys
 /// verify: an archive stripped of its envelopes is well-formed and attributed to nobody.
 fn verify_archive(
@@ -574,10 +572,13 @@ fn verify_archive(
     if archive.format != permguard_core::domains::interface::DECISIONS_EXPORT_V1 {
         return Err(format_unsupported(&archive.format));
     }
-    if archive.summary.truncated {
-        return Err(Failure::usage(
-            "the file is a truncated export, so it cannot establish a complete snapshot",
-        )
+    if archive.summary.truncated || archive.summary.more {
+        return Err(Failure::usage(if archive.summary.truncated {
+            "the file is a truncated export, so it cannot establish a complete snapshot"
+        } else {
+            "the file declares more records held past its last, so it cannot establish a \
+             complete snapshot"
+        })
         .named(
             "validation",
             permguard_core::codes::client::DECISION_EXPORT_TRUNCATED,
@@ -905,21 +906,40 @@ fn get(globals: &Globals, query: &DecisionsQuery, id: &str) -> Result<ExitCode, 
 /// Which key signed which stretch of one producer stream, public keys included.
 fn signers(
     globals: &Globals,
-    query: &DecisionsQuery,
+    query: &SignersQuery,
     from_seq: Option<u64>,
     until_seq: Option<u64>,
 ) -> Result<ExitCode, Failure> {
-    let trace = Trace::new(globals.verbose);
-    let (reader, scope) = connect(globals, query, &trace)?;
-    let ReadScope::Stream { pdp_id, instance } = scope else {
-        // A ledger's decisions come from many producer runs, each signed by its own keys, and the
-        // decision log serves signers per run: there is no per-ledger listing to answer, and a
-        // merged one would not say which key signed which run (BUG-0131).
-        return Err(Failure::usage(
+    // A ledger's decisions come from many producer runs, each signed by its own keys, and the
+    // decision log serves signers per run: there is no per-ledger listing to answer, and a merged
+    // one would not say which key signed which run (BUG-0131).
+    let run_not_named = || {
+        Failure::usage(
             "a signer manifest belongs to one producer run, not to a ledger: every decision record \
              names the run that wrote it, which `decisions list` prints as `pdp` and `instance`; \
              name it with --pdp and --instance, a Host's id and run as printed",
-        ));
+        )
+    };
+    if query.pdp.is_none() {
+        return Err(run_not_named());
+    }
+    let trace = Trace::new(globals.verbose);
+    let stream = DecisionsQuery {
+        zone: None,
+        ledger: None,
+        pdp: query.pdp.clone(),
+        instance: query.instance.clone(),
+        from: None,
+        limit: 1,
+        since: None,
+        decision: None,
+        verify: false,
+        keys: Vec::new(),
+        ignore_workspace: true,
+    };
+    let (reader, scope) = connect(globals, &stream, &trace)?;
+    let ReadScope::Stream { pdp_id, instance } = scope else {
+        return Err(run_not_named());
     };
 
     let document = reader
@@ -1708,6 +1728,50 @@ mod archive_verify {
         assert_eq!(
             refused.code,
             permguard_core::codes::client::DECISION_EXPORT_TRUNCATED
+        );
+        // An archive declaring more records held past it is not whole either (BUG-0377).
+        let mut more = archive(&key, scopes()[0].clone());
+        more.summary.more = true;
+        let refused = verify_archive(more, &held(&[key.jwk()])).expect_err("more held");
+        assert_eq!(refused.status, crate::failure::EXIT_USAGE);
+        assert_eq!(
+            refused.code,
+            permguard_core::codes::client::DECISION_EXPORT_TRUNCATED
+        );
+        let whole = archive(&key, scopes()[0].clone());
+        assert!(!whole.summary.more && !whole.summary.truncated);
+        assert!(verify_archive(whole, &held(&[key.jwk()])).is_ok_and(|(verified, _)| verified));
+    }
+
+    /// BUG-0366: a JSON archive naming a member twice is refused `decision_export_malformed`,
+    /// exit 64, naming it, as its YAML form is, rather than verified on the copy read last.
+    #[test]
+    fn a_decision_export_naming_a_member_twice_is_refused() {
+        let key = Key::new("k1");
+        let root = written("repeated", &archive(&key, scopes()[0].clone()), &key);
+        let text = std::fs::read_to_string(root.join("archive.json")).expect("read");
+        assert!(
+            verify_file(&globals(&root), "archive.json", &["keys.json".to_string()]).is_ok(),
+            "the archive as written verifies"
+        );
+        let repeated = text.replacen(
+            r#""truncated":false"#,
+            r#""truncated":true,"truncated":false"#,
+            1,
+        );
+        assert_ne!(repeated, text);
+        std::fs::write(root.join("repeated.json"), repeated).expect("written");
+        let refused = verify_file(&globals(&root), "repeated.json", &["keys.json".to_string()])
+            .expect_err("a member twice");
+        assert_eq!(refused.status, crate::failure::EXIT_USAGE);
+        assert_eq!(
+            refused.code,
+            permguard_core::codes::client::DECISION_EXPORT_MALFORMED
+        );
+        assert!(
+            refused.message.contains("summary.truncated"),
+            "{}",
+            refused.message
         );
     }
 

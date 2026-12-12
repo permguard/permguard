@@ -81,6 +81,28 @@ is cut.
 - **A member restored `dr` from a backup taken while it shipped ships again.**
   A coordinator holding more of the run the restore ended than the snapshot kept, the case the restore's rollover exists for, stopped the subscription `ack_ahead`, and nothing of the stream, the successors included, shipped again.
   The restore now names the runs it ends, and such an answer counts the run as shipped, logged `host.stream.restore_ended_run_ahead` at WARN, so the successors ship; an answer past any other run is still `ack_ahead` (BUG-0410).
+- **`check --context` is read as `check -f` reads a request.**
+  The inline context was parsed by a reader that keeps the last of a member named twice, so `--context '{"time":"no","time":"ok"}'` was decided on `ok` while the same context in a request file was refused.
+  A member named twice in `--context` now exits 64 naming its path, `context.time`, and a fraction that rounds to a whole double is refused `value_unrepresentable`, as with `-f` (BUG-0420).
+- **`decisions verify --file` refuses a JSON archive that names a member twice.**
+  A repeated `decision`, `truncated`, `format` or `scope_binding` was read last-wins and the archive verified, while its YAML form was refused.
+  The JSON form is now refused too, exit 64, `decision_export_malformed`, naming the member; `events verify --file` reads its archive the same way (BUG-0366).
+- **`decisions verify --file` refuses an archive that declares more records held.**
+  An archive whose summary says `more: true` is not a whole snapshot, and is now refused `decision_export_truncated`, exit 64, as one that says `truncated: true` is (BUG-0377).
+- **`decisions signers` takes only what it honours.**
+  It accepted the options of `decisions list`, `--from`, `--limit`, `--zone` and `--ledger` among them, and ignored them.
+  It now takes `--pdp`, `--instance`, `--from-seq` and `--until-seq` alone; any other option is refused, exit 64, and its help lists only these four (BUG-0378).
+- **`config set auth.client.authority_endpoint` checks the endpoint.**
+  A value every authenticated command then refused, a bad scheme, user information, a port out of range, a query or a fragment, was stored with exit 0.
+  It is now refused, exit 64, naming the key, and a bad value already stored is refused by the command that reads it naming the key and the configuration file, or the flag or the variable that gave it (BUG-0371).
+- **`config get` and `config show` report the flags of their invocation.**
+  `--authority-endpoint`, `--access-key`, `--secret-key-file`, `--token-file`, `--authority-tls-ca-file`, `--tls-server-name`, `--tls-ca-file`, `--tls-cert-file` and `--tls-key-file` were ignored there, so the value reported was not the one a command with the same flags uses.
+  Each is now reported as the value, marked `flag` (BUG-0372).
+- **`host members invite create` refuses a coordinator address a member cannot join.**
+  A numeric host that is not an IPv4 address, such as `999.1.1.1`, `127.1` or `1.2.3.4.5`, and a DNS label longer than 63 bytes were written into the invitation, and the member's join failed saying the coordinator had refused it.
+  They are now refused at `invite create`, exit 64, and a handoff carrying such an address is refused at the join as the handoff's (BUG-0370).
+- **An `objectives.evidence_freshness` under its floor names the floor.**
+  `50ms` and `0s` were refused as "outside 0s to 3600s"; the refusal now says "outside 100ms to 3600s", and the other objectives keep their whole-second bounds (BUG-0415).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

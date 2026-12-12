@@ -146,30 +146,10 @@ fn document(globals: &Globals, args: &CheckArgs) -> Result<Value, Failure> {
         // A file a Windows editor wrote starts with a byte order mark, which JSON does not
         // allow: read as the workspace reads it (BUG-0295, DEC-0031).
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
-        // A member named twice is refused here, as the plane refuses it, rather than sent as the
-        // de-duplicated copy a JSON value keeps (BUG-0055, DEC-0004).
-        if let Some(member) = permguard_languages::members::repeated_member(&text) {
-            return Err(Failure::usage(format!(
-                "the member `{member}` appears twice in one object, and a request whose bytes \
-                 mean two things is refused"
-            )));
-        }
+        refuse_ambiguous(&text, "")?;
         let payload: Value = serde_json::from_str(&text)
             .map_err(|error| Failure::usage(format!("the request is not valid JSON: {error}")))?;
-        // A fraction that rounds to a whole double is refused here, on its literal, as the plane
-        // refuses it over REST: over gRPC it would leave as that double, and reach a policy as an
-        // integer the caller did not write (BUG-0181, DEC-0004).
-        if let Some(literal) = permguard_languages::request::rounded_to_whole(text.as_bytes()) {
-            return Err(Failure::usage(format!(
-                "`{literal}` is not a whole number, but the nearest IEEE-754 double is, so it \
-                 would reach a policy as a value it is not; send it with the digits a double \
-                 holds, or as the string it is"
-            ))
-            .named(
-                "validation",
-                permguard_core::codes::notp::VALUE_UNREPRESENTABLE,
-            ));
-        }
+        refuse_unrepresentable(&text)?;
         if !payload.is_object() {
             return Err(Failure::usage(
                 "a request is a JSON object — the payload `permguard.api.pdp.native.v1` documents",
@@ -188,10 +168,16 @@ fn document(globals: &Globals, args: &CheckArgs) -> Result<Value, Failure> {
             "--action names the operation, e.g. --action read (or -f to send a document)",
         )
     })?;
+    // `--context` is part of the request, read under the rules `-f` reads it under (BUG-0420).
     let context = match &args.context {
         None => Map::new(),
-        Some(text) => serde_json::from_str::<Map<String, Value>>(text)
-            .map_err(|error| Failure::usage(format!("--context is a JSON object: {error}")))?,
+        Some(text) => {
+            refuse_ambiguous(text, "context.")?;
+            let context = serde_json::from_str::<Map<String, Value>>(text)
+                .map_err(|error| Failure::usage(format!("--context is a JSON object: {error}")))?;
+            refuse_unrepresentable(text)?;
+            context
+        }
     };
 
     Ok(pdp::payload(
@@ -202,6 +188,37 @@ fn document(globals: &Globals, args: &CheckArgs) -> Result<Value, Failure> {
         (&resource.0, &resource.1),
         context,
     ))
+}
+
+/// Refuses a member `text` names twice in one object, as the plane refuses it, rather than send
+/// the de-duplicated copy a JSON value keeps (BUG-0055, DEC-0004). `within` is the path `text`
+/// sits at in the request, so the member is named as the request names it.
+fn refuse_ambiguous(text: &str, within: &str) -> Result<(), Failure> {
+    match permguard_languages::members::repeated_member(text) {
+        Some(member) => Err(Failure::usage(format!(
+            "the member `{within}{member}` appears twice in one object, and a request whose \
+             bytes mean two things is refused"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a fraction that rounds to a whole double, on its literal, as the plane refuses it over
+/// REST: over gRPC it would leave as that double, and reach a policy as an integer the caller did
+/// not write (BUG-0181, DEC-0004).
+fn refuse_unrepresentable(text: &str) -> Result<(), Failure> {
+    match permguard_languages::request::rounded_to_whole(text.as_bytes()) {
+        Some(literal) => Err(Failure::usage(format!(
+            "`{literal}` is not a whole number, but the nearest IEEE-754 double is, so it would \
+             reach a policy as a value it is not; send it with the digits a double holds, or as \
+             the string it is"
+        ))
+        .named(
+            "validation",
+            permguard_core::codes::notp::VALUE_UNREPRESENTABLE,
+        )),
+        None => Ok(()),
+    }
 }
 
 /// `type:id`, the shape a person types.
