@@ -332,6 +332,14 @@ is cut.
   A Host verifying the tokens in another process fetches the key set and the status lists with no certificate and no token, so a listener with a client CA refused it: under `client_auth: required` at the handshake, under `optional` with `401`; that Host then refused every token, or kept honouring a revoked one until its held list expired.
   Under `optional` the key set and the status lists (`/authority/v1/keys`, `/authority/v1/status-lists`, and `GetKeys`, `ListStatusLists` and `GetStatusList` over gRPC) are now open to a caller with neither, like the discovery documents, and every other route still asks for a certificate or a token; an Authority Plane listener that requires a client certificate is refused at start, naming its `client_auth`.
 
+### Security
+
+- **Since 0.1.35, Rego partition schemas read `.` as ECMA-262, and some answers changed.**
+  Release 0.1.35 moved to `jsonschema` 0.61 and said nothing of it: in a `pattern`, `patternProperties` or `propertyNames`, `.` no longer matches a line terminator, `\n`, `\r`, U+2028 or U+2029, even under `(?s)`, and an inline flag such as `(?i)` ends with its group.
+  A deny-list such as `not: {pattern: "(?si)drop.*table"}` admits `DROP\nTABLE` since 0.1.35, so a request it refused before can be permitted, and `^.{1,64}$` refuses a value ending in `\r` that it admitted.
+  Look in the `*.regoschema` files for `.` and inline flags in patterns: write `[\s\S]` where any character is meant, and a flag before the group it governs.
+  Rolling back to 0.1.34 or earlier restores the old reading in silence (BUG-0397).
+
 ## [0.1.39] - 2026-12-10
 
 ### Added
