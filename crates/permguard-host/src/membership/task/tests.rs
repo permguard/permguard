@@ -2235,6 +2235,32 @@ fn leases_issued(side: &Side) -> usize {
         .count()
 }
 
+/// BUG-0186: the sessions a task keeps are dropped once a probe finds the coordinator answering
+/// under another incarnation, so the next round opens one under it; another task's stay.
+#[tokio::test]
+async fn a_tasks_kept_sessions_are_forgotten_for_a_new_incarnation() {
+    let (c, m) = (Side::new("forget-c", true), Side::new("forget-m", false));
+    let id = active(&c, &m, None).await;
+    let connector = loopback(&m, &c);
+    let engine = Queue::default();
+    let acting = Member {
+        shipping: Some(&engine),
+        ..member(&m, &connector)
+    };
+    let kept = crate::membership::shipping::ShipSessions::default();
+    engine.add(1);
+    assert_eq!(acting.ship_round(who(), &kept, false).await.shipped, 1);
+    assert_eq!(kept.held(), 1);
+    kept.forget(&(id, "events".to_owned()));
+    assert_eq!(kept.held(), 1, "another task's session stays");
+    kept.forget(&(id, "decisions".to_owned()));
+    assert_eq!(kept.held(), 0, "the task's session is forgotten");
+    let before = leases_issued(&c);
+    engine.add(1);
+    assert_eq!(acting.ship_round(who(), &kept, false).await.shipped, 1);
+    assert_eq!(leases_issued(&c) - before, 1, "a new session is opened");
+}
+
 /// Iteration 04, `1-architecture/6` Sessions: a ship session is kept across rounds, so batches
 /// shipped round after round open one session, not one each; the task's window counts it.
 #[tokio::test]

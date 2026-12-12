@@ -75,6 +75,14 @@ is cut.
 - **A held key activation names the memberships it waits for.**
   A prepublished key of a pinned ring past its window waits until every membership holds its pin, and only an INFO line without names said so.
   `host status` now lists `keys.<ring>.activation` under `degraded` with the epoch, when it fell due and the memberships that have not pinned it, and `host.keys.activation_held` carries them in `memberships`; the entry clears once the key takes over (BUG-0439).
+- **A coordinator that restarted is not announced as restored at every pass.**
+  A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
+  Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).
+- **An idle member resends to a restored coordinator on the next pass.**
+  Once a probe finds the coordinator answering under another incarnation, the ship sessions the task kept from earlier rounds, opened under the one before, are dropped, so the round ships on a session of the new one rather than waiting for the old one to fail (BUG-0186).
+- **A subscription a member stops itself is said so.**
+  A subscription stopped `unshippable`, its batch over the task's signed bound, logged nothing, and `host status` named every held stream as "shipping refused by the coordinator", although no coordinator refused anything.
+  The stop is logged `host.stream.subscription_stopped` at ERROR with the membership, task, stream, the batch's size and records and the task's bounds; `degraded: evidence_shipping` now reads "streams not shipped", and an `unshippable` entry says this member stopped it (BUG-0441).
 - **A member re-pins a moved ring and cuts over an activated key before it ships.**
   Shipping runs about 200 ms after a decision is recorded, while the re-pin of a published `data.attest` key and the cutover to an activated one waited for the membership pass, once a minute: each rotation answered shipments `unverifiable`, paused the subscription and turned the Host `degraded: evidence_shipping` until that pass.
   Every shipping round now re-pins a ring the coordinator pins at an older epoch and sends a cutover that is due before it ships, as the pass did before continuous shipping; nothing is sent when nothing moved (BUG-0409).

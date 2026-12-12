@@ -1315,16 +1315,22 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             if subscription.state != SubscriptionState::Active {
                 continue;
             }
-            let elsewhere = runs
-                .iter()
-                .filter(|(_, fence, ..)| reads_run(subscribed.membership_id, *fence))
-                .any(|(run, _, last, _)| {
-                    subscription.acked(run) >= *last
-                        && *last > 0
-                        && subscription.boot(run).is_some_and(|before| before != boot)
-                });
-            if elsewhere {
-                found.push(physical.key.resource.clone());
+            // Only a run `next` can probe, with a batch it still retains: one whose batches are
+            // gone is never probed, its incarnation never updated, and it would be named at
+            // every pass (BUG-0476).
+            for (run, _, last, _) in runs.iter().filter(|(run, fence, last, _)| {
+                reads_run(subscribed.membership_id, *fence)
+                    && subscription.acked(run) >= *last
+                    && *last > 0
+                    && subscription.boot(run).is_some_and(|before| before != boot)
+            }) {
+                if retained_holding(&physical, run, subscription.acked(run).min(*last))
+                    .map_err(wrap)?
+                    .is_some()
+                {
+                    found.push(physical.key.resource.clone());
+                    break;
+                }
             }
         }
         Ok(found)
@@ -1367,6 +1373,15 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 let state = match &subscription.state {
                     SubscriptionState::Active => continue,
                     SubscriptionState::Paused { epoch } => format!("paused at epoch {epoch}"),
+                    // Stopped by this member, not by an answer of the coordinator (BUG-0441).
+                    SubscriptionState::Stopped { reason }
+                        if reason == codes::stream::UNSHIPPABLE =>
+                    {
+                        format!(
+                            "stopped: {reason}, by this member: a batch it sealed is over the \
+                             task's signed `max_body_bytes` or `max_batch_records`"
+                        )
+                    }
                     SubscriptionState::Stopped { reason } => format!("stopped: {reason}"),
                 };
                 found.push(composition::RefusedShipping {
@@ -1653,7 +1668,22 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         if body.len() as u64 > max_bytes || records > max_records {
             // Sealed for another task's wider bound, of bytes or of records (BUG-0399), and
             // immutable: this subscription cannot be sent it, and stops rather than failing every
-            // pass (after the review).
+            // pass (after the review), said when it stops (BUG-0441).
+            tracing::error!(
+                event.name = "host.stream.subscription_stopped",
+                component = "host",
+                code = codes::stream::UNSHIPPABLE,
+                membership_id = %permguard_host::identity::record::uuid_text(&subscribed.membership_id),
+                task = %subscribed.task_id,
+                stream = %resource,
+                run = %hex(run),
+                bytes = body.len(),
+                max_body_bytes = max_bytes,
+                records,
+                max_batch_records = max_records,
+                "a batch sealed for this stream is over the task's signed bound and cannot be \
+                 sent: the subscription is stopped by this member until an operator acts"
+            );
             let writer = physical.writer();
             let mut subscription =
                 subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)

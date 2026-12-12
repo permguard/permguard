@@ -3293,7 +3293,7 @@ impl HostApi {
             permguard_core::lifecycle::HOST,
             EVIDENCE_SHIPPING,
             format!(
-                "shipping refused by the coordinator: {}{}",
+                "streams not shipped: {}{}",
                 named.join("; "),
                 if more > 0 {
                     format!("; and {more} more")

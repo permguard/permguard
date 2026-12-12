@@ -1260,7 +1260,8 @@ impl Member<'_> {
                 // (BUG-0186): one session's lease names its incarnation, and every stream
                 // acknowledged under another is shipped, probed with its last retained batch.
                 let resources = if resources.is_empty() && reconcile {
-                    self.restored_since(&initiator, &subscription, engine).await
+                    self.restored_since(&initiator, &subscription, engine, kept)
+                        .await
                 } else {
                     resources
                 };
@@ -1304,6 +1305,7 @@ impl Member<'_> {
         initiator: &Initiator,
         subscription: &crate::composition::Subscribed<'_>,
         engine: &dyn crate::composition::StreamShipping,
+        kept: &super::shipping::ShipSessions,
     ) -> Vec<String> {
         let Some(resource) = engine
             .held(subscription)
@@ -1332,15 +1334,21 @@ impl Member<'_> {
         drop(session);
         let elsewhere = engine.acked_elsewhere(&probed).unwrap_or_default();
         if !elsewhere.is_empty() {
-            tracing::warn!(
-                event.name = "host.stream.coordinator_restored",
+            // A restart answers under a new incarnation too: only an answer below what it had
+            // acknowledged is a restore, said `host.stream.coordinator_restored` where it comes
+            // (BUG-0476).
+            tracing::debug!(
+                event.name = "host.stream.coordinator_probed",
                 component = "host",
                 membership_id = %uuid_text(&subscription.membership_id),
                 task = %subscription.task_id,
                 streams = elsewhere.len(),
                 "the coordinator answers under another incarnation: the streams it acknowledged \
-                 before are probed and resent"
+                 whole are probed, and resent only if it lost them"
             );
+            // A session kept from a round before answers under the earlier incarnation, so the
+            // probe would wait for it to fail: the task's sessions are opened afresh (BUG-0186).
+            kept.forget(&(subscription.membership_id, subscription.task_id.to_owned()));
         }
         elsewhere
     }

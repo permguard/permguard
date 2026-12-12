@@ -4855,6 +4855,15 @@ fn a_batch_over_a_subscriptions_bound_stops_it_as_unshippable() {
             reason: permguard_core::codes::stream::UNSHIPPABLE.to_owned()
         }
     );
+    // BUG-0441: the status says this member stopped it, not the coordinator.
+    use permguard_host::composition::StreamShipping as _;
+    let refused = producer.refused().expect("read");
+    assert!(
+        refused.iter().any(|held| held
+            .state
+            .starts_with("stopped: unshippable, by this member")),
+        "{refused:?}"
+    );
 }
 
 /// BUG-0399: the task's signed `max_batch_records` bounds the batches sealed for it, and a batch
@@ -7803,6 +7812,42 @@ fn a_fully_acknowledged_stream_is_named_for_a_restored_coordinator() {
             .expect("read")
             .is_empty(),
         "nothing more under that incarnation"
+    );
+}
+
+/// BUG-0476: a run acknowledged whole under another incarnation whose batches are all deleted
+/// cannot be probed, so it is not named: naming it opened a session and warned at every pass.
+#[test]
+fn a_run_with_no_batch_left_to_probe_is_not_named_for_another_incarnation() {
+    use permguard_host::composition::StreamShipping as _;
+    let host = Host::new("drill-pruned");
+    let (producer, run, _, _) = drilled(&host, false);
+    let resource = ledger(1).to_string();
+    gc(&producer);
+    let batches = host
+        .producer_dir(&ledger(1))
+        .join("batches")
+        .join(hex(&run));
+    assert!(
+        std::fs::read_dir(&batches).map_or(true, |mut entries| !entries.any(|entry| entry
+            .expect("an entry")
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".jws"))),
+        "every acknowledged batch went"
+    );
+    assert!(
+        producer
+            .acked_elsewhere(&under(2))
+            .expect("read")
+            .is_empty(),
+        "nothing to probe, nothing named"
+    );
+    assert_eq!(
+        producer
+            .next(&under(2), &resource, 448 * 1024, u64::MAX)
+            .expect("next"),
+        None
     );
 }
 

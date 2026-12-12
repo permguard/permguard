@@ -2373,6 +2373,12 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     ] {
         assert!(named.reason.contains(part), "{part} in {}", named.reason);
     }
+    // BUG-0441: what holds a stream back is said by each entry, not blamed on the coordinator.
+    assert!(
+        named.reason.starts_with("streams not shipped: "),
+        "{}",
+        named.reason
+    );
 
     // Approved: the subscription ships again, and the next pass restores the capability.
     engine.0.lock().expect("lock").clear();

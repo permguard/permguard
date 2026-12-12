@@ -173,6 +173,15 @@ impl ShipSessions {
         }
     }
 
+    /// Drops the sessions `task` keeps: they were opened under a coordinator incarnation that no
+    /// longer serves (BUG-0186), and the next round opens new ones. One in use is not kept here
+    /// until its round puts it back.
+    pub fn forget(&self, task: &TaskKey) {
+        self.kept()
+            .sessions
+            .retain(|(membership, task_id, _), _| *membership != task.0 || *task_id != task.1);
+    }
+
     /// Makes room for a new session of `task` within `max_concurrency`: closes the sessions of the
     /// task idle longest, never one in use. Answers whether there is room.
     pub fn make_room(&self, task: &TaskKey, max_concurrency: u64) -> bool {
