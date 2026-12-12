@@ -843,10 +843,12 @@ pub fn placed_bytes(record: &Record) -> Result<usize, String> {
 /// bound, so a record built under the engine's lock is never refused after its position was
 /// taken.
 /// An event record's `bytes`, rewritten for `position` (BUG-0115): the producer's run instance,
-/// the sequence and the predecessor its new place gives it, everything else as it was.
+/// the sequence and the predecessor its new place gives it, `stream.producer.carried_from` the
+/// place it was first written (BUG-0398), everything else as it was.
 fn rebase_event(
     bytes: &[u8],
     position: permguard_host::composition::StreamPosition,
+    from: permguard_host::composition::CarriedFrom,
 ) -> Result<Vec<u8>, String> {
     let mut value = permguard_events::stream::Codec.decode(bytes)?;
     let prev = if position.seq == 1 {
@@ -859,6 +861,10 @@ fn rebase_event(
         .and_then(Value::as_object_mut)
         .ok_or("an event record names no producer")?;
     producer.insert("instance".to_owned(), Value::from(hex(&position.run_id)));
+    producer.insert(
+        "carried_from".to_owned(),
+        serde_json::json!({ "instance": hex(&from.run_id), "seq": from.seq }),
+    );
     let object = value
         .as_object_mut()
         .ok_or("an event record is an object")?;

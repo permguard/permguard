@@ -2558,9 +2558,18 @@ pub struct StreamPosition {
 /// The records a Plane builds from a stream's next position: consecutive sequences from it.
 pub type BuildRecords<'a> = &'a mut dyn FnMut(StreamPosition) -> Result<Vec<Vec<u8>>, String>;
 
+/// Where a carried record was first written: its run and its sequence there (BUG-0398).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarriedFrom {
+    pub run_id: [u8; 16],
+    pub seq: u64,
+}
+
 /// How a Plane rewrites one of its records for another place in the stream (BUG-0115): the same
-/// record, its run, sequence and predecessor those of `StreamPosition`.
-pub type Rebase = Arc<dyn Fn(&[u8], StreamPosition) -> Result<Vec<u8>, String> + Send + Sync>;
+/// record, its run, sequence and predecessor those of `StreamPosition`, naming the place it was
+/// first written, `CarriedFrom`, so a reader holding the original reads it once (BUG-0398).
+pub type Rebase =
+    Arc<dyn Fn(&[u8], StreamPosition, CarriedFrom) -> Result<Vec<u8>, String> + Send + Sync>;
 
 /// One stream's producer as the Host's engine serves it: a record's bytes, checked by the codec
 /// the stream registered, appended durably (WP-5.1).

@@ -906,3 +906,67 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
             .is_ok()
     );
 }
+
+/// BUG-0398: an event carried into another run keeps its id and names where it was first
+/// written; the tenant view, and a lookup by id, read it there when this consumer holds that
+/// place, as the Control Plane of a Host running both Planes does, and read the copy where it does
+/// not, as a coordinator.
+#[test]
+fn a_carried_event_is_read_once_where_its_original_is_held() {
+    let fixture = Fixture::new("carried");
+    let resource = Resource::ledger("data", ZONE, LEDGER);
+    let mut copy: serde_json::Value =
+        serde_json::from_slice(&host_record(1, 7, 2, LOGIN)).expect("a record");
+    copy["seq"] = json!(1);
+    copy["stream"]["producer"]["instance"] = json!(hex(&[8; 16]));
+    copy["stream"]["producer"]["carried_from"] = json!({"instance": hex(&[7; 16]), "seq": 2});
+    fixture.held.runs.lock().unwrap().push(Run {
+        resource,
+        run: ConsumedRun {
+            producer: [1; 16],
+            run: [8; 16],
+            acked: 2,
+            oldest_retained: 1,
+        },
+        records: vec![
+            permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON"),
+            host_record(1, 8, 2, LOGIN),
+        ],
+    });
+    let instance_of = |record: &serde_json::Value| {
+        record["stream"]["producer"]["instance"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // The original held: the copy is left out, and the lookup finds the original.
+    let page = fixture.read(&tenant(), &Filters::default(), &Window::default());
+    assert_eq!(
+        ids(&page),
+        [
+            "h-2-9-1", "h-2-9-2", "h-2-9-3", "h-1-7-1", "h-1-7-2", "h-1-8-2"
+        ]
+    );
+    let found = get(&fixture.sources(), &tenant(), "h-1-7-2", &fixture.keys)
+        .expect("it reads")
+        .expect("found");
+    assert_eq!(instance_of(&found), hex(&[7; 16]));
+
+    // A coordinator, which never received the original run: the copy is read, and found.
+    fixture
+        .held
+        .runs
+        .lock()
+        .unwrap()
+        .retain(|held| held.run.run != [7; 16]);
+    let page = fixture.read(&tenant(), &Filters::default(), &Window::default());
+    assert_eq!(
+        ids(&page),
+        ["h-2-9-1", "h-2-9-2", "h-2-9-3", "h-1-7-2", "h-1-8-2"]
+    );
+    let found = get(&fixture.sources(), &tenant(), "h-1-7-2", &fixture.keys)
+        .expect("it reads")
+        .expect("found");
+    assert_eq!(instance_of(&found), hex(&[8; 16]));
+}

@@ -661,26 +661,37 @@ impl<C: RecordCodec> Producer<C> {
             }
         };
         if stale {
-            // The open run no membership fenced, with records, when the Plane can rewrite them and
-            // no local task reads them already: carried into the run this subscription fences, so
-            // what was recorded before the first membership reaches its coordinator (BUG-0115).
-            // The local task reads every run, so a run it rolls over itself, as the first
-            // subscription of the stream, is never carried: it would read each record twice
-            // (BUG-0408).
+            // The open run no membership fenced, unfenced or fenced by the local task, with
+            // records, when the Plane can rewrite them: carried into the run this subscription
+            // fences, so what was recorded before the first membership reaches its coordinator
+            // (BUG-0115). A Host running both Planes carries too: its local task reads the
+            // original and the copy, and its Control Plane reads the original alone, as each copy
+            // names it (BUG-0398). A run the local task rolls over itself, as the first
+            // subscription of the stream, is not carried: no coordinator waits for it. One carry
+            // at a time: one still pending is finished first, below, and this run is stated.
             let carry = {
                 let writer = physical.writer();
-                let local = subscribed.membership_id == LOCAL_MEMBERSHIP
-                    || subscriptions_held(&writer.dir)?
-                        .iter()
-                        .any(|held| held.membership_id == LOCAL_MEMBERSHIP);
                 writer
                     .run
                     .as_ref()
                     .filter(|run| {
-                        !run.ended && run.statement.fence.is_none() && run.last_seq > 0 && !local
+                        !run.ended
+                            && run.last_seq > 0
+                            && subscribed.membership_id != LOCAL_MEMBERSHIP
+                            && run
+                                .statement
+                                .fence
+                                .as_ref()
+                                .is_none_or(|fence| fence.membership_id == LOCAL_MEMBERSHIP)
                     })
                     .map(|run| (run.statement.run_id, run.last_seq))
                     .filter(|_| self.carrier().is_some())
+                    .map(|carry| {
+                        read_view(&writer.dir, CARRY, format::VIEW)
+                            .map(|pending| pending.is_none().then_some(carry))
+                    })
+                    .transpose()?
+                    .flatten()
             };
             if let Some((run, through)) = carry {
                 let writer = physical.writer();
@@ -758,6 +769,7 @@ impl<C: RecordCodec> Producer<C> {
                             seq: position.seq,
                             prev: position.prev,
                         },
+                        composition::CarriedFrom { run_id: run, seq },
                     )?])
                 })?;
                 done = seq;
@@ -815,7 +827,7 @@ impl<C: RecordCodec> Producer<C> {
     /// stream; fenced by the local task, read only by this Host's own Control Plane; or fenced by
     /// a membership that ended (BUG-0105, DEC-0010 answer 3). Its batches name the fence they were
     /// sealed under, which no other membership's coordinator takes, so the loss is said, with its
-    /// count, rather than left silent.
+    /// count, rather than left silent: at WARN, and on health while the process runs (BUG-0115).
     fn state_unshipped(
         &self,
         physical: &Physical,
@@ -848,13 +860,25 @@ impl<C: RecordCodec> Producer<C> {
                 }
                 Some(_) => continue,
             };
-            if !self
-                .stated
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(*run)
             {
-                continue;
+                let mut stated = self.stated.lock().unwrap_or_else(PoisonError::into_inner);
+                if stated.contains_key(run) {
+                    continue;
+                }
+                stated.insert(
+                    *run,
+                    composition::RefusedShipping {
+                        membership_id: subscribed.membership_id,
+                        stream: self.stream_name(),
+                        resource: physical.key.resource.clone(),
+                        task_id: subscribed.task_id.to_owned(),
+                        state: format!(
+                            "{last} record(s) of run {} are not shipped to this membership's \
+                             coordinator: {reason}",
+                            hex(run)
+                        ),
+                    },
+                );
             }
             tracing::warn!(
                 event.name = "host.stream.run_unshipped",
@@ -1426,6 +1450,15 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 state: format!("corrupt, not sealed again: {why}"),
             });
         }
+        // The runs no live membership ships, stated at WARN by this process: named on health too,
+        // so a loss is never told by a log line alone (BUG-0115, BUG-0398).
+        found.extend(
+            self.stated
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .cloned(),
+        );
         // Records a membership that ended never had acknowledged, waiting for a live one to carry
         // them to its coordinator: not shipped until then, and said so (BUG-0198, BUG-0164).
         for physical in self.every().map_err(wrap)? {
@@ -1960,9 +1993,6 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             let dir = subscriptions_dir(&writer.dir).map_err(wrap)?;
             let mut dropped = false;
             let held = subscriptions_of(&writer.dir).map_err(wrap)?;
-            let local = held
-                .iter()
-                .any(|subscription| subscription.membership_id == LOCAL_MEMBERSHIP);
             for subscription in held {
                 if subscription.membership_id == *membership_id
                     && !task_ids.contains(&subscription.task_id)
@@ -1970,8 +2000,9 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     // The open run this subscription fences outlives it: what its coordinator
                     // never acknowledged is carried into the run a live membership fences next,
                     // as for a run no membership fenced, so decisions answered while it ended
-                    // still reach a coordinator (BUG-0198, BUG-0164). Marked now, while what it
-                    // acknowledged is still known.
+                    // still reach a coordinator (BUG-0198, BUG-0164), on a Host running both
+                    // Planes too, whose Control Plane reads the original alone (BUG-0398). Marked
+                    // now, while what it acknowledged is still known.
                     let open = writer
                         .run
                         .as_ref()
@@ -1998,7 +2029,6 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     });
                     if let Some((run_id, last_seq)) = fenced
                         && carrier
-                        && !local
                         && read_view(&writer.dir, CARRY, format::VIEW)
                             .map_err(|error| error.to_string())?
                             .is_none()

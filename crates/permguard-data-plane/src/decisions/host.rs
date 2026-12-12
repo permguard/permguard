@@ -29,7 +29,7 @@ use permguard_core::authz::Resource;
 use permguard_core::metrics::labels;
 use permguard_decisions::Commitment;
 use permguard_decisions::record::{GENESIS, Record, Stream, VERSION};
-use permguard_host::composition::{StreamPosition, StreamProducer};
+use permguard_host::composition::{CarriedFrom, StreamPosition, StreamProducer};
 use permguard_stream::engine::RecordCodec as _;
 use tracing::warn;
 
@@ -430,8 +430,13 @@ impl super::DecisionRecorder for HostLog {
 
 /// The `prev` a record at `position` names: the genesis digest at a run's first sequence.
 /// A decision record's `bytes`, rewritten for `position` (BUG-0115): its stream's instance, its
-/// sequence and its predecessor those of the new place, everything else as it was.
-pub(crate) fn rebase_decision(bytes: &[u8], position: StreamPosition) -> Result<Vec<u8>, String> {
+/// sequence and its predecessor those of the new place, `stream.carried_from` the place it was
+/// first written (BUG-0398), everything else as it was.
+pub(crate) fn rebase_decision(
+    bytes: &[u8],
+    position: StreamPosition,
+    from: CarriedFrom,
+) -> Result<Vec<u8>, String> {
     let codec = permguard_decisions::stream::Codec;
     let mut value = codec.decode(bytes)?;
     let stream = value
@@ -441,6 +446,10 @@ pub(crate) fn rebase_decision(bytes: &[u8], position: StreamPosition) -> Result<
     stream.insert(
         "instance".to_owned(),
         serde_json::Value::from(hex(&position.run_id)),
+    );
+    stream.insert(
+        "carried_from".to_owned(),
+        serde_json::json!({ "instance": hex(&from.run_id), "seq": from.seq }),
     );
     let object = value
         .as_object_mut()
@@ -487,7 +496,8 @@ mod carry_tests {
     use super::*;
 
     /// BUG-0115: a decision record carried into a fenced run is rewritten for its new place
-    /// alone: its stream's instance, its sequence and its predecessor.
+    /// alone: its stream's instance, its sequence and its predecessor; it names the place it was
+    /// first written, `stream.carried_from` (BUG-0398).
     #[test]
     fn a_carried_decision_record_changes_only_its_place() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
@@ -504,9 +514,23 @@ mod carry_tests {
             prev: [2; 32],
         };
         let carried = codec
-            .decode(&rebase_decision(&bytes, position).expect("rebased"))
+            .decode(
+                &rebase_decision(
+                    &bytes,
+                    position,
+                    CarriedFrom {
+                        run_id: [3; 16],
+                        seq: 9,
+                    },
+                )
+                .expect("rebased"),
+            )
             .expect("decodes");
         assert_eq!(carried["stream"]["instance"], hex(&[7; 16]));
+        assert_eq!(
+            carried["stream"]["carried_from"],
+            serde_json::json!({ "instance": hex(&[3; 16]), "seq": 9 })
+        );
         assert_eq!(carried["seq"], 4);
         assert_eq!(carried["prev"], format!("sha256:{}", hex(&[2; 32])));
         for member in ["kind", "pdp", "sampling", "commitments", "at"] {

@@ -36,7 +36,7 @@ use permguard_stream::{Block, Coverage, Frontier, Window};
 use serde_json::Value;
 
 use super::store::{EventStore, Scope, read_segment};
-use crate::decisions::read::{HostRun, host_key, unhex16};
+use crate::decisions::read::{HostRun, carried_copy_held, host_key, unhex16};
 
 /// What every consumer run's cursor stream is named with.
 const HOST_KEY_PREFIX: &str = "host:";
@@ -45,6 +45,9 @@ use permguard_host::composition::StreamConsumer;
 
 /// The API family an event-log offset belongs to.
 pub const API: &str = permguard_core::domains::interface::EVENTS_NATIVE_V1ALPHA1;
+
+/// Where a carried record names the place it was first written (BUG-0398).
+const CARRIED_FROM: &[&str] = &["stream", "producer", "carried_from"];
 
 /// What a reader is narrowing to.
 ///
@@ -592,6 +595,11 @@ pub fn read_with(
                 let value: Value = serde_json::from_slice(&bytes_of).map_err(|error| {
                     ReadError::Unavailable(format!("a record of the Host's stream: {error}"))
                 })?;
+                // A copy of an event this view reads where it was first written (BUG-0398).
+                if carried_copy_held(&value, CARRIED_FROM, &run.producer, &host_runs) {
+                    next = seq + 1;
+                    continue;
+                }
                 if !filters.matches(&value) {
                     next = seq + 1;
                     continue;

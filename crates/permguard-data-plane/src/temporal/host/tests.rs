@@ -365,7 +365,8 @@ fn a_position_the_producer_deleted_reads_as_absent_not_as_the_next_record() {
 }
 
 /// BUG-0115: an event record carried into a fenced run is rewritten for its new place alone: the
-/// producer's instance, the sequence and the predecessor; every other member as it was.
+/// producer's instance, the sequence and the predecessor; every other member as it was; it names
+/// the place it was first written, `stream.producer.carried_from` (BUG-0398).
 #[test]
 fn a_carried_event_record_changes_only_its_place() {
     let vectors: Value = serde_json::from_str(include_str!(concat!(
@@ -382,9 +383,23 @@ fn a_carried_event_record_changes_only_its_place() {
         prev: [1; 32],
     };
     let carried = codec
-        .decode(&super::rebase_event(&bytes, position).expect("rebased"))
+        .decode(
+            &super::rebase_event(
+                &bytes,
+                position,
+                permguard_host::composition::CarriedFrom {
+                    run_id: [3; 16],
+                    seq: 9,
+                },
+            )
+            .expect("rebased"),
+        )
         .expect("decodes");
     assert_eq!(carried["stream"]["producer"]["instance"], hex(&[7; 16]));
+    assert_eq!(
+        carried["stream"]["producer"]["carried_from"],
+        serde_json::json!({ "instance": hex(&[3; 16]), "seq": 9 })
+    );
     assert_eq!(carried["seq"], 5);
     assert_eq!(carried["prev"], format!("sha256:{}", hex(&[1; 32])));
     for member in [

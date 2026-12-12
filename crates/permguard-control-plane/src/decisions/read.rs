@@ -43,6 +43,9 @@ use super::store::{DecisionStore, Scope, read_segment};
 /// log is a stable refusal rather than a read of the wrong evidence.
 pub const API: &str = permguard_core::domains::interface::DECISIONS_NATIVE_V1;
 
+/// Where a carried record names the place it was first written (BUG-0398).
+const CARRIED_FROM: &[&str] = &["stream", "carried_from"];
+
 /// The decision log declares no filters, and says so explicitly.
 ///
 /// An empty *declared* filter set rather than no filter binding at all: the binding is what a
@@ -167,6 +170,38 @@ pub struct HostRun {
     pub resource: Resource,
     pub run: ConsumedRun,
     pub key: String,
+}
+
+/// Whether `record`, read from a run of `producer`, is a copy carried into it from a run `runs`
+/// still holds at the sequence the copy names under the members `path` (BUG-0398): the reader holds the
+/// original, so it reads that one alone. A coordinator, which never received the original, reads
+/// the copy; a read of one run holds no other run, so it returns every record of it.
+pub(crate) fn carried_copy_held(
+    record: &Value,
+    path: &[&str],
+    producer: &[u8; 16],
+    runs: &[HostRun],
+) -> bool {
+    let Some(from) = path
+        .iter()
+        .try_fold(record, |value, member| value.get(member))
+    else {
+        return false;
+    };
+    let (Some(run), Some(seq)) = (
+        from.get("instance")
+            .and_then(Value::as_str)
+            .and_then(unhex16),
+        from.get("seq").and_then(Value::as_u64),
+    ) else {
+        return false;
+    };
+    runs.iter().any(|held| {
+        held.run.producer == *producer
+            && held.run.run == run
+            && held.run.oldest_retained.max(1) <= seq
+            && seq <= held.run.acked
+    })
 }
 
 /// The cursor stream a consumer run's position is kept under.
@@ -564,6 +599,11 @@ pub fn read_with(
             let value: Value = serde_json::from_slice(&record).map_err(|error| {
                 ReadError::Unavailable(format!("a record of the Host's stream: {error}"))
             })?;
+            // A copy of a record this view reads where it was first written (BUG-0398).
+            if carried_copy_held(&value, CARRIED_FROM, &run.producer, &host_runs) {
+                next = seq + 1;
+                continue;
+            }
             let size = record.len() as u64;
             if !records.is_empty() && bytes + size > byte_budget {
                 bound_by_bytes = true;
@@ -1355,6 +1395,95 @@ mod host_reads {
                 },
             )
             .expect("bound to the ids, not to the names it was asked by");
+    }
+
+    /// BUG-0398: a record carried into another run names where it was first written; the tenant
+    /// view reads it there when this consumer holds that place, as the Control Plane of a Host
+    /// running both Planes does, and reads the copy where it does not, as a coordinator; a read of
+    /// the copy's run alone returns every record of it.
+    #[test]
+    fn the_tenant_view_reads_a_carried_record_once_where_its_original_is_held() {
+        let fixture = Fixture::new("carried");
+        let mut copy: Value =
+            serde_json::from_slice(&host_record(0xa1, 0x04, 1)).expect("a record");
+        copy["stream"]["carried_from"] = json!({"instance": hex(&[0x01; 16]), "seq": 2});
+        fixture.held.runs.lock().unwrap().push(Run {
+            resource: fixture.resource.clone(),
+            run: ConsumedRun {
+                producer: [0xa1; 16],
+                run: [0x04; 16],
+                acked: 2,
+                oldest_retained: 1,
+            },
+            records: vec![
+                permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON"),
+                host_record(0xa1, 0x04, 2),
+            ],
+        });
+        let placed = |page: &Page| -> Vec<(String, u64)> {
+            page.records
+                .iter()
+                .map(|record| {
+                    (
+                        record["stream"]["instance"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        record["seq"].as_u64().unwrap_or_default(),
+                    )
+                })
+                .collect()
+        };
+        let (original, carried) = (hex(&[0x01; 16]), hex(&[0x04; 16]));
+        let copies = |page: &Page| {
+            placed(page)
+                .into_iter()
+                .filter(|(instance, _)| *instance == carried)
+                .collect::<Vec<_>>()
+        };
+
+        // The original held: the copy is left out, the record after it read.
+        let page = fixture.read(&tenant(), &Window::default()).expect("a page");
+        assert!(placed(&page).contains(&(original.clone(), 2)));
+        assert_eq!(copies(&page), vec![(carried.clone(), 2)]);
+
+        // A read of the copy's run alone returns all of it.
+        let stream = Scope::Stream {
+            pdp_id: hex(&[0xa1; 16]),
+            instance: carried.clone(),
+        };
+        let page = fixture.read(&stream, &Window::default()).expect("a page");
+        assert_eq!(
+            placed(&page),
+            vec![(carried.clone(), 1), (carried.clone(), 2)]
+        );
+
+        // The original's place no longer held, pruned below it: the copy is read.
+        fixture
+            .held
+            .runs
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|held| held.run.run == [0x01; 16])
+            .expect("held")
+            .run
+            .oldest_retained = 3;
+        let page = fixture.read(&tenant(), &Window::default()).expect("a page");
+        assert_eq!(
+            copies(&page),
+            vec![(carried.clone(), 1), (carried.clone(), 2)]
+        );
+
+        // A coordinator, which never received the original run: the copy is read.
+        fixture
+            .held
+            .runs
+            .lock()
+            .unwrap()
+            .retain(|held| held.run.run != [0x01; 16]);
+        let page = fixture.read(&tenant(), &Window::default()).expect("a page");
+        assert_eq!(copies(&page), vec![(carried.clone(), 1), (carried, 2)]);
     }
 
     /// The tenant scope of `resource` by its ids.

@@ -8601,13 +8601,25 @@ fn a_run_fenced_by_a_membership_that_ended_is_rolled_over_for_the_live_one() {
         .expect("read")
         .expect("held");
     assert_eq!(subscription.acked(&own), 1, "shipped");
+    // Held by nobody any more; the ended run's records, which no Plane here rewrites to carry,
+    // stay named on health with their count, not on a log line alone (BUG-0115).
+    let refused = producer.refused().expect("read");
     assert!(
-        producer
-            .refused()
-            .expect("read")
+        refused
             .iter()
-            .all(|refusal| refusal.membership_id != MEMBERSHIP),
-        "nothing named once it ships"
+            .filter(|refusal| refusal.membership_id == MEMBERSHIP)
+            .all(|refusal| refusal.state.starts_with(&format!(
+                "2 record(s) of run {} are not shipped",
+                permguard_core::encoding::hex(&held)
+            ))),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .iter()
+            .any(|refusal| refusal.membership_id == MEMBERSHIP
+                && refusal.state.contains("fenced by a membership that ended")),
+        "{refused:?}"
     );
 }
 
@@ -8630,7 +8642,7 @@ fn decisions_before_the_first_ship_pass_ship_and_an_earlier_run_is_stated() {
     let membership = subscribed_by(MEMBERSHIP, &covering, 1);
     producer.due(&membership).expect("registered");
     assert!(
-        producer.stated.lock().expect("lock").contains(&before),
+        producer.stated.lock().expect("lock").contains_key(&before),
         "the run no membership ships is stated"
     );
     let fenced = producer
@@ -8762,6 +8774,140 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
             .run_id,
         shipped_run
     );
+}
+
+/// BUG-0115, BUG-0398: on a Host running both Planes, the records its local task's run holds when
+/// a membership first covers the stream are carried into the membership's run, as on a data-only
+/// member, so its coordinator receives them; each copy names the place it was first written, and
+/// the run is neither stated nor named on health. The local task reads the original and the copy.
+#[test]
+fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
+    use permguard_host::composition::{CarriedFrom, StreamAppender as _};
+    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+
+    let host = Host::new("both-carry");
+    let coordinator = Host::new("both-carry-c");
+    let remote = consumer_on(&coordinator);
+    let own = Arc::new(consumer_on(&host));
+    let producer = Arc::new(host.sealer());
+    let from = Arc::new(Mutex::new(Vec::<CarriedFrom>::new()));
+    let named = Arc::clone(&from);
+    producer.carry_with(Arc::new(move |bytes: &[u8], _, carried| {
+        named.lock().expect("lock").push(carried);
+        Ok(bytes.to_vec())
+    }));
+    let pins = Arc::new(super::ingest::LocalPins {
+        ring: Arc::clone(&host.attest),
+    });
+    let ingest = || {
+        Arc::new(super::ingest::Ingest {
+            zones: None,
+            consumer: Arc::clone(&own),
+            pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
+        })
+    };
+    let local = LocalShipping::new(
+        Arc::clone(&producer) as Arc<dyn StreamShipping>,
+        Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>,
+        ingest(),
+        ingest(),
+        host.identity.host_id(),
+        Arc::clone(&host.attest),
+    );
+    assert_eq!(local.ship_due(), 0, "nothing to fence yet");
+    producer
+        .append(&ledger(1), &"before".to_owned())
+        .expect("appended");
+    assert_eq!(
+        local.ship_due(),
+        1,
+        "the local task's run, fenced at its genesis"
+    );
+    let local_run = producer
+        .append(&ledger(1), &"local".to_owned())
+        .expect("appended")
+        .run_id;
+    assert!(local.ship_due() >= 1);
+
+    // The membership's first pass takes the stream from the local task, carries its run and
+    // ships the copy.
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let membership = subscribed_by(MEMBERSHIP, &covering, 1);
+    assert_eq!(
+        pump(
+            &producer,
+            &remote,
+            &host,
+            &membership,
+            vec![pin_of(&host)],
+            1
+        ),
+        vec![Outcome::Ok]
+    );
+    assert_eq!(
+        *from.lock().expect("lock"),
+        vec![
+            CarriedFrom {
+                run_id: local_run,
+                seq: 1,
+            },
+            CarriedFrom {
+                run_id: local_run,
+                seq: 2,
+            },
+        ],
+        "the local run's records, each named by its first place"
+    );
+    let shipped_run = producer
+        .append(&ledger(1), &"m1".to_owned())
+        .expect("appended")
+        .run_id;
+    assert_ne!(shipped_run, local_run, "the membership's own run");
+    assert_eq!(
+        pump(
+            &producer,
+            &remote,
+            &host,
+            &membership,
+            vec![pin_of(&host)],
+            1
+        ),
+        vec![Outcome::Ok]
+    );
+    let to_coordinator = producer
+        .subscription(&ledger(1), &MEMBERSHIP, "decisions")
+        .expect("read")
+        .expect("held");
+    assert_eq!(
+        to_coordinator.acked(&shipped_run),
+        3,
+        "the coordinator holds the carried records and the one after"
+    );
+    assert!(
+        !producer
+            .stated
+            .lock()
+            .expect("lock")
+            .contains_key(&local_run),
+        "a carried run is not stated"
+    );
+    assert!(
+        producer
+            .refused()
+            .expect("read")
+            .iter()
+            .all(|refusal| refusal.membership_id != MEMBERSHIP),
+        "nothing named on health"
+    );
+
+    // The local task reads the original and the copy: its Control Plane leaves the copy out.
+    assert!(local.ship_due() >= 1);
+    let to_itself = producer
+        .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
+        .expect("read")
+        .expect("held");
+    assert_eq!(to_itself.acked(&local_run), 2);
+    assert_eq!(to_itself.acked(&shipped_run), 3);
 }
 
 /// A Host stuck by the bug the local cutover fixes resumes once upgraded: its stream waits for a
@@ -9071,7 +9217,7 @@ fn records_before_the_first_membership_are_carried_into_its_run_and_ship() {
     let producer = host.sealer();
     let rebased = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counting = Arc::clone(&rebased);
-    producer.carry_with(Arc::new(move |bytes: &[u8], position| {
+    producer.carry_with(Arc::new(move |bytes: &[u8], position, _| {
         assert!(position.seq >= 1);
         counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(bytes.to_vec())
@@ -9089,7 +9235,7 @@ fn records_before_the_first_membership_are_carried_into_its_run_and_ship() {
     producer.due(&membership).expect("registered");
     assert_eq!(rebased.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert!(
-        !producer.stated.lock().expect("lock").contains(&before),
+        !producer.stated.lock().expect("lock").contains_key(&before),
         "a carried run is not stated as unshipped"
     );
     let fenced = producer
@@ -9147,7 +9293,7 @@ fn the_local_task_never_carries_a_run_it_reads_itself() {
     let producer = host.sealer();
     let rebased = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counting = Arc::clone(&rebased);
-    producer.carry_with(Arc::new(move |bytes: &[u8], _| {
+    producer.carry_with(Arc::new(move |bytes: &[u8], _, _| {
         counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(bytes.to_vec())
     }));
@@ -9250,7 +9396,7 @@ fn what_an_ended_membership_never_acknowledged_is_carried_to_the_next_one() {
     let coordinator = Host::new("ended-carry-c");
     let consumer = consumer_on(&coordinator);
     let producer = host.sealer();
-    producer.carry_with(Arc::new(|bytes: &[u8], _| Ok(bytes.to_vec())));
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let old = subscribed_by(ENDED, &covering, 1);
     let new = subscribed_by(MEMBERSHIP, &covering, 1);
@@ -9335,7 +9481,7 @@ fn what_an_ended_membership_never_acknowledged_is_carried_to_the_next_one() {
         "shipped to the live membership"
     );
     assert!(
-        !producer.stated.lock().expect("lock").contains(&held),
+        !producer.stated.lock().expect("lock").contains_key(&held),
         "a carried run is not stated as unshipped"
     );
 }
@@ -9352,7 +9498,7 @@ fn an_ended_run_of_an_ended_membership_is_carried_too() {
     let coordinator = Host::new("ended-run-carry-c");
     let consumer = consumer_on(&coordinator);
     let producer = host.sealer();
-    producer.carry_with(Arc::new(|bytes: &[u8], _| Ok(bytes.to_vec())));
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let old = subscribed_by(ENDED, &covering, 1);
     let new = subscribed_by(MEMBERSHIP, &covering, 1);
