@@ -153,6 +153,8 @@ struct Engine {
     /// What was ingested: the origin's membership, epoch, host and pins, and the body.
     ingested: Mutex<Vec<Ingested>>,
     state: Mutex<Option<State>>,
+    /// The checkpoint the kept state held as each body was ingested.
+    seen: Mutex<Vec<Option<Vec<u8>>>>,
 }
 
 impl StreamImport for Engine {
@@ -168,6 +170,11 @@ impl StreamImport for Engine {
         origin: &ImportOrigin<'_>,
         body: &[u8],
     ) -> Result<Imported, String> {
+        let kept = self.state.lock().expect("lock").clone();
+        self.seen
+            .lock()
+            .expect("lock")
+            .push(kept.map(|state| state.checkpoint));
         self.ingested.lock().expect("lock").push((
             origin.membership_id,
             origin.epoch,
@@ -654,6 +661,66 @@ async fn a_pass_is_bounded_and_an_answer_behind_the_ask_stops_the_run() {
         .push((2, Imported::OutOfOrder { acked: 0 }));
     assert_eq!(world.pass(&engine).await, 1);
     assert_eq!(world.served.lock().expect("lock").asked, vec![1, 2]);
+}
+
+/// BUG-0404: a checkpoint is kept once the runs it names are held through it. A pass that stops
+/// short keeps the one before, and the batches a pass ingests are read under the one before.
+#[tokio::test]
+async fn a_checkpoint_is_kept_once_the_runs_it_names_are_held_through_it() {
+    let world = world_of("import-adopt").await;
+    let engine = Arc::new(Engine::default());
+    let acked = |checkpoint: &[u8]| {
+        let sign1 = permguard_objects::cose::Sign1::decode(checkpoint).expect("COSE");
+        Checkpoint::decode(sign1.payload_unverified())
+            .expect("a checkpoint")
+            .origins[0]
+            .runs[0]
+            .acked
+    };
+    assert_eq!(world.pass(&engine).await, 3);
+    let first = engine.state.lock().expect("lock").clone().expect("kept");
+    assert_eq!(acked(&first.checkpoint), 3);
+
+    // The coordinator holds the run through 5, and the batch of 4 is answered behind the ask.
+    world.served.lock().expect("lock").runs[0].acked = 5;
+    engine
+        .answers
+        .lock()
+        .expect("lock")
+        .push((4, Imported::OutOfOrder { acked: 3 }));
+    engine.seen.lock().expect("lock").clear();
+    assert_eq!(world.pass(&engine).await, 0);
+    let stopped = engine.state.lock().expect("lock").clone().expect("kept");
+    assert_eq!(
+        stopped.checkpoint, first.checkpoint,
+        "the history held through 3: the checkpoint naming 3 stands"
+    );
+    assert_eq!(stopped.verified_at, first.verified_at);
+
+    engine.answers.lock().expect("lock").clear();
+    engine.seen.lock().expect("lock").clear();
+    assert_eq!(world.pass(&engine).await, 2);
+    let seen = engine.seen.lock().expect("lock").clone();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen.iter()
+            .all(|held| held.as_deref().map(acked) == Some(3)),
+        "the batches were ingested under the checkpoint naming 3"
+    );
+    let caught_up = engine.state.lock().expect("lock").clone().expect("kept");
+    assert_eq!(acked(&caught_up.checkpoint), 5, "held through 5: kept");
+    assert!(caught_up.verified_at >= first.verified_at);
+
+    // A run a gap holds back withholds nothing more: the gap is said on its own.
+    {
+        let mut served = world.served.lock().expect("lock");
+        served.runs[0].acked = 8;
+        served.refused = vec![(6, permguard_core::codes::stream::GONE)];
+    }
+    assert_eq!(world.pass(&engine).await, 0);
+    let gapped = engine.state.lock().expect("lock").clone().expect("kept");
+    assert_eq!(gapped.gaps.len(), 1, "{:?}", gapped.gaps);
+    assert_eq!(acked(&gapped.checkpoint), 8, "the run held back by its gap");
 }
 
 #[tokio::test]
