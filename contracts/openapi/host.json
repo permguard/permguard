@@ -11828,7 +11828,7 @@
             "type": "string",
             "minLength": 32,
             "maxLength": 32,
-            "description": "The origin Host, 32 hex digits.",
+            "description": "The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.",
             "x-grpc-field": "origin"
           },
           "run": {

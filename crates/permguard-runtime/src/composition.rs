@@ -4015,9 +4015,16 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
 
 /// What `authority.external` asks of the rest of the configuration (HX-4): an issuer to trust
 /// elsewhere, and no selection of this process's own Authority Plane beside it.
+///
+/// `authority.operations` is checked first, whatever Planes this process runs: the `authority`
+/// section is every Server's, and a malformed entry stops the start where it is written, not only
+/// where an Authority Plane reads it (BUG-0464).
 fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
-    use permguard_core::planes::settings::{SETTING_RUNTIME_PLANES, authority_external};
+    use permguard_core::planes::settings::{
+        SETTING_RUNTIME_PLANES, authority_external, authority_operations,
+    };
 
+    authority_operations(config)?;
     if !authority_external(config)? {
         return Ok(());
     }
@@ -4028,6 +4035,8 @@ fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
              run this binary's own"
         );
     }
+    // Named in `runtime.planes`, this process's own Authority Plane is refused; left out, it is
+    // not selected by default, as `plane_enabled` answers (BUG-0463).
     let selects_its_own = config
         .setting(SETTING_RUNTIME_PLANES)
         .is_some_and(|planes| {

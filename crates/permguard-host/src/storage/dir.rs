@@ -130,13 +130,27 @@ impl Dir {
     /// Every directory it creates is flushed into its parent, outermost first, so a power loss
     /// cannot take away a directory whose files were already flushed. `path` is the operator's
     /// configuration and is resolved as given.
+    ///
+    /// Every directory it creates is owner-only, as `subdir` makes them, whatever the process's
+    /// creation mask: a startup check may create one before the mask is narrowed, and the
+    /// hardening check that follows refuses what the group or others can reach (BUG-0489).
     pub fn create_root(path: &Path) -> Result<Self> {
         let missing: Vec<PathBuf> = path
             .ancestors()
             .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
             .map(Path::to_path_buf)
             .collect();
-        std::fs::create_dir_all(path).map_err(io(format!("creating {}", path.display())))?;
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path)
+        };
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir_all(path);
+        created.map_err(io(format!("creating {}", path.display())))?;
         let parent_of = |dir: &Path| match dir.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
             _ => PathBuf::from("."),
@@ -1075,6 +1089,28 @@ mod tests {
         let again = dir.subdir("c", true).expect("created");
         let _ = dir.subdir("c", true).expect("found");
         assert_eq!(again.path(), root.join("a").join("b").join("c"));
+    }
+
+    /// BUG-0489: every directory `create_root` makes is owner-only, whatever the creation mask of
+    /// the process that makes it.
+    #[cfg(unix)]
+    #[test]
+    fn create_root_makes_every_directory_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = scratch("owner-only");
+        let _ = Dir::create_root(&root.join("data").join("streams")).expect("created");
+        for created in [
+            root.clone(),
+            root.join("data"),
+            root.join("data").join("streams"),
+        ] {
+            let mode = std::fs::metadata(&created)
+                .expect("created")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{}: {mode:o}", created.display());
+        }
     }
 
     /// A directory that `subdir` or `create_root` creates is flushed into its parent, and a failed

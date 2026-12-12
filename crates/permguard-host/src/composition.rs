@@ -1039,6 +1039,11 @@ impl Host {
                 tasks: provided.iter().map(|(task, _)| *task).collect(),
             }),
             provided,
+            declared_tasks: declaration
+                .tasks
+                .iter()
+                .map(|contract| contract.task_type)
+                .collect(),
             mutations: self.mutations.as_ref().map(Arc::clone),
             declared_mutations: declaration.mutations.clone(),
             plane,
@@ -1130,6 +1135,8 @@ pub struct Registration {
         Arc<crate::membership::task::Deferred>,
     >,
     provided: Vec<(crate::membership::record::TaskType, u64)>,
+    /// Every task the Plane declared, provided or consumed: what it may name members under.
+    declared_tasks: Vec<crate::membership::record::TaskType>,
     hints: Option<Hints>,
     mutations: Option<Arc<dyn crate::operations::mutation::Engine>>,
     declared_mutations: Vec<&'static str>,
@@ -1726,14 +1733,15 @@ impl Registration {
     }
 
     /// The member whose Host id answered a record this Plane coordinates under `task` (owner
-    /// decision of 2026-11-15): `None` for a Plane that does not provide `task`, a Host without
-    /// memberships, or a Host id no membership names.
+    /// decision of 2026-11-15): `None` for a Plane that declared no side of `task`, a Host without
+    /// memberships, or a Host id no membership names. Either side: the Control Plane consumes
+    /// `decisions.ship` and `events.ship`, which its members' records arrive by (BUG-0425).
     pub fn member_named(
         &self,
         task: crate::membership::record::TaskType,
         host_id: &[u8; 16],
     ) -> Option<MemberName> {
-        if !self.provides(task) {
+        if !self.declared_tasks.contains(&task) {
             return None;
         }
         self.memberships.as_ref()?.member_named(host_id)
@@ -3601,6 +3609,57 @@ mod tests {
                 .serve_task(TaskType::PolicyMirror, 1, Arc::new(Echo))
                 .is_err(),
             "the slot is filled once"
+        );
+    }
+
+    /// BUG-0425: a Plane names the member behind a record of a task it declared on either side —
+    /// the Control Plane consumes `decisions.ship` — and of no task it did not declare.
+    #[test]
+    fn a_plane_names_the_members_of_a_task_it_consumes() {
+        use crate::membership::record::TaskType;
+
+        struct Named;
+
+        impl ServingMembers for Named {
+            fn serving_members(
+                &self,
+                _resource: &permguard_core::authz::Resource,
+            ) -> Vec<crate::api::members::ServingMemberView> {
+                Vec::new()
+            }
+
+            fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
+                (host_id == &[7; 16]).then(|| MemberName {
+                    member_id: "member-1".to_owned(),
+                    name: "edge-1".to_owned(),
+                })
+            }
+        }
+
+        let host = Host::builder().memberships(Arc::new(Named)).build();
+        let control = host
+            .register(
+                Declaration::new("control")
+                    .handles_task(TaskType::PolicyMirror, 1)
+                    .uses_task(TaskType::DecisionsShip, 1),
+            )
+            .expect("registers");
+        assert_eq!(
+            control
+                .member_named(TaskType::DecisionsShip, &[7; 16])
+                .map(|named| named.name),
+            Some("edge-1".to_owned())
+        );
+        assert!(
+            control
+                .member_named(TaskType::DecisionsShip, &[8; 16])
+                .is_none()
+        );
+        assert!(
+            control
+                .member_named(TaskType::EventsShip, &[7; 16])
+                .is_none(),
+            "a task the Plane did not declare names no member"
         );
     }
 

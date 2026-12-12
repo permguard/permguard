@@ -678,7 +678,7 @@ message AcceptImportGapsRequest {
   string request_id = 1;
   // `plane/data/zone/<zone id>/ledger/<ledger id>`.
   string resource = 2;
-  // The origin Host, 32 hex digits.
+  // The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
   string origin = 3;
   // The origin's run, 32 hex digits.
   string run = 4;

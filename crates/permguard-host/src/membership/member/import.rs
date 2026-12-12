@@ -276,6 +276,7 @@ impl Member<'_> {
                         // The coordinator's retention passed what this Host holds.
                         self.gap(
                             &mut state,
+                            ledger,
                             origin.host_id,
                             run.run,
                             next,
@@ -306,6 +307,7 @@ impl Member<'_> {
                             Step::Gap(reason, at) => {
                                 self.gap(
                                     &mut state,
+                                    ledger,
                                     origin.host_id,
                                     run.run,
                                     at,
@@ -420,6 +422,7 @@ impl Member<'_> {
     fn gap(
         &self,
         state: &mut State,
+        ledger: &Resource,
         origin: [u8; 16],
         run: [u8; 16],
         from: u64,
@@ -442,6 +445,7 @@ impl Member<'_> {
             tracing::warn!(
                 event.name = "host.membership.import_gap",
                 component = "host",
+                resource = %ledger,
                 origin = %uuid_text(&origin),
                 run = %hex(&run),
                 from,

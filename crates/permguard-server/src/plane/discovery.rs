@@ -496,6 +496,75 @@ mod document_tests {
         assert_eq!(planes[0].http_base, "http://127.0.0.1:6443");
     }
 
+    /// BUG-0463: an Authority Plane trusted elsewhere stays dormant with `runtime.planes` left
+    /// out, which selects every other Plane: it is not discovered, over HTTP or gRPC, and binds no
+    /// listener. Trusted here, the same configuration publishes it.
+    #[test]
+    fn an_authority_plane_trusted_elsewhere_is_never_published_or_bound() {
+        use permguard_core::planes::settings::{
+            AUTHORITY_SETTINGS, SETTING_AUTHORITY_EXTERNAL, SETTING_AUTHORITY_GRPC_ADDR,
+            SETTING_AUTHORITY_HTTP_ADDR, SETTING_AUTHORITY_URL,
+        };
+
+        let config = |external: &str| {
+            let mut declared = vec![SETTING_RUNTIME_PLANES, SETTING_RUNTIME_OPTIONAL_PLANES];
+            declared.extend(PlaneSettingKeys::CONTROL.settings());
+            declared.extend(PlaneSettingKeys::AUTHORITY.settings());
+            declared.extend(AUTHORITY_SETTINGS);
+            Config::from_layers(
+                build_settings("0.0.0-test"),
+                declared,
+                permguard_core::config::Layers {
+                    file: [
+                        (SETTING_CONTROL_HTTP_ADDR, "127.0.0.1:6443"),
+                        (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
+                        (SETTING_AUTHORITY_GRPC_ADDR, "127.0.0.1:8443"),
+                        (SETTING_AUTHORITY_URL, "https://sts.example"),
+                        (SETTING_AUTHORITY_EXTERNAL, external),
+                    ]
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                    .collect(),
+                    ..Default::default()
+                },
+            )
+            .expect("the test configuration builds")
+        };
+
+        let elsewhere = config("true");
+        assert!(!plane_enabled(&elsewhere, "authority"));
+        assert!(plane_enabled(&elsewhere, "control"));
+        let ids: Vec<&str> = discovered_planes(&elsewhere)
+            .iter()
+            .map(|plane| plane.id)
+            .collect();
+        assert_eq!(ids, vec!["control-plane"]);
+        assert!(grpc_planes(&elsewhere).is_empty());
+        assert!(
+            crate::plane::listeners::listeners(&elsewhere)
+                .iter()
+                .all(|listener| !listener.name.starts_with("authority")),
+            "{:?}",
+            crate::plane::listeners::listeners(&elsewhere)
+        );
+
+        let here = config("false");
+        assert!(plane_enabled(&here, "authority"));
+        let ids: Vec<&str> = discovered_planes(&here)
+            .iter()
+            .map(|plane| plane.id)
+            .collect();
+        assert_eq!(ids, vec!["authority-plane", "control-plane"]);
+        assert_eq!(grpc_planes(&here).len(), 1);
+        assert!(
+            crate::plane::listeners::listeners(&here)
+                .iter()
+                .any(|listener| listener.name.starts_with("authority")),
+            "{:?}",
+            crate::plane::listeners::listeners(&here)
+        );
+    }
+
     #[test]
     fn a_disabled_plane_never_appears_in_discovery() {
         let config = config_with(&[

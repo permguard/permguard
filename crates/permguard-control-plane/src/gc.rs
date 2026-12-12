@@ -600,14 +600,34 @@ impl Sweep {
                     }
                     let outcome = &mut pass.outcome;
                     outcome.skipped += 1;
-                    warn!(
-                        event.name = "gc.ledger_failed",
-                        component = COMPONENT,
-                        zone = zone.as_str(),
-                        ledger = ledger.as_str(),
-                        error = %error,
-                        "this ledger was left exactly as it was"
-                    );
+                    // A sweep stopped after it removed objects is not a ledger left as it was: what
+                    // it removed is counted, and said (BUG-0486).
+                    match error.downcast_ref::<StoppedPartWay>() {
+                        Some(stopped) => {
+                            outcome.removed += stopped.swept.removed;
+                            outcome.reclaimed += stopped.swept.reclaimed;
+                            outcome.temporaries += stopped.swept.temporaries;
+                            warn!(
+                                event.name = "gc.ledger_failed",
+                                component = COMPONENT,
+                                zone = zone.as_str(),
+                                ledger = ledger.as_str(),
+                                removed = stopped.swept.removed,
+                                bytes = stopped.swept.reclaimed,
+                                error = %error,
+                                "the collection of this ledger stopped part way: what it removed \
+                                 is counted, and the next pass decides again"
+                            );
+                        }
+                        None => warn!(
+                            event.name = "gc.ledger_failed",
+                            component = COMPONENT,
+                            zone = zone.as_str(),
+                            ledger = ledger.as_str(),
+                            error = %error,
+                            "this ledger was left exactly as it was"
+                        ),
+                    }
                 }
             }
         }
@@ -673,31 +693,27 @@ impl Sweep {
                 Err(()) => Err(anyhow!("the Host handed this plane no holds")),
             }
         };
-        let swept = sweep_within(
+        let swept = match sweep_within(
             store,
             &format!("{zone}/{ledger}"),
             self.grace,
             budget,
             &held_now,
             act == Act::Plan,
-        )?;
+        ) {
+            Ok(swept) => swept,
+            Err(error) => {
+                if let Some(stopped) = error.downcast_ref::<StoppedPartWay>() {
+                    self.count_removed(zone, ledger, &stopped.swept);
+                }
+                return Err(error);
+            }
+        };
         if act == Act::Plan {
             return Ok(swept);
         }
 
-        if swept.removed > 0 {
-            self.metrics.add(&REMOVED, &[], swept.removed as f64);
-            self.metrics.add(&RECLAIMED, &[], swept.reclaimed as f64);
-            info!(
-                event.name = "gc.ledger_swept",
-                component = COMPONENT,
-                zone = zone,
-                ledger = ledger,
-                removed = swept.removed,
-                bytes = swept.reclaimed,
-                "unreferenced objects were reclaimed"
-            );
-        }
+        self.count_removed(zone, ledger, &swept);
         self.metrics.set_aggregated(
             &RETAINED,
             permguard_core::Aggregate::Sum,
@@ -706,6 +722,24 @@ impl Sweep {
         );
 
         Ok(swept)
+    }
+
+    /// The removal metrics and log line of one ledger's sweep, whole or stopped part way.
+    fn count_removed(&self, zone: &str, ledger: &str, swept: &Swept) {
+        if swept.removed == 0 {
+            return;
+        }
+        self.metrics.add(&REMOVED, &[], swept.removed as f64);
+        self.metrics.add(&RECLAIMED, &[], swept.reclaimed as f64);
+        info!(
+            event.name = "gc.ledger_swept",
+            component = COMPONENT,
+            zone = zone,
+            ledger = ledger,
+            removed = swept.removed,
+            bytes = swept.reclaimed,
+            "unreferenced objects were reclaimed"
+        );
     }
 
     /// Puts the sweep on the trail.
@@ -965,6 +999,24 @@ pub struct Swept {
     pub held_objects: usize,
 }
 
+/// A sweep that stopped after removing objects, by a transfer hold lost or a removal refused:
+/// what it removed, which the pass counts, and why it stopped (BUG-0486).
+#[derive(Debug)]
+pub struct StoppedPartWay {
+    /// What the sweep did before it stopped.
+    pub swept: Swept,
+    /// Why it stopped.
+    pub reason: String,
+}
+
+impl std::fmt::Display for StoppedPartWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for StoppedPartWay {}
+
 /// Sweeps one ledger's store: what its refs reach stays, the rest goes once it
 /// is older than `grace`.
 ///
@@ -1111,16 +1163,25 @@ fn sweep_under(
         // with its connection lets a push on another instance be told an object is present, so
         // the sweep stops before its next batch, and the next pass decides again (C13).
         if swept.removed.is_multiple_of(REMOVALS_PER_CHECK) && !transfers.held() {
-            return Err(anyhow!(
+            let reason = format!(
                 "the transfer hold of the ledger {ledger} was lost: the collection stopped after \
                  {} removals, and the next pass decides again",
                 swept.removed
-            ));
+            );
+            return Err(StoppedPartWay { swept, reason }.into());
         }
         *budget -= 1;
-        let reclaimed = store
-            .remove_object(&object.digest)
-            .map_err(|error| anyhow!("{error}"))?;
+        let reclaimed = match store.remove_object(&object.digest) {
+            Ok(reclaimed) => reclaimed,
+            Err(error) if swept.removed > 0 => {
+                let reason = format!(
+                    "{error}: the collection of the ledger {ledger} stopped after {} removals",
+                    swept.removed
+                );
+                return Err(StoppedPartWay { swept, reason }.into());
+            }
+            Err(error) => return Err(anyhow!("{error}")),
+        };
         swept.removed += 1;
         swept.reclaimed += reclaimed;
     }
@@ -1364,6 +1425,12 @@ mod tests {
         )
         .expect_err("a lost hold stops the sweep");
         assert!(stopped.to_string().contains("was lost"), "{stopped}");
+        // What it removed before it stopped is reported, never "left as it was" (BUG-0486).
+        let reported = stopped
+            .downcast_ref::<StoppedPartWay>()
+            .expect("a stop after removals carries what was removed");
+        assert_eq!(reported.swept.removed, REMOVALS_PER_CHECK);
+        assert!(reported.swept.reclaimed > 0);
         assert_eq!(
             store.list_objects().expect("listed").len(),
             orphans - REMOVALS_PER_CHECK,

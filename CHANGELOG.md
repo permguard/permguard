@@ -170,6 +170,23 @@ is cut.
   They said `files` was the one backend of the build; they now list every `storage.postgresql` and `storage.s3` key with its default, and the operations page lists each with its variable (BUG-0359).
 - **The shipped configurations that grant `evidence.read` publicly say so.**
   Seven of them said the decision and event reads were not granted while their public grant held `evidence.read`: the comment now says that any caller without a credential reads them there, and that a production configuration must not grant it (BUG-0380).
+- **`host imports gaps accept` takes the origin as `host.membership.import_gap` logs it.**
+  The warning logs the origin as UUID text, which the command refused as not 32 hex digits, and it did not name the ledger.
+  The origin is now accepted as UUID text or as 32 hex digits, over REST, gRPC and the CLI, the warning names the ledger as `resource`, and `host.imports.gap_accepted` logs the origin as the warning does (BUG-0352).
+- **A collection stopped part way counts what it removed.**
+  A sweep that lost its transfer hold, or whose removal failed, after removing objects logged "this ledger was left exactly as it was", and `gc.sweep` and the removal metrics counted none of them.
+  What it removed is now counted in the pass, the metrics and `gc.ledger_swept`, and `gc.ledger_failed` says the collection stopped part way (BUG-0486).
+- **An Authority Plane trusted elsewhere binds and publishes nothing.**
+  With `authority.external: true` and `runtime.planes` left out, the build's own Authority Plane, which stays dormant, still bound its listener, answered `404` to every path, ran its services and was published by discovery.
+  It is now treated as a Plane not selected: no listener, no service, no discovery entry over HTTP or gRPC; `runtime.planes` naming `authority` beside it is still refused at start (BUG-0463).
+- **A malformed `authority.operations` entry stops every start.**
+  An entry that is not `<plane>.<verb>` stopped the start only when the process served its own Authority Plane; it is now refused first, whatever Planes the process runs (BUG-0464).
+- **The directories a startup check creates are owner-only.**
+  The stream check of a Control Plane with the decision or event store on created `data` and `data/streams` before the creation mask was narrowed, and the `production` hardening check then refused them as reachable by the group or others.
+  The directories the Host's storage creates are now owner-only whatever the process's mask (BUG-0489).
+- **`decisions list` names the member that decided.**
+  The Control Plane consumes `decisions.ship` and `events.ship` and provides neither, and only a Plane that provided a task named its members, so `member` and `member_name` were empty on every record a member shipped.
+  A Plane now names the members of a task it declared on either side (BUG-0425).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

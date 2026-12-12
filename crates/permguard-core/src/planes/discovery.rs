@@ -289,7 +289,16 @@ pub fn plane_required(config: &Config, id: &str) -> bool {
         .is_some_and(|value| value.split(',').map(str::trim).any(|plane| plane == id))
 }
 
+/// Whether `id` serves in this process: selected by `runtime.planes`, every Plane when it is left
+/// out. The Authority Plane trusted elsewhere (HX-4) stays dormant whatever the selection says:
+/// it binds no listener, is not published and runs nothing, as a Plane not selected (BUG-0463);
+/// the start refuses `authority` named in `runtime.planes` beside it.
 pub fn plane_enabled(config: &Config, id: &str) -> bool {
+    if id == PlaneId::AUTHORITY.as_str()
+        && super::settings::authority_external(config).unwrap_or(false)
+    {
+        return false;
+    }
     config
         .setting(SETTING_RUNTIME_PLANES)
         .map(|value| {

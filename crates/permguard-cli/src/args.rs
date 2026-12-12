@@ -2121,7 +2121,7 @@ Examples:\n  permguard host imports gaps accept --resource plane/data/zone/01a0â
         /// The ledger: `plane/data/zone/<zone id>/ledger/<ledger id>`.
         #[arg(long)]
         resource: String,
-        /// The origin Host, 32 hex digits.
+        /// The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
         #[arg(long)]
         origin: String,
         /// The origin's run, 32 hex digits.
