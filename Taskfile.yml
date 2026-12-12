@@ -462,7 +462,7 @@ tasks:
         for coordinator in all-in-one control-plane; do
           if authority="$(docker compose -f docker-compose.lab.yml port "${coordinator}" 8443 2>/dev/null)" && [ -n "${authority}" ]; then
             printf '\nThe Authority Plane  https://%s  (service %s): tokens for a client on the host, with\n' "${authority}" "${coordinator}"
-            printf "admin's key: docker compose -f docker-compose.lab.yml cp %s:/var/lib/permguard/volume/planes/authority/admin.key .\n" "${coordinator}"
+            printf "%s %s and admin's key: docker compose -f docker-compose.lab.yml cp %s:/var/lib/permguard/volume/planes/authority/admin.key .\n" --authority-tls-server-name "${coordinator}" "${coordinator}"
           fi
         done
 
