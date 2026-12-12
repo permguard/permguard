@@ -421,7 +421,9 @@ fn test_no_production_path_generates_a_compatibility_only_code() {
     let mut offences = Vec::new();
     for path in sources() {
         for (number, line) in code_lines(&path) {
-            if line.contains("codes::legacy") || line.contains("legacy::") {
+            // `hyper_util::client::legacy` is hyper's connector module, not a code (BUG-0444).
+            let named = line.replace("hyper_util::client::legacy::", "");
+            if named.contains("codes::legacy") || named.contains("legacy::") {
                 offences.push(format!("{}:{number}", path.display()));
             }
         }

@@ -311,6 +311,12 @@ pub struct Globals {
     #[arg(long, global = true, value_name = "FILE")]
     pub authority_tls_ca_file: Option<PathBuf>,
 
+    /// The name the Authority Plane's certificate is checked against, when it is not the
+    /// endpoint's host: `--tls-server-name` names the planes' and the Host's, never the Authority
+    /// Plane's [env: PERMGUARD_AUTHORITY_TLS_SERVER_NAME]
+    #[arg(long, global = true, value_name = "NAME")]
+    pub authority_tls_server_name: Option<String>,
+
     /// Certificate authority the endpoint's certificate is checked against (PEM).
     #[arg(
         long,
@@ -341,7 +347,8 @@ pub struct Globals {
     // Neither of the two below is read by clap from the environment: a variable is read where TLS
     // is, so a malformed one fails the commands that use it, naming the variable, rather than every
     // command naming a flag nobody typed (BUG-0240, BUG-0293).
-    /// Name to check the endpoint's certificate against, when it is not the endpoint's host
+    /// Name to check the endpoint's certificate against, when it is not the endpoint's host: the
+    /// planes' and the Host's endpoints; the Authority Plane's is `--authority-tls-server-name`
     /// [env: PERMGUARD_TLS_SERVER_NAME]
     #[arg(long, global = true, value_name = "NAME")]
     pub tls_server_name: Option<String>,

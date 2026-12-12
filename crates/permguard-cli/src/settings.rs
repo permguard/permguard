@@ -212,6 +212,14 @@ pub const SETTINGS: &[Setting] = &[
         write: |file, value| file.auth.client.tls_ca_file = value,
     },
     Setting {
+        key: "auth.client.tls_server_name",
+        description: "The name the Authority Plane's certificate is checked against, when not its host",
+        env: "PERMGUARD_AUTHORITY_TLS_SERVER_NAME",
+        default: "",
+        read: |file| file.auth.client.tls_server_name.as_deref(),
+        write: |file, value| file.auth.client.tls_server_name = value,
+    },
+    Setting {
         key: "auth.client.scope",
         description: "The operations a command's token asks, narrowing the account's; all of them when unset",
         env: "PERMGUARD_CLIENT_SCOPE",
@@ -376,6 +384,8 @@ struct ClientSection {
     #[serde(skip_serializing_if = "Option::is_none")]
     tls_ca_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tls_server_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
 }
 
@@ -385,6 +395,7 @@ impl ClientSection {
             && self.secret_file.is_none()
             && self.authority_endpoint.is_none()
             && self.tls_ca_file.is_none()
+            && self.tls_server_name.is_none()
             && self.scope.is_none()
     }
 }

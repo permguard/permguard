@@ -594,6 +594,28 @@ impl Authority for RestAuthority {
 #[cfg(feature = "grpc")]
 struct GrpcAuthority(GrpcChannel);
 
+/// The token endpoint's own refusal, `error: description` as the plane writes it: its error is
+/// the code, its description the sentence.
+#[cfg(feature = "grpc")]
+fn token_refused(status: &tonic::Status, access_key: &str) -> Failure {
+    let (error, description) = status
+        .message()
+        .split_once(':')
+        .unwrap_or((status.message(), ""));
+    Failure {
+        class: match status.code() {
+            tonic::Code::Unauthenticated => "unauthenticated",
+            tonic::Code::InvalidArgument => "validation",
+            tonic::Code::ResourceExhausted => "exhausted",
+            _ => "unavailable",
+        }
+        .to_owned(),
+        reason: printable(error),
+        detail: refused_token(&printable(error), printable(description).trim(), access_key),
+        usage: false,
+    }
+}
+
 #[cfg(feature = "grpc")]
 fn scope_in(scope: proto::Scope) -> Scope {
     Scope {
@@ -742,32 +764,19 @@ impl Authority for GrpcAuthority {
                     requested_lifetime: ask.lifetime,
                 }),
             )
-            .map_err(|status| Failure {
-                class: match status.code() {
-                    tonic::Code::Unauthenticated => "unauthenticated",
-                    tonic::Code::InvalidArgument => "validation",
-                    tonic::Code::ResourceExhausted => "exhausted",
-                    _ => "unavailable",
+            .map_err(|status| {
+                // A failure the status names itself, a connection diagnosed as the operator's or
+                // the world's or a refusal at the listener's gate, is read as every gRPC failure
+                // is; only the token endpoint's own `error: description` is read as one
+                // (BUG-0369), never a URL in a diagnosis cut at its colon.
+                if status
+                    .metadata()
+                    .get(crate::grpc::GRPC_ERROR_CLASS)
+                    .is_some()
+                {
+                    return crate::grpc::failure_of(status);
                 }
-                .to_owned(),
-                reason: status
-                    .message()
-                    .split(':')
-                    .next()
-                    .map(printable)
-                    .unwrap_or_default(),
-                detail: {
-                    let (error, description) = status
-                        .message()
-                        .split_once(':')
-                        .unwrap_or((status.message(), ""));
-                    refused_token(
-                        &printable(error),
-                        printable(description).trim(),
-                        &ask.access_key,
-                    )
-                },
-                usage: false,
+                token_refused(&status, &ask.access_key)
             })?;
         Ok(TokenAnswer {
             access_token: answer.access_token,

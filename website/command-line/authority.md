@@ -19,13 +19,16 @@ A secret is never printed: it is written once, to a new file only its owner read
 
 ## Connecting
 
-| Flag                             | Environment                       | Meaning                                                               |
-| -------------------------------- | --------------------------------- | --------------------------------------------------------------------- |
-| `--authority-endpoint <URL>`     | `PERMGUARD_AUTHORITY_ENDPOINT`    | where the Authority Plane is reached, `https://` or `grpcs://`        |
-| `--authority-tls-ca-file <FILE>` | `PERMGUARD_AUTHORITY_TLS_CA_FILE` | the CA its certificate is checked against, when it is not the Planes' |
-| `--secret-key-file <FILE>`       | `PERMGUARD_SECRET_KEY_FILE`       | the access key's secret key, readable by its owner only               |
-| `--access-key <KEY>`             | `PERMGUARD_ACCESS_KEY`            | the access key the CLI obtains its tokens with                        |
-| `--token-file <FILE>`            | `PERMGUARD_TOKEN_FILE`            | a bearer token to use as it is, instead of obtaining one              |
+| Flag                                 | Environment                           | Meaning                                                                |
+| ------------------------------------ | ------------------------------------- | ---------------------------------------------------------------------- |
+| `--authority-endpoint <URL>`         | `PERMGUARD_AUTHORITY_ENDPOINT`        | where the Authority Plane is reached, `https://` or `grpcs://`         |
+| `--authority-tls-ca-file <FILE>`     | `PERMGUARD_AUTHORITY_TLS_CA_FILE`     | the CA its certificate is checked against, when it is not the Planes'  |
+| `--authority-tls-server-name <NAME>` | `PERMGUARD_AUTHORITY_TLS_SERVER_NAME` | the name its certificate is checked against, when it is not the host's |
+| `--secret-key-file <FILE>`           | `PERMGUARD_SECRET_KEY_FILE`           | the access key's secret key, readable by its owner only                |
+| `--access-key <KEY>`                 | `PERMGUARD_ACCESS_KEY`                | the access key the CLI obtains its tokens with                         |
+| `--token-file <FILE>`                | `PERMGUARD_TOKEN_FILE`                | a bearer token to use as it is, instead of obtaining one               |
+
+`--tls-server-name` names the certificate of the Planes and the Host, never the Authority Plane's.
 
 The same settings live in the configuration file under `auth.client.*` and `auth.token_file`; see [Configuration](./configuration#tls-and-credentials).
 

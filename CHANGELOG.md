@@ -103,6 +103,19 @@ is cut.
   They are now refused at `invite create`, exit 64, and a handoff carrying such an address is refused at the join as the handoff's (BUG-0370).
 - **An `objectives.evidence_freshness` under its floor names the floor.**
   `50ms` and `0s` were refused as "outside 0s to 3600s"; the refusal now says "outside 100ms to 3600s", and the other objectives keep their whole-second bounds (BUG-0415).
+- **A `grpcs://` endpoint that never answers its handshake fails in time.**
+  A listener that accepted the connection and never answered the TLS handshake, a frozen Data Plane among them, held `check`, `zones list` and `decisions list` over `grpcs://` for good: the connect bound covered the TCP connect alone.
+  The bound now covers the TLS handshake too, so such a call fails within it, `unavailable`, exit 69 (BUG-0444).
+- **A gRPC connection that fails is named as over HTTP.**
+  A name that did not resolve or a port nothing listened on was reported over `grpc://` and `grpcs://` as a bare `dns error` or `tcp connect error` under `unavailable`, and a connection closed or reset as `internal`, exit 70.
+  They are now `resolve_failed`, `connection_refused`, `transport_failed` or `malformed_response` with the endpoint named, class `unavailable`, exit 69, as over HTTP (BUG-0449, BUG-0493).
+- **A client identity that cannot be used is named over `grpcs://`.**
+  A certificate and a key that do not belong together, or a file holding no certificate or no key, was reported as `transport error`; it is now named as over `https://` (BUG-0450).
+- **An Authority Plane endpoint at a plain listener is named whole over `grpcs://`.**
+  The token request read the diagnosis as the token endpoint's own `error: description`, so its code was "`grpcs" and its class `unavailable`; it is now `plaintext_expected`, `validation`, exit 64, the URL named (BUG-0369).
+- **The Authority Plane has its own TLS server name.**
+  `--tls-server-name` names the certificate of the Planes and the Host, and was not applied to the Authority Plane, which could not be reached under a name its certificate does not carry.
+  `--authority-tls-server-name`, `PERMGUARD_AUTHORITY_TLS_SERVER_NAME` or `auth.client.tls_server_name` now names it, checked as `tls.server_name` is (BUG-0494).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

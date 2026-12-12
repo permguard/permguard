@@ -1570,6 +1570,7 @@ mod archive_verify {
             authority_endpoint: None,
             accept_identity: None,
             authority_tls_ca_file: None,
+            authority_tls_server_name: None,
             tls_ca_file: None,
             tls_cert_file: None,
             tls_key_file: None,

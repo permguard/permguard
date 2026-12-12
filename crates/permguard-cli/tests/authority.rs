@@ -313,6 +313,54 @@ fn a_verifier_elsewhere_holds_the_key_set_of_a_listener_with_a_client_ca() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// BUG-0494: an Authority Plane reached under a name its certificate does not carry is checked
+/// against `--authority-tls-server-name`, its own, over both transports, for the token and the
+/// `authority` commands alike; the planes' `--tls-server-name` is never applied to it.
+#[test]
+fn the_authority_plane_is_checked_against_its_own_server_name() {
+    let dir = scratch("server-name");
+    let (ca, certificate, key) = pki(&dir);
+    let (address, _trust) = serve(&dir, &certificate, &key, None);
+    let admin_key = dir.join("volume/planes/authority/admin.key");
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let admin_key = admin_key.to_str().expect("a UTF-8 path").to_owned();
+    for scheme in ["https", "grpcs"] {
+        // The certificate names `localhost`; the address is reached by its IP.
+        let endpoint = format!("{scheme}://127.0.0.1:{}", address.port());
+        let run = |extra: &[&str]| {
+            let mut args = vec![
+                "-o",
+                "json",
+                "--authority-endpoint",
+                &endpoint,
+                "--tls-ca-file",
+                &ca,
+                "--secret-key-file",
+                &admin_key,
+            ];
+            args.extend_from_slice(extra);
+            args.extend_from_slice(&["authority", "service-accounts", "list"]);
+            cli(&dir, &args)
+        };
+        let named = run(&["--authority-tls-server-name", "localhost"]);
+        assert!(named.status.success(), "{scheme}: {named:?}");
+        for unnamed in [&[][..], &["--tls-server-name", "localhost"][..]] {
+            let refused = run(unnamed);
+            assert_eq!(
+                refused.status.code(),
+                Some(64),
+                "{scheme} {unnamed:?}: {refused:?}"
+            );
+            let failure: Value = serde_json::from_slice(&refused.stderr).expect("a JSON failure");
+            assert_eq!(
+                failure["code"], "tls_handshake_failed",
+                "{scheme}: {failure}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked() {
     let dir = scratch("commands");

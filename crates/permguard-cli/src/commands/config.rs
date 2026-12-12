@@ -78,6 +78,7 @@ fn flag_of(globals: &Globals, key: &str) -> Option<String> {
         "auth.client.secret_file" => path(&globals.secret_key_file),
         "auth.client.authority_endpoint" => globals.authority_endpoint.clone(),
         "auth.client.tls_ca_file" => path(&globals.authority_tls_ca_file),
+        "auth.client.tls_server_name" => globals.authority_tls_server_name.clone(),
         "tls.server_name" => globals.tls_server_name.clone(),
         "tls.ca_file" => unless_environment(&globals.tls_ca_file),
         "tls.cert_file" => unless_environment(&globals.tls_cert_file),

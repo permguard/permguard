@@ -68,15 +68,22 @@ fn scope(store: &Store) -> Option<String> {
         .filter(|scope| !scope.trim().is_empty())
 }
 
-/// The Authority Plane's own connection: never a Plane's server name, its own authority when one
-/// is stated, and never a bearer.
+/// The Authority Plane's own connection: never a Plane's server name, its own server name and its
+/// own authority when one is stated (BUG-0494), and never a bearer.
 pub fn authority_tls(
     globals: &Globals,
     store: &Store,
     trace: &Trace,
 ) -> Result<TlsOptions, Failure> {
     let mut tls = crate::target::base_tls(globals, store, trace)?;
-    tls.server_name = None;
+    tls.server_name = crate::target::server_name_of(
+        (
+            "--authority-tls-server-name",
+            globals.authority_tls_server_name.as_ref(),
+        ),
+        "auth.client.tls_server_name",
+        store,
+    )?;
     tls.token = None;
     let authority = match &globals.authority_tls_ca_file {
         Some(flag) if flag.is_absolute() => Some(flag.clone()),

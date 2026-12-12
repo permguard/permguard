@@ -2107,6 +2107,14 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         .local_addr()
         .unwrap()
         .port();
+    // A listener that accepts every connection and closes it at once (BUG-0449).
+    let closing = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dropping = closing.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for connection in closing.incoming() {
+            drop(connection);
+        }
+    });
     let ca = pki.authority.to_str().unwrap();
     let cert = pki.client_certificate.to_str().unwrap();
     let key = key.to_str().unwrap();
@@ -2179,6 +2187,44 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
             "connection_refused",
             69,
         ),
+        // Over gRPC a port nothing listens on, a name that does not resolve and a connection
+        // closed at once are the world's, named as over HTTP (BUG-0449, BUG-0493).
+        (
+            format!("grpcs://localhost:{closed}"),
+            &identity[..2],
+            "connection_refused",
+            69,
+        ),
+        (
+            format!("grpc://localhost:{closed}"),
+            &[],
+            "connection_refused",
+            69,
+        ),
+        (
+            "https://nonexistent.invalid:6443".to_owned(),
+            &identity[..2],
+            "resolve_failed",
+            69,
+        ),
+        (
+            "grpcs://nonexistent.invalid:6443".to_owned(),
+            &identity[..2],
+            "resolve_failed",
+            69,
+        ),
+        (
+            format!("http://localhost:{dropping}"),
+            &[],
+            "transport_failed|malformed_response",
+            69,
+        ),
+        (
+            format!("grpc://localhost:{dropping}"),
+            &[],
+            "transport_failed|malformed_response",
+            69,
+        ),
     ];
     for (endpoint, flags, code, status) in cases {
         let grpc = endpoint.starts_with("grpc");
@@ -2227,9 +2273,11 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
             let output = cli(&dir, &args);
             let failure: Value = serde_json::from_slice(&output.stderr)
                 .unwrap_or_else(|_| panic!("{command:?}: {output:?}"));
-            assert_eq!(
-                (output.status.code(), failure["code"].as_str()),
-                (Some(status), Some(code)),
+            // A connection closed without an answer reads as either, as over HTTP.
+            assert_eq!(output.status.code(), Some(status), "{command:?}: {failure}");
+            assert!(
+                code.split('|')
+                    .any(|code| failure["code"].as_str() == Some(code)),
                 "{command:?}: {failure}"
             );
             if code == "tls_expected" || code == "plaintext_expected" {
@@ -2246,7 +2294,105 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                 );
                 assert!(!message.contains("InvalidContentType"), "{message}");
             }
+            if status == 69 {
+                // The endpoint is named, never a bare "dns error" or "transport error".
+                let message = failure["message"].as_str().unwrap_or_default();
+                let named = endpoint.split_once("://").map_or("", |(_, rest)| rest);
+                assert!(message.contains(named), "{command:?}: {message}");
+                assert_eq!(failure["class"].as_str(), Some("unavailable"), "{failure}");
+            }
         }
+    }
+
+    // An Authority Plane endpoint pointed at a plain listener is the operator's to fix on both
+    // transports, the whole URL named, when the token is asked for an `authority` command or for
+    // any other (BUG-0369).
+    let secret = dir.join("client-secret.key");
+    std::fs::write(&secret, "pgsk_not-a-real-secret\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    for scheme in ["https", "grpcs"] {
+        let authority = format!("{scheme}://localhost:{}", plain.port());
+        for command in [
+            &["authority", "service-accounts", "list"][..],
+            &[
+                "zones",
+                "list",
+                "--control-endpoint",
+                &format!("https://localhost:{}", mutual.port()),
+            ][..],
+        ] {
+            let mut args = vec![
+                "-o",
+                "json",
+                "--tls-ca-file",
+                ca,
+                "--authority-endpoint",
+                &authority,
+                "--access-key",
+                "pgak_not-a-real-key",
+                "--secret-key-file",
+                secret.to_str().unwrap(),
+            ];
+            args.extend_from_slice(command);
+            let output = cli(&dir, &args);
+            let failure: Value = serde_json::from_slice(&output.stderr)
+                .unwrap_or_else(|_| panic!("{scheme} {command:?}: {output:?}"));
+            assert_eq!(
+                (
+                    output.status.code(),
+                    failure["class"].as_str(),
+                    failure["code"].as_str()
+                ),
+                (Some(64), Some("validation"), Some("plaintext_expected")),
+                "{scheme} {command:?}: {failure}"
+            );
+            let message = failure["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains(&authority),
+                "{scheme} {command:?}: {message}"
+            );
+        }
+    }
+
+    // A client identity that cannot be used is named on both transports, with one code, never a
+    // bare `transport error` (BUG-0450): a certificate and a key that do not belong together, and
+    // a certificate file that holds no certificate.
+    for (certificate, said) in [
+        (ca, "the client certificate and key were refused"),
+        (key, "holds no certificate"),
+    ] {
+        let mut codes = Vec::new();
+        for scheme in ["https", "grpcs"] {
+            let output = cli(
+                &dir,
+                &[
+                    "-o",
+                    "json",
+                    "--tls-ca-file",
+                    ca,
+                    "--tls-cert-file",
+                    certificate,
+                    "--tls-key-file",
+                    key,
+                    "zones",
+                    "list",
+                    "--control-endpoint",
+                    &format!("{scheme}://localhost:{}", mutual.port()),
+                ],
+            );
+            let failure: Value = serde_json::from_slice(&output.stderr)
+                .unwrap_or_else(|_| panic!("{scheme}: {output:?}"));
+            assert_eq!(output.status.code(), Some(64), "{scheme}: {failure}");
+            let message = failure["message"].as_str().unwrap_or_default();
+            assert!(message.contains(said), "{scheme}: {message}");
+            assert!(!message.contains("transport error"), "{scheme}: {message}");
+            codes.push(failure["code"].as_str().unwrap_or_default().to_owned());
+        }
+        assert_eq!(codes[0], codes[1], "one code on both transports: {codes:?}");
     }
 }
 

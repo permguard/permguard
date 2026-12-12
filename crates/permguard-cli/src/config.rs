@@ -223,7 +223,10 @@ fn validate(setting: &Setting, value: &str) -> Result<(), Error> {
 
     // A name a certificate can be checked against, or nothing would ever verify (BUG-0293): an
     // empty or malformed name is refused when it is written, not by every TLS command after.
-    if setting.key == "tls.server_name" {
+    if matches!(
+        setting.key,
+        "tls.server_name" | "auth.client.tls_server_name"
+    ) {
         permguard_client::tls::server_name(value).map_err(|_| Error::InvalidValue {
             key: setting.key.to_owned(),
             detail: format!(
