@@ -223,6 +223,12 @@ fn rest() -> Router {
                 serde_json::json!({
                     "id": "l-1", "zone_id": "z-1", "name": "main-ledger", "default_ref": "main",
                     "created_at": 1, "updated_at": 1, "revision": 1, "state": "active",
+                    "provenance": {
+                        "manifest_digest": "sha256:ef", "source_host_id": "09c5",
+                        "source_zone_id": "z-src", "source_ledger_id": "l-src",
+                        "exported_at": 1_790_000_000_u64,
+                        "heads": [{"ref": "main", "head": "sha256:12"}]
+                    },
                     "serving_members": [{
                         "host_id": "01a3", "membership_id": "m-1", "task_id": "mirror",
                         "declared_assurance": "production",
@@ -558,6 +564,17 @@ impl ZoneCatalog for Plane {
                         progress: None,
                     },
                 ],
+                provenance: Some(proto::LedgerProvenance {
+                    manifest_digest: "sha256:ef".into(),
+                    source_host_id: "09c5".into(),
+                    source_zone_id: "z-src".into(),
+                    source_ledger_id: "l-src".into(),
+                    exported_at: 1_790_000_000,
+                    heads: vec![proto::LedgerImportedHead {
+                        r#ref: "main".into(),
+                        head: "sha256:12".into(),
+                    }],
+                }),
                 ..ledger()
             }),
         }))
@@ -2129,9 +2146,44 @@ fn a_ledger_get_lists_its_serving_members_on_both_transports() {
             report["serving_members"][1]["progress"].is_null(),
             "{scheme}"
         );
+        // BUG-0375: a re-homed ledger's provenance, its heads included, in every format.
+        let provenance = &report["provenance"];
+        assert_eq!(provenance["source_host_id"], "09c5", "{scheme}");
+        assert_eq!(provenance["manifest_digest"], "sha256:ef", "{scheme}");
+        assert_eq!(
+            provenance["exported_at"], "2026-09-21T14:13:20Z",
+            "{scheme}"
+        );
+        assert_eq!(provenance["heads"][0]["ref"], "main", "{scheme}");
+        assert_eq!(provenance["heads"][0]["head"], "sha256:12", "{scheme}");
+        let yaml = String::from_utf8_lossy(&get("yaml").stdout).into_owned();
+        assert!(yaml.contains("source_ledger_id: l-src"), "{scheme}: {yaml}");
+        // A ledger with no provenance reads as before.
+        let listed = cli(
+            &dir,
+            &[
+                "-o",
+                "json",
+                "--tls-ca-file",
+                &pki.authority.display().to_string(),
+                "ledgers",
+                "list",
+                "--zone",
+                "acme",
+                "--control-endpoint",
+                &endpoint,
+            ],
+        );
+        assert!(listed.status.success(), "{scheme}: {listed:?}");
+        let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+        assert!(listed.contains("main-ledger"), "{scheme}: {listed}");
+        assert!(!listed.contains("provenance"), "{scheme}: {listed}");
         let terminal = get("terminal");
         let text = String::from_utf8_lossy(&terminal.stdout).into_owned();
         for line in [
+            "re-homed from: ledger l-src of zone z-src on host 09c5, exported 2026-09-21T14:13:20Z",
+            "manifest: sha256:ef",
+            "head: main sha256:12",
             "served by (assigned; progress is member-reported):",
             "task mirror lease live, last session 2026-10-25T10:00:00Z",
             "declared assurance production (declared, not verified); binding accepted, current \

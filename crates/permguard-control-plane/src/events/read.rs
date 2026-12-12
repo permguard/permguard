@@ -1221,6 +1221,28 @@ pub fn canonical(
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// BUG-0350: an instant whose offset or leap second carries it past year 9999 is refused, as
+    /// its spelling in year 10000 is, rather than read as text that sorts before every record.
+    #[test]
+    fn an_instant_past_year_9999_is_refused_however_it_is_spelt() {
+        for value in [
+            "9999-12-31T23:59:60Z",
+            "9999-12-31T23:00:00-02:00",
+            "9999-12-31T22:00:00-02:00",
+            "10000-01-01T00:00:00Z",
+        ] {
+            let refused = instant("since", Some(value.to_owned())).expect_err(value);
+            assert!(
+                refused.contains("`since` is not an RFC 3339 instant"),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            instant("since", Some("9999-12-31T21:59:59-02:00".to_owned())),
+            Ok(Some("9999-12-31T23:59:59Z".to_owned()))
+        );
+    }
     use crate::events::store::Scope;
     use permguard_core::catalog::{Catalog, Selector};
     use permguard_std::catalog::FileCatalog;

@@ -809,9 +809,38 @@ pub struct LedgerView {
     pub revision: u64,
     /// `active` or `archived` (WP-7.3b).
     pub state: String,
+    /// A re-homed ledger's source and the heads it continues (WP-7.10, BUG-0185, BUG-0375).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<ProvenanceView>,
     /// On `ledgers get`: the members assigned to serve it, and what they reported (TC-5).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub serving_members: Vec<permguard_client::catalog::ServingMember>,
+}
+
+/// Where a re-homed ledger came from, as the server answers it, the export's time written as
+/// every other time of a ledger is.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProvenanceView {
+    pub manifest_digest: String,
+    pub source_host_id: String,
+    pub source_zone_id: String,
+    pub source_ledger_id: String,
+    pub exported_at: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub heads: Vec<permguard_core::ImportedHead>,
+}
+
+impl From<permguard_core::Provenance> for ProvenanceView {
+    fn from(provenance: permguard_core::Provenance) -> Self {
+        Self {
+            manifest_digest: provenance.manifest_digest,
+            source_host_id: provenance.source_host_id,
+            source_zone_id: provenance.source_zone_id,
+            source_ledger_id: provenance.source_ledger_id,
+            exported_at: when(provenance.exported_at),
+            heads: provenance.heads,
+        }
+    }
 }
 
 impl From<Ledger> for LedgerView {
@@ -825,6 +854,7 @@ impl From<Ledger> for LedgerView {
             updated_at: when(ledger.updated_at),
             revision: ledger.revision,
             state: ledger.state,
+            provenance: ledger.provenance.map(ProvenanceView::from),
             serving_members: ledger.serving_members,
         }
     }
@@ -953,6 +983,32 @@ impl Report for LedgerReport {
             self.ledger.revision
         )?;
         writeln!(out, "  {} {}", style::dim("state:  "), self.ledger.state)?;
+        if let Some(provenance) = &self.ledger.provenance {
+            writeln!(
+                out,
+                "  {} ledger {} of zone {} on host {}, exported {}",
+                style::dim("re-homed from:"),
+                style::id(&provenance.source_ledger_id),
+                style::id(&provenance.source_zone_id),
+                style::id(&provenance.source_host_id),
+                provenance.exported_at
+            )?;
+            writeln!(
+                out,
+                "    {} {}",
+                style::dim("manifest:"),
+                provenance.manifest_digest
+            )?;
+            for head in &provenance.heads {
+                writeln!(
+                    out,
+                    "    {} {} {}",
+                    style::dim("head:"),
+                    head.r#ref,
+                    head.head
+                )?;
+            }
+        }
         if self.ledger.serving_members.is_empty() {
             return Ok(());
         }

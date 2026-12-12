@@ -765,11 +765,73 @@ impl Workspace<'_> {
         if !resolved && !plan.conflicts.is_empty() {
             return Err(err(plan.refusal()));
         }
-        for (path, content) in plan.creates.iter().chain(&plan.updates) {
-            self.store.write(path, content).map_err(err)?;
+        // A file this platform cannot hold stops the pull before anything is written, named with
+        // what to do, rather than halfway through as a path the operator never typed (BUG-0427).
+        if cfg!(windows)
+            && let Some((path, _)) = plan.creates.iter().chain(&plan.updates).find(|(path, _)| {
+                path.split(['/', '\\'])
+                    .any(permguard_objects::grammar::windows_device_name)
+            })
+        {
+            return Err(err(format!(
+                "the ledger holds `{path}`, a name Windows reserves for a device: rename its alias \
+                 on a Linux or macOS checkout, apply, and pull again; nothing was written"
+            )));
         }
-        for path in &plan.removals {
-            self.store.remove(path).map_err(err)?;
+        // The head is logically atomic, and so is the tree it lands in: every path the pull
+        // touches is read first, and a write or a removal that fails puts back what was there, so
+        // a pull that cannot finish leaves the tree as it found it rather than presenting what
+        // landed as the author's own changes (BUG-0429).
+        let touched: Vec<&String> = plan
+            .creates
+            .iter()
+            .chain(&plan.updates)
+            .map(|(path, _)| path)
+            .chain(&plan.removals)
+            .collect();
+        let mut before = Vec::with_capacity(touched.len());
+        for path in touched {
+            before.push((path, self.store.read(path).map_err(err)?));
+        }
+        let landed = plan
+            .creates
+            .iter()
+            .chain(&plan.updates)
+            .try_for_each(|(path, content)| self.store.write(path, content))
+            .and_then(|()| {
+                plan.removals
+                    .iter()
+                    .try_for_each(|path| self.store.remove(path))
+            });
+        if let Err(error) = landed {
+            let unrestored: Vec<&str> = before
+                .iter()
+                .rev()
+                .filter(|(path, prior)| {
+                    match prior {
+                        Some(bytes) => self.store.write(path, bytes),
+                        None => self.store.remove(path),
+                    }
+                    .is_err()
+                })
+                .map(|(path, _)| path.as_str())
+                .collect();
+            return Err(err(if unrestored.is_empty() {
+                format!(
+                    "{error}: the pull wrote nothing, and the working tree is as it was; remove \
+                     the cause and pull again"
+                )
+            } else {
+                format!(
+                    "{error}: the pull stopped part way and could not put back {}; `permguard \
+                     pull` again once the cause is removed finishes it",
+                    unrestored
+                        .iter()
+                        .map(|path| format!("`{path}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }));
         }
         // A partition the ledger dropped leaves no folder behind once its files went: an
         // undeclared folder would be dirt the pull made itself. One still holding something the

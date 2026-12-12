@@ -559,15 +559,14 @@ fn a_damaged_object_is_listed_kept_and_exits_65() {
     let list = run(&dir, &["-o", "json", "objects", "list"]);
     let parsed: serde_json::Value = serde_json::from_str(&stdout(&list)).expect("list JSON");
     let before = parsed["objects"].as_array().expect("objects").len();
-    let blob = parsed["objects"]
+    let found = parsed["objects"]
         .as_array()
         .expect("objects")
         .iter()
-        .find(|o| o["kind"] == "blob")
-        .expect("a blob exists")["digest"]
-        .as_str()
-        .expect("a digest")
-        .to_owned();
+        .find(|o| o["kind"] == "blob" && o["staged"] == true)
+        .expect("a staged blob exists")
+        .clone();
+    let blob = found["digest"].as_str().expect("a digest").to_owned();
     let hex = blob.trim_start_matches("sha256:");
     std::fs::write(
         dir.join(".permguard/objects")
@@ -582,10 +581,16 @@ fn a_damaged_object_is_listed_kept_and_exits_65() {
     let parsed: serde_json::Value = serde_json::from_str(&stdout(&list)).expect("list JSON");
     let objects = parsed["objects"].as_array().expect("objects");
     assert_eq!(objects.len(), before, "every object is still listed");
-    assert!(
-        objects
-            .iter()
-            .any(|o| o["digest"] == blob.as_str() && o["kind"] == "corrupt")
+    // Still reached by what names it (BUG-0353): `corrupt` by its kind alone, never an orphan.
+    let damaged = objects
+        .iter()
+        .find(|o| o["digest"] == blob.as_str())
+        .expect("the damaged blob is listed");
+    assert_eq!(damaged["kind"], "corrupt", "{damaged}");
+    assert_eq!(
+        (&damaged["tracked"], &damaged["staged"]),
+        (&found["tracked"], &found["staged"]),
+        "{damaged}"
     );
     let failure: serde_json::Value = serde_json::from_str(&stderr(&list)).expect("failure JSON");
     assert_eq!(failure["code"], "object_corrupt");
@@ -2886,6 +2891,22 @@ fn a_policy_is_never_hidden_in_silence() {
         said.contains("app/tests/listing.cedar") && said.contains("`tests/`"),
         "{said}"
     );
+    // `**/` before a name is the same name entry, refused alike (BUG-0374).
+    for entry in ["**/tests", "**/*.cedar"] {
+        std::fs::write(dir.join(".permguardignore"), format!("{entry}\n")).expect("written");
+        let refused = run(&dir, &["validate"]);
+        assert_eq!(
+            refused.status.code(),
+            Some(64),
+            "{entry}: {}",
+            stdout(&refused)
+        );
+        let said = format!("{}{}", stdout(&refused), stderr(&refused));
+        assert!(
+            said.contains("app/tests/listing.cedar") && said.contains(&format!("`{entry}`")),
+            "{entry}: {said}"
+        );
+    }
     std::fs::remove_dir_all(dir.join("app/tests")).expect("removed");
     std::fs::write(dir.join(".permguardignore"), "").expect("written");
 
@@ -4389,4 +4410,27 @@ fn a_producer_named_alone_says_how_its_instances_are_listed() {
     assert_ne!(output.status.code(), Some(0), "{said}");
     assert!(said.contains("cannot be used"), "{said}");
     assert!(said.contains("no-such-ca.pem"), "{said}");
+}
+
+/// BUG-0427: an alias Windows reads as a device, alone or with an extension, is refused by
+/// `validate` on every platform, naming the alias, before any file is named after it.
+#[test]
+fn an_alias_windows_reads_as_a_device_is_refused_where_it_is_declared() {
+    for alias in ["lpt9", "con.backup"] {
+        let dir = scratch(&format!("device-alias-{alias}"));
+        write_sources(&dir);
+        std::fs::write(
+            dir.join("app/device.cedar"),
+            format!(
+                "@alias(\"{alias}\")\npermit(principal, action == Action::\"list\", resource);\n"
+            ),
+        )
+        .expect("the policy writes");
+        assert!(run(&dir, &["init", "cli-test"]).status.success());
+        let output = run(&dir, &["validate"]);
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(64), "{alias}: {said}");
+        assert!(said.contains(&format!("`{alias}`")), "{alias}: {said}");
+        assert!(said.contains("Windows"), "{alias}: {said}");
+    }
 }

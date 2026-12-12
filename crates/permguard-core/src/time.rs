@@ -252,12 +252,54 @@ pub fn from_rfc3339(text: &str) -> Option<i64> {
         }
     };
 
-    Some(days_of(date) * DAY + hour * 3600 + minute * 60 + second - offset)
+    let seconds = days_of(date) * DAY + hour * 3600 + minute * 60 + second - offset;
+    // Only an instant whose canonical text is fixed-width, years 0000 to 9999, compares as text
+    // with the others: an offset or a leap second that carries it past either end is refused,
+    // as `10000-01-01T00:00:00Z` written so already is (BUG-0350).
+    let first = days_of(Date {
+        year: 0,
+        month: 1,
+        day: 1,
+    }) * DAY;
+    let last = days_of(Date {
+        year: 9999,
+        month: 12,
+        day: 31,
+    }) * DAY
+        + DAY
+        - 1;
+    (first..=last).contains(&seconds).then_some(seconds)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-0350: an instant valid as written whose offset or leap second carries it past year
+    /// 9999, or before year 0000, is refused, as its five-digit or signed canonical text would
+    /// compare wrong; the two ends themselves are read.
+    #[test]
+    fn an_instant_past_the_four_digit_years_is_refused() {
+        for refused in [
+            "9999-12-31T23:59:60Z",
+            "9999-12-31T23:00:00-02:00",
+            "9999-12-31T22:00:00-02:00",
+            "0000-01-01T00:00:00+00:01",
+        ] {
+            assert_eq!(from_rfc3339(refused), None, "{refused}");
+        }
+        for read in [
+            "9999-12-31T23:59:59Z",
+            "0000-01-01T00:00:00Z",
+            "9999-12-31T23:59:59+00:00",
+        ] {
+            let seconds = from_rfc3339(read);
+            assert!(seconds.is_some(), "{read}");
+            let canonical = seconds.map(to_rfc3339).unwrap_or_default();
+            assert_eq!(from_rfc3339(&canonical), seconds, "{read}");
+            assert_eq!(canonical.len(), 20, "{read}");
+        }
+    }
 
     #[test]
     fn test_the_epoch_is_the_day_it_is_named_after() {

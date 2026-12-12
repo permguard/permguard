@@ -148,6 +148,10 @@ impl ZoneCatalog for FakePlane {
         if asked == "missing" {
             return Err(Status::not_found("nothing answers to missing"));
         }
+        // An account granted one ledger of the zone, not the zone (BUG-0485).
+        if asked == "scoped" {
+            return Err(Status::permission_denied("the zone itself is not granted"));
+        }
         Ok(Response::new(proto::ZoneResponse {
             zone: Some(zone("z-1", &asked)),
         }))
@@ -205,8 +209,13 @@ impl ZoneCatalog for FakePlane {
         request: Request<proto::GetLedgerRequest>,
     ) -> Result<Response<proto::LedgerResponse>, Status> {
         let asked = request.into_inner();
+        // A zone named by its name or by its id: the ledger answers its zone's id.
+        let zone_id = match asked.zone.as_str() {
+            "acme" | "scoped" => "z-1",
+            other => other,
+        };
         Ok(Response::new(proto::LedgerResponse {
-            ledger: Some(ledger("l-1", &asked.zone, &asked.ledger)),
+            ledger: Some(ledger("l-1", zone_id, &asked.ledger)),
         }))
     }
 
@@ -521,13 +530,17 @@ fn the_catalog_answers_over_grpc() {
     assert!(refusal.detail.contains("nothing answers"), "{refusal:?}");
 }
 
+/// BUG-0485: a checkout reads the ledger alone, which names its zone's id, so an account granted
+/// the one ledger and not its zone binds it, the zone named by name or by id.
 #[test]
-fn resolve_walks_zone_then_ledger_to_their_guids() {
+fn resolve_reads_the_ledger_and_its_zones_id_without_the_zone() {
     let (url, _) = serve();
-    let resolved = remote(&url)
-        .resolve("acme", "main-ledger")
-        .expect("names resolve");
-    assert_eq!(resolved, ("z-1".to_owned(), "l-1".to_owned()));
+    for zone in ["acme", "scoped", "z-1"] {
+        let resolved = remote(&url)
+            .resolve(zone, "main-ledger")
+            .expect("names resolve");
+        assert_eq!(resolved, ("z-1".to_owned(), "l-1".to_owned()), "{zone}");
+    }
 }
 
 #[test]

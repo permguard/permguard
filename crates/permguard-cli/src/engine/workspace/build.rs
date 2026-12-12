@@ -440,7 +440,7 @@ fn build_directory(
                          entry `{entry}` hides it: a hidden policy is one nobody enforces, so \
                          anchor the entry to the root (`/{}`), move the file, or remove it",
                         context.partition,
-                        entry.trim_start_matches('/')
+                        at_any_depth(entry).trim_start_matches('/')
                     ));
                 }
             }
@@ -782,8 +782,25 @@ fn readable_under(context: &PartitionContext<'_>, path: &str, is_dir: bool) -> R
 /// Whether `entry` is a name entry, matching at any depth, rather than a path anchored to the
 /// workspace root.
 fn name_entry(entry: &str) -> bool {
+    let entry = at_any_depth(entry);
     let entry = entry.strip_suffix('/').unwrap_or(entry);
     !entry.starts_with('/') && !entry.contains('/')
+}
+
+/// An entry with its leading `**/` dropped when a name follows it: `.gitignore` reads `**/x` as
+/// `x`, at any depth, so `**/tests` and `**/*.cedar` are the name entries `tests` and `*.cedar`,
+/// and meet their guard (BUG-0374). Any other entry is returned as it is.
+fn at_any_depth(entry: &str) -> &str {
+    let mut rest = entry;
+    while let Some(after) = rest.strip_prefix("**/") {
+        rest = after;
+    }
+    let name = rest.strip_suffix('/').unwrap_or(rest);
+    if name.is_empty() || name.contains('/') || name == "**" {
+        entry
+    } else {
+        rest
+    }
 }
 
 /// Whether `.permguardignore` excuses this path.
@@ -808,9 +825,10 @@ pub(crate) fn hiding_entry<'a>(ignores: &'a [String], path: &str, is_dir: bool) 
     ignores
         .iter()
         .find(|entry| {
+            let entry = at_any_depth(entry);
             let (entry, folder_only) = match entry.strip_suffix('/') {
                 Some(folder) => (folder, true),
-                None => (entry.as_str(), false),
+                None => (entry, false),
             };
             let (entry, anchored) = match entry.strip_prefix('/') {
                 Some(rooted) => (rooted, true),
@@ -1069,6 +1087,36 @@ mod ignore_tests {
         assert!(!super::name_entry("/tests/"));
         assert!(!super::name_entry("cedar/doc"));
         assert!(super::name_entry("tests/"));
+    }
+
+    /// BUG-0374: `**/` before a name reads as the name, at any depth, as `.gitignore` reads it,
+    /// so the entry is a name entry and meets the guard that keeps a partition's policies.
+    #[test]
+    fn a_name_after_any_depth_is_a_name_entry() {
+        for entry in ["**/tests", "**/tests/", "**/*.cedar", "**/**/tests"] {
+            assert!(super::name_entry(entry), "{entry}");
+        }
+        for entry in ["**/cedar/tests", "/**/tests", "cedar/**/tests"] {
+            assert!(!super::name_entry(entry), "{entry}");
+        }
+        let same =
+            |entry: &str, path: &str, is_dir: bool| ignored(&entries(&[entry]), path, is_dir);
+        for (path, is_dir) in [
+            ("cedar/tests", true),
+            ("cedar/tests/t.cedar", false),
+            ("tests", true),
+            ("cedar/test", true),
+        ] {
+            assert_eq!(
+                same("**/tests", path, is_dir),
+                same("tests", path, is_dir),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            same("**/*.cedar", "cedar/documents.cedar", false),
+            same("*.cedar", "cedar/documents.cedar", false)
+        );
     }
 }
 

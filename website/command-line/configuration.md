@@ -57,6 +57,8 @@ The compiled defaults point the Control Plane at `http://127.0.0.1:6443` and the
 
 A relative path to a TLS file or a token file is resolved against `--workdir` when a flag or a variable gives it, and against the file's own directory when the configuration file does.
 
+A commit `apply` makes names its author: `PERMGUARD_AUTHOR` when it is set, otherwise the login name, `USER` on Linux and macOS and `USERNAME` on Windows.
+
 ## Targets
 
 Each command reaches one target, and a flag that names another target is refused as a usage error: a command never falls back from one Plane or Host to another.

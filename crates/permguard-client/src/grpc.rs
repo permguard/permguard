@@ -1416,26 +1416,16 @@ fn transfer_id(bytes: &[u8]) -> Result<permguard_notp::TransferId, String> {
 #[cfg(feature = "notp")]
 impl Remote for GrpcRemote {
     fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
-        // The zone catalog over the same channel, same runtime.
+        // The zone catalog over the same channel, same runtime: the ledger alone, its zone named
+        // as given, as over REST (BUG-0485).
         let mut client =
             proto::zone_catalog_client::ZoneCatalogClient::new(self.channel.channel.clone());
-        let zone = self
-            .channel
-            .call(
-                "GetZone",
-                client.get_zone(proto::GetZoneRequest {
-                    zone: zone.to_owned(),
-                }),
-            )
-            .map_err(|status| self.refused(status))?
-            .zone
-            .ok_or_else(|| "the answer carries no zone".to_owned())?;
         let ledger = self
             .channel
             .call(
                 "GetLedger",
                 client.get_ledger(proto::GetLedgerRequest {
-                    zone: zone.id.clone(),
+                    zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
                 }),
             )
@@ -1446,8 +1436,8 @@ impl Remote for GrpcRemote {
             .provenance
             .map(|provenance| provenance_of(provenance).heads)
             .unwrap_or_default();
-        self.bind(&zone.id, &ledger.id);
-        Ok((zone.id, ledger.id))
+        self.bind(&ledger.zone_id, &ledger.id);
+        Ok((ledger.zone_id, ledger.id))
     }
 
     fn imported_head(&self, r#ref: &str) -> Result<Option<String>, String> {

@@ -125,6 +125,26 @@ is cut.
   The command line kept its token until a minute before it expired, so a token of a minute or less was obtained again by every command; it is now kept until the margin it was obtained with, half its lifetime when that is shorter (BUG-0466).
 - **A refused token file ends a followed tail at once.**
   A followed tail with `--token-file` said another token was obtained, then sent the same refused token again; a token file has no other, so its refusal now ends the tail (BUG-0467).
+- **An instant past year 9999 is refused however it is spelt.**
+  An event read's `since` or `until_time` valid as written but carried past `9999-12-31T23:59:59Z` by its offset or a leap second compared as a five-digit year, before every record, and answered the whole ledger with `200`.
+  Every RFC 3339 instant Permguard reads is now within the years 0000 to 9999, so such a value is `400 invalid_argument`, as `10000-01-01T00:00:00Z` already was (BUG-0350).
+- **A damaged object the head names is listed as reached.**
+  `objects list` listed a blob damaged at rest, which the tracked head or the staged snapshot names, as reached by neither, an orphan; it is now reached as before and `corrupt` by its kind alone (BUG-0353).
+- **`ledgers get` shows a re-homed ledger's provenance.**
+  The source Host, zone and ledger, the export's time, the manifest digest and the heads the ledger continues are now printed in every format, over HTTP and gRPC (BUG-0375).
+- **An alias Windows reads as a device is refused where it is declared.**
+  `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9`, in any case and with any extension, were accepted as aliases, and the file a workspace names after the alias made the ledger one no Windows checkout could clone or pull.
+  `validate`, `apply` and the Control Plane now refuse such an alias, naming it, and a Windows pull of a ledger that already holds one stops before writing anything, naming the file and what to do (BUG-0427).
+- **A commit names its author on Windows.**
+  The author was `PERMGUARD_AUTHOR` or `USER`, which Windows does not set, so every commit made there was `unknown`; `USERNAME` is now read after them, and `website/command-line/configuration.md` documents the order (BUG-0428).
+- **An account granted one ledger can check it out and clone it.**
+  `checkout` and `clone` read the zone's own record before the ledger, which needs `catalog.read` on the zone, so an account granted the one ledger, the scope a pull is authorized under, was refused `403` before any ledger route.
+  They now read the ledger alone, over REST and gRPC, which names its zone's id (BUG-0485).
+- **`**/` before a name in `.permguardignore` meets the guard of a name entry.**
+  `**/tests` and `**/*.cedar` passed `validate` while hiding a partition's policies, which the next `apply` deleted from the ledger; `**/x` now reads as `x`, as `.gitignore` reads it, and is refused alike, naming the policy and the entry (BUG-0374).
+- **A pull that cannot finish leaves the working tree as it was.**
+  A write that failed part way, a read-only file on Windows among the causes, left the files written before it, which `status` and `plan` then offered as the author's own changes.
+  Every file the pull touches is now read first and put back when a write fails, and the refusal says the tree is as it was (BUG-0429).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

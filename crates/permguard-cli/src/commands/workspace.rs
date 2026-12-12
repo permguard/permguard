@@ -832,9 +832,7 @@ pub fn workspace_command(
         Ok(remote)
     };
 
-    let author = std::env::var("PERMGUARD_AUTHOR")
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "unknown".to_owned());
+    let author = author_of(|name| std::env::var(name).ok());
 
     let plan_lines = |actions: &[PlanAction]| -> Vec<PlanLine> {
         actions
@@ -1700,6 +1698,15 @@ fn inside_workspace(root: &std::path::Path, path: &str) -> Result<String, Failur
     Ok(relative.join("/"))
 }
 
+/// Who a commit names as its author: `PERMGUARD_AUTHOR`, or the login name as each platform sets
+/// it, `USER` on Unix and `USERNAME` on Windows; `unknown` when none is set (BUG-0428).
+fn author_of(variable: impl Fn(&str) -> Option<String>) -> String {
+    ["PERMGUARD_AUTHOR", "USER", "USERNAME"]
+        .iter()
+        .find_map(|name| variable(name).filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
@@ -1890,5 +1897,36 @@ mod tests {
             "{}",
             failure.message
         );
+    }
+}
+
+#[cfg(test)]
+mod author {
+    /// BUG-0428: Windows' `USERNAME` names the author where `USER` is not set, and
+    /// `PERMGUARD_AUTHOR` wins over both.
+    #[test]
+    fn a_commit_names_the_login_on_every_platform() {
+        let set = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        assert_eq!(super::author_of(set(&[("USERNAME", "ivan")])), "ivan");
+        assert_eq!(
+            super::author_of(set(&[("USER", "root"), ("USERNAME", "ivan")])),
+            "root"
+        );
+        assert_eq!(
+            super::author_of(set(&[("PERMGUARD_AUTHOR", "Ada"), ("USERNAME", "ivan")])),
+            "Ada"
+        );
+        assert_eq!(
+            super::author_of(set(&[("USER", " "), ("USERNAME", "ivan")])),
+            "ivan"
+        );
+        assert_eq!(super::author_of(set(&[])), "unknown");
     }
 }

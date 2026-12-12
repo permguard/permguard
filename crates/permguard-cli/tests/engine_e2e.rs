@@ -1258,6 +1258,124 @@ fn a_pull_refuses_a_tree_it_cannot_read() {
     assert!(text(&store_a, "cedar/billing.cedar").contains("Action::\"list\""));
 }
 
+/// A store whose one path refuses every write, as a read-only file on Windows does.
+struct RefusesOne<'a> {
+    inner: &'a FsStore,
+    refused: &'static str,
+}
+
+impl Store for RefusesOne<'_> {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        self.inner.read(path)
+    }
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if path == self.refused {
+            return Err(format!("`{path}`: Access is denied. (os error 5)"));
+        }
+        self.inner.write(path, bytes)
+    }
+    fn exists(&self, path: &str) -> bool {
+        self.inner.exists(path)
+    }
+    fn list(&self, path: &str) -> Result<Vec<(String, bool)>, String> {
+        self.inner.list(path)
+    }
+    fn links(&self, path: &str) -> Result<Vec<String>, String> {
+        self.inner.links(path)
+    }
+    fn create_exclusive(&self, path: &str, bytes: &[u8]) -> Result<bool, String> {
+        self.inner.create_exclusive(path, bytes)
+    }
+    fn remove(&self, path: &str) -> Result<(), String> {
+        self.inner.remove(path)
+    }
+    fn publish(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        same: &dyn Fn(&[u8]) -> bool,
+    ) -> Result<bool, String> {
+        self.inner.publish(path, bytes, same)
+    }
+}
+
+/// BUG-0429: a pull whose write fails part way leaves the working tree as it found it: the files
+/// written before the failure are taken back, the checkpoint stays, and `plan` offers nothing of
+/// the remote's as the author's own; the same pull, the cause removed, lands whole.
+#[test]
+fn a_pull_that_cannot_finish_leaves_the_tree_as_it_was() {
+    let remote = EngineRemote::new("pull-rollback");
+
+    let store_a = FsStore::new(scratch("pull-rollback-a"));
+    let ws_a = bind(&store_a);
+    store_a
+        .write("cedar/billing.cedar", CEDAR.as_bytes())
+        .unwrap();
+    store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
+    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
+        1
+    );
+
+    let store_b = FsStore::new(scratch("pull-rollback-b"));
+    let ws_b = bind(&store_b);
+    std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
+    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .unwrap();
+
+    // The remote adds two policies and changes one: the pull writes three files.
+    for (path, alias) in [
+        ("cedar/alpha.cedar", "alpha"),
+        ("cedar/omega.cedar", "omega"),
+    ] {
+        store_a
+            .write(path, CEDAR.replace("billing-ro", alias).as_bytes())
+            .unwrap();
+    }
+    let changed = CEDAR.replace("Action::\"read\"", "Action::\"list\"");
+    store_a
+        .write("cedar/billing.cedar", changed.as_bytes())
+        .unwrap();
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "more").unwrap().counter,
+        2
+    );
+
+    // A checkout names each file after its policy's alias.
+    let before = text(&store_b, "cedar/billing-ro.cedar");
+    let refusing = RefusesOne {
+        inner: &store_b,
+        refused: "cedar/omega.cedar",
+    };
+    let refused = Workspace::open(&refusing)
+        .pull(&remote, false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("Access is denied") && refused.contains("as it was"),
+        "{refused}"
+    );
+    assert!(!store_b.exists("cedar/alpha.cedar"), "taken back");
+    assert!(!store_b.exists("cedar/omega.cedar"));
+    assert_eq!(text(&store_b, "cedar/billing-ro.cedar"), before, "put back");
+    assert_eq!(ws_b.status().unwrap().checkpoint.unwrap().counter, 1);
+    let (_, plan) = ws_b.plan().unwrap();
+    assert!(
+        plan.is_empty(),
+        "nothing of the remote's is the author's: {plan:?}"
+    );
+
+    let pulled = ws_b.pull(&remote, false).unwrap();
+    assert_eq!(pulled.counter, 2);
+    assert_ne!(
+        text(&store_b, "cedar/billing-ro.cedar"),
+        before,
+        "the change landed"
+    );
+    assert!(store_b.exists("cedar/alpha.cedar") && store_b.exists("cedar/omega.cedar"));
+}
+
 /// The remote adds a policy whose file name this workspace already uses for
 /// another policy: the pull refuses, because writing would clobber the
 /// author's file, and skipping would let the next apply delete the remote's
