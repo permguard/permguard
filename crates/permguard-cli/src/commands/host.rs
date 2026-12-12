@@ -1645,6 +1645,8 @@ pub(super) struct ResetReport {
     ended: Vec<String>,
     /// Each membership left `orphaned`, with the coordinator to revoke it out of band.
     orphaned: Vec<ResetOrphanedReport>,
+    /// The key rings retired with the identity, each starting from a new key at the next start.
+    retired: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -1661,6 +1663,9 @@ impl Report for ResetReport {
         writeln!(out, "host_id           {}", self.host_id)?;
         writeln!(out, "first fingerprint {}", self.fingerprint)?;
         writeln!(out, "witness           {}", self.witness)?;
+        for ring in &self.retired {
+            writeln!(out, "  retired   {ring}")?;
+        }
         for id in &self.ended {
             writeln!(out, "  ended     {id}")?;
         }
@@ -1683,8 +1688,26 @@ impl Report for ResetReport {
             "Give the server the new witness as `host.identity.witness`. Each orphaned \
              membership's coordinator must revoke it: until then the old identity's key may still \
              use it there."
-        )
+        )?;
+        // A token is verified under the ring that signed it, retired now (BUG-0401).
+        if self
+            .retired
+            .iter()
+            .any(|ring| ring == permguard_host::keys::ring::AUTHORITY_TOKENS)
+        {
+            writeln!(
+                out,
+                "Every access token this Host issued before the reset is refused from the next \
+                 start: clients obtain new ones."
+            )?;
+        }
+        Ok(())
     }
+}
+
+/// The ids of `rings`, as a reset report lists them.
+fn retired_ids(rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>]) -> Vec<String> {
+    rings.iter().map(|ring| ring.id().to_owned()).collect()
 }
 
 /// The plan of `held`'s state: its identity and every live membership, and the memberships as it
@@ -1884,7 +1907,17 @@ fn reset(
                     &custodian,
                     std::sync::Arc::clone(&time),
                 )
-                .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
+                .map_err(|error| {
+                    // Every ring the volume holds is retired, each under the custody the server
+                    // configuration names (BUG-0360).
+                    let hint = if server_config.is_none() {
+                        ": pass --server-config, the server's configuration, so each ring opens \
+                         under its custody"
+                    } else {
+                        ""
+                    };
+                    Failure::unavailable(format!("the key rings: {error:#}{hint}"))
+                })?;
                 let mutations =
                     Mutations::open_offline_as(&held, permguard_core::build::VERSION, None)
                         .map_err(|error| {
@@ -1910,6 +1943,7 @@ fn reset(
                         witness: resumed.witness,
                         ended: Vec::new(),
                         orphaned: Vec::new(),
+                        retired: retired_ids(&rings),
                     },
                     globals.output,
                     trace,
@@ -2004,7 +2038,7 @@ fn reset(
             )
             .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
             let done = emergency(&store, &mutations, &opened, &rings, &audit, now, trace)?;
-            render(&reset_report(&done), globals.output, trace)?;
+            render(&reset_report(&done, &rings), globals.output, trace)?;
             std::mem::forget(held);
         }
     }
@@ -2062,8 +2096,11 @@ pub(super) fn emergency(
     })
 }
 
-/// What a reset `done` reports.
-pub(super) fn reset_report(done: &permguard_host::membership::reset::Emergency) -> ResetReport {
+/// What a reset `done` reports, `rings` retired with it.
+pub(super) fn reset_report(
+    done: &permguard_host::membership::reset::Emergency,
+    rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>],
+) -> ResetReport {
     use permguard_host::identity::record::uuid_text;
     ResetReport {
         old_host_id: uuid_text(&done.reset.old_host_id),
@@ -2084,6 +2121,7 @@ pub(super) fn reset_report(done: &permguard_host::membership::reset::Emergency) 
                 address: held.request.coordinator_address.clone(),
             })
             .collect(),
+        retired: retired_ids(rings),
     }
 }
 

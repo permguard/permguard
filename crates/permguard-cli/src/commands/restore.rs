@@ -599,7 +599,7 @@ fn run(
             generation: held.generation(),
             previous_boot_id: hex(&previous_boot_id),
             plan_id: plan.plan_id.clone(),
-            reset: reset.as_ref().map(reset_report),
+            reset: reset.as_ref().map(|done| reset_report(done, &rings)),
             streams,
         },
         globals.output,

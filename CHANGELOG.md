@@ -64,6 +64,10 @@ is cut.
   Every surface now closes a connection that sends no byte within `limits.header_timeout` (10 seconds by default) of its handshake.
 - **An offline run refuses a plan receipt of another Host identity.**
   Only the Host API compared a receipt's Host identity with its own, so a second `host identity reset plan` made before a reset reset, offline, the identity provisioned in its place (same epoch, same memberships); `reset run`, `restore run` and `migrate run` now refuse it as the Host API does, `plan_unknown`, "the receipt names another Host identity than this one: plan again".
+- **An offline reset and a `clone` restore retire every key ring the volume holds.**
+  They retired only the rings their configuration enabled: `authority.tokens` never, so the reset Host or the clone kept signing tokens with the old Host's key and accepted every token issued before; and a reset completed without `--server-config` left `control.attest` and `data.attest` signing under the new identity.
+  Every ring the volume holds is now retired, each starting from a new key at the next start, and every access token issued before the reset is refused from then on; the reset's report lists the rings retired and says so.
+  A ring that does not open under the default custody makes the completion say to pass `--server-config`.
 
 ## [0.1.39] - 2026-12-10
 

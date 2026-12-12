@@ -63,6 +63,17 @@ pub fn directory(volume: &Volume, ring: &str) -> Result<Dir, StorageError> {
     volume.host().subdir(DIRECTORY, true)?.subdir(ring, true)
 }
 
+/// Whether `volume` holds the ring `ring`: whether a start, under whatever configuration, laid it
+/// out. Read without creating anything.
+pub fn held(volume: &Volume, ring: &str) -> bool {
+    volume
+        .root()
+        .join("host")
+        .join(DIRECTORY)
+        .join(ring)
+        .is_dir()
+}
+
 /// The records of one ring's directory.
 pub struct FileRing {
     dir: Dir,
