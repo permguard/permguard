@@ -46,7 +46,14 @@ pub fn report(
             outcome,
             &held,
         ) {
-            Ok(()) => health.satisfy(&requirement),
+            // What it holds still serves, and a plane in load does not wait on the rest; a plane
+            // that serves names what this round left behind (BUG-0443, BUG-0448).
+            Ok(()) => match shortfall(key, outcome) {
+                Some(reason) if health.phase().accepts_work() => {
+                    health.wait(&requirement, reason, now);
+                }
+                _ => health.satisfy(&requirement),
+            },
             Err(reason) if *required || health.phase().accepts_work() => {
                 health.wait(&requirement, reason, now);
             }
@@ -100,6 +107,31 @@ pub fn hold_unservable(
         Some(reason) => health.hold(UNSERVABLE, UNSERVABLE_CAPABILITY, reason),
         None => health.release(UNSERVABLE, UNSERVABLE_CAPABILITY),
     }
+}
+
+/// What this round left behind for the coordinator `key`, when it answered: ledgers past an
+/// incomplete listing, or ledgers that failed to mirror.
+fn shortfall(key: &str, outcome: &Outcome) -> Option<String> {
+    if outcome
+        .incomplete
+        .iter()
+        .any(|incomplete| incomplete == key)
+    {
+        return Some(
+            "its listing was not complete: the ledgers past the ones it named are not mirrored"
+                .to_owned(),
+        );
+    }
+    outcome
+        .sources
+        .iter()
+        .find(|reported| reported.url == key && reported.answered && reported.failed > 0)
+        .map(|reported| {
+            format!(
+                "{} of its ledgers failed to mirror this round: they serve what they last verified",
+                reported.failed
+            )
+        })
 }
 
 /// Whether the coordinator `key` is satisfied, or why not, in the terms an operator would fix it
@@ -544,6 +576,47 @@ mod tests {
         assert!(!held(&health));
     }
 
+    /// BUG-0448: a coordinator whose listing stayed incomplete is named degraded on a serving
+    /// plane, and never awaited by one in load; a complete listing clears it.
+    #[test]
+    fn an_incomplete_listing_is_named_once_the_plane_serves() {
+        let root = scratch("incomplete");
+        mirror(&root, CP, "acme", Some(SystemTime::now()));
+        let (health, plane) = plane_in_load();
+        let mut cut = round(&[(CP, true, true)]);
+        cut.incomplete = vec![key(CP)];
+        report(&plane, &root, None, &cut, SystemTime::now());
+        assert!(
+            health.lifecycle().awaiting("data").is_empty(),
+            "load waits on no listing"
+        );
+        health.lifecycle().settle("data");
+        health.set_ready(true);
+        report(&plane, &root, None, &cut, SystemTime::now());
+        let data = health.lifecycle().component("data").expect("listed");
+        assert_eq!(data.degraded.len(), 1, "{:?}", data.degraded);
+        assert!(
+            data.degraded[0].reason.contains("listing was not complete"),
+            "{}",
+            data.degraded[0].reason
+        );
+        report(
+            &plane,
+            &root,
+            None,
+            &round(&[(CP, true, true)]),
+            SystemTime::now(),
+        );
+        assert!(
+            health
+                .lifecycle()
+                .component("data")
+                .expect("listed")
+                .degraded
+                .is_empty()
+        );
+    }
+
     /// BUG-0445: a fresh mirror diverged from its coordinator is not served. The coordinator
     /// answered and its round failed: a serving plane names it degraded with the refusal, and a
     /// plane whose only mirror diverged holds its readiness.
@@ -567,7 +640,16 @@ mod tests {
                 .expect("listed")
                 .degraded
         };
-        assert!(degraded(&health).is_empty(), "a fresh mirror satisfies");
+        // BUG-0443: a ledger that failed to mirror is named, the fresh mirror still served.
+        let named = degraded(&health);
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert!(
+            named[0]
+                .reason
+                .contains("1 of its ledgers failed to mirror"),
+            "{}",
+            named[0].reason
+        );
         hold_unservable(&plane, &root, None, true, false);
         assert!(!health.lifecycle().holds().contains_key(UNSERVABLE));
 

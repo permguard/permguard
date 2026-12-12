@@ -488,8 +488,10 @@ fn a_withheld_closure_is_refused_and_the_checkpoint_stays() {
         .pull(&hostile, false)
         .expect_err("an incomplete closure must be refused");
 
+    // A fetch answered in part is asked again (BUG-0443): a server that answers nothing asked
+    // is refused there, before the closure is walked.
     assert!(
-        error.message.contains("closure is incomplete"),
+        error.message.contains("answered none of the"),
         "{}",
         error.message
     );

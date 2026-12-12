@@ -486,7 +486,7 @@ impl PlaneService {
             .metrics(context.metrics().clone())
             .authenticator(context.authenticator())
             .client_authentication(self.module.client_authentication_paths())
-            .open(self.module.open_paths())
+            .readable_by_anyone(self.module.open_paths())
             // A TLS terminator declared for this listener, in its own block, or for every one
             // (BUG-0322): the bearer rule reads the declaration the start check accepted.
             .upstream_tls(terminated_upstream || context.config().public_tls_terminated_upstream())

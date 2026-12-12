@@ -204,7 +204,7 @@ fn serve(
                     .tls(Some(&settings))
                     .authenticator(Some(authenticator))
                     .client_authentication(token_paths)
-                    .open(open_paths)
+                    .readable_by_anyone(open_paths)
                     .start()
                     .await
                     .expect("the plane binds");

@@ -66,6 +66,9 @@ pub struct Outcome {
     /// The coordinators this round's `policy.mirror` tasks named, by source key, and whether any
     /// of their tasks is required (WP-7.2a): what readiness waits for.
     pub coordinators: Vec<(String, bool)>,
+    /// The coordinators, by source key, whose listing stayed incomplete this round: the ledgers
+    /// past the ones they named are neither mirrored nor reaped (BUG-0448).
+    pub incomplete: Vec<String>,
     /// What became of reap candidates this round, each `(action, mirror)`, the mirror by its label
     /// (WP-7.2d): `mirror.tombstoned`, `mirror.restored` or `mirror.reaped`, for the audit trail.
     pub candidacy: Vec<(&'static str, String)>,
@@ -104,9 +107,12 @@ impl Outcome {
     }
 
     /// Whether the round was a success for the loop's own record: nothing
-    /// failed, every server answered, nothing was contested.
+    /// failed, every server answered and listed whole, nothing was contested.
     pub fn label_success(&self) -> bool {
-        self.failed == 0 && self.unreachable == 0 && self.contested == 0
+        self.failed == 0
+            && self.unreachable == 0
+            && self.contested == 0
+            && self.incomplete.is_empty()
     }
 }
 
@@ -261,6 +267,16 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                     // what it no longer serves.
                     if complete {
                         answered.push(key.clone());
+                    } else {
+                        warn!(
+                            event.name = "sync.listing_incomplete",
+                            component = COMPONENT,
+                            server = key.as_str(),
+                            mirrors = found.len(),
+                            "the coordinator's listing is not complete: the ledgers past the ones \
+                             it named are not mirrored, and nothing it serves is removed"
+                        );
+                        outcome.incomplete.push(key.clone());
                     }
                     served.extend(found);
                 }

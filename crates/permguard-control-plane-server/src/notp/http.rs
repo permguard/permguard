@@ -474,6 +474,256 @@ mod tests {
         rest_push(&routes, &base, &objects, &head).await;
     }
 
+    /// BUG-0446, BUG-0448: a listing over the `policy.mirror` task comes in pages, each within
+    /// what one task answer carries; asked page after page with `after`, it names every ledger
+    /// once — 63-character names, and a zone created after them — and its last page says it is
+    /// complete. The task's bound is small here so that a few hundred ledgers take several pages,
+    /// as several thousand take within the task message bound.
+    #[tokio::test]
+    async fn a_listing_over_the_task_comes_in_pages_that_name_every_ledger() {
+        use permguard_core::catalog::Selector;
+        use permguard_host::membership::task::TaskHandler as _;
+        use permguard_notp::{
+            LedgerIds, ListLedgersAnswer, ListLedgersRequest, MAX_LISTED_LEDGERS, MirrorOperation,
+            MirrorRequest,
+        };
+
+        const BOUND: usize = 16 * 1024;
+        let (facade, _, _) = testing_facade_with(None, None);
+        let catalog = &facade.catalog;
+        let crowded = catalog
+            .create_zone(&format!("z{}", "0".repeat(62)))
+            .expect("a zone");
+        for at in 0..300 {
+            catalog
+                .create_ledger(&Selector::Id(crowded.id.clone()), &format!("l{at:062}"))
+                .expect("a ledger");
+        }
+        let later = catalog.create_zone("bbb").expect("a later zone");
+        let later_ledger = catalog
+            .create_ledger(&Selector::Id(later.id.clone()), "main")
+            .expect("its ledger");
+        let mirror = crate::notp::mirror::Mirror {
+            facade: Arc::new(facade.clone()),
+        };
+        let session = permguard_host::membership::task::TaskContext {
+            selector: permguard_core::authz::Selector::under(
+                permguard_core::authz::Resource::host(),
+            ),
+            membership_id: [0x42; 16],
+            task_id: "mirror".to_owned(),
+            task_type: permguard_host::membership::record::TaskType::PolicyMirror,
+            version: 1,
+            epoch: 1,
+            resource: "plane/control".to_owned(),
+            member: [0x43; 16],
+            request_id: "r".to_owned(),
+            limits: permguard_host::membership::record::Limits {
+                max_body_bytes: BOUND as u64,
+                max_concurrency: 1,
+                max_rate_per_minute: 60,
+                max_batch_records: 1000,
+                retention_seconds: 60,
+            },
+            channel_binding: [0; 32],
+        };
+
+        let mut listed = Vec::new();
+        let mut after: Option<LedgerIds> = None;
+        let mut pages = 0;
+        loop {
+            let body = ListLedgersRequest {
+                held: Vec::new(),
+                after: after.clone(),
+            }
+            .encode()
+            .expect("it encodes");
+            let message = MirrorRequest {
+                operation: MirrorOperation::ListLedgers,
+                zone: String::new(),
+                ledger: String::new(),
+                body,
+            }
+            .encode()
+            .expect("it encodes");
+            let answer = mirror.handle(&session, &message).expect("a page");
+            assert!(
+                answer.len() <= BOUND,
+                "page {pages}: {} bytes",
+                answer.len()
+            );
+            let page = ListLedgersAnswer::decode(&answer).expect("a listing");
+            assert!(page.ledgers.len() <= MAX_LISTED_LEDGERS);
+            pages += 1;
+            listed.extend(page.ledgers);
+            if page.complete {
+                break;
+            }
+            after = listed.last().map(|last| LedgerIds {
+                zone_id: last.zone_id.clone(),
+                ledger_id: last.ledger_id.clone(),
+            });
+            assert!(pages < 100, "the pages end");
+        }
+        assert!(pages > 3, "several pages: {pages}");
+        // The fixture's own ledger, the crowded zone's and the later zone's, each once.
+        assert_eq!(listed.len(), 302);
+        let mut ids: Vec<_> = listed
+            .iter()
+            .map(|ledger| (ledger.zone_id.clone(), ledger.ledger_id.clone()))
+            .collect();
+        ids.dedup();
+        assert_eq!(ids.len(), listed.len(), "sorted, each once");
+        assert!(
+            listed
+                .iter()
+                .any(|ledger| ledger.zone_id == later.id && ledger.ledger_id == later_ledger.id),
+            "the zone created last is listed"
+        );
+    }
+
+    /// BUG-0443: a fetch over the `policy.mirror` task is answered within what one task answer
+    /// carries, the task's signed bound: the longest prefix of the objects asked, the rest still
+    /// the transfer's and asked again, until the closure has come whole. An object that alone does
+    /// not fit is refused, naming its size.
+    #[tokio::test]
+    async fn a_fetch_over_the_task_is_answered_within_the_task_bound() {
+        use permguard_host::membership::task::TaskHandler as _;
+        use permguard_notp::{MirrorOperation, MirrorRequest};
+
+        let (facade, zone, ledger) = testing_facade_with(None, None);
+        let routes = routes(facade.clone());
+        let base = format!("/notp/v1/zones/{zone}/ledgers/{ledger}");
+        let (objects, head) = build_commit();
+        rest_push(&routes, &base, &objects, &head).await;
+        let (zone_id, ledger_id) = facade.ledger_ids(&zone, &ledger).expect("the ledger");
+        let mirror = crate::notp::mirror::Mirror {
+            facade: Arc::new(facade.clone()),
+        };
+        let largest = objects.iter().map(Vec::len).max().expect("objects");
+        let total: usize = objects.iter().map(Vec::len).sum();
+        let context = |max_body_bytes: usize| permguard_host::membership::task::TaskContext {
+            selector: permguard_core::authz::Selector::under(
+                permguard_core::authz::Resource::host(),
+            ),
+            membership_id: [0x42; 16],
+            task_id: "mirror".to_owned(),
+            task_type: permguard_host::membership::record::TaskType::PolicyMirror,
+            version: 1,
+            epoch: 1,
+            resource: format!("plane/control/zone/{zone_id}"),
+            member: [0x43; 16],
+            request_id: "r".to_owned(),
+            limits: permguard_host::membership::record::Limits {
+                max_body_bytes: max_body_bytes as u64,
+                max_concurrency: 1,
+                max_rate_per_minute: 60,
+                max_batch_records: 1000,
+                retention_seconds: 60,
+            },
+            channel_binding: [0; 32],
+        };
+        let message = |operation, body: Vec<u8>| {
+            MirrorRequest {
+                operation,
+                zone: zone_id.clone(),
+                ledger: ledger_id.clone(),
+                body,
+            }
+            .encode()
+            .expect("it encodes")
+        };
+        let negotiate = |session: &permguard_host::membership::task::TaskContext| {
+            NegotiatePullResponse::decode(
+                &mirror
+                    .handle(
+                        session,
+                        &message(
+                            MirrorOperation::NegotiatePull,
+                            NegotiatePullRequest {
+                                r#ref: "main".into(),
+                                at: None,
+                                have: vec![],
+                                checkpoint: None,
+                            }
+                            .encode()
+                            .expect("it encodes"),
+                        ),
+                    )
+                    .expect("the pull negotiates"),
+            )
+            .expect("a pull answer")
+        };
+        let fetch = |session: &permguard_host::membership::task::TaskContext,
+                     digests: &[Digest],
+                     transfer_id: [u8; 16]| {
+            mirror.handle(
+                session,
+                &message(
+                    MirrorOperation::FetchObjects,
+                    FetchObjectsRequest {
+                        digests: digests.to_vec(),
+                        accept_compression: None,
+                        transfer_id,
+                    }
+                    .encode()
+                    .expect("it encodes"),
+                ),
+            )
+        };
+
+        // A bound that holds the largest object but not the whole closure.
+        let bound = largest + 64 + 9 + 16;
+        assert!(bound < total, "the closure does not fit one answer");
+        let session = context(bound);
+        let negotiated = negotiate(&session);
+        let mut pending = negotiated.missing.clone();
+        let mut fetched = Vec::new();
+        let mut answers = 0;
+        while !pending.is_empty() {
+            let answer = fetch(&session, &pending, negotiated.transfer_id).expect("answered");
+            assert!(answer.len() <= bound, "{} over {bound}", answer.len());
+            let answer =
+                permguard_notp::FetchObjectsResponse::decode(&answer).expect("a fetch answer");
+            assert!(!answer.objects.is_empty(), "every answer brings something");
+            let arrived: Vec<Digest> = answer.objects.iter().map(|o| Digest::compute(o)).collect();
+            assert_eq!(
+                arrived,
+                pending[..arrived.len()],
+                "a prefix of what was asked"
+            );
+            fetched.extend(answer.objects);
+            pending.drain(..arrived.len());
+            answers += 1;
+        }
+        assert!(answers > 1, "the closure came in more than one answer");
+        let mut whole = objects.clone();
+        whole.sort();
+        fetched.sort();
+        assert_eq!(fetched, whole);
+
+        // An object that alone does not fit one answer is refused, and named.
+        let session = context(largest + 64);
+        let negotiated = negotiate(&session);
+        let largest_digest = objects
+            .iter()
+            .find(|object| object.len() == largest)
+            .map(|object| Digest::compute(object))
+            .expect("the largest");
+        let refused = fetch(
+            &session,
+            std::slice::from_ref(&largest_digest),
+            negotiated.transfer_id,
+        )
+        .expect_err("too large for one answer");
+        assert_eq!(refused.code, permguard_core::codes::stream::BATCH_REJECTED);
+        assert!(
+            refused.reason.contains(&largest_digest.to_string()),
+            "{}",
+            refused.reason
+        );
+    }
+
     /// WP-7.12: a member pulls over the `policy.mirror` task what a REST client pushed, through
     /// the same facade, within the resource its session reads; its transfer is its membership's,
     /// which a REST caller cannot name.
@@ -703,7 +953,7 @@ mod tests {
                 operation: MirrorOperation::ListLedgers,
                 zone: String::new(),
                 ledger: String::new(),
-                body: permguard_notp::ListLedgersRequest { held }
+                body: permguard_notp::ListLedgersRequest { held, after: None }
                     .encode()
                     .expect("it encodes"),
             }

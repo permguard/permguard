@@ -328,9 +328,44 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
     };
     let request = ListLedgersRequest {
         held: vec![ids("a", "1"), ids("a", "2")],
+        after: None,
     };
     let body = request.encode().expect("encodes");
     assert_eq!(ListLedgersRequest::decode(&body).expect("decodes"), request);
+    // BUG-0446, BUG-0448: a page past the first names the last ledger it was given; a first page
+    // carries no cursor, so a coordinator that predates paging reads it.
+    let paged = ListLedgersRequest {
+        held: Vec::new(),
+        after: Some(ids("a", "2")),
+    };
+    assert_eq!(
+        ListLedgersRequest::decode(&paged.encode().expect("encodes")).expect("decodes"),
+        paged
+    );
+    assert_eq!(
+        body,
+        permguard_objects::cbor::encode(&permguard_objects::cbor::Value::Map(vec![(
+            permguard_objects::cbor::Value::Int(1),
+            permguard_objects::cbor::Value::Array(
+                request
+                    .held
+                    .iter()
+                    .map(|held| permguard_objects::cbor::Value::Map(vec![
+                        (
+                            permguard_objects::cbor::Value::Int(1),
+                            permguard_objects::cbor::Value::Text(held.zone_id.clone())
+                        ),
+                        (
+                            permguard_objects::cbor::Value::Int(2),
+                            permguard_objects::cbor::Value::Text(held.ledger_id.clone())
+                        ),
+                    ]))
+                    .collect()
+            )
+        )]))
+        .expect("encodes"),
+        "a first page is the body BUG-0192 defined"
+    );
     let message = MirrorRequest {
         operation: MirrorOperation::ListLedgers,
         zone: String::new(),
@@ -358,7 +393,7 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
             .map(|at| ids("a", &format!("{at:06}")))
             .collect(),
     ] {
-        let request = ListLedgersRequest { held };
+        let request = ListLedgersRequest { held, after: None };
         assert!(ListLedgersRequest::decode(&request.encode().expect("encodes")).is_err());
     }
 

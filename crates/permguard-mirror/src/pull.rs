@@ -15,7 +15,9 @@
 
 use std::collections::BTreeSet;
 
-use permguard_notp::{ExpectedRef, FetchObjectsRequest, NegotiatePullRequest};
+use permguard_notp::{
+    ExpectedRef, FetchObjectsRequest, NegotiatePullRequest, NegotiatePullResponse,
+};
 use permguard_objects::digest::Digest;
 use permguard_objects::object::{self, Object};
 
@@ -199,28 +201,7 @@ fn fetch_from(
     }
 
     // Fetch in batches within the advertised limits.
-    let mut fetched = 0usize;
-    let missing: Vec<Digest> = negotiated
-        .missing
-        .iter()
-        .filter(|digest| !crate::objects::has(store, objects_root, digest))
-        .cloned()
-        .collect();
-    for chunk in missing.chunks(negotiated.max_batch_objects.max(1) as usize) {
-        let answer = remote.fetch(&FetchObjectsRequest {
-            digests: chunk.to_vec(),
-            // The transport states what it accepts and undoes it.
-            accept_compression: None,
-            transfer_id: negotiated.transfer_id,
-        })?;
-        for bytes in answer.objects {
-            let digest = crate::objects::put(store, objects_root, &bytes)?;
-            if !chunk.contains(&digest) {
-                return Err(format!("the server sent {digest}, which was not asked for"));
-            }
-            fetched += 1;
-        }
-    }
+    let fetched = fetch_missing(store, objects_root, remote, &negotiated)?;
 
     // The whole closure must be present and hash-verified.
     let head = statement.digest.clone();
@@ -277,6 +258,21 @@ pub fn fetch_imported(
             "the server answered another state than the imported head the ledger names".to_owned(),
         );
     }
+    let fetched = fetch_missing(store, objects_root, remote, &negotiated)?;
+    walk_local(store, objects_root, head)?;
+    Ok(fetched)
+}
+
+/// Fetches what `negotiated` answered missing and the store does not hold, in batches within the
+/// advertised limits; answers how many objects arrived. A server may answer a batch in part, as
+/// one that answers within a message bound does (BUG-0443): what it left out is asked again, and an
+/// answer that brings nothing asked is refused rather than asked forever.
+fn fetch_missing(
+    store: &dyn Store,
+    objects_root: &str,
+    remote: &dyn Remote,
+    negotiated: &NegotiatePullResponse,
+) -> Result<usize, String> {
     let mut fetched = 0usize;
     let missing: Vec<Digest> = negotiated
         .missing
@@ -285,20 +281,32 @@ pub fn fetch_imported(
         .cloned()
         .collect();
     for chunk in missing.chunks(negotiated.max_batch_objects.max(1) as usize) {
-        let answer = remote.fetch(&FetchObjectsRequest {
-            digests: chunk.to_vec(),
-            accept_compression: None,
-            transfer_id: negotiated.transfer_id,
-        })?;
-        for bytes in answer.objects {
-            let digest = crate::objects::put(store, objects_root, &bytes)?;
-            if !chunk.contains(&digest) {
-                return Err(format!("the server sent {digest}, which was not asked for"));
+        let mut pending = chunk.to_vec();
+        while !pending.is_empty() {
+            let answer = remote.fetch(&FetchObjectsRequest {
+                digests: pending.clone(),
+                // The transport states what it accepts and undoes it.
+                accept_compression: None,
+                transfer_id: negotiated.transfer_id,
+            })?;
+            let mut arrived = BTreeSet::new();
+            for bytes in answer.objects {
+                let digest = crate::objects::put(store, objects_root, &bytes)?;
+                if !pending.contains(&digest) {
+                    return Err(format!("the server sent {digest}, which was not asked for"));
+                }
+                arrived.insert(digest);
+                fetched += 1;
             }
-            fetched += 1;
+            if arrived.is_empty() {
+                return Err(format!(
+                    "the server answered none of the {} objects asked",
+                    pending.len()
+                ));
+            }
+            pending.retain(|digest| !arrived.contains(digest));
         }
     }
-    walk_local(store, objects_root, head)?;
     Ok(fetched)
 }
 

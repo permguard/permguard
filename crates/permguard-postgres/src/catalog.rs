@@ -610,6 +610,19 @@ impl Catalog for PostgresCatalog {
         })
     }
 
+    fn holdings(&self) -> Result<(usize, usize), CatalogError> {
+        self.unit(|unit| {
+            let row = unit.query_one(
+                "SELECT (SELECT COUNT(*) FROM permguard_zones),
+                        (SELECT COUNT(*) FROM permguard_ledgers)",
+                &[],
+            )?;
+            let count =
+                |column| usize::try_from(number(&row, column)?).map_err(|_| unread("a count"));
+            Ok((count(0)?, count(1)?))
+        })
+    }
+
     fn get_ledger(&self, zone: &Selector, ledger: &Selector) -> Result<Ledger, CatalogError> {
         self.unit(|unit| {
             let owner = require_zone(unit, zone)?;

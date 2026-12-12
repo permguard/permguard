@@ -80,7 +80,7 @@ pub struct Listener<'a> {
     client_authentication: Vec<String>,
     /// Paths answered to anybody on a listener that admits a connection without a certificate
     /// only for a token, beside the probes and the discovery documents.
-    open: Vec<String>,
+    readable_by_anyone: Vec<String>,
     /// An ingress or a sidecar terminates TLS in front of this listener (`upstream_tls`).
     upstream_tls: bool,
     /// The proxies whose forwarding header names the client (Iteration 06, D12).
@@ -108,8 +108,8 @@ impl<'a> Listener<'a> {
     /// Paths whose documents anybody may read, served to a caller with neither a certificate nor
     /// a token where the listener otherwise refuses one (BUG-0487): a path, or a prefix ending in
     /// `/`.
-    pub fn open(mut self, paths: impl IntoIterator<Item = String>) -> Self {
-        self.open = paths.into_iter().collect();
+    pub fn readable_by_anyone(mut self, paths: impl IntoIterator<Item = String>) -> Self {
+        self.readable_by_anyone = paths.into_iter().collect();
 
         self
     }
@@ -178,7 +178,7 @@ impl<'a> Listener<'a> {
             authenticator,
             streaming,
             client_authentication,
-            open,
+            readable_by_anyone,
             upstream_tls,
             trusted_proxies,
         } = self;
@@ -280,7 +280,7 @@ impl<'a> Listener<'a> {
                         .iter()
                         .map(|path| (*path).to_owned())
                         .chain(std::iter::once("/.well-known/".to_owned()))
-                        .chain(open),
+                        .chain(readable_by_anyone),
                 )
             } else {
                 layer
@@ -490,7 +490,7 @@ impl Surface {
             authenticator: None,
             streaming: Vec::new(),
             client_authentication: Vec::new(),
-            open: Vec::new(),
+            readable_by_anyone: Vec::new(),
             upstream_tls: false,
             trusted_proxies: permguard_core::proxies::TrustedProxies::default(),
         }

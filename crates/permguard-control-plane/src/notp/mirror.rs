@@ -60,23 +60,29 @@ impl TaskHandler for Mirror {
         } else {
             Selector::exactly(session)
         };
-        // The listing (WP-7.2a): every ledger the session reads, by id, and nothing beside it.
+        // The listing (WP-7.2a): every ledger the session reads, by id, and nothing beside it, a
+        // page at a time (BUG-0446, BUG-0448).
         if request.operation == MirrorOperation::ListLedgers {
-            let held = if request.body.is_empty() {
+            let asked = if request.body.is_empty() {
                 None
             } else {
                 Some(
                     ListLedgersRequest::decode(&request.body)
-                        .map_err(|error| rejected(format!("a listing: {error}")))?
-                        .held,
+                        .map_err(|error| rejected(format!("a listing: {error}")))?,
                 )
             };
-            return self.listed(&reading, held.as_deref()).and_then(|answer| {
-                answer.encode().map_err(|error| Refusal {
-                    code: codes::notp::NOTP_FAILED,
-                    reason: format!("encoding the listing: {error}"),
-                })
-            });
+            let (held, after) = match &asked {
+                Some(asked) => (Some(asked.held.as_slice()), asked.after.as_ref()),
+                None => (None, None),
+            };
+            return self
+                .listed(&reading, held, after, answer_bound(context))
+                .and_then(|answer| {
+                    answer.encode().map_err(|error| Refusal {
+                        code: codes::notp::NOTP_FAILED,
+                        reason: format!("encoding the listing: {error}"),
+                    })
+                });
         }
         let forbidden = || Refusal {
             code: codes::common::FORBIDDEN,
@@ -131,12 +137,13 @@ impl TaskHandler for Mirror {
                         .encode(),
                 )
             }
+            // The objects that fit one task answer; the member asks the rest again (BUG-0443).
             MirrorOperation::FetchObjects => {
                 let asked = FetchObjectsRequest::decode(&request.body)
                     .map_err(|error| rejected(format!("a fetch: {error}")))?;
                 encoded(
                     self.facade
-                        .fetch_as(&caller, &zone, &ledger, &asked)
+                        .fetch_as(&caller, &zone, &ledger, &asked, Some(answer_bound(context)))
                         .map_err(refused)?
                         .encode(),
                 )
@@ -149,14 +156,17 @@ impl TaskHandler for Mirror {
 }
 
 impl Mirror {
-    /// Every ledger `under` covers, sorted by `(zone_id, ledger_id)`; past the bound, the first
-    /// ones and `complete` false. When the member named the ledgers it `held`, the answer names
-    /// those among them this Control Plane deleted, from their tombstones or their zone's, and
-    /// only under `under`: a member learns nothing of a ledger outside its task (BUG-0192).
+    /// The ledgers `under` covers past `after`, sorted by `(zone_id, ledger_id)`: as many as one
+    /// page holds within `budget` bytes, `complete` false when more follow. When the member named
+    /// the ledgers it `held`, the answer names those among them this Control Plane deleted, from
+    /// their tombstones or their zone's, and only under `under`: a member learns nothing of a
+    /// ledger outside its task (BUG-0192).
     fn listed(
         &self,
         under: &Selector,
         held: Option<&[LedgerIds]>,
+        after: Option<&LedgerIds>,
+        budget: usize,
     ) -> Result<ListLedgersAnswer, Refusal> {
         let catalog = &self.facade.catalog;
         let mut ledgers = Vec::new();
@@ -168,7 +178,11 @@ impl Mirror {
                 .list_ledgers(&permguard_core::catalog::Selector::Id(zone.id.clone()))
                 .map_err(|error| refused(crate::catalog::api_error(error)))?
             {
-                if under.contains(&Resource::ledger(crate::PLANE, &zone.id, &ledger.id)) {
+                let past = after.is_none_or(|after| {
+                    (zone.id.as_str(), ledger.id.as_str())
+                        > (after.zone_id.as_str(), after.ledger_id.as_str())
+                });
+                if past && under.contains(&Resource::ledger(crate::PLANE, &zone.id, &ledger.id)) {
                     ledgers.push(ListedLedger {
                         zone_id: zone.id.clone(),
                         zone_name: zone.name.clone(),
@@ -178,9 +192,9 @@ impl Mirror {
                 }
             }
         }
-        let mut answer = bounded(ledgers);
+        let mut deleted = None;
         if let Some(held) = held {
-            let mut deleted = Vec::new();
+            let mut gone_ledgers = Vec::new();
             for ids in held {
                 if !under.contains(&Resource::ledger(
                     crate::PLANE,
@@ -198,23 +212,62 @@ impl Mirror {
                         .map_err(|error| refused(crate::catalog::api_error(error)))?
                         .is_some();
                 if gone {
-                    deleted.push(ids.clone());
+                    gone_ledgers.push(ids.clone());
                 }
             }
-            answer.deleted = Some(deleted);
+            deleted = Some(gone_ledgers);
         }
+        let taken: usize = deleted.iter().flatten().map(ids_bytes).sum();
+        let mut answer = bounded(ledgers, budget.saturating_sub(taken));
+        answer.deleted = deleted;
         Ok(answer)
     }
 }
 
-/// `ledgers` as a listing: sorted by `(zone_id, ledger_id)`, the first `MAX_LISTED_LEDGERS`, and
-/// `complete` only when nothing was left out.
-fn bounded(mut ledgers: Vec<ListedLedger>) -> ListLedgersAnswer {
+/// What one answer of this task may carry besides its own framing: the task's signed bound, never
+/// more than a task message takes (BUG-0443).
+fn answer_bound(context: &TaskContext) -> usize {
+    /// The answer's own map and fields around what it carries.
+    const ENVELOPE: usize = 64;
+    usize::try_from(context.limits.max_body_bytes)
+        .unwrap_or(usize::MAX)
+        .min(permguard_host::membership::record::MAX_BODY_BYTES)
+        .saturating_sub(ENVELOPE)
+}
+
+/// What one ledger adds to a listing at most: its four texts, each with the longest CBOR head a
+/// name takes, and its map's head and labels.
+fn listed_bytes(ledger: &ListedLedger) -> usize {
+    ledger.zone_id.len()
+        + ledger.zone_name.len()
+        + ledger.ledger_id.len()
+        + ledger.ledger_name.len()
+        + 25
+}
+
+/// What one ledger's ids add to a listing's `deleted` at most.
+fn ids_bytes(ids: &LedgerIds) -> usize {
+    ids.zone_id.len() + ids.ledger_id.len() + 13
+}
+
+/// `ledgers` as a page: sorted by `(zone_id, ledger_id)`, the first ones up to
+/// `MAX_LISTED_LEDGERS` and within `budget` bytes (BUG-0446), and `complete` only when nothing
+/// was left out.
+fn bounded(mut ledgers: Vec<ListedLedger>, budget: usize) -> ListLedgersAnswer {
     ledgers.sort_by(|left, right| {
         (&left.zone_id, &left.ledger_id).cmp(&(&right.zone_id, &right.ledger_id))
     });
-    let complete = ledgers.len() <= MAX_LISTED_LEDGERS;
-    ledgers.truncate(MAX_LISTED_LEDGERS);
+    let mut taken = 0usize;
+    let fits = ledgers
+        .iter()
+        .take(MAX_LISTED_LEDGERS)
+        .take_while(|ledger| {
+            taken += listed_bytes(ledger);
+            taken <= budget
+        })
+        .count();
+    let complete = fits == ledgers.len();
+    ledgers.truncate(fits);
     ListLedgersAnswer {
         ledgers,
         complete,
@@ -239,18 +292,45 @@ mod tests {
     /// and says it is not.
     #[test]
     fn a_listing_past_its_bound_keeps_the_first_and_says_it_is_not_complete() {
-        let full = bounded((0..MAX_LISTED_LEDGERS).rev().map(ledger).collect());
+        let full = bounded(
+            (0..MAX_LISTED_LEDGERS).rev().map(ledger).collect(),
+            usize::MAX,
+        );
         assert!(full.complete);
         assert_eq!(full.ledgers.len(), MAX_LISTED_LEDGERS);
         assert_eq!(full.ledgers[0], ledger(0), "sorted");
 
-        let past = bounded((0..=MAX_LISTED_LEDGERS).rev().map(ledger).collect());
+        let past = bounded(
+            (0..=MAX_LISTED_LEDGERS).rev().map(ledger).collect(),
+            usize::MAX,
+        );
         assert!(!past.complete);
         assert_eq!(past.ledgers.len(), MAX_LISTED_LEDGERS);
         assert_eq!(
             past.ledgers.last(),
             Some(&ledger(MAX_LISTED_LEDGERS - 1)),
             "the first ones are kept"
+        );
+    }
+    /// BUG-0446: a page holds what its budget carries, encoded, and says more follow.
+    #[test]
+    fn a_page_holds_what_its_budget_carries() {
+        let long = |at: usize| ListedLedger {
+            zone_id: format!("{at:036}"),
+            zone_name: "z".repeat(63),
+            ledger_id: format!("{at:036}"),
+            ledger_name: "l".repeat(63),
+        };
+        let budget = 64 * 1024;
+        let page = bounded((0..MAX_LISTED_LEDGERS).map(long).collect(), budget);
+        assert!(!page.complete);
+        assert!(!page.ledgers.is_empty());
+        let encoded = page.encode().expect("it encodes");
+        assert!(encoded.len() <= budget, "{} over {budget}", encoded.len());
+        let taken: usize = page.ledgers.iter().map(listed_bytes).sum();
+        assert!(
+            taken <= budget && taken + listed_bytes(&long(0)) > budget,
+            "{taken}"
         );
     }
 }

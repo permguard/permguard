@@ -377,6 +377,18 @@ pub trait Catalog: Send + Sync {
     /// Lists a zone's ledgers, ordered by creation.
     fn list_ledgers(&self, zone: &Selector) -> Result<Vec<Ledger>, CatalogError>;
 
+    /// How many zones and ledgers the catalog holds: what the holdings gauges report after every
+    /// change. By default each zone's ledgers are listed, which a local catalog answers from its
+    /// directories; a backend that pays a round trip per zone counts in one (BUG-0484).
+    fn holdings(&self) -> Result<(usize, usize), CatalogError> {
+        let zones = self.list_zones()?;
+        let mut ledgers = 0;
+        for zone in &zones {
+            ledgers += self.list_ledgers(&Selector::Id(zone.id.clone()))?.len();
+        }
+        Ok((zones.len(), ledgers))
+    }
+
     /// Returns the ledger a selector refers to, inside a zone.
     fn get_ledger(&self, zone: &Selector, ledger: &Selector) -> Result<Ledger, CatalogError>;
 

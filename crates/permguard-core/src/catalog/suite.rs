@@ -43,6 +43,7 @@ pub fn run(make: &dyn Fn() -> Arc<dyn Catalog>) {
     a_zone_lives_and_keeps_its_id(make().as_ref());
     names_are_unique_in_their_scope(make().as_ref());
     a_zone_holding_ledgers_is_kept(make().as_ref());
+    holdings_count_what_is_held(make().as_ref());
     records_are_listed_as_created(make().as_ref());
     a_revision_starts_at_1_and_moves(make().as_ref());
     a_stale_revision_changes_nothing(make().as_ref());
@@ -167,6 +168,27 @@ fn a_zone_holding_ledgers_is_kept(catalog: &dyn Catalog) {
         .delete_ledger(&zone, &Selector::parse("held"))
         .expect("the ledger goes first");
     catalog.delete_zone(&zone).expect("then the zone");
+}
+
+/// BUG-0484: the holdings are the zones and ledgers the lists name, a deletion included.
+fn holdings_count_what_is_held(catalog: &dyn Catalog) {
+    assert_eq!(catalog.holdings().expect("counted"), (0, 0));
+    for (zone, ledgers) in [("north", 3), ("south", 0), ("east", 2)] {
+        catalog.create_zone(zone).expect("a zone");
+        for at in 0..ledgers {
+            catalog
+                .create_ledger(&Selector::parse(zone), &format!("ledger-{at}"))
+                .expect("a ledger");
+        }
+    }
+    assert_eq!(catalog.holdings().expect("counted"), (3, 5));
+    catalog
+        .delete_ledger(&Selector::parse("north"), &Selector::parse("ledger-0"))
+        .expect("deleted");
+    catalog
+        .delete_zone(&Selector::parse("south"))
+        .expect("deleted");
+    assert_eq!(catalog.holdings().expect("counted"), (2, 4));
 }
 
 fn records_are_listed_as_created(catalog: &dyn Catalog) {

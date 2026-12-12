@@ -988,13 +988,25 @@ impl Engine<'_> {
     /// Serve objects of the open pull session the request names, hash-verified on the way out:
     /// only what that negotiation answered missing.
     pub fn fetch(&self, request: &FetchObjectsRequest) -> Result<FetchObjectsResponse> {
+        self.fetch_within(request, None)
+    }
+
+    /// [`Engine::fetch`], the answer's objects within `max_bytes` when given (BUG-0443): the
+    /// longest prefix of the digests asked whose objects fit, each framed as the answer encodes
+    /// it. The session keeps pinning the rest, which the caller asks again. An object that alone
+    /// does not fit is refused, naming its size.
+    pub fn fetch_within(
+        &self,
+        request: &FetchObjectsRequest,
+        max_bytes: Option<usize>,
+    ) -> Result<FetchObjectsResponse> {
         if request.digests.len() as u64 > self.limits.max_batch_objects {
             return Err(invalid(
                 permguard_core::codes::stream::BATCH_REJECTED,
                 "more objects than the advertised batch limit",
             ));
         }
-        let session = {
+        let (session, objects) = {
             let transfers = self.store.transfers()?;
             let mut session =
                 self.session(&transfers, &request.transfer_id, transfer::Direction::Pull)?;
@@ -1008,32 +1020,58 @@ impl Engine<'_> {
                     format!("{digest} is not an object this transfer answered missing"),
                 ));
             }
+            let objects = self.answered(&request.digests, max_bytes)?;
             // What is fetched is fetched: the session pins what is still to come, and ends with
             // the last of it.
-            let asked: BTreeSet<&Digest> = request.digests.iter().collect();
-            session.pins.retain(|digest| !asked.contains(digest));
+            let answered: BTreeSet<&Digest> = request.digests[..objects.len()].iter().collect();
+            session.pins.retain(|digest| !answered.contains(digest));
             if session.pins.is_empty() {
                 transfers.remove(&session.transfer_id)?;
             } else {
                 transfers.put(&session)?;
             }
-            session
+            (session, objects)
         };
-        let mut objects = Vec::with_capacity(request.digests.len());
-        for digest in &request.digests {
+        Ok(FetchObjectsResponse {
+            objects,
+            compression: None,
+            expiry: session.expiry,
+        })
+    }
+
+    /// The objects of `digests`, in order: all of them, or the longest prefix within `max_bytes`.
+    fn answered(&self, digests: &[Digest], max_bytes: Option<usize>) -> Result<Vec<Vec<u8>>> {
+        // What one object adds to an answer besides its bytes: its CBOR byte-string head.
+        const FRAMING: usize = 9;
+        let mut objects = Vec::with_capacity(digests.len());
+        let mut taken = 0usize;
+        for digest in digests {
             let bytes = self
                 .store
                 .get_object(digest)?
                 .ok_or_else(|| EngineError::NotFound {
                     what: format!("object {digest}"),
                 })?;
+            if let Some(bound) = max_bytes {
+                let framed = bytes.len().saturating_add(FRAMING);
+                if taken.saturating_add(framed) > bound {
+                    if objects.is_empty() {
+                        return Err(invalid(
+                            permguard_core::codes::stream::BATCH_REJECTED,
+                            format!(
+                                "object {digest} takes {} bytes, more than one answer carries \
+                                 ({bound})",
+                                bytes.len()
+                            ),
+                        ));
+                    }
+                    break;
+                }
+                taken += framed;
+            }
             objects.push(bytes);
         }
-        Ok(FetchObjectsResponse {
-            objects,
-            compression: None,
-            expiry: session.expiry,
-        })
+        Ok(objects)
     }
 
     // ---- sessions ----

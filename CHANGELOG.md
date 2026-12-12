@@ -27,6 +27,18 @@ is cut.
 
 ### Fixed
 
+- **A member mirrors a change of any size over its `policy.mirror` task.**
+  A fetch answer over the 448 KiB a task message carries was refused by the coordinator (`host.membership.task_answer_oversized`) at every round, so a change of about 2000 policies never reached a member, and a ledger whose first commit was that large stayed `ledger_empty` there.
+  The coordinator now answers a fetch over the task within the task's bound, the longest prefix of the objects asked, and the member asks the rest again; an object that alone is larger than one answer is refused naming its size (BUG-0443).
+- **A member follows every ledger of a task, however many it covers.**
+  A `policy.mirror` listing is answered in pages, each within the task message bound and at most 4096 ledgers, and the member asks the next page after the last ledger it was given (a new optional `after` in the listing request); the ledgers it mirrors are named to the coordinator in parts a request carries.
+  A zone of about 2200 ledgers with long names no longer freezes every ledger of the task (BUG-0446), and a ledger past the first 4096 of a coordinator, a zone created later included, is now mirrored and served, by a member and by an all-in-one (BUG-0448).
+  A coordinator that predates paging refuses the next page: the round logs `sync.listing_incomplete` at WARN, is reported `partial`, and the coordinator is named degraded on a plane that serves.
+- **A member names on `host status` the ledgers a round left behind.**
+  A coordinator that answered while some of its ledgers failed to mirror was reported satisfied, `degraded: []`; a plane that serves now names it degraded with how many failed, until a round mirrors them all.
+- **A catalog change on PostgreSQL costs one count, not a read per zone.**
+  After every change the holdings gauges listed the ledgers of every zone, one database unit of work per zone: at 150 zones a zone create took 13 s.
+  The catalog now counts its zones and ledgers in one query (BUG-0484).
 - **A member stops serving a ledger its restored coordinator no longer holds, and follows it again through the membership's re-anchor.**
   After a `dr` restore of the coordinator to an older snapshot, a member mirror that held a later commit refused every head the coordinator signed (`rollback`, `equivocation`) while it went on deciding on the lost commit, reported ready and not degraded.
   A mirror whose coordinator presents a history it does not continue is now marked diverged: its decisions are refused with `ledger_diverged` (unavailable), its coordinator is named degraded (or awaited) on `/health` and `host status` with the refusal, the mirror reports `diverged` in its progress, and the round logs `sync.mirror_diverged` at ERROR.

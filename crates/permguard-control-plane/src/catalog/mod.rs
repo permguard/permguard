@@ -722,25 +722,16 @@ impl CatalogFacade {
 impl CatalogFacade {
     /// Sets the holdings gauges from what the catalog actually holds — read
     /// back rather than incremented, so the gauges cannot drift from disk.
-    /// Called at composition and after every mutation; the catalog is local
-    /// and the counts are a directory listing.
+    /// Called at composition and after every mutation, so its cost is the
+    /// backend's one count, never a read per zone (BUG-0484).
     pub fn refresh_holdings(&self) {
         if !self.metrics.is_recording() {
             return;
         }
-        let Ok(zones) = self.catalog.list_zones() else {
+        let Ok((zones, ledgers)) = self.catalog.holdings() else {
             return;
         };
-        let ledgers = zones
-            .iter()
-            .map(|zone| {
-                self.catalog
-                    .list_ledgers(&Selector::Id(zone.id.clone()))
-                    .map(|list| list.len())
-                    .unwrap_or(0)
-            })
-            .sum::<usize>();
-        self.metrics.set(&ZONES, &[], zones.len() as f64);
+        self.metrics.set(&ZONES, &[], zones as f64);
         self.metrics.set(&LEDGERS, &[], ledgers as f64);
     }
 

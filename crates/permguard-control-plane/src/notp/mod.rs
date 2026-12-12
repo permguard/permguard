@@ -540,23 +540,25 @@ impl NotpFacade {
         request: &FetchObjectsRequest,
     ) -> Result<FetchObjectsResponse, crate::refusal::Refusal> {
         self.authorize_read(actor, zone, ledger)?;
-        self.fetch_as(&Self::caller_of(actor), zone, ledger, request)
+        self.fetch_as(&Self::caller_of(actor), zone, ledger, request, None)
             .map_err(Into::into)
     }
 
-    /// A fetch, for a caller the surface already authorized.
+    /// A fetch, for a caller the surface already authorized; its objects within `max_bytes` when
+    /// the surface carries no more (BUG-0443).
     pub(crate) fn fetch_as(
         &self,
         caller: &str,
         zone: &str,
         ledger: &str,
         request: &FetchObjectsRequest,
+        max_bytes: Option<usize>,
     ) -> Result<FetchObjectsResponse, ApiError> {
         let started = std::time::Instant::now();
         let result = (|| {
             let (identity, store) = self.resolve(zone, ledger, Access::Read)?;
             let engine = self.engine(caller, identity, store.as_ref());
-            let mut response = engine.fetch(request).map_err(api_error)?;
+            let mut response = engine.fetch_within(request, max_bytes).map_err(api_error)?;
             if self.compression && request.accept_compression.as_deref() == Some(compress::DEFLATE)
             {
                 response.objects = response

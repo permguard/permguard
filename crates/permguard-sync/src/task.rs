@@ -29,10 +29,14 @@ use permguard_notp::{
 /// order.
 pub type Shared = Arc<tokio::sync::Mutex<Box<dyn MirrorSession>>>;
 
-/// The ledgers `task`'s resource covers, as the coordinator lists them over `session`, and,
-/// when the member names the ledgers it `held` under the task, those among them the coordinator
-/// deleted (BUG-0192). A coordinator that predates the question refuses its body: it is asked
-/// again without one, and its answer names no deletion.
+/// The ledgers `task`'s resource covers, as the coordinator lists them over `session`, a page at
+/// a time (BUG-0446, BUG-0448), and, when the member names the ledgers it `held` under the task,
+/// those among them the coordinator deleted (BUG-0192), named across the pages in parts a request
+/// carries.
+///
+/// A coordinator that predates the question refuses its body: it is asked again without one, and
+/// its answer names no deletion. One that predates paging refuses `after`: its listing stays the
+/// pages it gave, not complete, and the deletions it named.
 pub async fn list(
     session: &Shared,
     task: &MirrorTask,
@@ -57,30 +61,124 @@ pub async fn list(
             })?;
         ListLedgersAnswer::decode(&answer).map_err(|error| format!("the listing: {error}"))
     };
-    if held.is_empty() {
-        return ask(Vec::new()).await;
-    }
-    let mut asked = held.to_vec();
-    asked.sort();
-    asked.dedup();
-    asked.truncate(MAX_LISTED_LEDGERS);
-    let body = ListLedgersRequest { held: asked }
-        .encode()
-        .map_err(|error| format!("encoding the listing: {error}"))?;
-    match ask(body).await {
-        Ok(answer) => Ok(answer),
-        Err(error) => {
-            tracing::debug!(
-                event.name = "sync.listing_without_deletions",
-                component = "sync",
-                task = task.task_id.as_str(),
-                error = error.as_str(),
-                "the coordinator refused a listing that names the mirrored ledgers: asked again \
-                 without them, its deletions are not known this round"
-            );
-            ask(Vec::new()).await
+    let mut parts = held_parts(held, task.max_body_bytes).into_iter();
+    let mut whole = ListLedgersAnswer {
+        ledgers: Vec::new(),
+        complete: false,
+        deleted: (!held.is_empty()).then(Vec::new),
+    };
+    let mut after: Option<LedgerIds> = None;
+    loop {
+        let part = parts.next();
+        let paging = after.is_some();
+        let page = if part.is_none() && !paging {
+            ask(Vec::new()).await?
+        } else {
+            let body = ListLedgersRequest {
+                held: part.clone().unwrap_or_default(),
+                after: after.clone(),
+            }
+            .encode()
+            .map_err(|error| format!("encoding the listing: {error}"))?;
+            match ask(body).await {
+                Ok(page) => page,
+                Err(error) if paging => {
+                    tracing::warn!(
+                        event.name = "sync.listing_unpaged",
+                        component = "sync",
+                        task = task.task_id.as_str(),
+                        listed = whole.ledgers.len(),
+                        error = error.as_str(),
+                        "the coordinator refused the next page of its listing: the ledgers past \
+                         the ones it named are not mirrored, nor reaped"
+                    );
+                    return Ok(whole);
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        event.name = "sync.listing_without_deletions",
+                        component = "sync",
+                        task = task.task_id.as_str(),
+                        error = error.as_str(),
+                        "the coordinator refused a listing that names the mirrored ledgers: \
+                         asked again without them, its deletions are not known this round"
+                    );
+                    whole.deleted = None;
+                    parts = Vec::new().into_iter();
+                    ask(Vec::new()).await?
+                }
+            }
+        };
+        match (&mut whole.deleted, page.deleted) {
+            (Some(deleted), Some(found)) => deleted.extend(found),
+            (deleted, None) if part.is_some() => *deleted = None,
+            _ => {}
+        }
+        if !whole.complete {
+            // A page that does not start past the cursor comes from a coordinator that does not
+            // page, whatever it says: the listing stays what it gave.
+            if let (Some(after), Some(first)) = (&after, page.ledgers.first())
+                && (first.zone_id.as_str(), first.ledger_id.as_str())
+                    <= (after.zone_id.as_str(), after.ledger_id.as_str())
+            {
+                tracing::warn!(
+                    event.name = "sync.listing_unpaged",
+                    component = "sync",
+                    task = task.task_id.as_str(),
+                    listed = whole.ledgers.len(),
+                    "the coordinator answered the next page of its listing from its start: the \
+                     ledgers past the ones it named are not mirrored, nor reaped"
+                );
+                return Ok(whole);
+            }
+            if !page.complete && page.ledgers.is_empty() {
+                return Err(format!(
+                    "listing the ledgers of task `{}`: the coordinator said its listing goes on \
+                     and named no ledger",
+                    task.task_id
+                ));
+            }
+            whole.complete = page.complete;
+            whole.ledgers.extend(page.ledgers);
+            after = whole.ledgers.last().map(|last| LedgerIds {
+                zone_id: last.zone_id.clone(),
+                ledger_id: last.ledger_id.clone(),
+            });
+        }
+        if whole.complete && parts.len() == 0 {
+            return Ok(whole);
         }
     }
+}
+
+/// `held`, sorted and each once, in parts one listing request carries: at most
+/// [`MAX_LISTED_LEDGERS`] and half what the task lets a message carry, so the deletions a page
+/// answers leave room for its ledgers.
+fn held_parts(held: &[LedgerIds], max_body_bytes: u64) -> Vec<Vec<LedgerIds>> {
+    let mut held = held.to_vec();
+    held.sort();
+    held.dedup();
+    let budget = usize::try_from(max_body_bytes)
+        .unwrap_or(usize::MAX)
+        .min(permguard_host::membership::record::MAX_BODY_BYTES)
+        / 2;
+    let mut parts: Vec<Vec<LedgerIds>> = Vec::new();
+    let mut taken = 0usize;
+    for ids in held {
+        // The ids, their map and labels, and the longest heads their texts take.
+        let bytes = ids.zone_id.len() + ids.ledger_id.len() + 13;
+        match parts.last_mut() {
+            Some(part) if part.len() < MAX_LISTED_LEDGERS && taken + bytes <= budget => {
+                taken += bytes;
+                part.push(ids);
+            }
+            _ => {
+                taken = bytes;
+                parts.push(vec![ids]);
+            }
+        }
+    }
+    parts
 }
 
 pub use super::state::RING_BINDING;
@@ -654,6 +752,53 @@ mod tests {
         }
     }
 
+    /// BUG-0443: a coordinator that answers each fetch in part, as it does within a task answer's
+    /// bound, is asked the rest again until the closure is whole; one that answers nothing asked
+    /// is refused rather than asked forever.
+    #[test]
+    fn a_fetch_answered_in_part_asks_the_rest_again() {
+        let key = keypair(1);
+        let ring = pinned(&key);
+        let (objects, head) = closure();
+        let set = Digest::from_raw(ring.key_set_digest);
+        let statement = statement(&head, COORDINATOR, ring.epoch, &set);
+        let signed = SignedHead::sign(&statement, &key, kid_of(&key).as_bytes())
+            .expect("signed")
+            .encode()
+            .expect("encoded");
+        let one_at_a_time = |answered: usize| -> Answer {
+            let whole = serving(signed.clone(), statement.clone(), objects.clone());
+            Box::new(move |request: &MirrorRequest| {
+                let encoded = whole(request)?;
+                if request.operation != MirrorOperation::FetchObjects {
+                    return Ok(encoded);
+                }
+                let mut answer = FetchObjectsResponse::decode(&encoded).expect("a fetch answer");
+                answer.objects.truncate(answered);
+                Ok(answer.encode().expect("it encodes"))
+            })
+        };
+
+        let (remote, carried) = remote_with(1 << 20, &ring, one_at_a_time(1));
+        let store = permguard_mirror::FsStore::new(scratch("in-part"));
+        let verified = verified_pull(&store, &tracked(), &remote, &ring, COORDINATOR, false)
+            .expect("the closure comes whole");
+        assert_eq!(verified.fetched, objects.len());
+        let fetches = carried
+            .lock()
+            .expect("the log")
+            .iter()
+            .filter(|request| request.operation == MirrorOperation::FetchObjects)
+            .count();
+        assert_eq!(fetches, objects.len(), "one object an answer");
+
+        let (remote, _) = remote_with(1 << 20, &ring, one_at_a_time(0));
+        let store = permguard_mirror::FsStore::new(scratch("none-of-it"));
+        let refused = verified_pull(&store, &tracked(), &remote, &ring, COORDINATOR, false)
+            .expect_err("nothing asked came");
+        assert!(refused.contains("answered none of the"), "{refused}");
+    }
+
     /// WP-7.2b: a statement signed under the pinned set, naming the task's coordinator and the
     /// pin's epoch and set, pulls the closure and keeps the binding.
     #[test]
@@ -1201,6 +1346,101 @@ mod tests {
                     }])
                 );
             }
+        }
+    }
+    /// BUG-0446, BUG-0448: a listing answered in pages is asked page after page from the last
+    /// ledger each named, until one says it is complete, with the held ledgers in parts a request
+    /// carries; a coordinator that predates paging refuses the next page, and the listing stays
+    /// what it gave, not complete.
+    #[test]
+    fn a_listing_in_pages_is_asked_until_complete_and_held_in_parts() {
+        let ids = |at: usize| LedgerIds {
+            zone_id: "z".into(),
+            ledger_id: format!("{at:04}"),
+        };
+        let listed = |at: usize| permguard_notp::ListedLedger {
+            zone_id: "z".into(),
+            zone_name: "acme".into(),
+            ledger_id: format!("{at:04}"),
+            ledger_name: format!("ledger-{at}"),
+        };
+        // Held: more than one request carries within a small task bound.
+        let held: Vec<LedgerIds> = (0..100).map(ids).collect();
+        let task = MirrorTask {
+            membership_id: [1; 16],
+            task_id: "mirror".into(),
+            coordinator: [2; 16],
+            revision: 1,
+            resource: "plane/control".into(),
+            required: true,
+            max_body_bytes: 1024,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        for predates_paging in [false, true] {
+            let carried = Arc::new(Mutex::new(Vec::new()));
+            let answer: Answer = Box::new(move |request: &MirrorRequest| {
+                let asked = ListLedgersRequest::decode(&request.body).expect("a listing body");
+                if predates_paging && asked.after.is_some() {
+                    return Err(MirrorRefusal {
+                        code: "body_rejected".into(),
+                        reason: "a listing: unknown field 2".into(),
+                    });
+                }
+                // Seven ledgers, three a page; every held ledger with an odd id was deleted.
+                let from = asked.after.map_or(0, |after| {
+                    after.ledger_id.parse::<usize>().expect("an id") + 1
+                });
+                let page: Vec<_> = (from..7).take(3).map(listed).collect();
+                Ok(ListLedgersAnswer {
+                    complete: from + page.len() >= 7,
+                    ledgers: page,
+                    deleted: Some(
+                        asked
+                            .held
+                            .into_iter()
+                            .filter(|held| held.ledger_id.parse::<usize>().expect("an id") % 2 == 1)
+                            .collect(),
+                    ),
+                }
+                .encode()
+                .expect("it encodes"))
+            });
+            let session: Shared = Arc::new(tokio::sync::Mutex::new(Box::new(Scripted {
+                carried: Arc::clone(&carried),
+                answer,
+            })));
+            let listing = runtime
+                .block_on(list(&session, &task, &held))
+                .expect("listed");
+            let carried = carried.lock().expect("the log");
+            for request in carried.iter() {
+                assert!(request.encode().expect("encodes").len() <= 1024);
+            }
+            if predates_paging {
+                assert!(!listing.complete);
+                assert_eq!(listing.ledgers, (0..3).map(listed).collect::<Vec<_>>());
+                continue;
+            }
+            assert!(listing.complete);
+            assert_eq!(listing.ledgers, (0..7).map(listed).collect::<Vec<_>>());
+            let parts = carried
+                .iter()
+                .map(|request| ListLedgersRequest::decode(&request.body).expect("a body"))
+                .collect::<Vec<_>>();
+            assert!(
+                parts.len() > 3 && parts.iter().all(|part| !part.held.is_empty()),
+                "the held ledgers took more requests than the three pages: {}",
+                parts.len()
+            );
+            let mut asked: Vec<_> = parts.iter().flat_map(|part| part.held.clone()).collect();
+            asked.sort();
+            assert_eq!(asked, held, "every held ledger asked once");
+            assert_eq!(
+                listing.deleted,
+                Some((0..100).filter(|at| at % 2 == 1).map(ids).collect())
+            );
         }
     }
 }

@@ -3001,6 +3001,7 @@ fn notp_samples() -> Vec<Sample> {
                     zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
                     ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
                 }],
+                after: None,
             }
             .encode()
             .expect("it encodes"),
