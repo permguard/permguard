@@ -249,14 +249,15 @@ const PROBES: &str = "probes/";
 /// | `deployment` naming `id`             | goes on                                    |
 /// | `deployment` naming another id       | is refused: another deployment's prefix    |
 /// | nothing                              | writes `deployment`                        |
-/// | objects, the deployment kept before  | writes `deployment`, adopting them         |
-/// | objects, the deployment minted now   | is refused: another's, or a broken import  |
+/// | objects, a deployment that claimed   | writes `deployment`, adopting them         |
+/// | objects, a new deployment            | is refused: another's, or a broken import  |
 ///
-/// The objects a deployment kept from a build before the `deployment` object are its own; those a
-/// new deployment finds are another's, or those of an import that did not complete.
+/// The objects a deployment that claimed its prefix before finds are its own, as are those of
+/// one kept from a build before the `deployment` object; those a new deployment finds, one that
+/// never claimed a prefix, are another's, or those of an import that did not complete.
 /// Of the instances that write the object together, one is written and the others read it and
 /// compare.
-pub fn claim_prefix(bucket: &Bucket, id: &[u8; 16], minted: bool) -> Result<()> {
+pub fn claim_prefix(bucket: &Bucket, id: &[u8; 16], new: bool) -> Result<()> {
     let ours = permguard_core::encoding::hex(id);
     if let Some(named) = deployment_named(bucket)? {
         return same_deployment(&named, &ours);
@@ -266,7 +267,7 @@ pub fn claim_prefix(bucket: &Bucket, id: &[u8; 16], minted: bool) -> Result<()> 
         .context("listing the bucket's prefix")?
         .iter()
         .any(|object| object.key != DEPLOYMENT_MARKER && !object.key.starts_with(PROBES));
-    if holds_objects && minted {
+    if holds_objects && new {
         bail!(
             "the bucket's prefix holds objects and no `{DEPLOYMENT_MARKER}` object, and this \
              deployment is new: they are another deployment's, or an import's that did not \
@@ -284,7 +285,7 @@ pub fn claim_prefix(bucket: &Bucket, id: &[u8; 16], minted: bool) -> Result<()> 
                     component = "host",
                     deployment = %ours,
                     "the bucket's prefix held objects and no deployment object: the deployment \
-                     kept from a build before it adopted them"
+                     that claimed it before, or kept from a build before, adopted them"
                 );
             }
             Ok(())
@@ -571,20 +572,32 @@ fn getrandom(bytes: &mut [u8]) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("the system's random source refused"))
 }
 
-/// Every store of the Host over `connected`.
-pub fn shared(connected: &Connected) -> Result<Shared> {
+/// The deployment the database keeps, its bucket prefix claimed: a deployment that never
+/// claimed one is new, and refused a prefix holding objects at every start, not only the first,
+/// until the prefix is emptied or another is named (BUG-0483).
+pub fn claim_home(database: &permguard_postgres::Database, bucket: &Bucket) -> Result<[u8; 16]> {
     use permguard_postgres as pg;
 
-    let database = connected.database.clone();
-    let deployment = pg::deployment::home(&database).context("reading the deployment's id")?;
+    let deployment = pg::deployment::home(database).context("reading the deployment's id")?;
     if deployment.importing {
         bail!(
             "the import of a volume began on this database and did not complete: no start serves \
              what it left; empty the database's schema and the bucket's prefix, then import again"
         );
     }
-    let home = deployment.id;
-    claim_prefix(&connected.bucket, &home, deployment.minted)?;
+    claim_prefix(bucket, &deployment.id, !deployment.claimed)?;
+    if !deployment.claimed {
+        pg::deployment::record_claim(database).context("recording the deployment's claim")?;
+    }
+    Ok(deployment.id)
+}
+
+/// Every store of the Host over `connected`.
+pub fn shared(connected: &Connected) -> Result<Shared> {
+    use permguard_postgres as pg;
+
+    let database = connected.database.clone();
+    let home = claim_home(&database, &connected.bucket)?;
     let delivered = database.clone();
     let mutations = database.clone();
     let outage = permguard_host::backend::Outage::default();

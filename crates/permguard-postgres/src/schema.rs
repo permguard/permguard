@@ -631,6 +631,17 @@ pub const MIGRATIONS: &[Migration] = &[
         );
     ",
     },
+    Migration {
+        version: 23,
+        name: "the deployment's claim",
+        // Whether the deployment has claimed a bucket prefix (BUG-0483): a deployment kept from a
+        // build before is taken to have, as it served on its prefix; one minted from here has
+        // not until its first claim, so a refused claim is refused again at every start.
+        statements: "
+        ALTER TABLE permguard_deployment ADD COLUMN claimed boolean NOT NULL DEFAULT true;
+        ALTER TABLE permguard_deployment ALTER COLUMN claimed SET DEFAULT false;
+    ",
+    },
 ];
 
 /// The version this build's schema is at.
@@ -639,7 +650,7 @@ pub fn known() -> i32 {
 }
 
 /// The version the database's schema is at; 0 for a database that holds none yet.
-fn version(unit: &Unit) -> Result<i32, crate::database::SqlError> {
+pub(crate) fn version(unit: &Unit) -> Result<i32, crate::database::SqlError> {
     unit.batch_execute(
         "CREATE TABLE IF NOT EXISTS permguard_schema (
             version integer PRIMARY KEY CHECK (version > 0),

@@ -45,6 +45,9 @@ is cut.
 - **Instances on `postgresql-s3` that serve Host API requests together lose no audit record.**
   Every instance appends to one trail row: under load an append lost the serialization race sixteen times and gave up, and a serialization failure inside the trail's own unit was taken for the work's refusal and dropped the record, with `audit.record_unwritten` and `degraded: audit`.
   A trail held alone now takes its turn under the trail's scope instead of racing for its row, and work that refuses after a statement the database could not serialize is run again with its unit (BUG-0433).
+- **A new deployment refused a populated bucket prefix is refused at every start.**
+  It was told new only by the start that minted its id, so its second start, or a CLI command, took a prefix holding another deployment's objects, logged `storage.prefix_adopted`, and refused the owner from then on.
+  The database now records whether the deployment has claimed a prefix (schema version 23; a deployment kept from an earlier build counts as having claimed one): one that has not adopts nothing, at every start, until the prefix is emptied or another is named (BUG-0483).
 - **An offline command given a `postgresql-s3` server configuration never acts on the volume it is also given.**
   `host holds add|release|list|verify`, `host identity reset plan|run` and `migrate status` with `--volume` and a `--server-config` naming `postgresql-s3` acted on the directory, where that server never looks, and reported success.
   They now answer `storage_backend_unsupported` and leave the volume as it was; `host identity provision` and `host grants bootstrap` act on the database, as they did without `--volume` (BUG-0347).
