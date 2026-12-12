@@ -54,6 +54,9 @@ pub struct Outcome {
     /// Coordinators that did not answer at all — the reason nothing was reaped
     /// for them.
     pub unreachable: usize,
+    /// Coordinators that answered and refused the round, by source key, with the refusal: up,
+    /// and nothing reaped for them either (BUG-0434, BUG-0435).
+    pub refused: std::collections::BTreeMap<String, String>,
     /// Pairs of names more than one mirror answers to, which the decision path refuses until an
     /// alias names the authority they mean.
     pub contested: usize,
@@ -90,6 +93,8 @@ pub struct SourceOutcome {
     pub url: String,
     /// Whether it answered discovery at all.
     pub answered: bool,
+    /// What it refused this round's listing with, when it did: it is up, and said no.
+    pub refused: Option<String>,
     /// Mirrors it offered that were not mirrored this round.
     pub failed: usize,
     /// Of those, the mirrors present and damaged, by label: refused `ledger_damaged` rather than
@@ -120,6 +125,7 @@ impl Outcome {
     pub fn label_success(&self) -> bool {
         self.failed == 0
             && self.unreachable == 0
+            && self.refused.is_empty()
             && self.contested == 0
             && self.incomplete.is_empty()
     }
@@ -289,16 +295,31 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                     }
                     served.extend(found);
                 }
-                Err(error) => {
-                    outcome.unreachable += 1;
-                    warn!(
-                        event.name = "sync.server_unreachable",
-                        component = COMPONENT,
-                        server = key.as_str(),
-                        error = %error,
-                        "the coordinator did not answer: nothing it serves is removed on its account"
-                    );
-                }
+                Err(error) => match &error.refused {
+                    Some(code) => {
+                        warn!(
+                            event.name = "sync.server_refused",
+                            component = COMPONENT,
+                            server = key.as_str(),
+                            code = code.as_str(),
+                            error = %error,
+                            "the coordinator refused the round: nothing it serves is removed on \
+                             its account"
+                        );
+                        outcome.refused.insert(key.clone(), error.detail);
+                    }
+                    None => {
+                        outcome.unreachable += 1;
+                        warn!(
+                            event.name = "sync.server_unreachable",
+                            component = COMPONENT,
+                            server = key.as_str(),
+                            error = %error,
+                            "the coordinator did not answer: nothing it serves is removed on its \
+                             account"
+                        );
+                    }
+                },
             }
             outcome.coordinators.push((key, coordinator.required));
         }
@@ -405,6 +426,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         .into_iter()
         .map(|url| SourceOutcome {
             answered: answered.iter().any(|answered| answered == &url),
+            refused: outcome.refused.get(&url).cloned(),
             failed: outcome.failed_by_server.get(&url).copied().unwrap_or(0),
             damaged: outcome
                 .damaged_by_server
@@ -597,7 +619,7 @@ async fn listed(
     coordinator: &Coordinator,
     selections: &super::source::TaskSelections,
     mirrored: &std::collections::BTreeMap<String, Vec<permguard_notp::LedgerIds>>,
-) -> Result<Listed, String> {
+) -> Result<Listed, super::task::Unlisted> {
     let mut found = Vec::new();
     let mut deleted = Vec::new();
     let mut complete = true;
@@ -607,7 +629,10 @@ async fn listed(
         let session = tasks
             .open_mirror(task)
             .await
-            .map_err(|refusal| format!("opening task `{}`: {refusal}", task.task_id))?;
+            .map_err(|refusal| super::task::Unlisted {
+                refused: super::task::refused_by_coordinator(&refusal),
+                detail: format!("opening task `{}`: {refusal}", task.task_id),
+            })?;
         // The set the membership pins as the session opened, its binding verified under the
         // coordinator's identity: a task without one has nothing its statements could verify
         // under, and none of its ledgers is mirrored (WP-7.2b).
@@ -619,10 +644,10 @@ async fn listed(
                 "the membership pins no coordinator `control.attest` set this Host can verify: \
                  none of the task's ledgers is mirrored"
             );
-            return Err(format!(
+            return Err(super::task::Unlisted::from(format!(
                 "task `{}`: its membership pins no verifiable coordinator `control.attest` set",
                 task.task_id
-            ));
+            )));
         };
         let session: super::task::Shared = Arc::new(tokio::sync::Mutex::new(session));
         sessions.push((task.clone(), Arc::clone(&session)));

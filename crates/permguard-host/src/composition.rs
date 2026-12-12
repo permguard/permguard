@@ -1219,6 +1219,12 @@ pub struct MirrorTask {
     pub required: bool,
     /// The largest message the signed task lets a session carry.
     pub max_body_bytes: u64,
+    /// The most sessions the signed task lets the member hold at once: a watch takes one, so a
+    /// task signed with one is not watched, and its rounds keep the session (BUG-0434).
+    pub max_concurrency: u64,
+    /// The most messages a minute the signed task lets the member send, every session of the
+    /// task together: what its sessions pace their messages to (BUG-0435).
+    pub max_rate_per_minute: u64,
 }
 
 /// A `policy.mirror` task past the offline grace its signed lease policy gives (BUG-0437): its

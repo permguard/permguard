@@ -106,7 +106,12 @@ impl PlaneTask for MirrorService {
             // The tasks of this Host's memberships come and go with them, and a process hosting
             // both Planes has its local task: a Host that has any runs the round, which
             // snapshots them every time (WP-7.2a, WP-7.7).
-            let tasks = crate::handles::mirror_tasks(context);
+            // Every session of a task, its rounds' and its watch's, sends within the task's
+            // signed rate: one set of buckets for the life of the plane (BUG-0435).
+            let tasks = crate::handles::mirror_tasks(context).map(|tasks| {
+                Arc::new(permguard_sync::pacing::Paced::new(tasks))
+                    as Arc<dyn permguard_host::composition::MirrorTasks>
+            });
             if config.mirrors_enabled() && tasks.is_none() {
                 // Mirroring is on, and this Host can hold no task: no Host listener, so no
                 // membership, and not both Planes, so no local task. Nothing will ever be
@@ -331,23 +336,34 @@ impl PlaneTask for MirrorService {
 }
 
 /// The loop's lifecycle state after a round: running, or in backoff when a coordinator did not
-/// answer — the next round is the retry, at the configured cadence.
+/// answer or refused the round — the next round is the retry, at the configured cadence.
 fn service_state(outcome: &round::Outcome) -> permguard_core::lifecycle::ServiceState {
-    if outcome.unreachable > 0 {
+    if outcome.unreachable > 0 || !outcome.refused.is_empty() {
         permguard_core::lifecycle::ServiceState::Backoff
     } else {
         permguard_core::lifecycle::ServiceState::Running
     }
 }
 
-/// Why the loop is in backoff, when it is.
+/// Why the loop is in backoff, when it is: the coordinators that did not answer, and those that
+/// refused the round, each said apart (BUG-0434, BUG-0435).
 fn service_reason(outcome: &round::Outcome) -> Option<String> {
-    (outcome.unreachable > 0).then(|| {
-        format!(
-            "{} coordinator(s) did not answer; retrying at the configured interval",
+    let mut why = Vec::new();
+    if outcome.unreachable > 0 {
+        why.push(format!(
+            "{} coordinator(s) did not answer",
             outcome.unreachable
-        )
-    })
+        ));
+    }
+    if !outcome.refused.is_empty() {
+        let refusals: Vec<&str> = outcome.refused.values().map(String::as_str).collect();
+        why.push(format!(
+            "{} coordinator(s) refused the round ({})",
+            outcome.refused.len(),
+            refusals.join("; ")
+        ));
+    }
+    (!why.is_empty()).then(|| format!("{}; retrying at the configured interval", why.join(", ")))
 }
 
 /// How many ticks of `interval` a round that took `took` outlasted: the ones it skipped.
@@ -437,6 +453,7 @@ async fn report(recorder: &Option<crate::handles::Audit>, outcome: round::Outcom
         failed = outcome.failed,
         reaped = outcome.reaped,
         unreachable = outcome.unreachable,
+        refused = outcome.refused.len(),
         "a synchronization round finished"
     );
 
@@ -504,6 +521,40 @@ async fn audited(recorder: &dyn Records, outcome: &round::Outcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-0434, BUG-0435: a round a coordinator refused puts the loop in backoff, and the
+    /// reason says the refusal apart from the coordinators that did not answer.
+    #[test]
+    fn a_refused_round_backs_off_and_is_said_apart_from_an_unanswered_one() {
+        let mut outcome = round::Outcome::default();
+        assert_eq!(
+            service_state(&outcome),
+            permguard_core::lifecycle::ServiceState::Running
+        );
+        assert_eq!(service_reason(&outcome), None);
+
+        outcome
+            .refused
+            .insert("https://cp.example".to_owned(), "rate_limited".to_owned());
+        assert_eq!(
+            service_state(&outcome),
+            permguard_core::lifecycle::ServiceState::Backoff
+        );
+        assert_eq!(
+            service_reason(&outcome).as_deref(),
+            Some(
+                "1 coordinator(s) refused the round (rate_limited); retrying at the configured interval"
+            )
+        );
+
+        outcome.unreachable = 1;
+        assert_eq!(
+            service_reason(&outcome).as_deref(),
+            Some(
+                "1 coordinator(s) did not answer, 1 coordinator(s) refused the round (rate_limited); retrying at the configured interval"
+            )
+        );
+    }
 
     #[test]
     fn no_jitter_means_the_interval_exactly() {

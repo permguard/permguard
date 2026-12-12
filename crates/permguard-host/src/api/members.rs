@@ -3367,6 +3367,8 @@ impl HostApi {
                     resource: task.selector.prefix().to_string(),
                     required: task.required,
                     max_body_bytes: task.limits.max_body_bytes,
+                    max_concurrency: task.limits.max_concurrency,
+                    max_rate_per_minute: task.limits.max_rate_per_minute,
                 });
             }
         }

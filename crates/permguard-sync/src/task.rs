@@ -29,6 +29,38 @@ use permguard_notp::{
 /// order.
 pub type Shared = Arc<tokio::sync::Mutex<Box<dyn MirrorSession>>>;
 
+/// Why a task's ledgers were not listed this round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unlisted {
+    pub detail: String,
+    /// The coordinator's code, when it answered and refused (BUG-0434, BUG-0435): it is up, and
+    /// said no, which is not a coordinator that did not answer.
+    pub refused: Option<String>,
+}
+
+impl From<String> for Unlisted {
+    fn from(detail: String) -> Self {
+        Self {
+            detail,
+            refused: None,
+        }
+    }
+}
+
+impl std::fmt::Display for Unlisted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+/// The code of `refusal` when the coordinator gave it: a refusal raised on this side, its
+/// connection lost or no session to send on, is `unavailable` and names none.
+pub fn refused_by_coordinator(
+    refusal: &permguard_host::composition::MirrorRefusal,
+) -> Option<String> {
+    (refusal.code != permguard_core::codes::common::UNAVAILABLE).then(|| refusal.code.clone())
+}
+
 /// The ledgers `task`'s resource covers, as the coordinator lists them over `session`, a page at
 /// a time (BUG-0446, BUG-0448), and, when the member names the ledgers it `held` under the task,
 /// those among them the coordinator deleted (BUG-0192), named across the pages in parts a request
@@ -41,7 +73,7 @@ pub async fn list(
     session: &Shared,
     task: &MirrorTask,
     held: &[LedgerIds],
-) -> Result<ListLedgersAnswer, String> {
+) -> Result<ListLedgersAnswer, Unlisted> {
     let ask = |body: Vec<u8>| async move {
         let message = MirrorRequest {
             operation: MirrorOperation::ListLedgers,
@@ -50,16 +82,18 @@ pub async fn list(
             body,
         }
         .encode()
-        .map_err(|error| format!("encoding the listing: {error}"))?;
+        .map_err(|error| Unlisted::from(format!("encoding the listing: {error}")))?;
         let answer = session
             .lock()
             .await
             .call(message)
             .await
-            .map_err(|refusal| {
-                format!("listing the ledgers of task `{}`: {refusal}", task.task_id)
+            .map_err(|refusal| Unlisted {
+                refused: refused_by_coordinator(&refusal),
+                detail: format!("listing the ledgers of task `{}`: {refusal}", task.task_id),
             })?;
-        ListLedgersAnswer::decode(&answer).map_err(|error| format!("the listing: {error}"))
+        ListLedgersAnswer::decode(&answer)
+            .map_err(|error| Unlisted::from(format!("the listing: {error}")))
     };
     let mut parts = held_parts(held, task.max_body_bytes).into_iter();
     let mut whole = ListLedgersAnswer {
@@ -79,7 +113,7 @@ pub async fn list(
                 after: after.clone(),
             }
             .encode()
-            .map_err(|error| format!("encoding the listing: {error}"))?;
+            .map_err(|error| Unlisted::from(format!("encoding the listing: {error}")))?;
             match ask(body).await {
                 Ok(page) => page,
                 Err(error) if paging => {
@@ -88,7 +122,7 @@ pub async fn list(
                         component = "sync",
                         task = task.task_id.as_str(),
                         listed = whole.ledgers.len(),
-                        error = error.as_str(),
+                        error = %error,
                         "the coordinator refused the next page of its listing: the ledgers past \
                          the ones it named are not mirrored, nor reaped"
                     );
@@ -99,7 +133,7 @@ pub async fn list(
                         event.name = "sync.listing_without_deletions",
                         component = "sync",
                         task = task.task_id.as_str(),
-                        error = error.as_str(),
+                        error = %error,
                         "the coordinator refused a listing that names the mirrored ledgers: \
                          asked again without them, its deletions are not known this round"
                     );
@@ -132,11 +166,11 @@ pub async fn list(
                 return Ok(whole);
             }
             if !page.complete && page.ledgers.is_empty() {
-                return Err(format!(
+                return Err(Unlisted::from(format!(
                     "listing the ledgers of task `{}`: the coordinator said its listing goes on \
                      and named no ledger",
                     task.task_id
-                ));
+                )));
             }
             whole.complete = page.complete;
             whole.ledgers.extend(page.ledgers);
@@ -1024,6 +1058,8 @@ mod tests {
                 resource: "plane/control".into(),
                 required: true,
                 max_body_bytes: 1 << 20,
+                max_concurrency: 4,
+                max_rate_per_minute: 600,
             }]
         }
 
@@ -1283,6 +1319,8 @@ mod tests {
             resource: "plane/control".into(),
             required: true,
             max_body_bytes: 1 << 20,
+            max_concurrency: 4,
+            max_rate_per_minute: 600,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -1374,6 +1412,8 @@ mod tests {
             resource: "plane/control".into(),
             required: true,
             max_body_bytes: 1024,
+            max_concurrency: 4,
+            max_rate_per_minute: 600,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()

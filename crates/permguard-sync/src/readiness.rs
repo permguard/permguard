@@ -172,6 +172,11 @@ fn satisfied(
              end its membership"
                 .to_owned()
         }
+        Some(super::round::SourceOutcome {
+            answered: false,
+            refused: Some(refusal),
+            ..
+        }) => format!("the coordinator refused the round ({refusal})"),
         Some(reported) if !reported.answered => "the coordinator did not answer".to_owned(),
         Some(reported) => format!(
             "{} of its ledgers failed to mirror this round",
@@ -269,6 +274,7 @@ mod tests {
                     |(authority, _, answered)| super::super::round::SourceOutcome {
                         url: key(authority),
                         answered: *answered,
+                        refused: None,
                         failed: 0,
                         damaged: Vec::new(),
                     },
@@ -418,6 +424,33 @@ mod tests {
             health.is_live(),
             "a remote dependency never touches liveness"
         );
+    }
+
+    /// BUG-0434, BUG-0435: a coordinator that answered and refused the round is named as
+    /// refusing it, with its refusal, not as one that did not answer.
+    #[test]
+    fn a_coordinator_that_refused_the_round_is_named_as_refusing_it() {
+        let root = scratch("refused-empty");
+        let (health, plane) = plane_in_load();
+        let mut outcome = round(&[(CP, true, true)]);
+        outcome.sources[0].answered = false;
+        outcome.sources[0].refused = Some("rate_limited".to_owned());
+        report(
+            &plane,
+            &root,
+            Some(Duration::from_secs(600)),
+            &outcome,
+            SystemTime::now(),
+        );
+        health.lifecycle().settle("data");
+        let data = health.lifecycle().component("data").expect("listed");
+        assert_eq!(data.state.as_str(), "load");
+        let reason = data.reason.unwrap_or_default();
+        assert!(
+            reason.starts_with("the coordinator refused the round (rate_limited)"),
+            "{reason}"
+        );
+        assert!(!reason.contains("did not answer"), "{reason}");
     }
 
     #[test]

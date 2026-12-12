@@ -214,6 +214,8 @@ mod tests {
             resource: "plane/control".into(),
             required: true,
             max_body_bytes: 1 << 20,
+            max_concurrency: 4,
+            max_rate_per_minute: 600,
         }
     }
 

@@ -12,6 +12,7 @@
 //! | [`task`]                   | one ledger pulled over a task session and proven before it is switched  |
 //! | [`round`]                  | one round over every task: discovery, pulls, contention, reaping        |
 //! | [`progress`], [`hints`]    | what each mirror reports, and the hints a coordinator sends to hurry it |
+//! | [`pacing`]                 | each task's messages within its signed rate                             |
 //! | [`readiness`]              | whether the mirrors are current enough for the plane to say it is ready |
 //! | [`measure`]                | what the loop counts about itself                                       |
 //!
@@ -21,6 +22,7 @@
 
 pub mod hints;
 pub mod measure;
+pub mod pacing;
 pub mod progress;
 pub mod readiness;
 pub mod round;

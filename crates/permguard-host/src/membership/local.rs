@@ -106,6 +106,8 @@ impl LocalMirrors {
             resource: Resource::plane("control").to_string(),
             required: true,
             max_body_bytes: LOCAL_MAX_BODY_BYTES,
+            max_concurrency: 1,
+            max_rate_per_minute: u64::MAX,
         }
     }
 
@@ -656,6 +658,8 @@ mod tests {
             resource: "plane/control/zone/acme/*".to_owned(),
             required: false,
             max_body_bytes: 1024,
+            max_concurrency: 4,
+            max_rate_per_minute: 600,
         };
         let mirrors = LocalMirrors::new(
             Some(Arc::new(Members(membership.clone()))),
@@ -695,6 +699,8 @@ mod tests {
             resource: "plane/control".to_owned(),
             required: true,
             max_body_bytes: 1024,
+            max_concurrency: 4,
+            max_rate_per_minute: 600,
         };
         let guarded = LocalMirrors::new(
             Some(Arc::new(Members(forged))),

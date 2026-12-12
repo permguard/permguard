@@ -113,12 +113,20 @@ async fn watch_one(watching: Arc<Watching>, task: MirrorTask) {
     }
 }
 
+/// Whether `task` is watched: a watch holds a session for the life of the plane, so a task
+/// signed to one session at a time is not, and its rounds keep that session (BUG-0434).
+pub fn watched(task: &MirrorTask) -> bool {
+    task.max_concurrency >= 2
+}
+
 /// Keeps one watch per followed task, reconciled every `retry`: a task that appears is watched,
-/// one that goes is no longer. Ends when `stop` is dropped or set.
+/// one that goes is no longer. A task [`watched`] refuses is followed by its rounds alone, at the
+/// interval. Ends when `stop` is dropped or set.
 pub async fn run(watching: Arc<Watching>, mut stop: tokio::sync::watch::Receiver<bool>) {
     let mut running: BTreeMap<String, JoinHandle<()>> = BTreeMap::new();
+    let mut unwatched: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     loop {
-        let followed: BTreeMap<String, MirrorTask> = watching
+        let mut followed: BTreeMap<String, MirrorTask> = watching
             .tasks
             .mirror_tasks()
             .into_iter()
@@ -129,6 +137,23 @@ pub async fn run(watching: Arc<Watching>, mut stop: tokio::sync::watch::Receiver
             })
             .map(|task| (super::round::task_label(&task), task))
             .collect();
+        followed.retain(|label, task| {
+            if watched(task) {
+                unwatched.remove(label);
+                return true;
+            }
+            if unwatched.insert(label.clone()) {
+                debug!(
+                    event.name = "sync.watch_skipped",
+                    component = COMPONENT,
+                    task = task.task_id.as_str(),
+                    max_concurrency = task.max_concurrency,
+                    "the task allows one session at a time, which its rounds take: it is not \
+                     watched, and a change reaches this plane at the next round"
+                );
+            }
+            false
+        });
         running.retain(|label, handle| {
             let keep = followed.contains_key(label) && !handle.is_finished();
             if !keep {
@@ -261,6 +286,8 @@ mod tests {
             resource: "plane/control".into(),
             required: true,
             max_body_bytes: 1 << 20,
+            max_concurrency: 4,
+            max_rate_per_minute: 600,
         }
     }
 
@@ -441,6 +468,50 @@ mod tests {
             opened,
             "a task that went is never watched again"
         );
+        let _ = stop.send(true);
+        watching.await.expect("the watching ends");
+    }
+
+    /// BUG-0434: a task signed to one session at a time is not watched, so its rounds keep the
+    /// session a watch would hold; signed to more, it is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_task_of_one_session_is_not_watched() {
+        let root = scratch("single");
+        let single = MirrorTask {
+            max_concurrency: 1,
+            ..task()
+        };
+        assert!(!watched(&single));
+        assert!(watched(&task()));
+        let tasks = Arc::new(Tasks {
+            task: Mutex::new(Some(single)),
+            scripts: Mutex::new(VecDeque::new()),
+            opened: Mutex::new(Vec::new()),
+            dropped: Arc::new(AtomicBool::new(false)),
+        });
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let watching = tokio::spawn(run(
+            Arc::new(Watching {
+                tasks: Arc::clone(&tasks) as Arc<dyn MirrorTasks>,
+                selections: TaskSelections::default(),
+                root,
+                wake: Arc::new(Notify::new()),
+                retry: Duration::from_millis(20),
+            }),
+            stopped,
+        ));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            tasks.opened.lock().expect("the log").is_empty(),
+            "no watch holds the one session"
+        );
+        // A revision that signs two sessions is watched from the next reconciliation.
+        *tasks.task.lock().expect("the task") = Some(MirrorTask {
+            max_concurrency: 2,
+            ..task()
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(tasks.opened.lock().expect("the log").len(), 1);
         let _ = stop.send(true);
         watching.await.expect("the watching ends");
     }

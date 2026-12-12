@@ -213,6 +213,16 @@ is cut.
 - **A decision or event page with a proof costs what the page holds.**
   Each batch a proof page covered listed and sorted every batch file of its run, so a page slowed as the run grew and `decisions export -o json` took the square of the run's batches: 21.9 s for 6,005 single-record batches.
   A page now reads the batch names of each run once, and keeps only those covering its records (BUG-0413).
+- **A mirror task signed one session mirrors.**
+  The member kept a watch open on every `policy.mirror` task it followed, so on a task signed `max_concurrency: 1` the watch held the only session and the coordinator refused each round's session `task_busy`: a fresh data plane never mirrored, and one that mirrored once, after a coordinator restart, kept deciding on that mirror while its policies changed.
+  A task signed fewer than two sessions is no longer watched, its rounds alone keep it current at `mirrors.interval`, and the skip is logged once at DEBUG (`sync.watch_skipped`) (BUG-0434).
+- **A mirror keeps each task's messages within its signed rate.**
+  Mirror rounds spent messages at `mirrors.interval` whatever the task's signed `max_rate_per_minute`, so the coordinator refused them `rate_limited`: at 1 a minute no round completed, at 5 more than half failed.
+  Every message of a mirror task, its sessions together, now takes a token of a bucket filled at that rate, as the shipper does for `decisions.ship`, and a `rate_limited` answer holds the task's next message for a second (BUG-0435).
+- **A round the coordinator refused is not reported as a coordinator that did not answer.**
+  A listing refused with a coordinator's code, `task_busy` or `rate_limited`, was logged `sync.server_unreachable` and counted among the coordinators that did not answer.
+  It is now logged `sync.server_refused` with its code, counted apart in `sync.round` (`refused`), named in the `sync` service's backoff reason, and the plane's readiness says the coordinator refused the round.
+  The coordinator, which logged nothing of a message it refused over the task's rate, now logs each at WARN (`host.task_message_refused`) (BUG-0434, BUG-0435).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

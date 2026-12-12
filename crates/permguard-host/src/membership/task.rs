@@ -1503,6 +1503,17 @@ impl TaskSession for CoordinatorTask {
             self.lease.limits.max_rate_per_minute,
             now,
         ) {
+            // Recorded where it is refused, as a refused session is: the member is told, and the
+            // operator who signed the rate sees it held (BUG-0435).
+            tracing::warn!(
+                event.name = "host.task_message_refused",
+                component = "host",
+                membership = crate::identity::record::uuid_text(&self.lease.membership_id).as_str(),
+                task = self.lease.task_id.as_str(),
+                code = codes::host::RATE_LIMITED,
+                max_rate_per_minute = self.lease.limits.max_rate_per_minute,
+                "a task message was refused over its signed rate"
+            );
             return Err(kept(
                 codes::host::RATE_LIMITED,
                 "the task is over its signed `max_rate_per_minute`",
