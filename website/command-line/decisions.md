@@ -87,9 +87,12 @@ The reading commands share these flags:
 | `--from-seq`, `--until-seq` | `signers`: the range of offsets to name keys for, inclusive; to the head by default |
 
 `decisions signers` names the keys of one producer run, so it takes only `--pdp`, `--instance`, `--from-seq` and `--until-seq`, and refuses the others.
+`--pdp` without `--instance` asks the Host listener for that producer's only instance, at `host.endpoint` or `PERMGUARD_HOST_ENDPOINT`: `decisions` takes no `--host-endpoint`.
 
 Paginate on `more`, not on `next`: every page carries a `next`, even when nothing follows it.
 With `--follow`, a Control Plane that supports it holds the read open until the next decision arrives, so a followed tail shows each decision moments after its answer; an older Control Plane is asked again every second.
+A followed tail reads again, after a wait that doubles from a second to thirty, when the surface cannot serve now: an `unavailable` answer, whatever its code, or a gateway's `5xx` or `429`.
+A token the command line obtained that is refused is obtained again once; a token given with `--token-file` has no other, and its refusal ends the tail.
 
 ```sh
 permguard decisions list --zone delivery --ledger release-pipeline

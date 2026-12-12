@@ -116,6 +116,15 @@ is cut.
 - **The Authority Plane has its own TLS server name.**
   `--tls-server-name` names the certificate of the Planes and the Host, and was not applied to the Authority Plane, which could not be reached under a name its certificate does not carry.
   `--authority-tls-server-name`, `PERMGUARD_AUTHORITY_TLS_SERVER_NAME` or `auth.client.tls_server_name` now names it, checked as `tls.server_name` is (BUG-0494).
+- **`decisions --pdp` alone names a route it takes, and why the Host listener cannot be used.**
+  Without `--instance`, the refusal sent the operator to `--host-endpoint`, which `decisions` refuses, and hid the cause, such as a secret key refused over a plain Authority Plane.
+  It now names `PERMGUARD_HOST_ENDPOINT` and `permguard config set host.endpoint <URL>` when no Host listener is configured, and carries the cause, with its class and code, when one is configured but cannot be used (BUG-0354).
+- **A followed decision tail waits out a surface that cannot serve now.**
+  Over REST it ended on a `503` whose code was not `unavailable`, `plane_not_ready` or `store_unavailable`, and on any `502`, `503` or `429` without a Permguard body; it now reads again, as the event tail does (BUG-0465).
+- **A short-lived kept token is reused across commands.**
+  The command line kept its token until a minute before it expired, so a token of a minute or less was obtained again by every command; it is now kept until the margin it was obtained with, half its lifetime when that is shorter (BUG-0466).
+- **A refused token file ends a followed tail at once.**
+  A followed tail with `--token-file` said another token was obtained, then sent the same refused token again; a token file has no other, so its refusal now ends the tail (BUG-0467).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

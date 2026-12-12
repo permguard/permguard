@@ -441,6 +441,16 @@ impl DecisionReader for HttpSink {
                 requested_sequence: number("requested_sequence"),
             });
         }
+        // An answer no Permguard surface wrote, a gateway's or a load balancer's `5xx` or `429`,
+        // is the surface away, as the event reader reads it (BUG-0465): a refusal a plane wrote
+        // keeps its class and its code.
+        if field("code").is_empty() && (response.status >= 500 || response.status == 429) {
+            return Err(ReadError::Unavailable(format!(
+                "status {}: {}",
+                response.status,
+                first_line(&response.body)
+            )));
+        }
 
         Err(ReadError::Refused {
             class: field("class"),

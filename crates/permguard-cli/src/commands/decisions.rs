@@ -314,12 +314,24 @@ fn only_instance(globals: &Globals, pdp_id: &str, trace: &Trace) -> Result<Strin
              with --instance"
         ))
     };
-    let host = super::host::online_host(globals, trace, false).map_err(|_| {
-        unnamed(
-            "no Host listener is reached to list them (--host-endpoint), and `permguard host \
-             streams runs data decisions --resource <ledger>` lists them there"
+    // `decisions` refuses --host-endpoint, so the refusal names the routes it does read, and a
+    // Host listener configured but unusable is refused with its own cause (BUG-0354).
+    let store = crate::session::open_store(globals, trace)?;
+    if crate::target::setting_value("host.endpoint", &store).is_none() {
+        return Err(unnamed(
+            "no Host listener is configured to list them: set PERMGUARD_HOST_ENDPOINT or run \
+             `permguard config set host.endpoint <URL>`, or list them with `permguard host \
+             streams runs data decisions --resource <ledger>`"
                 .to_owned(),
-        )
+        ));
+    }
+    let host = super::host::online_host(globals, trace, false).map_err(|failure| Failure {
+        message: format!(
+            "--pdp {pdp_id} names a producer and not which of its instances, and the Host \
+             listener that lists them cannot be used: {}; name one with --instance",
+            failure.message
+        ),
+        ..failure
     })?;
     let failed = |failure: permguard_client::catalog::Failure| Failure::from_client(&failure);
     let mut runs = Vec::new();
@@ -684,7 +696,8 @@ pub(crate) enum Resume {
 }
 
 /// How a followed tail outlasts what a long run meets (`6-command-line`, a followed tail): a token
-/// that expires or is revoked is dropped and the tail connects again once with another; a surface
+/// the client obtained that expires or is revoked is dropped and the tail connects again once with
+/// another, while a token given as a file, which has no other, ends the tail (BUG-0467); a surface
 /// away is read again after a wait that doubles from a second to thirty. A second refusal in a row,
 /// or any other failure, ends the tail as before, and so does every failure of a tail not followed.
 pub(crate) struct Recovery {
@@ -720,7 +733,7 @@ impl Recovery {
             return None;
         }
         match failed {
-            Failed::TokenRefused if !self.reconnected => {
+            Failed::TokenRefused if !self.reconnected && crate::client_token::sent_obtained() => {
                 self.reconnected = true;
                 crate::trace::warn(
                     "the token was refused, expired or revoked: another is obtained and the tail reads on",
@@ -750,9 +763,15 @@ fn failed_of(error: &ReadError) -> Failed<'_> {
         {
             Failed::TokenRefused
         }
-        ReadError::Refused { code, detail, .. }
-            if code == permguard_core::codes::common::UNAVAILABLE =>
-        {
+        // A surface that said it cannot serve now, whatever its code: `plane_not_ready` before a
+        // plane is Ready, `store_unavailable` from the decision store, as the event tail weighs
+        // them (BUG-0465).
+        ReadError::Refused {
+            class,
+            code,
+            detail,
+            ..
+        } if class == "unavailable" || code == permguard_core::codes::common::UNAVAILABLE => {
             Failed::Unreachable(detail)
         }
         ReadError::Unavailable(reason) => Failed::Unreachable(reason),
@@ -2187,5 +2206,79 @@ mod instances {
             pick_instance("cc", &several),
             Err("the Host holds no run of it".to_owned())
         );
+    }
+}
+
+#[cfg(test)]
+mod recovery {
+    //! How a followed tail weighs a failed read (BUG-0465, BUG-0467).
+
+    use super::*;
+
+    fn refused(class: &str, code: &str) -> ReadError {
+        ReadError::Refused {
+            class: class.to_owned(),
+            code: code.to_owned(),
+            detail: format!("{code} refused"),
+        }
+    }
+
+    /// BUG-0465: a surface that says it cannot serve now is read again whatever its code, and an
+    /// intermediary's `5xx` or `429`, read as the surface away, too; a refusal of what was asked
+    /// is not.
+    #[test]
+    fn a_surface_that_cannot_serve_now_is_read_again_whatever_its_code() {
+        for waited in [
+            refused("unavailable", "plane_not_ready"),
+            refused("unavailable", "store_unavailable"),
+            refused("unavailable", permguard_core::codes::common::UNAVAILABLE),
+            ReadError::Unavailable("status 502: bad gateway".to_owned()),
+            ReadError::Unavailable("status 429: too many requests".to_owned()),
+        ] {
+            assert!(
+                matches!(failed_of(&waited), Failed::Unreachable(_)),
+                "{waited}"
+            );
+        }
+        for ended in [
+            refused("not_found", "scope_unknown"),
+            refused("validation", "offset_invalid"),
+            refused("", permguard_core::codes::client::HTTP_STATUS),
+        ] {
+            assert!(matches!(failed_of(&ended), Failed::Other), "{ended}");
+        }
+        assert!(matches!(
+            failed_of(&refused("", permguard_core::codes::common::UNAUTHENTICATED)),
+            Failed::TokenRefused
+        ));
+    }
+
+    /// BUG-0467: a token this run did not obtain, a token file's, has no other: its refusal ends
+    /// a followed tail at once rather than sending it again. A tail not followed ends on every
+    /// failure, as before.
+    #[test]
+    fn a_refused_token_file_ends_a_followed_tail() {
+        let globals = <crate::args::Cli as clap::Parser>::try_parse_from(["permguard", "version"])
+            .expect("parsed")
+            .globals;
+        assert!(
+            !crate::client_token::sent_obtained(),
+            "no client token here"
+        );
+        let mut recovery = Recovery::new();
+        assert!(
+            recovery
+                .after(&globals, true, Failed::TokenRefused)
+                .is_none()
+        );
+        assert!(
+            recovery
+                .after(&globals, false, Failed::Unreachable("away"))
+                .is_none()
+        );
+        assert!(matches!(
+            recovery.after(&globals, true, Failed::Unreachable("away")),
+            Some(Resume::Wait(_))
+        ));
     }
 }

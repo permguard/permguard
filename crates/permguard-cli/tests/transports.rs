@@ -1672,6 +1672,92 @@ fn a_decision_read_of_an_unknown_ledger_keeps_the_servers_class() {
     }
 }
 
+/// BUG-0465: a followed decision tail reads again, rather than ending, when the surface says it
+/// cannot serve now: a `503` whose code is not `unavailable`, `plane_not_ready`, or a gateway's
+/// `502`, `503` or `429` with no Permguard body; a refusal of what was asked still ends it.
+#[test]
+fn a_followed_decision_tail_waits_out_a_surface_that_cannot_serve_now() {
+    use axum::http::StatusCode;
+
+    let dir = scratch("decisions-tail-waits");
+    let pki = pki(&dir);
+    let answer = |status: StatusCode, body: &'static str| {
+        get(move || async move { (status, [("content-type", "text/plain")], body) })
+    };
+    let router = Router::new()
+        .route(
+            "/decisions/v1/zones/acme/ledgers/not-ready/records",
+            answer(
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"class":"unavailable","code":"plane_not_ready","message":"the plane is not Ready"}"#,
+            ),
+        )
+        .route(
+            "/decisions/v1/zones/acme/ledgers/gateway-502/records",
+            answer(StatusCode::BAD_GATEWAY, "Bad Gateway"),
+        )
+        .route(
+            "/decisions/v1/zones/acme/ledgers/gateway-503/records",
+            answer(StatusCode::SERVICE_UNAVAILABLE, "no healthy upstream"),
+        )
+        .route(
+            "/decisions/v1/zones/acme/ledgers/gateway-429/records",
+            answer(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests"),
+        )
+        .route(
+            "/decisions/v1/zones/acme/ledgers/refused/records",
+            answer(
+                StatusCode::BAD_REQUEST,
+                r#"{"class":"validation","code":"offset_invalid","message":"no such offset"}"#,
+            ),
+        );
+    let address = serve(router, &pki, Seen::default());
+    let endpoint = format!("https://localhost:{}", address.port());
+    let tail = |ledger: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("PERMGUARD_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .current_dir(&dir)
+            .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+            .args([
+                "--tls-ca-file",
+                &pki.authority.display().to_string(),
+                "decisions",
+                "tail",
+                "--zone",
+                "acme",
+                "--ledger",
+                ledger,
+                "--follow",
+                "--control-endpoint",
+                &endpoint,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the CLI runs")
+    };
+    for ledger in ["not-ready", "gateway-502", "gateway-503", "gateway-429"] {
+        let mut child = tail(ledger);
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let ended = child.try_wait().expect("the tail is polled");
+        let _ = child.kill();
+        let output = child.wait_with_output().expect("the tail is reaped");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            ended.is_none(),
+            "{ledger}: the tail ended ({ended:?}): {said}"
+        );
+        assert!(said.contains("read again"), "{ledger}: {said}");
+    }
+    let output = tail("refused").wait_with_output().expect("the tail ends");
+    assert_eq!(output.status.code(), Some(64), "{output:?}");
+}
+
 /// The CLI with `env` set, beside the hermetic environment of [`cli`].
 fn cli_with(workdir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));

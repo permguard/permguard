@@ -94,7 +94,7 @@ A command authenticates in one of two ways:
 | a bearer token file | `--token-file`, or `auth.token_file`                             | sends the token as it is; the file is readable by its owner only                           |
 | an access key       | `--secret-key-file` (and `--access-key`), `--authority-endpoint` | obtains a token at the Authority Plane, keeps it, and sends it when no token file is given |
 
-A kept token lives under `~/.permguard/cli/tokens/`, in a file only its owner reads, and is reused until a minute before it expires.
+A kept token lives under `~/.permguard/cli/tokens/`, in a file only its owner reads, and is reused until a minute before it expires, or until half its lifetime is left when it lives less than two minutes.
 `auth.client.scope` (`PERMGUARD_CLIENT_SCOPE`) narrows the operations the token asks for; unset, it asks for all of the account's.
 `permguard authority token forget` drops the kept token, and `permguard authority token revoke` revokes it on every Plane: see [Authority](./authority#tokens).
 

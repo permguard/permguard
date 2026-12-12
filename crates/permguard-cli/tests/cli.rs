@@ -4348,3 +4348,45 @@ fn the_default_configuration_is_in_the_command_lines_own_folder() {
         stdout(&shown)
     );
 }
+
+/// BUG-0354: `--pdp` alone with no Host listener configured names the routes `decisions` reads
+/// (it refuses --host-endpoint), and with one configured but unusable carries why.
+#[test]
+fn a_producer_named_alone_says_how_its_instances_are_listed() {
+    let dir = scratch("decisions-pdp-alone");
+    let args = [
+        "decisions",
+        "list",
+        "--pdp",
+        "p",
+        "--control-endpoint",
+        "http://127.0.0.1:1",
+    ];
+    let output = run_with(&dir, &[], &args);
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(said.contains("PERMGUARD_HOST_ENDPOINT"), "{said}");
+    assert!(
+        said.contains("permguard config set host.endpoint <URL>"),
+        "{said}"
+    );
+    // `decisions` refuses --host-endpoint: the refusal never sends the operator there.
+    assert!(!said.contains("--host-endpoint"), "{said}");
+
+    let missing = dir.join("no-such-ca.pem");
+    let output = run_with(
+        &dir,
+        &[
+            ("PERMGUARD_HOST_ENDPOINT", "https://127.0.0.1:1"),
+            (
+                "PERMGUARD_TLS_CA_FILE",
+                missing.to_str().expect("a UTF-8 path"),
+            ),
+        ],
+        &args,
+    );
+    let said = stderr(&output);
+    assert_ne!(output.status.code(), Some(0), "{said}");
+    assert!(said.contains("cannot be used"), "{said}");
+    assert!(said.contains("no-such-ca.pem"), "{said}");
+}
