@@ -2174,8 +2174,29 @@ impl Engine<'_> {
             });
         }
         let envelope = signer(&self.statement(name, state)?)?;
-        self.store.write_signature(name, &envelope)?;
+        self.cache_statement(name, state, &envelope);
         Ok(envelope)
+    }
+
+    /// Keeps `envelope`, the statement just signed for `state`, in the ref's statement cache. A
+    /// cache that cannot be written fails neither the push nor the read that signed it: the
+    /// statement is answered, and signed again while the cache lags (BUG-0447). It is said every
+    /// time, since the next push past an unwritten cache leaves the reads of the ref refused (the
+    /// cache names what this plane signed last, BUG-0481), which the plane's readiness reports.
+    fn cache_statement(&self, name: &str, state: &RefState, envelope: &[u8]) {
+        if let Err(error) = self.store.write_signature(name, envelope) {
+            tracing::error!(
+                event.name = "control.statement_uncached",
+                component = "control-plane",
+                zone = %self.identity.zone_id,
+                ledger = %self.identity.ledger_id,
+                r#ref = name,
+                counter = state.counter,
+                error = %error,
+                "the head statement was signed and answered, and could not be kept in the ref's \
+                 statement cache: a second push before it can be leaves the ref's reads refused"
+            );
+        }
     }
 
     /// Whether `state` is the state `signed` names, or the one a push moved it to: the counter
@@ -2201,7 +2222,7 @@ impl Engine<'_> {
         signer: HeadSigner<'_>,
     ) -> Result<CommitPushResponse> {
         let envelope = signer(&self.statement(name, state)?)?;
-        self.store.write_signature(name, &envelope)?;
+        self.cache_statement(name, state, &envelope);
         Ok(CommitPushResponse {
             head: state.head.clone(),
             counter: state.counter,
