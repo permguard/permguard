@@ -2972,17 +2972,19 @@ impl HostApi {
     }
 
     /// Holds in `keyring` the zone keys this Host's receipts as a member hold now (iteration 05,
-    /// decision C11): the server's zone pass, after it received. A keyring is left as it was,
-    /// and the failure logged, when the receipts cannot be read. Answers whether it reloaded.
+    /// decision C11), and those of its own coordinator root, `own`, for what none delivered
+    /// (BUG-0344): the server's zone pass, after it received. A keyring is left as it was, and
+    /// the failure logged, when the receipts cannot be read. Answers whether it reloaded.
     pub fn reload_zone_keys(
         &self,
         keys: &crate::secrets::ZoneKeys,
         keyring: &crate::secrets::ZoneKeyring,
+        own: Option<&crate::secrets::Coordinator>,
     ) -> bool {
         let Ok(memberships) = self.memberships() else {
             return false;
         };
-        match memberships.store.reload_zone_keys(keys, keyring) {
+        match memberships.store.reload_zone_keys(keys, keyring, own) {
             Ok(()) => true,
             Err(error) => {
                 tracing::warn!(

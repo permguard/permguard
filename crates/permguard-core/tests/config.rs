@@ -2408,8 +2408,9 @@ fn test_peer_sessions_default_by_the_listener_and_end_to_end_needs_mutual_tls() 
     );
 }
 
-/// WP-3.3: key versions are `vN`; the decision log needs the coordinator root; the old commitment
-/// key settings are refused with the new ones named.
+/// WP-3.3: key versions are `vN`; the old commitment key settings are refused with the new ones
+/// named. The decision log starts without a coordinator root, on the zone keys a member receives
+/// over `zone.secrets` (BUG-0344).
 #[test]
 fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
     let base = [(SETTING_TELEMETRY_ADDR, "0.0.0.0:5443")];
@@ -2444,11 +2445,8 @@ fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ];
-    let refused = format!("{:#}", with(&logging).expect_err("refused"));
-    assert!(
-        refused.contains(SETTING_SECRETS_COORDINATOR_ROOT_REF),
-        "{refused}"
-    );
+    let member = with(&logging).expect("a member keys with what it is delivered");
+    assert!(member.log_enabled() && member.secrets_coordinator_root_ref().is_none());
     let rooted = with(
         &[
             &logging[..],

@@ -601,9 +601,13 @@ The `decision id` a caller gets back is the one the record carries: an answer an
 Each line also names the data plane that answered, its member id and its name, resolved by the Control Plane from the Host id the record carries; the record itself is untouched, so what the data plane signed is what a reader verifies.
 
 A record's subject is a pseudonym, made at the data plane under its zone's `audit.pseudonym` key, and its inputs are commitments under its ledger's key.
-Each run's marker names both keys by version and by fingerprint, and `decisions list`, `export` and `get` print them beside each decision, in the terminal and in JSON.
-Two pseudonyms, or two commitments, compare exactly when their runs name the same fingerprint: a version label alone is not enough, since two Hosts keying with different material may both call their key `v1`.
-Data planes whose records must be correlated therefore share the zone's keys: they are members of one coordinator, which delivers the keys over each membership's `zone.secrets` task, rather than each holding a root of its own.
+The marker that governs a record names both keys by version and by fingerprint, and a run whose keys change is marked again before its next record.
+`decisions list`, `export` and `get` print the keys of each decision's governing marker beside it, in the terminal and in JSON.
+Two pseudonyms, or two commitments, compare exactly when their markers name the same fingerprint: a version label alone is not enough, since two Hosts keying with different material may both call their key `v1`, and a rotation changes both.
+
+Data planes whose records must be correlated therefore share the zone's keys: they are members of one coordinator, which delivers the keys over each membership's `zone.secrets` task.
+A member needs no root of its own: its decision log starts before the keys arrive, records nothing and holds the plane's readiness until they do, and takes them within a pass of the zone keys, every 60 seconds, without a restart.
+A Host that holds `operations.secrets.coordinator_root_ref` keys with its own root only what no coordinator delivered to it, so a member's pseudonyms compare with its coordinator's in either case.
 
 ## Examples
 

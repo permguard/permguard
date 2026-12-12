@@ -479,9 +479,11 @@ dataPlane:
   #     # one at a time. An allow-list, never a deny-list: a field added to a request tomorrow must
   #     # not start being recorded by itself. Their keyed commitments are always recorded, which
   #     # proves what the decision saw without keeping it.
-  #     # The input commitments are keyed per ledger by the zone keys derived from
-  #     # `operations.secrets.coordinator_root_ref` (WP-3.3), required when the log is on: a
-  #     # commitment keyed by anything public is a dictionary away from the attribute it hides.
+  #     # The input commitments are keyed per ledger, and the subjects' pseudonyms per zone, by the
+  #     # zone keys the Host holds (WP-3.3): derived from `operations.secrets.coordinator_root_ref`,
+  #     # or, on a member holding no root, delivered by its coordinator over `zone.secrets`. Until
+  #     # they are held the plane records nothing, answers nothing and is not ready: a commitment
+  #     # keyed by anything public is a dictionary away from the attribute it hides.
   #     # `["*"]`, alone in its list, keeps every member the caller sends: a stated choice, published
   #     # by the assurance profile as the relaxation `decisions.include_all`, and refused under
   #     # `regulated`, where members are named one at a time. `*` beside other names is refused.

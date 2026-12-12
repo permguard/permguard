@@ -3605,6 +3605,53 @@ mod host_log {
             )
         }
 
+        /// The log a data plane composed on this Host records with, following the zone keys
+        /// `keyring` holds as the Host holds them (BUG-0344).
+        pub(super) fn following(
+            &self,
+            producer: &Arc<Producer<Codec>>,
+            keyring: &Arc<permguard_host::secrets::ZoneKeyring>,
+        ) -> HostLog {
+            use permguard_host::secrets::ZonePurpose;
+
+            let registration = Arc::new(
+                Host::builder()
+                    .streams(Arc::new(
+                        Served::default().with(STREAM, Arc::clone(producer)),
+                    ))
+                    .host_id(self.identity.host_id())
+                    .zone_keyring(Arc::clone(keyring))
+                    .build()
+                    .register(
+                        Declaration::new("data")
+                            .produces_stream(STREAM)
+                            .uses_zone_key(ZonePurpose::DecisionCommitment)
+                            .uses_zone_key(ZonePurpose::AuditPseudonym),
+                    )
+                    .expect("registers"),
+            );
+            let held = Arc::clone(&registration);
+            HostLog::following(
+                registration
+                    .stream_producer(STREAM)
+                    .expect("declared")
+                    .expect("composed"),
+                self.identity.host_id(),
+                permguard_data_plane::decisions::Epoch {
+                    version: "0.1.0".to_owned(),
+                    build: None,
+                    engines: std::collections::BTreeMap::new(),
+                    sampling: "1.0".to_owned(),
+                },
+                permguard_data_plane::decisions::HostKeys {
+                    held: Box::new(move |purpose| held.zone_key(purpose).ok().flatten()),
+                    witness: Box::new(|_| Ok(())),
+                },
+                LOOSE,
+                Metrics::none(),
+            )
+        }
+
         /// The volume's root, for a fault scoped to it.
         pub(super) fn root(&self) -> &std::path::Path {
             self.volume.root()
@@ -3694,6 +3741,7 @@ mod host_log {
             question: None,
             descriptors: Default::default(),
             token_status: None,
+            keys: None,
         }
     }
 
@@ -4361,6 +4409,119 @@ async fn a_saturated_required_log_refuses_with_unavailable_and_every_answer_is_r
         recorded, answered,
         "every answer has its record, and nothing more"
     );
+}
+
+/// BUG-0344: a decider recording on a log that follows the Host pseudonymises its subjects with
+/// the zone keys the Host holds now, and the marker governing the record names them: refused while
+/// none is held, the coordinator's once delivered, and another key, under the same version label,
+/// marked again with its own fingerprint.
+#[tokio::test]
+async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_now() {
+    use permguard_data_plane::authz::decide::Asker;
+    use permguard_host::secrets::{
+        Coordinator, KeyVersion, Root, ZoneHandle, ZoneKeyring, ZonePurpose,
+    };
+
+    let root = scratch("zone-keys-following").join("mirrors");
+    provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest(&[("app", "cedar", false)], ">=0.0.0"),
+        &[("app", vec![&CEDAR_READ], None)],
+    );
+    let host = host_log::HostStream::new("zone-keys-following-volume");
+    let producer = host.producer();
+    let keyring = Arc::new(ZoneKeyring::default());
+    let log = Arc::new(host.following(&producer, &keyring));
+    let decider = Decider::new(
+        root.clone(),
+        Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+        Metrics::none(),
+        None,
+        256,
+    )
+    .with_journal(
+        Some(Arc::clone(&log) as Arc<dyn permguard_data_plane::decisions::DecisionRecorder>),
+        None,
+        permguard_core::decisions::IncludeSection::default(),
+    );
+    let request: wire::CheckRequest = serde_json::from_value(json!({
+        "zone": "acme", "ledger": "main-ledger",
+        "subject": {"type": "user", "id": "alice"},
+        "resource": {"type": "document", "id": "budget"},
+        "action": {"name": "read"},
+    }))
+    .expect("a request");
+    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    let zone = permguard_host::secrets::parse_uuid(&uuid_of("acme")).expect("a UUID");
+    let records = || -> Vec<Value> {
+        host_log::records(&producer, &resource)
+            .into_iter()
+            .map(|(_, record)| record)
+            .collect()
+    };
+
+    log.refresh_keys();
+    assert!(
+        decider
+            .decide_signed(&request, None, None, Asker::default())
+            .await
+            .is_err(),
+        "no zone keys held: not answered"
+    );
+    assert!(records().is_empty(), "and nothing recorded");
+
+    let keyed = |material: u8| {
+        let coordinator = Coordinator::new(
+            Root::from_material(&[material; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
+            [5; 16],
+        );
+        keyring.replace(vec![
+            ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone()),
+            ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator.clone()),
+        ]);
+        log.refresh_keys();
+        let subjects = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator);
+        (
+            subjects
+                .pseudonym(&zone, "subject", "alice")
+                .expect("a pseudonym"),
+            subjects.fingerprint(&zone, &zone).expect("a fingerprint"),
+        )
+    };
+    let (first, first_key) = keyed(0x5a);
+    decider
+        .decide_signed(&request, None, None, Asker::default())
+        .await
+        .expect("decided");
+    let (other, other_key) = keyed(0x5b);
+    decider
+        .decide_signed(&request, None, None, Asker::default())
+        .await
+        .expect("decided");
+    assert_ne!(first, other, "two keys, two pseudonyms, both `v1`");
+    assert_ne!(first_key, other_key);
+
+    let records = records();
+    let kinds: Vec<&str> = records
+        .iter()
+        .map(|record| record["kind"].as_str().expect("a kind"))
+        .collect();
+    assert_eq!(kinds, ["marker", "decision", "marker", "decision"]);
+    for (marker, decision, pseudonym, key) in [
+        (&records[0], &records[1], &first, &first_key),
+        (&records[2], &records[3], &other, &other_key),
+    ] {
+        assert_eq!(decision["subject"]["id"], json!(pseudonym), "{decision}");
+        assert_eq!(marker["pseudonyms"]["key_version"], json!("v1"));
+        assert_eq!(
+            marker["pseudonyms"]["key_fingerprint"],
+            json!(key),
+            "{marker}"
+        );
+    }
+    permguard_decisions::chain::verify(&records, None).expect("one run that chains");
 }
 
 /// WP-7.5c, IFACE-04 and IFACE-05: a record binds the interface, the authenticated actor apart

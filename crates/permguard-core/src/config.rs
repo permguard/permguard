@@ -6610,17 +6610,11 @@ produce: use `EdDSA` or `ES256`"
                 );
             }
         }
-        // A commitment keyed by something public is a bare digest, and a bare digest of a
-        // low-entropy caller attribute is a dictionary away from the attribute. Refused at
-        // startup rather than discovered by whoever reads the log.
-        if self.log_enabled && self.secrets_coordinator_root_ref.is_none() {
-            anyhow::bail!(
-                "the decision log is on but no {SETTING_SECRETS_COORDINATOR_ROOT_REF} is set: \
-                 input tags and the subjects' pseudonyms are keyed per zone and ledger by keys \
-                 derived from it, and zone keys delivered by another coordinator arrive with the \
-                 memberships"
-            );
-        }
+        // Input tags and the subjects' pseudonyms are keyed per zone and ledger by the zone keys
+        // the Host holds: derived from `operations.secrets.coordinator_root_ref`, or delivered by
+        // its coordinator over `zone.secrets`, which a member holding no root receives after it
+        // started (BUG-0344, DEC-0035). Nothing is ever committed under a public key: without the
+        // zone's keys the plane records no decision, answers none, and holds its readiness.
 
         // The decision log records who asked. Every record leaves this plane and is kept for as
         // long as the retention says, so an identifier in clear is a personal identifier in an

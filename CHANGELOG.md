@@ -27,6 +27,11 @@ is cut.
 
 ### Fixed
 
+- **A member records its decisions under the zone keys its coordinator delivered, so its pseudonyms compare with the coordinator's.**
+  A Data Plane with the decision log on refused to start without `operations.secrets.coordinator_root_ref`, and one holding a root of its own kept keying with it after its coordinator delivered the zone's keys over `zone.secrets`: two Data Planes of one coordinator wrote different pseudonyms, and different fingerprints, for one subject.
+  The decision log no longer needs a root: it reads the zone keys the Host holds at each use, records nothing and holds the plane's readiness until they are delivered, and takes a key received or rotated later without a restart.
+  A Host holding a root keys with it only the purposes no coordinator delivered to it.
+  A run whose keys change is marked again before its next record, and `decisions list` and `get` name each decision by the keys of the marker that governs it, the last of its run at or before it; records and markers written before verify as they did (BUG-0344).
 - **A start refused on `postgresql-s3` exits with its refusal, not a panic.**
   A start refused after the backend was opened, a key-encryption key that does not resolve or no longer matches among others, ended in exit 101 and a panic of the `postgres` driver whose message was withheld: the database's readiness connection was closed inside the runtime.
   Every connection is now closed apart, and the start exits 1 naming what refused it, as on `files` (BUG-0368).

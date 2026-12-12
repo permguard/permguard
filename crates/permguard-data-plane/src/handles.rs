@@ -25,7 +25,7 @@ use permguard_host::composition::{
     AuditHandle, AuditSchema, DecisionBatchV1, Declaration, EventBatchV1, Registration,
 };
 #[cfg(feature = "decision-evidence")]
-use permguard_host::secrets::{ZoneHandle, ZonePurpose};
+use permguard_host::secrets::ZonePurpose;
 
 use crate::PLANE;
 
@@ -305,13 +305,14 @@ pub(crate) fn host_id(context: &PlaneContext<'_>) -> Option<[u8; 16]> {
 }
 
 #[cfg(feature = "decision-evidence")]
-/// The zone keys of `purpose` the Host holds for this plane: `None` without them, never another
-/// purpose's.
-pub(crate) fn zone_key(
-    context: &PlaneContext<'_>,
-    purpose: ZonePurpose,
-) -> Option<Arc<ZoneHandle>> {
-    registration(context)?.zone_key(purpose).ok().flatten()
+/// The zone keys of every purpose this plane declared, as a reader it keeps: each call answers
+/// the handle the Host holds then (iteration 05, decision C11), `None` without one. `None` for a
+/// plane no Host registered.
+pub(crate) fn zone_keys(context: &PlaneContext<'_>) -> Option<crate::decisions::host::HeldKeys> {
+    let registration = registration(context)?;
+    Some(Box::new(move |purpose| {
+        registration.zone_key(purpose).ok().flatten()
+    }))
 }
 
 #[cfg(test)]

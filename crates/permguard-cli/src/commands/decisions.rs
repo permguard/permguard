@@ -868,34 +868,22 @@ fn get(globals: &Globals, query: &DecisionsQuery, id: &str) -> Result<ExitCode, 
         ..ReadWindow::default()
     };
 
-    // The markers read on the way: a decision's run's marker precedes it (BUG-0344).
-    let mut keys = std::collections::BTreeMap::new();
+    // The markers read on the way: a decision's governing marker precedes it (BUG-0344).
+    let mut keys = crate::decisions::MarkerKeys::default();
     for page_number in 0..MAX_PAGES {
         let page = reader.read(&scope, &window).map_err(read_failure)?;
         if page_number == 0 {
             window.until = Some(page.high_watermark.clone());
         }
-        keys.extend(crate::decisions::run_keys(&page.records));
+        keys.extend(&page.records);
         if let Some(record) = page
             .records
             .iter()
             .find(|record| record.get("id").and_then(Value::as_str) == Some(id))
         {
-            let run = (
-                record
-                    .pointer("/stream/id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                record
-                    .pointer("/stream/instance")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            );
             let report = DecisionReport {
                 record: record.clone(),
-                keys: keys.get(&run).cloned(),
+                keys: keys.governing(record),
             };
             render(&report, globals.output, &trace)?;
 
@@ -1510,7 +1498,17 @@ mod archive_verify {
 
     /// An export of `scope` of the run `run` of the producer `pdp`, signed by `key`.
     fn archive_by(key: &Key, scope: DecisionArchiveScope, pdp: &str, run: &str) -> DecisionArchive {
-        let records = records_by(pdp, run);
+        archive_holding(key, scope, pdp, run, records_by(pdp, run))
+    }
+
+    /// An export of `scope` of `records`, the run `run` of the producer `pdp`, signed by `key`.
+    fn archive_holding(
+        key: &Key,
+        scope: DecisionArchiveScope,
+        pdp: &str,
+        run: &str,
+        records: Vec<Value>,
+    ) -> DecisionArchive {
         let bytes: Vec<Vec<u8>> = records
             .iter()
             .map(|record| permguard_stream::jcs::canonicalize(record).expect("canonical"))
@@ -1707,6 +1705,56 @@ mod archive_verify {
                     .expect("checked")
                     .0
             );
+        }
+    }
+
+    /// BUG-0344: a run whose keys changed is marked again. An export of a marker written before
+    /// fingerprints, then two naming two keys under one version, verifies offline, each marker's
+    /// fingerprints are what it carries, and a fingerprint changed by hand does not verify.
+    #[test]
+    fn an_export_of_a_run_marked_again_under_another_key_verifies() {
+        let key = Key::new("k1");
+        let fingerprints = [None, Some("aa"), Some("bb")];
+        let mut records = records_by("01", "07");
+        let mut prev = GENESIS.to_owned();
+        for (record, fingerprint) in records.iter_mut().zip(fingerprints) {
+            record["commitments"]["key_version"] = serde_json::json!("v1");
+            if let Some(fingerprint) = fingerprint {
+                record["commitments"]["key_fingerprint"] =
+                    serde_json::json!(fingerprint.repeat(16));
+                record["pseudonyms"] = serde_json::json!({
+                    "alg": "HMAC-SHA256",
+                    "key_version": "v1",
+                    "key_fingerprint": fingerprint.repeat(16),
+                });
+            }
+            record["prev"] = serde_json::json!(prev);
+            prev = record::digest_of(record).expect("a digest");
+        }
+        for scope in scopes() {
+            let held_archive = archive_holding(&key, scope.clone(), "01", "07", records.clone());
+            let (verified, _) = verify_archive(held_archive.clone(), &held(&[key.jwk()]))
+                .ok()
+                .expect("checked");
+            assert!(verified, "{scope:?}");
+            let read = parse_archive(&serde_json::to_string(&held_archive).expect("JSON"))
+                .expect("it reads back");
+            assert!(
+                read.records[0].get("pseudonyms").is_none(),
+                "written before"
+            );
+            assert_eq!(
+                read.records[2]["pseudonyms"]["key_fingerprint"],
+                "bb".repeat(16)
+            );
+
+            let mut altered = held_archive;
+            altered.records[1]["pseudonyms"]["key_fingerprint"] =
+                serde_json::json!("cc".repeat(16));
+            let (verified, _) = verify_archive(altered, &held(&[key.jwk()]))
+                .ok()
+                .expect("checked");
+            assert!(!verified, "{scope:?}: a fingerprint changed by hand");
         }
     }
 

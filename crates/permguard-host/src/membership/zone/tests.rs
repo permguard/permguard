@@ -946,6 +946,65 @@ async fn the_keys_received_become_a_planes_handle_and_an_ignored_coordinators_ne
     );
 }
 
+/// BUG-0344, DEC-0035: a member holding a coordinator root of its own keys with the zone keys its
+/// coordinator delivered, purpose by purpose, so its pseudonyms and their fingerprint are its
+/// coordinator's; a purpose nothing delivered stays under its own root.
+#[tokio::test]
+async fn a_member_with_a_root_of_its_own_keys_with_what_its_coordinator_delivered() {
+    let (c, m) = (serving("own-c"), Side::new("own-m", false));
+    let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
+    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let own = coordinator_of(&m.host);
+    let theirs = |purpose| secrets::ZoneHandle::coordinated(purpose, coordinator_of(&c.host));
+    let mine = |purpose| secrets::ZoneHandle::coordinated(purpose, own.clone());
+    let keyring = secrets::ZoneKeyring::default();
+    let held = |purpose| keyring.get(purpose).expect("held");
+    // Nothing delivered yet: both purposes under its own root, which is not its coordinator's
+    // key although both are `v1`.
+    m.host
+        .store
+        .reload_zone_keys(&keys, &keyring, Some(&own))
+        .expect("loaded");
+    for purpose in [ZonePurpose::AuditPseudonym, ZonePurpose::DecisionCommitment] {
+        assert_eq!(
+            held(purpose).fingerprint(&ZONE, &ZONE),
+            mine(purpose).fingerprint(&ZONE, &ZONE)
+        );
+    }
+    assert_eq!(held(ZonePurpose::AuditPseudonym).version().get(), 1);
+    assert_ne!(
+        held(ZonePurpose::AuditPseudonym).fingerprint(&ZONE, &ZONE),
+        theirs(ZonePurpose::AuditPseudonym).fingerprint(&ZONE, &ZONE),
+        "two keys under one version label"
+    );
+
+    let connector = loopback(&m, &c);
+    hosting(&m, &connector)
+        .receive_zone_keys(who(), &id, TASK, &zone_resource(), &keys)
+        .await
+        .expect("received");
+    m.host
+        .store
+        .reload_zone_keys(&keys, &keyring, Some(&own))
+        .expect("reloaded");
+    let pseudonyms = held(ZonePurpose::AuditPseudonym);
+    assert_eq!(
+        pseudonyms.fingerprint(&ZONE, &ZONE),
+        theirs(ZonePurpose::AuditPseudonym).fingerprint(&ZONE, &ZONE),
+        "the coordinator's key, named by the coordinator's fingerprint"
+    );
+    assert_eq!(
+        pseudonyms.pseudonym(&ZONE, "user", "alice"),
+        theirs(ZonePurpose::AuditPseudonym).pseudonym(&ZONE, "user", "alice"),
+        "a pseudonym comparable with the coordinator's"
+    );
+    assert_eq!(
+        held(ZonePurpose::DecisionCommitment).fingerprint(&ZONE, &LEDGER),
+        mine(ZonePurpose::DecisionCommitment).fingerprint(&ZONE, &LEDGER),
+        "what was not delivered stays under its own root"
+    );
+}
+
 /// Iteration 05, decision C11: the keyring a member's Planes read follows its receipts. A zone
 /// whose keys arrive after the start, here through a second `zone.secrets` task, signs and
 /// pseudonymizes at the next reload, beside the zone held from the start: no restart.
@@ -982,7 +1041,7 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
     let keyring = secrets::ZoneKeyring::default();
     m.host
         .store
-        .reload_zone_keys(&keys, &keyring)
+        .reload_zone_keys(&keys, &keyring, None)
         .expect("loaded");
     let coordinated = |purpose| secrets::ZoneHandle::coordinated(purpose, coordinator_of(&c.host));
     let pseudonyms = || keyring.get(ZonePurpose::AuditPseudonym).expect("held");
@@ -1004,7 +1063,7 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
     }
     m.host
         .store
-        .reload_zone_keys(&keys, &keyring)
+        .reload_zone_keys(&keys, &keyring, None)
         .expect("reloaded");
     let pseudonym = pseudonyms().pseudonym(&ADDED, "user", "alice");
     assert!(pseudonym.is_some(), "the added zone pseudonymizes");

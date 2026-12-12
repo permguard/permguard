@@ -90,6 +90,9 @@ pub struct Decided<'a> {
     pub descriptors: std::collections::BTreeMap<String, String>,
     /// The status list version the caller's access token was checked against (WP-12.5).
     pub token_status: Option<permguard_core::authz::TokenStatusRef>,
+    /// The keys its subjects were pseudonymised under, taken from the log (BUG-0344): the record
+    /// and its marker are made under the same. `None` records under the log's keys in force.
+    pub keys: Option<std::sync::Arc<super::host::RecordKeys>>,
 }
 
 /// What writing one record established.
@@ -169,7 +172,24 @@ pub fn marker_body(
     scope: Option<&permguard_decisions::commitment::Scope>,
     predecessor: Option<Predecessor>,
 ) -> Body {
-    Body::Marker(Box::new(MarkerBody {
+    Body::Marker(Box::new(marker(
+        epoch,
+        commitment,
+        pseudonyms,
+        scope,
+        predecessor,
+    )))
+}
+
+/// The marker [`marker_body`] wraps.
+pub fn marker(
+    epoch: &Epoch,
+    commitment: &Commitment,
+    pseudonyms: Option<&permguard_host::secrets::ZoneHandle>,
+    scope: Option<&permguard_decisions::commitment::Scope>,
+    predecessor: Option<Predecessor>,
+) -> MarkerBody {
+    MarkerBody {
         predecessor,
         pdp: build_of(epoch),
         sampling: Sampling {
@@ -188,7 +208,7 @@ pub fn marker_body(
                 key_fingerprint: handle.fingerprint(zone, zone)?,
             })
         }),
-    }))
+    }
 }
 
 /// The body of one decision's record.

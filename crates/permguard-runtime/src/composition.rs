@@ -3145,14 +3145,16 @@ impl Composition {
             }
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         });
-        // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): a
-        // coordinator's derived from its root, or else a member's, reloaded at every zone pass.
+        // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): those
+        // delivered to it as a member, reloaded at every zone pass, and for every purpose none
+        // delivered those its coordinator root derives (BUG-0344).
         let zone_keyring = Arc::new(permguard_host::secrets::ZoneKeyring::default());
         let _receiving = serving.as_ref().map(|api| {
             crate::zone::drive(
                 Arc::clone(api),
                 Arc::clone(&zone_keys),
-                coordinator.is_none().then(|| Arc::clone(&zone_keyring)),
+                Arc::clone(&zone_keyring),
+                coordinator.clone(),
             )
         });
         // A member joins the coordinator its configured invitation names, by itself (TD-5).
@@ -3279,25 +3281,14 @@ impl Composition {
         if let Some(streams) = streams {
             host = host.streams(streams);
         }
-        // The zone keys this Host holds as coordinator, or else those it received as a member as
-        // its receipts stand now; the zone pass reloads a member's at every change (iteration 05,
-        // decision C11), so a key received later serves at once.
-        if coordinator.is_none() {
-            members
-                .reload_zone_keys(&zone_keys, &zone_keyring)
-                .context("reading the delivered zone keys")?;
-        }
-        if let Some(coordinator) = coordinator {
-            use permguard_host::secrets::{ZoneHandle, ZonePurpose};
-            zone_keyring.hold(ZoneHandle::coordinated(
-                ZonePurpose::DecisionCommitment,
-                coordinator.clone(),
-            ));
-            zone_keyring.hold(ZoneHandle::coordinated(
-                ZonePurpose::AuditPseudonym,
-                coordinator,
-            ));
-        }
+        // The zone keys this Host received as a member as its receipts stand now, and those its
+        // coordinator root derives for every purpose none delivered: a Data Plane keys with its
+        // coordinator's keys, so its records compare with that coordinator's (BUG-0344, DEC-0035).
+        // The zone pass reloads them at every change (iteration 05, decision C11), so a key
+        // received later serves at once.
+        members
+            .reload_zone_keys(&zone_keys, &zone_keyring, coordinator.as_ref())
+            .context("reading the delivered zone keys")?;
         host = host.zone_keyring(Arc::clone(&zone_keyring));
         // The Host's own ring, for the one Plane artifact on it whose payload the Host writes, an
         // export manifest (WP-7.10): the composition refuses any other.

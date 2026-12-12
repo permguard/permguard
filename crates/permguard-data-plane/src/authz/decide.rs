@@ -558,7 +558,7 @@ pub struct Decider {
     include: permguard_core::decisions::IncludeSection,
     #[cfg(feature = "decision-evidence")]
     /// Turns an identifier into the zone's shared token before it ever leaves this plane
-    /// (WP-3.3).
+    /// (WP-3.3), where the journal names no keys of its own (BUG-0344).
     subjects: Option<Arc<permguard_host::secrets::ZoneHandle>>,
     /// How old a mirror's last verified synchronization may grow before this
     /// plane refuses to answer from it. `None`: no bound.
@@ -1853,6 +1853,8 @@ struct OwnedDecided {
     question: serde_json::Value,
     descriptors: std::collections::BTreeMap<String, String>,
     token_status: Option<permguard_core::authz::TokenStatusRef>,
+    /// The keys its subjects were pseudonymised under (BUG-0344).
+    keys: Option<Arc<crate::decisions::RecordKeys>>,
 }
 
 /// The key a profile's quarantine is held under: the profile of this ledger at this commit, run
@@ -2091,6 +2093,7 @@ impl OwnedDecided {
             question: Some(self.question.clone()),
             descriptors: self.descriptors.clone(),
             token_status: self.token_status.clone(),
+            keys: self.keys.clone(),
         }
     }
 }
@@ -2127,10 +2130,11 @@ impl Decider {
         // Pseudonymised here, at the source, under the zone's shared key: the control plane never
         // holds a raw identifier, neither does any consumer of the log, and every replica of the
         // zone writes the same token (WP-3.3). Without the zone's key nothing is written raw: the
-        // decision is unrecordable.
+        // decision is unrecordable. The keys are taken once, and the record is made under them.
         let scope = scope_of(mirror);
+        let (keys, subjects) = self.keys_of(journal.as_ref());
         let token = |identifier_type: &str, value: &str| -> Result<String, ApiError> {
-            self.subjects
+            subjects
                 .as_ref()
                 .and_then(|subjects| {
                     scope.and_then(|(zone, _)| subjects.pseudonym(&zone, identifier_type, value))
@@ -2244,6 +2248,7 @@ impl Decider {
                 ),
                 descriptors: descriptors.clone(),
                 token_status: token_status.cloned(),
+                keys: keys.clone(),
             };
 
             evidence.push(self.write(Arc::clone(journal), decided).await?);
@@ -2265,12 +2270,13 @@ impl Decider {
     /// leaves — which is the only order in which both promises hold.
     #[allow(clippy::too_many_arguments)]
     pub async fn record_temporal(&self, at: &TemporalDecision<'_>) -> Result<(), ApiError> {
-        if self.journal.is_none() {
+        let Some(journal) = &self.journal else {
             return Ok(());
-        }
+        };
         let scope = scope_of(at.mirror);
+        let (keys, subjects) = self.keys_of(journal.as_ref());
         let token = |identifier_type: &str, value: &str| -> Result<String, ApiError> {
-            self.subjects
+            subjects
                 .as_ref()
                 .and_then(|subjects| {
                     scope.and_then(|(zone, _)| subjects.pseudonym(&zone, identifier_type, value))
@@ -2331,12 +2337,28 @@ impl Decider {
             }),
             descriptors: descriptors_of(at.head, at.profile),
             token_status: at.token_status.cloned(),
-        };
-        let Some(journal) = &self.journal else {
-            return Ok(());
+            keys,
         };
 
         self.write(Arc::clone(journal), decided).await.map(|_| ())
+    }
+
+    /// The keys a decision is recorded under, taken once from `journal`, and the zone handle its
+    /// subjects are pseudonymised with: the journal's, or this decider's where the journal names
+    /// none (BUG-0344).
+    fn keys_of(
+        &self,
+        journal: &dyn crate::decisions::DecisionRecorder,
+    ) -> (
+        Option<Arc<crate::decisions::RecordKeys>>,
+        Option<Arc<permguard_host::secrets::ZoneHandle>>,
+    ) {
+        let keys = journal.keys();
+        let subjects = keys
+            .as_ref()
+            .and_then(|keys| keys.pseudonyms.clone())
+            .or_else(|| self.subjects.clone());
+        (keys, subjects)
     }
 
     /// Writes one record, decides what a failure to write means, and answers what became of the

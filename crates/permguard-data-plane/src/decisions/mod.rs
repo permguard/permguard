@@ -33,7 +33,7 @@ pub mod measure;
 pub mod record;
 pub mod service;
 
-pub use host::HostLog;
+pub use host::{HostKeys, HostLog, RecordKeys};
 pub use record::{Decided, Epoch, Written};
 pub use service::DecisionService;
 
@@ -55,33 +55,18 @@ pub trait DecisionRecorder: Send + Sync {
 
     /// Whether a decision that cannot be recorded must be refused.
     fn refuses_unrecorded(&self) -> bool;
+
+    /// The keys a decision is recorded under now, which its subjects are pseudonymised with
+    /// (BUG-0344): `None` where the recorder names none, the decider then pseudonymising with
+    /// the handle it was given.
+    fn keys(&self) -> Option<Arc<RecordKeys>> {
+        None
+    }
 }
 
 /// The log this plane records to, when it keeps one: a singleton, so one process marks each run
 /// once and measures each stream once.
 static HOST_LOG: OnceLock<Option<Arc<HostLog>>> = OnceLock::new();
-
-/// The scheme input tags are taken under: the Host's zone keys of `decision.commitment`, one key
-/// per ledger (WP-3.3). Held by the Host, derived in memory or read at start, so the decision path
-/// does no I/O; this plane holds the handle and never a key's bytes.
-fn commitment_key(context: &PlaneContext<'_>) -> anyhow::Result<permguard_decisions::Commitment> {
-    use anyhow::Context as _;
-
-    let keys = crate::handles::zone_key(
-        context,
-        permguard_host::secrets::ZonePurpose::DecisionCommitment,
-    )
-    .context(
-        "the decision log is enabled and the Host holds no zone keys for input tags: set \
-         `operations.secrets.coordinator_root_ref`",
-    )?;
-    let version = keys.version().to_string();
-
-    Ok(permguard_decisions::Commitment::with_scoped_mac(
-        version,
-        move |(zone, ledger), parts| keys.mac(zone, ledger, parts),
-    ))
-}
 
 /// The file naming every zone key version this plane has tagged under, with the witness of that
 /// version's key (WP-3.3): beside the spool directory since WP-6.1c, the spool being archived and
@@ -305,56 +290,49 @@ pub fn host_log(context: &PlaneContext<'_>) -> Option<Arc<HostLog>> {
                 unavailable("the Host composes no identity to name the decision stream with");
                 return None;
             };
-            let commitment = match commitment_key(context) {
-                Ok(commitment) => commitment,
-                Err(error) => {
-                    unavailable(&format!("{error:#}"));
-                    return None;
-                }
+            let Some(held) = crate::handles::zone_keys(context) else {
+                unavailable("the Host composes no zone keys for this plane");
+                return None;
             };
             // The zone key version must never name two keys under this plane's decision log
-            // (WP-3.3, owner decision of 2026-10-08), witnessed beside the spool (WP-6.1c).
-            let directory = config.working_dir().join(config.log_spool_directory());
-            let checked = crate::handles::zone_key(
-                context,
-                permguard_host::secrets::ZonePurpose::DecisionCommitment,
-            )
-            .ok_or_else(|| anyhow::anyhow!("the Host holds no zone keys for input tags"))
-            .and_then(|keys| {
-                check_zone_key_version(
-                    &directory,
-                    &config
-                        .working_dir()
-                        .join(permguard_decisions::archive::TARGET),
-                    &keys,
-                    Some(&permguard_host::identity::witness::HostScope::new(
-                        &host_id,
-                        permguard_host::identity::files::was_reset_at(config.working_dir()),
-                    )),
-                )
-            });
-            if let Err(error) = checked {
-                unavailable(&format!("{error:#}"));
+            // (WP-3.3, owner decision of 2026-10-08), witnessed beside the spool (WP-6.1c) the
+            // first time each version is used.
+            let spool = config.working_dir().join(config.log_spool_directory());
+            let archive = config
+                .working_dir()
+                .join(permguard_decisions::archive::TARGET);
+            let scope = permguard_host::identity::witness::HostScope::new(
+                &host_id,
+                permguard_host::identity::files::was_reset_at(config.working_dir()),
+            );
+            let witness = move |keys: &permguard_host::secrets::ZoneHandle| {
+                check_zone_key_version(&spool, &archive, keys, Some(&scope))
+                    .map_err(|error| format!("{error:#}"))
+            };
+            // The keys are the Host's at each use (iteration 05, decision C11): a member that
+            // holds none yet starts, records nothing and is not ready until its coordinator
+            // delivered them over `zone.secrets` (BUG-0344).
+            let log = HostLog::following(
+                producer,
+                host_id,
+                epoch_of(config),
+                HostKeys {
+                    held,
+                    witness: Box::new(witness),
+                },
+                host::Bounds {
+                    max_bytes: config.log_spool_bytes(),
+                    max_age_secs: config.log_spool_age().as_secs(),
+                },
+                context.metrics().clone(),
+            );
+            log.refresh_keys();
+            // A version naming another key than the one this spool recorded refuses the start.
+            if let Some(refused) = log.key_refusal() {
+                unavailable(&refused);
                 return None;
             }
-            let pseudonyms = crate::handles::zone_key(
-                context,
-                permguard_host::secrets::ZonePurpose::AuditPseudonym,
-            );
-            Some(Arc::new(
-                HostLog::new(
-                    producer,
-                    host_id,
-                    epoch_of(config),
-                    commitment,
-                    host::Bounds {
-                        max_bytes: config.log_spool_bytes(),
-                        max_age_secs: config.log_spool_age().as_secs(),
-                    },
-                    context.metrics().clone(),
-                )
-                .with_pseudonyms(pseudonyms),
-            ))
+            Some(Arc::new(log))
         })
         .clone()
 }

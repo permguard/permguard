@@ -89,25 +89,6 @@ impl PlaneTask for DecisionService {
                      start rather than refuse every decision"
                 ));
             };
-            // Pseudonymisation is not optional once records leave this plane.
-            // `docs/decision-logs.md` states that subject and principal
-            // identifiers are tokenised **at the source**, so that the control
-            // plane — a different trust domain, with a different set of readers
-            // — never holds a raw one. A plane that shipped them raw would make
-            // that sentence false, and it would do so silently.
-            if crate::handles::zone_key(
-                context,
-                permguard_host::secrets::ZonePurpose::AuditPseudonym,
-            )
-            .is_none()
-            {
-                return Err(anyhow!(
-                    "the decision log is enabled and the Host holds no zone keys for pseudonyms \
-                     (operations.secrets.coordinator_root_ref): subject and principal identifiers \
-                     are tokenised under the zone's key before a record leaves this plane, and \
-                     there is nothing here to tokenise them with"
-                ));
-            }
             // The stream is sealed under the plane's `data.attest` ring, and nothing unsealed is
             // ever shipped or acknowledged: a log without it would grow unbounded and reach no
             // coordinator. Refused, as records that leave unattributable always were.
@@ -123,7 +104,17 @@ impl PlaneTask for DecisionService {
                 ));
             }
             let (stop, stopped) = watch::channel(false);
-            let tasks = vec![tokio::spawn(measure(log, context.health(), stopped))];
+            let health = context.health();
+            // Pseudonymisation is not optional once records leave this plane.
+            // `docs/decision-logs.md` states that subject and principal
+            // identifiers are tokenised **at the source**, so that the control
+            // plane — a different trust domain, with a different set of readers
+            // — never holds a raw one. Without the zone's keys nothing is
+            // recorded and nothing answered: a member waits for its coordinator's
+            // over `zone.secrets` with its readiness held, rather than refusing to
+            // start before they could arrive (BUG-0344).
+            let held = hold_unrecordable(&health, false, log.unrecordable());
+            let tasks = vec![tokio::spawn(measure(log, health, held, stopped))];
 
             *self
                 .running
@@ -159,24 +150,28 @@ impl PlaneTask for DecisionService {
 const UNRECORDABLE: &str = "decisions";
 const UNRECORDABLE_CAPABILITY: &str = "decisions.recordable";
 
-/// Measures `log`'s pressure every [`MEASURE_EVERY`] until stopped, off the runtime's threads:
-/// the measure reads journals.
+/// Reads the zone keys the Host holds and measures `log`'s pressure every [`MEASURE_EVERY`]
+/// until stopped, off the runtime's threads: the measure reads journals, and a key version seen
+/// the first time is witnessed against the spool.
 ///
-/// While every stream the log writes refuses its decisions, the plane answers none: the
-/// process's readiness is held, so a balancer sends the requests to a replica that answers, and
-/// released at the first measure that finds a stream recording again (BUG-0417). One stream
-/// still recording keeps the plane ready, as one servable mirror does (BUG-0046).
+/// While every stream the log writes refuses its decisions, or the Host holds no zone keys for
+/// them, the plane answers none: the process's readiness is held, so a balancer sends the
+/// requests to a replica that answers, and released at the first measure that finds a stream
+/// recording again (BUG-0417) or the keys delivered (BUG-0344). One stream still recording keeps
+/// the plane ready, as one servable mirror does (BUG-0046). `held` is whether readiness is held
+/// already.
 async fn measure(
     log: Arc<super::HostLog>,
     health: PlaneHealth,
+    mut held: bool,
     mut stopped: watch::Receiver<bool>,
 ) {
-    let mut held = false;
     loop {
         tokio::select! {
             _ = tokio::time::sleep(MEASURE_EVERY) => {
                 let log = Arc::clone(&log);
                 let measured = tokio::task::spawn_blocking(move || {
+                    log.refresh_keys();
                     log.measure();
                     log.unrecordable()
                 })

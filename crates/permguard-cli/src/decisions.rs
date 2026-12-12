@@ -210,7 +210,7 @@ pub struct DecisionLine {
     /// them beside the page; empty when no membership names it.
     pub member: String,
     pub member_name: String,
-    /// The keys the run's marker names, when the read held it: what tells whether two records'
+    /// The keys its governing marker names, when the read held it: what tells whether two records'
     /// pseudonyms and commitments compare (BUG-0344).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<RunKeys>,
@@ -278,13 +278,47 @@ fn run_of(record: &Value) -> (String, String) {
     (part("id"), part("instance"))
 }
 
-/// The keys each run's marker among `records` names, by run (BUG-0344).
-pub fn run_keys(records: &[Value]) -> std::collections::BTreeMap<(String, String), RunKeys> {
-    records
-        .iter()
-        .filter(|record| record.get("kind").and_then(Value::as_str) == Some("marker"))
-        .map(|marker| (run_of(marker), RunKeys::of(marker)))
-        .collect()
+/// The keys the markers read name, by run and by sequence (BUG-0344): what governs a record is
+/// the last marker of its run at or before its sequence, and a run whose keys changed is marked
+/// again, so a record is never named by a later marker's keys.
+#[derive(Debug, Default)]
+pub struct MarkerKeys(
+    std::collections::BTreeMap<(String, String), std::collections::BTreeMap<u64, RunKeys>>,
+);
+
+impl MarkerKeys {
+    /// The keys the markers among `records` name.
+    pub fn of(records: &[Value]) -> Self {
+        let mut keys = Self::default();
+        keys.extend(records);
+        keys
+    }
+
+    /// Takes the keys the markers among `records` name, beside those already read.
+    pub fn extend(&mut self, records: &[Value]) {
+        for marker in records
+            .iter()
+            .filter(|record| record.get("kind").and_then(Value::as_str) == Some("marker"))
+        {
+            let Some(seq) = marker.get("seq").and_then(Value::as_u64) else {
+                continue;
+            };
+            self.0
+                .entry(run_of(marker))
+                .or_default()
+                .insert(seq, RunKeys::of(marker));
+        }
+    }
+
+    /// The keys `record`'s governing marker names, when the markers read hold it.
+    pub fn governing(&self, record: &Value) -> Option<RunKeys> {
+        let seq = record.get("seq").and_then(Value::as_u64)?;
+        self.0
+            .get(&run_of(record))?
+            .range(..=seq)
+            .next_back()
+            .map(|(_, keys)| keys.clone())
+    }
 }
 
 /// An object of members recorded in clear, or `None` when the record carries none: an empty
@@ -426,7 +460,7 @@ pub fn report(
         .verify
         .then(|| verify_under(scope, &records, &proof, &inclusion, keys));
 
-    let keys = run_keys(&records);
+    let keys = MarkerKeys::of(&records);
     let mut decisions = Vec::new();
     let mut events = Vec::new();
     for record in records {
@@ -480,7 +514,7 @@ pub fn report(
                 .map(|member| member.member_id.clone())
                 .unwrap_or_default(),
             member_name: named.map(|member| member.name.clone()).unwrap_or_default(),
-            keys: keys.get(&run_of(&record)).cloned(),
+            keys: keys.governing(&record),
             subject: party(&record, "subject"),
             action: record
                 .get("action")
