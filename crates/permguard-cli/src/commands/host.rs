@@ -84,10 +84,13 @@ fn grants_bootstrap(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let now = permguard_core::time::unix_now();
-    // Without --volume, on the `postgresql-s3` backend the server's configuration names: the
-    // commitment its database keeps (iteration 03, WP-28.1).
-    let (commitment, written) = match (&globals.volume, server_config) {
-        (None, Some(path)) => {
+    // On the `postgresql-s3` backend the server's configuration names: the commitment its
+    // database keeps (iteration 03, WP-28.1), a --volume or not, since that server reads no
+    // volume's (BUG-0347).
+    let shared = server_config.is_some()
+        && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?);
+    let (commitment, written) = match server_config.filter(|_| shared) {
+        Some(path) => {
             let config = super::shared::config_of(Some(path))?;
             let Some(shared) = super::shared::open(&config)? else {
                 return Err(Failure::usage(
@@ -106,7 +109,7 @@ fn grants_bootstrap(
             )
             .map_err(refused)?
         }
-        _ => {
+        None => {
             let volume = volume_of(globals)?;
             let (store, mutations) = open_mutable(&volume, server_config, trace)?;
             grants::bootstrap(&mutations, store.as_ref(), fingerprint, now).map_err(refused)?
@@ -200,6 +203,7 @@ fn holds(
     use permguard_host::holds::files::FileHolds;
     use permguard_host::holds::{self, Deadline, HoldStore as _, NewHold};
 
+    super::shared::on_volume(server_config, "`host holds` on a volume")?;
     let volume = volume_of(globals)?;
     let now = permguard_core::time::unix_now();
     // What a change of the holds writes through: the volume claimed with the forensic refusal, the
@@ -652,10 +656,11 @@ fn identity(
     let now = permguard_core::time::unix_now();
     match action {
         IdentityAction::Provision { suite, if_missing } => {
-            // Without --volume, in the `postgresql-s3` backend the server's configuration names:
-            // the identity every instance opens, made before the first starts (WP-28.5).
-            if globals.volume.is_none()
-                && let Some(path) = server_config
+            // In the `postgresql-s3` backend the server's configuration names: the identity every
+            // instance opens, made before the first starts (WP-28.5), a --volume or not, since
+            // that server reads no volume's identity (BUG-0347).
+            if let Some(path) = server_config
+                && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?)
             {
                 return provision_shared(globals, path, &suite, if_missing, trace);
             }
@@ -1759,6 +1764,7 @@ fn reset(
     action: ResetAction,
     trace: &Trace,
 ) -> Result<(), Failure> {
+    super::shared::on_volume(server_config, "`host identity reset` on a volume")?;
     let volume = volume_of(globals)?;
     use permguard_host::identity;
     use permguard_host::membership::Store;

@@ -27,6 +27,12 @@ is cut.
 
 ### Fixed
 
+- **An offline command given a `postgresql-s3` server configuration never acts on the volume it is also given.**
+  `host holds add|release|list|verify`, `host identity reset plan|run` and `migrate status` with `--volume` and a `--server-config` naming `postgresql-s3` acted on the directory, where that server never looks, and reported success.
+  They now answer `storage_backend_unsupported` and leave the volume as it was; `host identity provision` and `host grants bootstrap` act on the database, as they did without `--volume` (BUG-0347).
+- **A catalog change the storage refuses below its floor or past its quota is answered as not made, and stops no later change.**
+  The storage gate refuses such a write before writing anything, and the catalog took the refusal for a write that may have landed: answered `500 mutation_unrecorded`, its intent left open, and every later catalog change refused until a restart, while `/readyz` answered 200.
+  It is now answered `503 unavailable`, "nothing was changed", closed as failed, and the next change is served once the space returns; a deletion refused at its index takes its tombstone back, so no member is told a live ledger was deleted (BUG-0345).
 - **An event submission after a carried run is answered, and a wedged ledger no longer stops every decision.**
   When the stream engine carried a ledger's event run into a fenced run (`host.stream.run_carried`), the carried copies took ordinals no submission was handed, and the next submission to that ledger waited for their turn for ever: `408` after 30 s, its blocking permit held, and after 64 of them every decision on every ledger answered `load_at_capacity` and the process no longer stopped on SIGTERM.
   On an all-in-one this followed its first events with the default configuration.

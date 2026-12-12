@@ -878,6 +878,71 @@ fn a_backend_with_no_volume_refuses_a_restore() {
     assert_eq!(tree(&snapshot.volume), before, "the volume is as it was");
 }
 
+/// BUG-0347: with the configuration of a server that keeps its state in its database and its
+/// bucket, no offline command acts on the volume it is also given. The holds, an identity reset
+/// and a migration's status are refused `storage_backend_unsupported`; a provisioning and a
+/// bootstrap go to the database, which does not answer here. The volume is as it was.
+#[test]
+fn a_backend_with_no_volume_leaves_the_volume_it_is_given_alone() {
+    let snapshot = Snapshot::new("no-volume-host", "");
+    let mut config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    config.push_str("storage:\n  backend: postgresql-s3\n  postgresql:\n    host: 127.0.0.1\n    port: 1\n    database: permguard\n    user: permguard\n  s3:\n    endpoint: https://127.0.0.1:1\n    region: eu-west-1\n    bucket: permguard\n    access_key: AKIA\n    secret_ref: s3-secret\n");
+    std::fs::write(&snapshot.config, config).expect("the configuration writes");
+    let before = tree(&snapshot.volume);
+    let plan = snapshot.dir.join("reset.plan");
+    let plan_path = plan.to_str().expect("a path");
+    let unsupported: [&[&str]; 5] = [
+        &[
+            "host",
+            "holds",
+            "add",
+            "--resource",
+            "plane/control",
+            "--owner",
+            "legal",
+            "--reason",
+            "an incident",
+            "--review-at",
+            "2027-01-01T00:00:00Z",
+        ],
+        &["host", "holds", "list"],
+        &["host", "holds", "verify"],
+        &[
+            "host", "identity", "reset", "plan", "--reason", "lost", "--out", plan_path,
+        ],
+        &["migrate", "status"],
+    ];
+    for args in unsupported {
+        let refused = snapshot.run(args);
+        assert!(!refused.status.success(), "{args:?}");
+        assert!(
+            stderr(&refused).contains(permguard_core::codes::storage::BACKEND_UNSUPPORTED),
+            "{args:?}: {}",
+            stderr(&refused)
+        );
+    }
+    for args in [
+        &["host", "identity", "provision", "--if-missing"][..],
+        &[
+            "host",
+            "grants",
+            "bootstrap",
+            "--fingerprint",
+            &"ab".repeat(32),
+        ][..],
+    ] {
+        let refused = snapshot.run(args);
+        assert!(!refused.status.success(), "{args:?}");
+        assert!(
+            stderr(&refused).contains("opening the `postgresql-s3` storage backend"),
+            "{args:?} goes to the database: {}",
+            stderr(&refused)
+        );
+    }
+    assert!(!plan.exists());
+    assert_eq!(tree(&snapshot.volume), before, "the volume is as it was");
+}
+
 /// WP-7.9: the run scans again: damage found after the plan refuses it before the plan is spent
 /// or anything recorded.
 #[test]

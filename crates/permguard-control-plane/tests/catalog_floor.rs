@@ -1,0 +1,163 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! BUG-0345: a catalog write the storage refuses below its floor wrote nothing. It is answered as
+//! not made, closed as failed rather than left for the next start, and the next change is served
+//! once the space returns, with no restart.
+
+#![allow(clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use permguard_control_plane::catalog::{self, CatalogFacade, ledgers, zones};
+use permguard_control_plane::refusal::Refusal;
+use permguard_core::authz::{Actor, ActorContext, Credential, Principal};
+use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::fault::{self, Fault};
+use permguard_core::volume::{Floors, Limit};
+use permguard_core::{Disclosure, ErrorClass, codes};
+use permguard_host::composition::{Authorization, MutationHandle};
+use permguard_host::operations::mutation::Mutations;
+use permguard_host::storage::Dir;
+use permguard_host::storage::gate;
+use permguard_host::storage::quota::Quota;
+use permguard_std::catalog::FileCatalog;
+
+fn actor() -> Actor {
+    Actor::Authenticated(ActorContext::new(
+        Principal::new("spiffe://acme/operator").expect("a principal"),
+        Credential::Certificate,
+        None,
+    ))
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "permguard-catalog-floor-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).expect("created");
+    path
+}
+
+#[tokio::test]
+async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change() {
+    let root = scratch("delete");
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &root.join("volume"),
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume is claimed");
+    let engine = Arc::new(Mutations::open_offline(&volume, "floor").expect("it opens"));
+    let zones_root = root.join("zones");
+    let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(zones_root.clone()));
+    let mutations = catalog::recovered(
+        MutationHandle::new(Arc::clone(&engine), catalog::CATALOG_DOMAIN),
+        &catalog,
+    )
+    .expect("nothing is left open");
+    let facade = CatalogFacade {
+        catalog: Arc::clone(&catalog),
+        recorder: None,
+        disclosure: Disclosure::Full,
+        audit_refusals: false,
+        metrics: permguard_core::metrics::Metrics::none(),
+        authorization: Arc::new(Authorization::permissive()),
+        host: None,
+        mutations: Some(mutations),
+        exports: None,
+    };
+    let actor = actor();
+
+    // A zone whose ledger index is much larger than one tombstone, so the deletion below writes
+    // its tombstone and is refused at the index.
+    let zone = zones::create(&facade, &actor, "delivery", "request-zone")
+        .await
+        .expect("created");
+    let mut held = Vec::new();
+    for n in 0..24 {
+        held.push(
+            ledgers::create(
+                &facade,
+                &actor,
+                &zone.id,
+                &format!("ledger-{n:02}"),
+                &format!("request-ledger-{n}"),
+            )
+            .await
+            .expect("created"),
+        );
+    }
+    let first = &held[0];
+
+    std::fs::create_dir_all(&zones_root).expect("the zones root");
+    let quota = Quota::open(
+        Dir::open(&zones_root).expect("opens"),
+        Floors {
+            free_bytes: 1024,
+            free_inodes: 0,
+            maintenance_bytes: 0,
+            maintenance_inodes: 0,
+        },
+        Limit::default(),
+    )
+    .expect("the quota");
+    gate::install(&zones_root, quota);
+    let full = fault::inject(
+        &zones_root,
+        Fault::DiskFull {
+            remaining_bytes: 3000,
+        },
+    );
+
+    let refused = ledgers::delete(
+        &facade,
+        &actor,
+        &zone.id,
+        &first.id,
+        first.revision,
+        "request-delete",
+    )
+    .await
+    .expect_err("below the floor");
+    let Refusal::Api(error) = refused else {
+        panic!("a domain refusal, not {refused:?}");
+    };
+    assert_eq!(error.class(), ErrorClass::Unavailable, "{error}");
+    assert_eq!(error.code(), codes::common::UNAVAILABLE, "{error}");
+    assert!(error.to_string().contains("nothing was changed"), "{error}");
+    // Nothing of it was made: the ledger is held, and no tombstone says it is gone.
+    catalog
+        .get_ledger(
+            &Selector::Id(zone.id.clone()),
+            &Selector::Id(first.id.clone()),
+        )
+        .expect("still held");
+    assert!(
+        catalog
+            .ledger_tombstone(&zone.id, &first.id)
+            .expect("read")
+            .is_none(),
+        "its tombstone was taken back"
+    );
+
+    drop(full);
+    // The space returned: the same change and the next are served, with no restart.
+    ledgers::delete(
+        &facade,
+        &actor,
+        &zone.id,
+        &first.id,
+        first.revision,
+        "request-delete-again",
+    )
+    .await
+    .expect("served once the space returned");
+    zones::create(&facade, &actor, "billing", "request-zone-2")
+        .await
+        .expect("and the next change too");
+    gate::uninstall(&zones_root);
+    drop(volume);
+}

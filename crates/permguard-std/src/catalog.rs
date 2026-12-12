@@ -51,8 +51,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use permguard_host::storage::Dir;
 use permguard_host::storage::write::replace_bytes;
+use permguard_host::storage::{Dir, StorageError};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -330,9 +330,46 @@ impl FileCatalog {
         let dir = Dir::open(directory).map_err(|error| {
             CatalogError::backend(format!("opening {}: {error}", directory.display()))
         })?;
-        replace_bytes(&dir, name, text.as_bytes()).map_err(|error| {
-            CatalogError::backend(format!("replacing {}: {error}", path.display()))
+        replace_bytes(&dir, name, text.as_bytes()).map_err(|error| match error {
+            // Refused by the storage gate before a byte was written (BUG-0345).
+            StorageError::BelowFloor(_) | StorageError::QuotaExceeded(_) => CatalogError::Refused {
+                detail: format!("replacing {}: {error}", path.display()),
+            },
+            error => CatalogError::backend(format!("replacing {}: {error}", path.display())),
         })
+    }
+
+    /// Writes `tombstone` at `path` and then the index without the record, so every id that is
+    /// gone has one. An index the storage refused leaves the record held, so its tombstone is
+    /// taken back: a tombstone beside a live record would tell a member it was deleted
+    /// (BUG-0345). One that cannot be taken back leaves the outcome to recovery.
+    fn bury<T: Serialize>(
+        &self,
+        path: &Path,
+        tombstone: &Tombstone,
+        index_path: &Path,
+        index: &T,
+    ) -> Result<()> {
+        self.write_index(path, tombstone)?;
+        match self.write_index(index_path, index) {
+            Err(CatalogError::Refused { detail }) => {
+                let taken_back = split(path)
+                    .ok_or_else(|| format!("{} names no file", path.display()))
+                    .and_then(|(directory, name)| {
+                        let dir = Dir::open(directory).map_err(|error| error.to_string())?;
+                        dir.unlink(name).map_err(|error| error.to_string())?;
+                        dir.sync().map_err(|error| error.to_string())
+                    });
+                match taken_back {
+                    Ok(()) => Err(CatalogError::Refused { detail }),
+                    Err(error) => Err(CatalogError::backend(format!(
+                        "{detail}; and its tombstone {} could not be taken back: {error}",
+                        path.display()
+                    ))),
+                }
+            }
+            other => other,
+        }
     }
 
     /// Finds a zone in the index, by whichever way the selector refers to it.
@@ -682,9 +719,8 @@ impl Catalog for FileCatalog {
         let path = self
             .zone_tombstone_path(&found.id)
             .ok_or_else(|| CatalogError::backend("a zone id that is not a GUID"))?;
-        self.write_index(&path, &tombstone)?;
         index.zones.retain(|candidate| candidate.id != found.id);
-        self.write_index(&self.zones_path(), &index)?;
+        self.bury(&path, &tombstone, &self.zones_path(), &index)?;
 
         Ok(found)
     }
@@ -900,9 +936,8 @@ impl Catalog for FileCatalog {
         let path = self
             .ledger_tombstone_path(&owner.id, &found.id)
             .ok_or_else(|| CatalogError::backend("a ledger id that is not a GUID"))?;
-        self.write_index(&path, &tombstone)?;
         index.ledgers.retain(|candidate| candidate.id != found.id);
-        self.write_index(&self.ledgers_path(&owner.id), &index)?;
+        self.bury(&path, &tombstone, &self.ledgers_path(&owner.id), &index)?;
 
         Ok(found)
     }

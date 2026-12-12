@@ -556,7 +556,8 @@ impl CatalogFacade {
                         target: Some(value.target()),
                         value,
                     }),
-                    // A write that failed may have landed: recovery asks the record.
+                    // A write that failed may have landed: recovery asks the record. One the
+                    // storage refused before writing did not, and is closed as failed (BUG-0345).
                     Err(error @ CatalogError::Backend { .. }) => Err(Failure::Indeterminate(error)),
                     Err(error) => Err(Failure::Refused(error)),
                 }
@@ -841,6 +842,14 @@ pub(crate) fn api_error(error: CatalogError) -> ApiError {
                  expected: read it again and retry"
             ),
         ),
+        // Refused before anything was written (BUG-0345): a retry once space returns is served.
+        CatalogError::Refused { detail } => ApiError::new(
+            ErrorClass::Unavailable,
+            codes::common::UNAVAILABLE,
+            "the catalog's storage refused the write, below its floor or past its quota: nothing \
+             was changed",
+        )
+        .with_internal(detail.clone()),
         CatalogError::Backend { detail } => {
             // The generic sentence is the wire's; the detail — which may name paths — is the log's.
             ApiError::new(

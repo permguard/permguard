@@ -247,6 +247,8 @@ pub fn migrate_command(
     action: MigrateAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
+    // A migration acts on a volume: a server that keeps none has nothing here to show (BUG-0347).
+    super::shared::on_volume(server_config, "`migrate` on a volume")?;
     let volume = volume_of(globals)?;
     match action {
         MigrateAction::Status => {

@@ -140,7 +140,8 @@ The commands that work on a stopped server take its configuration, `--server-con
 | verify the audit trails apart            | `host audit copy --out <DIRECTORY>`, then the server's `audit verify` on the copy   |
 | rotate an evidence store's cursor root   | `evidence rotate-cursor-root --store decisions` or `events`, every instance stopped |
 
-`host backup`, `restore`, `migrate plan` and the other commands that read or write a volume answer `storage_backend_unsupported`.
+Given with `--volume` too, they still act on the database: the server reads no volume.
+`host backup`, `restore`, `migrate`, `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
 
 A Data Plane reaches the instances of its Control Plane at the endpoints its configuration names, `host.coordinator_endpoints`, or `PERMGUARD_HOST_COORDINATOR_ENDPOINTS`: one line `<host_id> <endpoint> ...` per Control Plane, each endpoint `https://<host>:<port>`.
 A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; whichever answers proves the same pinned identity.

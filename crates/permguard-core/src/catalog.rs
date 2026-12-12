@@ -473,6 +473,9 @@ pub enum CatalogError {
         selector: String,
         current: u64,
     },
+    /// The store refused the write before making it, below its storage floor or past its quota:
+    /// nothing of the change was made (BUG-0345).
+    Refused { detail: String },
     /// The store itself failed.
     Backend { detail: String },
 }
@@ -510,6 +513,10 @@ impl fmt::Display for CatalogError {
                 f,
                 "the {kind} `{selector}` is at revision {current}, not the one this change \
                  expected: read it again and retry"
+            ),
+            Self::Refused { detail } => write!(
+                f,
+                "the catalog's storage refused the write, so nothing was changed: {detail}"
             ),
             Self::Backend { detail } => write!(f, "the catalog store failed: {detail}"),
         }
