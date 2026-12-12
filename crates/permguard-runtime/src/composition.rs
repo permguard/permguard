@@ -1756,12 +1756,25 @@ impl Composition {
             })?;
         }
 
-        config.validate().with_context(|| {
-            format!(
-                "validating the configuration loaded from {}",
-                config_file.display()
-            )
-        })?;
+        // A value refused from the file is named by its key there, as at load (BUG-0121): the
+        // merged settings say which layer wrote each one, so one the environment or the command
+        // line set keeps its own name (BUG-0379).
+        config
+            .validate()
+            .map_err(|error| {
+                let from_file: Vec<(String, String)> = config
+                    .supplied_settings()
+                    .filter(|(_, _, origin)| *origin == permguard_core::config::SettingOrigin::File)
+                    .map(|(key, value, _)| (key.to_owned(), value.to_owned()))
+                    .collect();
+                named_by_file(error, Some(config_file), &from_file, &[], &[])
+            })
+            .with_context(|| {
+                format!(
+                    "validating the configuration loaded from {}",
+                    config_file.display()
+                )
+            })?;
 
         // The store is built first: everything that needs a secret needs it to exist, the
         // key-encryption key of the `file` custody included (WP-3.2).

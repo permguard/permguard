@@ -171,6 +171,7 @@ permguard test -o json | jq '.failed'
 ```
 
 A run with a failing case exits 2, so a pipeline stops on it.
+Each occurrence's `event.type` is read as the plane reads it: a type the plane does not accept, or a version the partition's manifest does not declare as its input, is refused `event_type_unsupported`, and a version 2 occurrence is decided on a version 2 partition.
 
 ## plan and apply
 

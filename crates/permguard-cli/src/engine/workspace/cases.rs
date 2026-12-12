@@ -1083,7 +1083,17 @@ fn run_temporal(
                 ),
             ));
         };
-        engines.push((name.clone(), engine));
+        // The event version this partition accepts: the one its manifest declares, version 1 when
+        // it declares none, as a plane reads it (TL-5c, BUG-0367).
+        let accepts = compiled
+            .manifest
+            .partitions
+            .get(name)
+            .and_then(|partition| partition.input.as_ref())
+            .map_or(permguard_languages::event::EVENT_TYPE, |input| {
+                input.r#type.as_str()
+            });
+        engines.push((name.clone(), engine, accepts));
     }
 
     // The prior history, in the order the case wrote it, then the occurrence under test.
@@ -1163,30 +1173,68 @@ fn run_temporal(
     // derives a key — so doing it first costs nothing and buys the reset below.
     let mut prepared = Vec::with_capacity(documents.len());
     for (path, document) in &documents {
+        // The type is checked, never obeyed, in a plane's order: one of the registered versions,
+        // the data read as that version, then the version each addressed partition accepts. A
+        // type the plane refuses is never decided here (BUG-0367).
+        let declared = document
+            .get("event")
+            .and_then(|held| held.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !permguard_languages::event::EVENT_TYPES.contains(&declared) {
+            return refused(named(
+                path,
+                format!(
+                    "{}: `{declared}` is not an event type the plane accepts; it accepts {}",
+                    permguard_core::codes::pdp_temporal::EVENT_TYPE_UNSUPPORTED,
+                    permguard_languages::event::EVENT_TYPES
+                        .iter()
+                        .map(|known| format!("`{known}`"))
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                ),
+            ));
+        }
         let Some(body) = document.get("event").and_then(|held| held.get("data")) else {
             return refused(format!(
                 "event_missing: `{path}` carries no `event.data`, which is where an occurrence \
                  lives"
             ));
         };
-        let body: permguard_languages::OccurrenceBody = match serde_json::from_value(body.clone()) {
-            Ok(body) => body,
-            Err(error) => return refused(format!("event_malformed: `{path}`: {error}")),
+        let read = if declared == permguard_languages::event::EVENT_TYPE_V2 {
+            serde_json::from_value::<permguard_languages::OccurrenceBodyV2>(body.clone())
+                .map(|body| body.read())
+        } else {
+            serde_json::from_value::<permguard_languages::OccurrenceBody>(body.clone())
+                .map(|body| body.read())
         };
-        let occurrence = match body.read() {
-            Ok(occurrence) => occurrence,
-            Err(malformed) => {
+        let occurrence = match read {
+            Ok(Ok(occurrence)) => occurrence,
+            Ok(Err(malformed)) => {
                 return refused(named(
                     path,
                     format!("{}: {}", malformed.code, malformed.message),
                 ));
             }
+            Err(error) => return refused(format!("event_malformed: `{path}`: {error}")),
         };
+        if let Some((name, _, accepts)) =
+            engines.iter().find(|(_, _, accepts)| *accepts != declared)
+        {
+            return refused(named(
+                path,
+                format!(
+                    "{}: the partition `{name}` accepts `{accepts}`, and the occurrence is \
+                     `{declared}`",
+                    permguard_core::codes::pdp_temporal::EVENT_TYPE_UNSUPPORTED
+                ),
+            ));
+        }
 
         // Checked by every addressed partition before any of them observes it — the order a plane
         // uses, so a case cannot pass on an occurrence one partition would have refused.
         let mut checked = Vec::with_capacity(engines.len());
-        for (name, engine) in &engines {
+        for (name, engine, _) in &engines {
             // Inside the panic boundary, as a plane enters it.
             let checked_here = languages::guard::contained(|| engine.check(&occurrence))
                 .unwrap_or_else(|_| {
@@ -1229,7 +1277,7 @@ fn run_temporal(
     touched.sort_unstable();
     touched.dedup();
     for history in &touched {
-        for (name, engine) in &engines {
+        for (name, engine, _) in &engines {
             let reset = languages::guard::contained(|| engine.rebuild(history, &[], None))
                 .unwrap_or_else(|_| {
                     Err(permguard_languages::temporal::Refused::new(
@@ -1253,7 +1301,7 @@ fn run_temporal(
     let mut verdicts = Vec::new();
     for (position, (occurrence, checked, history)) in prepared.iter().enumerate() {
         let last = position + 1 == prepared.len();
-        for ((_, engine), held) in engines.iter().zip(checked) {
+        for ((_, engine, _), held) in engines.iter().zip(checked) {
             let applied = languages::guard::contained(|| engine.apply(history, occurrence, held))
                 .unwrap_or_else(|_| {
                     permguard_languages::temporal::Applied::Decided(

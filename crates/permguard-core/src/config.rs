@@ -2913,47 +2913,71 @@ produce: use `EdDSA` or `ES256`"
             return Ok(());
         }
         let connection = &self.storage_connection;
-        for (setting, stated) in [
+        // Each by its key in the configuration file and by its variable: a setting nobody stated
+        // was written in neither, and the operator may use either (BUG-0379).
+        for (key, setting, stated) in [
             (
+                "storage.postgresql.host",
                 SETTING_STORAGE_POSTGRESQL_HOST,
                 connection.postgresql_host.is_some(),
             ),
             (
+                "storage.postgresql.database",
                 SETTING_STORAGE_POSTGRESQL_DATABASE,
                 connection.postgresql_database.is_some(),
             ),
             (
+                "storage.postgresql.user",
                 SETTING_STORAGE_POSTGRESQL_USER,
                 connection.postgresql_user.is_some(),
             ),
             (
+                "storage.s3.endpoint",
                 SETTING_STORAGE_S3_ENDPOINT,
                 connection.s3_endpoint.is_some(),
             ),
-            (SETTING_STORAGE_S3_REGION, connection.s3_region.is_some()),
-            (SETTING_STORAGE_S3_BUCKET, connection.s3_bucket.is_some()),
             (
+                "storage.s3.region",
+                SETTING_STORAGE_S3_REGION,
+                connection.s3_region.is_some(),
+            ),
+            (
+                "storage.s3.bucket",
+                SETTING_STORAGE_S3_BUCKET,
+                connection.s3_bucket.is_some(),
+            ),
+            (
+                "storage.s3.access_key",
                 SETTING_STORAGE_S3_ACCESS_KEY,
                 connection.s3_access_key.is_some(),
             ),
             (
+                "storage.s3.secret_ref",
                 SETTING_STORAGE_S3_SECRET_REF,
                 connection.s3_secret_ref.is_some(),
             ),
         ] {
             if !stated {
-                bail!("the `postgresql-s3` storage backend needs {setting}, and none is stated");
+                bail!(
+                    "the `postgresql-s3` storage backend needs `{key}` in the configuration file \
+                     or {setting} in the environment, and neither is stated"
+                );
             }
         }
         let endpoint = connection.s3_endpoint.as_deref().unwrap_or_default();
-        let in_the_clear = match endpoint.split_once("://") {
-            Some(("https", rest)) if !rest.is_empty() => false,
-            Some(("http", rest)) if !rest.is_empty() => true,
+        let (in_the_clear, rest) = match endpoint.split_once("://") {
+            Some(("https", rest)) if !rest.is_empty() => (false, rest),
+            Some(("http", rest)) if !rest.is_empty() => (true, rest),
             _ => bail!("{SETTING_STORAGE_S3_ENDPOINT} is `https://host:port`, not `{endpoint}`"),
         };
         if in_the_clear {
-            let host = endpoint.split_once("://").map_or("", |(_, rest)| rest);
-            if !(self.development_mode && is_loopback(host.trim_end_matches('/'))) {
+            // The host the client connects to: the URL's authority before its path, after any
+            // user information, which names no host (`http://localhost:1@10.0.0.1`, BUG-0358).
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            if !(self.development_mode && is_loopback(host)) {
                 bail!(
                     "{SETTING_STORAGE_S3_ENDPOINT} is `http://`: a bucket is reached in the clear \
                      only in development and only on a loopback address"
@@ -7395,22 +7419,21 @@ pub(crate) fn parse_allowed(value: &str) -> Result<Vec<AllowedPeer>> {
     Ok(allow)
 }
 
-/// Reports whether an address can only be reached from this host.
+/// Reports whether an address can only be reached from this host: `localhost`, or a loopback IP
+/// address written literally (`127.0.0.0/8`, `::1`), a port or brackets aside.
 ///
-/// Text rather than a parsed address on purpose: this crate holds no socket types, and the question
-/// being asked — *did the deployment write something only this machine can reach* — is answered by
-/// what was written. Anything unrecognised is treated as reachable, which is the safe direction to
-/// be wrong in.
+/// The question being asked — *did the deployment write something only this machine can reach* —
+/// is answered by what was written, and a host name other than `localhost` is whatever DNS says:
+/// `127.example.invalid` is not a loopback address however it starts (BUG-0358). Anything
+/// unrecognised is treated as reachable, which is the safe direction to be wrong in.
 pub(crate) fn is_loopback(address: &str) -> bool {
+    let address = address.trim();
     let host = match address.rsplit_once(':') {
-        Some((host, _)) => host,
-        None => address,
-    }
-    .trim()
-    .trim_start_matches('[')
-    .trim_end_matches(']');
-
-    host == "localhost" || host == "::1" || host.starts_with("127.")
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => address,
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || crate::listener::ip_literal(address).is_some_and(|ip| ip.is_loopback())
 }
 
 /// Whether `text` is a key version: `v` and an integer of at least 1 without leading zeros, in
@@ -7849,6 +7872,39 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// BUG-0358: a loopback address is `localhost` or a loopback IP written literally, never a host
+    /// name that merely starts like one.
+    #[test]
+    fn only_localhost_and_a_literal_loopback_address_are_loopback() {
+        for loopback in [
+            "localhost",
+            "LOCALHOST",
+            "localhost:9000",
+            "127.0.0.1",
+            "127.0.0.1:5432",
+            "127.8.9.10",
+            "::1",
+            "[::1]",
+            "[::1]:9000",
+        ] {
+            assert!(is_loopback(loopback), "{loopback}");
+        }
+        for reachable in [
+            "127.example.invalid",
+            "127.example.invalid:9000",
+            "localhost.example.com",
+            "localhost:1@10.0.0.1",
+            "10.0.0.1",
+            "10.0.0.1:9000",
+            "0.0.0.0:5443",
+            "[::]:5443",
+            "::ffff:10.0.0.1",
+            "",
+        ] {
+            assert!(!is_loopback(reachable), "{reachable}");
+        }
+    }
 
     /// BUG-0218: a refused boolean names every spelling that is read.
     #[test]

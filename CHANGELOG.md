@@ -157,6 +157,19 @@ is cut.
 - **`pull` refuses a policy the workspace's `.permguardignore` hides.**
   A policy another author published under a path an anchored entry such as `/cedar/drafts/` hides was written, then read as the author's deletion, and the next `apply` removed it from the ledger.
   `pull` and `clone` now refuse it, exit `64`, naming the path and the entry, `--resolved` or not, and write nothing (BUG-0364).
+- **`permguard test` reads `event.type` as the plane does.**
+  The offline runner never read it: a request or history event of a type the plane refuses `event_type_unsupported` was decided, and on a version 2 partition every valid version 2 occurrence failed `event_malformed`.
+  An occurrence is now checked in the plane's order: a registered type, its data read as that version, then the version each addressed partition accepts (BUG-0367).
+- **A storage connection value refused from the configuration file is named by its key there.**
+  On `postgresql-s3`, a refused `storage.s3.endpoint`, `storage.s3.encryption` or `storage.postgresql.tls` was reported only by its `PERMGUARD_STORAGE_*` variable, which the operator never set.
+  It is now named as every other value the file sets, `storage.s3.endpoint` in the configuration file and the variable beside it, a value from the environment keeps the variable's name, and a missing one names both (BUG-0379).
+- **A connection in the clear on `postgresql-s3` is accepted only to a loopback address.**
+  The check read text: a host name starting `127.`, such as `127.example.invalid`, and an endpoint whose host followed user information, `http://localhost:1@10.0.0.1`, passed as loopback.
+  Only `localhost` and a loopback IP address written as one are now loopback, for the storage connections and for the binds the same check judges (BUG-0358).
+- **The configuration templates name both storage backends and every storage key.**
+  They said `files` was the one backend of the build; they now list every `storage.postgresql` and `storage.s3` key with its default, and the operations page lists each with its variable (BUG-0359).
+- **The shipped configurations that grant `evidence.read` publicly say so.**
+  Seven of them said the decision and event reads were not granted while their public grant held `evidence.read`: the comment now says that any caller without a credential reads them there, and that a production configuration must not grant it (BUG-0380).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

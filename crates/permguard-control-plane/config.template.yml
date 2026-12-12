@@ -45,7 +45,27 @@ working_dir: /var/lib/permguard/control-plane
 # private: owned by the process's non-root user, directories 0700, files 0600, no symbolic link,
 # nothing mounted inside; from `production` a breach stops the start, below it is logged.
 # storage:
-#   backend: files                    # where this process keeps its state; files is the default and the one backend of this build
+#   backend: files                    # where this process keeps its state: files, the default, or postgresql-s3 for a Control Plane and its Authority Plane
+#   postgresql:                        # on postgresql-s3, the database (PERMGUARD_STORAGE_POSTGRESQL_<KEY>)
+#     host: db.internal                # required
+#     port: 5432                       # 5432 by default
+#     database: permguard              # required
+#     user: permguard                  # required: the role the process connects as
+#     password_ref: postgresql-password # a secret reference to the role's password
+#     schema: permguard                # the schema the tables live in, which must exist
+#     ca: tls/postgresql-ca.pem        # the roots the database's certificate is verified against
+#     pool: 16                         # the connections kept open at most, 16 by default
+#     tls: verified                    # verified, the default, or disabled: only in development and only on a loopback address
+#   s3:                                # on postgresql-s3, the bucket (PERMGUARD_STORAGE_S3_<KEY>)
+#     endpoint: https://s3.internal:9000 # required; http:// only in development and only on a loopback address
+#     region: eu-west-1                # required: the region the signatures name
+#     bucket: permguard                # required
+#     prefix: permguard/               # what every key of the bucket starts with
+#     access_key: AKIAEXAMPLE          # required: the access key id
+#     secret_ref: s3-secret            # required: a secret reference to the secret access key
+#     session_token_ref: s3-session    # a secret reference to the session token of temporary credentials
+#     ca: tls/s3-ca.pem                # the roots the object store's certificate is verified against
+#     encryption: managed              # managed, the default, kms:<key>, or none only under development_mode
 #   volume:
 #     storage_class: fast-ssd          # the storage class the volume comes from
 #     driver: ebs.csi.aws.com          # the driver or provider that attaches it

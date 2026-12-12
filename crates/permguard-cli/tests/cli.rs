@@ -3900,6 +3900,139 @@ fn a_history_event_of_another_store_is_refused_by_its_file() {
     );
 }
 
+/// Rewrites one occurrence of the Dogwood example as version 2: its `logged` and
+/// `request_context` folded into the one `fields` map.
+fn as_version_2(path: &Path) {
+    let mut document: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("read")).expect("JSON");
+    document["event"]["type"] = "permguard.dogwood.event.v2".into();
+    let data = document["event"]["data"]
+        .as_object_mut()
+        .expect("an object");
+    let mut fields = data
+        .remove("logged")
+        .and_then(|logged| logged.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(context) = data
+        .remove("request_context")
+        .and_then(|context| context.as_object().cloned())
+    {
+        for (name, value) in context {
+            fields.entry(name).or_insert(value);
+        }
+    }
+    data.insert("fields".to_owned(), fields.into());
+    std::fs::write(path, document.to_string()).expect("written");
+}
+
+/// The Dogwood example's partition made a version 2 one, with the projections its schemas need;
+/// with `occurrences`, every event and request of it written as version 2 too.
+fn dogwood_example_v2(tag: &str, occurrences: bool) -> PathBuf {
+    let dir = dogwood_example(tag);
+    let manifest = std::fs::read_to_string(dir.join("manifest.yml")).expect("read");
+    let manifest = manifest
+        .replace(
+            "input: { type: permguard.dogwood.event.v1, required: true }",
+            "input: { type: permguard.dogwood.event.v2, required: true }",
+        )
+        .replace(
+            "      - { type: permguard.dogwood.event-schema.v1, required: false }\n",
+            "      - { type: permguard.dogwood.event-schema.v1, required: false }\n      - { type: permguard.dogwood.projections.v1, required: false }\n",
+        );
+    assert!(manifest.contains("projections.v1"), "{manifest}");
+    std::fs::write(dir.join("manifest.yml"), manifest).expect("written");
+    std::fs::write(
+        dir.join("governance/projections.json"),
+        r#"{"history_only": ["requestId", "sessionId"], "request_only": ["system"]}"#,
+    )
+    .expect("written");
+    if occurrences {
+        for folder in ["events", "requests"] {
+            for entry in std::fs::read_dir(dir.join(folder)).expect("listed") {
+                as_version_2(&entry.expect("an entry").path());
+            }
+        }
+    }
+    dir
+}
+
+/// BUG-0367: `permguard test` reads `event.type` as the plane does. A type the plane does not
+/// accept is refused `event_type_unsupported`, on the request and on a history event; a partition
+/// accepts only the version its manifest declares, and a version 2 occurrence is decided on a
+/// version 2 partition.
+#[test]
+fn test_reads_the_event_type_as_the_plane_does() {
+    // A type the plane does not accept, as the request: refused, never a permit.
+    let dir = dogwood_example("test-event-type-request");
+    let read = dir.join("requests/2-read-inside-window.json");
+    let text = std::fs::read_to_string(&read).expect("read");
+    std::fs::write(
+        &read,
+        text.replace("permguard.dogwood.event.v1", "permguard.dogwood.event.v9"),
+    )
+    .expect("written");
+    let output = run(&dir, &["test", "--name", "inside the window"]);
+    let said = stdout(&output);
+    assert!(
+        said.contains("event_type_unsupported: `permguard.dogwood.event.v9` is not an event type"),
+        "{said}"
+    );
+    assert!(said.contains("1 case(s), 0 passed, 1 failed"), "{said}");
+    assert_ne!(output.status.code(), Some(0));
+
+    // The same type on a history event: that event's refusal, named by its file.
+    let dir = dogwood_example("test-event-type-history");
+    let response = dir.join("events/2-login-response.json");
+    let text = std::fs::read_to_string(&response).expect("read");
+    std::fs::write(
+        &response,
+        text.replace("permguard.dogwood.event.v1", "permguard.dogwood.event.v9"),
+    )
+    .expect("written");
+    let output = run(&dir, &["test", "--name", "inside the window"]);
+    let said = stdout(&output);
+    assert!(
+        said.contains("the history event `")
+            && said.contains("2-login-response.json`: event_type_unsupported"),
+        "{said}"
+    );
+    assert_ne!(output.status.code(), Some(0));
+
+    // A version 2 occurrence on a version 1 partition is refused.
+    let dir = dogwood_example("test-event-type-v2-on-v1");
+    as_version_2(&dir.join("requests/2-read-inside-window.json"));
+    let output = run(&dir, &["test", "--name", "inside the window"]);
+    let said = stdout(&output);
+    assert!(
+        said.contains(
+            "event_type_unsupported: the partition `governance` accepts \
+             `permguard.dogwood.event.v1`, and the occurrence is `permguard.dogwood.event.v2`"
+        ),
+        "{said}"
+    );
+
+    // A version 2 partition refuses the version 1 occurrences...
+    let dir = dogwood_example_v2("test-event-type-v1-on-v2", false);
+    let output = run(&dir, &["test"]);
+    let said = stdout(&output);
+    assert!(
+        said.contains(
+            "event_type_unsupported: the partition `governance` accepts \
+             `permguard.dogwood.event.v2`, and the occurrence is `permguard.dogwood.event.v1`"
+        ),
+        "{said}"
+    );
+    assert!(said.contains("9 case(s), 0 passed, 9 failed"), "{said}");
+
+    // ...and decides the same occurrences written as version 2 as the example's cases say. The
+    // three left as version 1, the example's refusals, stay refused for their version.
+    let dir = dogwood_example_v2("test-event-type-v2-on-v2", true);
+    let output = run(&dir, &["test"]);
+    let said = stdout(&output);
+    assert!(said.contains("9 case(s), 6 passed, 3 failed"), "{said}");
+    assert!(!said.contains("event_malformed"), "{said}");
+}
+
 /// BUG-0294, DEC-0008: under `-o json` or `-o yaml`, a command line clap refuses is the same
 /// `{class, code, message}` document every other refusal is, wherever `-o` is written; without
 /// `-o` it is clap's text, and help and version are unchanged.

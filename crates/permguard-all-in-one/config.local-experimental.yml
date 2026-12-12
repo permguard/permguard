@@ -43,7 +43,8 @@ host:
   # never journaled. A production deployment declares none.
   # The catalog, the pushes and the evidence reads on the Control Plane; on the Data Plane the
   # decisions and the temporal submissions `examples/dogwood-session-access` makes with
-  # `submit.sh` (BUG-0173).
+  # `submit.sh` (BUG-0173). With `evidence.read` here, any caller without a credential reads the
+  # decisions and events of every zone: a production configuration must not grant it (BUG-0380).
   authz:
     public:
       - operations: [catalog.read, catalog.write, policy.push, evidence.read]

@@ -125,6 +125,31 @@ Several instances then serve behind one address, and any of them answers any req
 A Data Plane keeps its own volume, as always.
 
 Before the first start the operator creates the database, a user that may create tables in it, or in the schema `storage.postgresql.schema` names, which must exist, and the bucket.
+
+The database and the bucket are named under `storage.postgresql` and `storage.s3`, each key also as the variable beside it.
+A connection in the clear is accepted only under `development_mode`, and only to `localhost` or a loopback IP address written as one.
+
+| Key                               | Variable                                    | Default or meaning                                                                   |
+| --------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `storage.postgresql.host`         | `PERMGUARD_STORAGE_POSTGRESQL_HOST`         | required                                                                             |
+| `storage.postgresql.port`         | `PERMGUARD_STORAGE_POSTGRESQL_PORT`         | `5432`                                                                               |
+| `storage.postgresql.database`     | `PERMGUARD_STORAGE_POSTGRESQL_DATABASE`     | required                                                                             |
+| `storage.postgresql.user`         | `PERMGUARD_STORAGE_POSTGRESQL_USER`         | required: the role the process connects as                                           |
+| `storage.postgresql.password_ref` | `PERMGUARD_STORAGE_POSTGRESQL_PASSWORD_REF` | a secret reference to the role's password                                            |
+| `storage.postgresql.schema`       | `PERMGUARD_STORAGE_POSTGRESQL_SCHEMA`       | the schema the tables live in, which must exist                                      |
+| `storage.postgresql.ca`           | `PERMGUARD_STORAGE_POSTGRESQL_CA`           | the roots the database's certificate is verified against                             |
+| `storage.postgresql.pool`         | `PERMGUARD_STORAGE_POSTGRESQL_POOL`         | `16`: the connections kept open at most                                              |
+| `storage.postgresql.tls`          | `PERMGUARD_STORAGE_POSTGRESQL_TLS`          | `verified`; `disabled` only in development, to a loopback address                    |
+| `storage.s3.endpoint`             | `PERMGUARD_STORAGE_S3_ENDPOINT`             | required, `https://host:port`; `http://` only in development, to a loopback address  |
+| `storage.s3.region`               | `PERMGUARD_STORAGE_S3_REGION`               | required: the region the signatures name                                             |
+| `storage.s3.bucket`               | `PERMGUARD_STORAGE_S3_BUCKET`               | required                                                                             |
+| `storage.s3.prefix`               | `PERMGUARD_STORAGE_S3_PREFIX`               | what every key of the bucket starts with                                             |
+| `storage.s3.access_key`           | `PERMGUARD_STORAGE_S3_ACCESS_KEY`           | required: the access key id                                                          |
+| `storage.s3.secret_ref`           | `PERMGUARD_STORAGE_S3_SECRET_REF`           | required: a secret reference to the secret access key                                |
+| `storage.s3.session_token_ref`    | `PERMGUARD_STORAGE_S3_SESSION_TOKEN_REF`    | a secret reference to the session token of temporary credentials                     |
+| `storage.s3.ca`                   | `PERMGUARD_STORAGE_S3_CA`                   | the roots the object store's certificate is verified against                         |
+| `storage.s3.encryption`           | `PERMGUARD_STORAGE_S3_ENCRYPTION`           | `managed`, with the bucket's keys; `kms:<key>`; `none` only under `development_mode` |
+
 Permguard creates and upgrades its own tables at start, one instance at a time; a database whose tables are newer than the server refuses the start and is not changed.
 
 An instance is ready only while the database and the bucket answer.

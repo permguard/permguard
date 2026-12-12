@@ -2969,21 +2969,27 @@ fn test_the_shared_backend_is_told_where_its_database_and_bucket_are() {
         Ok(()) => String::new(),
         Err(error) => format!("{error:#}"),
     };
-    // What the backend needs, one at a time.
-    for missing in [
-        SETTING_STORAGE_POSTGRESQL_HOST,
-        SETTING_STORAGE_POSTGRESQL_DATABASE,
-        SETTING_STORAGE_POSTGRESQL_USER,
-        SETTING_STORAGE_S3_ENDPOINT,
-        SETTING_STORAGE_S3_REGION,
-        SETTING_STORAGE_S3_BUCKET,
-        SETTING_STORAGE_S3_ACCESS_KEY,
-        SETTING_STORAGE_S3_SECRET_REF,
+    // What the backend needs, one at a time, each by its key in the file and by its variable
+    // (BUG-0379).
+    for (key, missing) in [
+        ("storage.postgresql.host", SETTING_STORAGE_POSTGRESQL_HOST),
+        (
+            "storage.postgresql.database",
+            SETTING_STORAGE_POSTGRESQL_DATABASE,
+        ),
+        ("storage.postgresql.user", SETTING_STORAGE_POSTGRESQL_USER),
+        ("storage.s3.endpoint", SETTING_STORAGE_S3_ENDPOINT),
+        ("storage.s3.region", SETTING_STORAGE_S3_REGION),
+        ("storage.s3.bucket", SETTING_STORAGE_S3_BUCKET),
+        ("storage.s3.access_key", SETTING_STORAGE_S3_ACCESS_KEY),
+        ("storage.s3.secret_ref", SETTING_STORAGE_S3_SECRET_REF),
     ] {
         let (result, _) = with(&[(missing, "")], true);
         let refused = refusal(result);
         assert!(
-            refused.contains(&format!("needs {missing}")),
+            refused.contains(&format!(
+                "needs `{key}` in the configuration file or {missing} in the environment"
+            )),
             "{missing}: {refused}"
         );
     }
@@ -3036,7 +3042,33 @@ fn test_the_shared_backend_is_told_where_its_database_and_bucket_are() {
             false,
             true,
         ),
-    ] {
+    ]
+    .into_iter()
+    // A loopback address is `localhost` or a loopback IP written literally; a host name that
+    // starts like one, or a URL whose host follows user information, is not (BUG-0358).
+    .chain(
+        [
+            ("http://localhost:9000", false),
+            ("http://[::1]:9000", false),
+            ("http://127.0.0.1:9000/bucket", false),
+            ("http://127.example.invalid:9000", true),
+            ("http://localhost:1@10.0.0.1", true),
+            ("http://10.0.0.1:9000", true),
+        ]
+        .map(|(endpoint, refused)| (vec![(SETTING_STORAGE_S3_ENDPOINT, endpoint)], true, refused)),
+    )
+    .chain(
+        ["127.example.invalid", "localhost", "::1", "10.0.0.1"].map(|host| {
+            (
+                vec![
+                    (SETTING_STORAGE_POSTGRESQL_TLS, "disabled"),
+                    (SETTING_STORAGE_POSTGRESQL_HOST, host),
+                ],
+                true,
+                !matches!(host, "localhost" | "::1"),
+            )
+        }),
+    ) {
         let (result, _) = with(&changes, development);
         let text = refusal(result);
         let in_the_clear = text.contains("in the clear") || text.contains("https://host:port");

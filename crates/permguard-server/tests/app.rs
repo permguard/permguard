@@ -278,6 +278,71 @@ async fn test_a_process_that_serves_the_data_plane_is_refused_on_the_shared_back
     );
 }
 
+/// BUG-0379: a storage connection value refused from the configuration file is named by its key
+/// there, as every other value the file sets (BUG-0121), not by a variable nobody set.
+#[tokio::test]
+async fn test_a_storage_value_refused_from_the_file_is_named_by_its_key() {
+    let shared = |postgresql: &str, s3: &str| {
+        format!(
+            "{SERVABLE}storage:\n  backend: postgresql-s3\n  postgresql:\n    database: permguard\n    user: permguard\n{postgresql}  s3:\n    region: eu-west-1\n    bucket: permguard\n    access_key: AKIA\n    secret_ref: s3-secret\n{s3}operations:\n  keys:\n    custody: file\n    kek_ref: kek\n"
+        )
+    };
+    let adapter = |_: &permguard_core::Config,
+                   _: Option<&dyn permguard_core::secrets::SecretStore>|
+     -> anyhow::Result<permguard_host::backend::Shared> {
+        anyhow::bail!("the adapter was asked to open the backend")
+    };
+    for (tag, postgresql, s3, named) in [
+        (
+            "storage-endpoint",
+            "    host: db.internal\n",
+            "    endpoint: ftp://127.0.0.1:41691\n",
+            "`storage.s3.endpoint` in the configuration file",
+        ),
+        (
+            "storage-encryption",
+            "    host: db.internal\n",
+            "    endpoint: https://s3.internal:9000\n    encryption: aes\n",
+            "`storage.s3.encryption` in the configuration file",
+        ),
+        (
+            "storage-tls",
+            "    host: db.example.com\n    tls: disabled\n",
+            "    endpoint: https://s3.internal:9000\n",
+            "`storage.postgresql.tls` in the configuration file",
+        ),
+    ] {
+        let path = config_file(tag, &shared(postgresql, s3));
+        let refused = app()
+            .with_shared_backend(adapter)
+            .dispatch_to(&serve_action(&path), &mut Vec::new())
+            .await
+            .expect_err("the value is refused");
+        let said = format!("{refused:#}");
+        assert!(said.contains(named), "{tag}: {said}");
+        assert!(!said.contains("asked to open"), "{tag}: {said}");
+    }
+
+    // A key nobody wrote is named by its key and by its variable.
+    let path = config_file(
+        "storage-missing",
+        &shared("", "    endpoint: https://s3.internal:9000\n"),
+    );
+    let refused = app()
+        .with_shared_backend(adapter)
+        .dispatch_to(&serve_action(&path), &mut Vec::new())
+        .await
+        .expect_err("the host is missing");
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains(
+            "needs `storage.postgresql.host` in the configuration file or \
+             PERMGUARD_STORAGE_POSTGRESQL_HOST in the environment"
+        ),
+        "{said}"
+    );
+}
+
 #[tokio::test]
 async fn test_volume_claim_moves_the_generation_forward_and_never_back() {
     let volume = env::temp_dir().join(format!(
