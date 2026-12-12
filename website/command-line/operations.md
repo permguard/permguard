@@ -282,6 +282,7 @@ permguard host members control release [OPTIONS] --reason <REASON>
 | `--pin-fingerprint <FP>`           | `join`: the coordinator's epoch-1 fingerprint received out of band              |
 | `--name <NAME>`, `--group <GROUP>` | the member's name, `a-z`, `0-9`, `-`, `_`, `.`; a group, repeated for several   |
 | `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                      |
+| `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it      |
 | `--assurance-result <FILE>`        | `approve`: a closed JSON `AssuranceOffer` file                                  |
 | `--expected-revision <N>`          | the membership revision the operator read                                       |
 | `--reason <REASON>`                | the accountable reason for the transition                                       |

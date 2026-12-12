@@ -1260,6 +1260,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             id,
             expected_revision,
             narrow,
+            lease_policy,
             assurance_result,
             name,
             groups,
@@ -1267,6 +1268,10 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             let narrow = narrow
                 .as_deref()
                 .map(|path| read_json(&rooted_file(globals, path), "membership narrowing"))
+                .transpose()?;
+            let lease_policy = lease_policy
+                .as_deref()
+                .map(|path| read_json(&rooted_file(globals, path), "lease policy"))
                 .transpose()?;
             let assurance: Option<AssuranceOffer> = assurance_result
                 .as_deref()
@@ -1279,7 +1284,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                         request_id: request_id(),
                         expected_revision,
                         narrow,
-                        lease_policy: None,
+                        lease_policy,
                         assurance,
                         name,
                         groups: (!groups.is_empty()).then_some(groups),

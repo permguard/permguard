@@ -2590,6 +2590,9 @@ pub enum MembersAction {
         /// A closed JSON `NarrowView` file.
         #[arg(long, value_name = "FILE")]
         narrow: Option<PathBuf>,
+        /// A closed JSON `LeasePolicy` file: the lease policy the manifest signs; the default policy without it.
+        #[arg(long, value_name = "FILE")]
+        lease_policy: Option<PathBuf>,
         /// A closed JSON `AssuranceOffer` file.
         #[arg(long, value_name = "FILE")]
         assurance_result: Option<PathBuf>,

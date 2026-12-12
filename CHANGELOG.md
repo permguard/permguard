@@ -67,6 +67,8 @@ is cut.
   The lease policy's `offline_grace_seconds`, "how long a member keeps serving unreached", was never applied: a data plane cut off from its coordinator served its mirrors for as long as `mirrors.expire_after` allowed, by default forever, and nothing said the task was offline.
   Once the last lease a member kept for a `policy.mirror` task has expired and the grace counted from its issue has passed, the round marks the task's mirrors, `sync.mirror_lapsed` at WARN: their ledgers are refused `ledger_expired`, naming the grace, they count as unservable for readiness, and the round that leases the task again serves them again.
   The default grace is 86400 seconds; a task this Host never leased, or leased under another incarnation, is not bounded by it (BUG-0437).
+- **`host members approve --lease-policy <FILE>` sets the lease policy the manifest signs.**
+  The contract's `ApproveMemberBody.lease_policy` had no flag, so every membership approved from the command line signed the default policy and its offline grace could not be chosen; the flag takes a closed JSON `LeasePolicy` file, and without it the default is signed as before (BUG-0437).
 - **An offline command given a `postgresql-s3` server configuration never acts on the volume it is also given.**
   `host holds add|release|list|verify`, `host identity reset plan|run` and `migrate status` with `--volume` and a `--server-config` naming `postgresql-s3` acted on the directory, where that server never looks, and reported success.
   They now answer `storage_backend_unsupported` and leave the volume as it was; `host identity provision` and `host grants bootstrap` act on the database, as they did without `--volume` (BUG-0347).
