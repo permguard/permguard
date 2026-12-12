@@ -854,7 +854,7 @@ impl super::service::Coordinating {
         // pass suspends; it names the superseded epoch, so its first message ends it.
         if self
             .store
-            .dormancy(&id, now)
+            .dormancy(&id, now, self.time.downtime())
             .map_err(|error| refusal(codes::common::UNAVAILABLE, error.to_string()))?
             .is_some()
         {

@@ -223,6 +223,10 @@ is cut.
   A listing refused with a coordinator's code, `task_busy` or `rate_limited`, was logged `sync.server_unreachable` and counted among the coordinators that did not answer.
   It is now logged `sync.server_refused` with its code, counted apart in `sync.round` (`refused`), named in the `sync` service's backoff reason, and the plane's readiness says the coordinator refused the round.
   The coordinator, which logged nothing of a message it refused over the task's rate, now logs each at WARN (`host.task_message_refused`) (BUG-0434, BUG-0435).
+- **A coordinator's own outage no longer makes its members dormant.**
+  Dormancy counted the time since the coordinator last issued a lease, its own downtime included, so a coordinator down longer than a membership's `dormant_after_seconds` suspended the membership at its first pass after the start, and refused the lease of a member that had dialed it throughout: the member stopped mirroring until an operator resumed it.
+  The outage that preceded the start, from the clock's high-water mark the previous process left to the start, is no longer counted as silence: back from it, a member has its threshold again, and one that never opens a session is suspended a threshold of running time later.
+  A member whose `policy.mirror` membership is suspended no longer logs that it serves nothing while it serves the mirrors it holds (`sync.no_task`) (BUG-0438).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

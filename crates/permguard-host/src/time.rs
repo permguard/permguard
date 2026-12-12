@@ -169,6 +169,25 @@ impl std::fmt::Display for ClockAnomaly {
 
 impl std::error::Error for ClockAnomaly {}
 
+/// The span before this process started in which the volume holds no sign of the Host running:
+/// from the high-water mark a previous process left to this start. The mark is written at most
+/// [`PERSIST_EVERY`] behind the clock, so the span covers the outage and may start up to that much
+/// before it; it never misses any of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Downtime {
+    /// The high-water mark the previous process left, seconds since the epoch.
+    pub from: u64,
+    /// This process's start, seconds since the epoch.
+    pub until: u64,
+}
+
+impl Downtime {
+    /// How much of `since..now` the Host was down, in seconds.
+    pub fn within(&self, since: u64, now: u64) -> u64 {
+        self.until.min(now).saturating_sub(self.from.max(since))
+    }
+}
+
 /// What changed in the guard's state, as an [`Observer`] is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transition {
@@ -211,6 +230,8 @@ pub struct TimeGuard {
     bound: Duration,
     state: Mutex<State>,
     store: Option<Arc<dyn ClockMark>>,
+    /// The outage that preceded this process, read from the mark at its start.
+    downtime: Option<Downtime>,
     observers: Mutex<Vec<Arc<dyn Observer>>>,
     /// Held while transitions are delivered, so observers hear them one at a time and in order.
     delivering: Mutex<()>,
@@ -246,6 +267,7 @@ impl TimeGuard {
                 pending: std::collections::VecDeque::new(),
             }),
             store: None,
+            downtime: None,
             observers: Mutex::new(Vec::new()),
             delivering: Mutex::new(()),
         }
@@ -284,6 +306,7 @@ impl TimeGuard {
         let remedy = mark.remedy();
         let mut guard = Self::new(wall, monotonic, bound);
         guard.store = Some(mark);
+        let mut downtime = None;
         {
             let state = guard
                 .state
@@ -310,10 +333,16 @@ impl TimeGuard {
                     );
                     state.anomaly = Some(anomaly);
                     state.anomaly_mono = state.anchor_mono;
+                } else if mark < state.anchor_wall {
+                    downtime = Some(Downtime {
+                        from: u64::try_from(mark).unwrap_or(0),
+                        until: u64::try_from(state.anchor_wall).unwrap_or(0),
+                    });
                 }
                 state.high_water = state.high_water.max(mark);
             }
         }
+        guard.downtime = downtime;
         let high_water = guard
             .state
             .get_mut()
@@ -387,6 +416,13 @@ impl TimeGuard {
     /// [`TimeGuard::now`] as unsigned seconds, for the stores that keep them so.
     pub fn now_secs(&self) -> u64 {
         u64::try_from(self.now()).unwrap_or(0)
+    }
+
+    /// The outage that preceded this process: none at a first start, for a guard that keeps no
+    /// mark, or when the clock reads behind the mark. What the dormancy of the memberships this
+    /// Host coordinates does not count as their silence (BUG-0438).
+    pub fn downtime(&self) -> Option<Downtime> {
+        self.downtime
     }
 
     /// Monotonic time since the guard's origin: the measure of an already-open session or window.
@@ -701,6 +737,52 @@ mod tests {
                 }
             ]
         );
+    }
+
+    /// BUG-0438: a guard opened over a mark a previous process left knows the outage between the
+    /// mark and its start; a first start, and a clock behind the mark, know none.
+    #[test]
+    fn a_restart_knows_the_outage_since_the_mark_a_previous_process_left() {
+        let root = std::env::temp_dir().join(format!(
+            "permguard-host-downtime-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let profile = permguard_core::assurance::AssuranceProfile::Development;
+        let open = |at: i64| {
+            let volume = Volume::claim(&root, profile).expect("claimed");
+            let guard = TimeGuard::open(
+                Arc::new(files::FileClockMark::open(&volume).expect("the mark opens")),
+                Arc::new(ManualClock::at(at)),
+                Arc::new(ManualMonotonic::default()),
+                BOUND,
+            )
+            .expect("opened");
+            guard.downtime()
+        };
+        assert_eq!(open(START), None, "a first start follows no outage");
+        assert_eq!(
+            open(START + 500),
+            Some(Downtime {
+                from: u64::try_from(START).expect("in range"),
+                until: u64::try_from(START + 500).expect("in range"),
+            })
+        );
+        assert_eq!(
+            open(START + 499),
+            None,
+            "a clock behind the mark knows no outage"
+        );
+        let downtime = Downtime {
+            from: 100,
+            until: 200,
+        };
+        assert_eq!(downtime.within(0, 1_000), 100);
+        assert_eq!(downtime.within(150, 1_000), 50);
+        assert_eq!(downtime.within(0, 120), 20);
+        assert_eq!(downtime.within(250, 1_000), 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

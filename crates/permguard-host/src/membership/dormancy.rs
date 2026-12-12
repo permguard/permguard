@@ -19,6 +19,12 @@
 //! never earlier than the highest wall time the volume keeps, so a clock set back never shortens a
 //! dormancy. A lease asked past the threshold is refused before the pass suspends, so the pass's
 //! cadence opens no window.
+//!
+//! Silence is counted only while the coordinator runs: the outage that preceded its start
+//! ([`TimeGuard::downtime`](crate::time::TimeGuard::downtime)) is not a member's silence, since a
+//! member that dialed it throughout could not be heard (BUG-0438). A coordinator back from an
+//! outage longer than a membership's threshold therefore leaves the member that time again, from
+//! the start, to open a session; one that never does is suspended a threshold after the start.
 
 use super::record::{Role, Status};
 use super::service::Coordinating;
@@ -69,8 +75,14 @@ impl Store {
         Ok(Some(since))
     }
 
-    /// What the dormancy of `id` calls for at `now`, under the thresholds its manifest signs.
-    pub fn dormancy(&self, id: &[u8; 16], now: u64) -> Result<Option<Due>, MembershipError> {
+    /// What the dormancy of `id` calls for at `now`, under the thresholds its manifest signs, the
+    /// coordinator's `downtime` not counted as silence.
+    pub fn dormancy(
+        &self,
+        id: &[u8; 16],
+        now: u64,
+        downtime: Option<crate::time::Downtime>,
+    ) -> Result<Option<Due>, MembershipError> {
         let Some(held) = self.membership(id) else {
             return Ok(None);
         };
@@ -85,7 +97,8 @@ impl Store {
         let Some(since) = self.dormant_since(id)? else {
             return Ok(None);
         };
-        let silent = now.saturating_sub(since);
+        let down = downtime.map_or(0, |downtime| downtime.within(since, now));
+        let silent = now.saturating_sub(since).saturating_sub(down);
         let policy = &manifest.lease_policy;
         Ok(if silent >= policy.revoke_after_seconds {
             Some(Due::Revoke)
@@ -125,7 +138,7 @@ impl Coordinating {
     /// Applies what the dormancy of `id` calls for now; answers whether it moved it.
     pub fn dormancy_of(&self, id: &[u8; 16]) -> Result<bool, MembershipError> {
         let now = self.time.now_secs();
-        let Some(due) = self.store.dormancy(id, now)? else {
+        let Some(due) = self.store.dormancy(id, now, self.time.downtime())? else {
             return Ok(false);
         };
         let coordinator = self.coordinator();

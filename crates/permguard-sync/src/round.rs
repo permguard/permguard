@@ -224,12 +224,15 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         ignored.extend(tasks.ignored_memberships());
         if held.is_empty() {
             // Not a failure: a plane not yet enrolled holds no task, and refuses every ledger as
-            // one it does not serve. Said every round, so it is never mistaken for a quiet plane.
+            // one it does not serve; one whose membership is suspended holds no active task, and
+            // keeps serving the mirrors it has, which no round moves (BUG-0438). Said every round,
+            // so it is never mistaken for a quiet plane.
             warn!(
                 event.name = "sync.no_task",
                 component = COMPONENT,
-                "this Host holds no `policy.mirror` task: it mirrors and serves nothing until it is \
-                 enrolled with a Control Plane's Host (`permguard host members join`)"
+                "this Host holds no active `policy.mirror` task: it mirrors nothing, and serves only \
+                 the mirrors it already holds, until it is enrolled with a Control Plane's Host \
+                 (`permguard host members join`) or its membership is resumed"
             );
         }
         context.selections.report_unmatched(&held);
