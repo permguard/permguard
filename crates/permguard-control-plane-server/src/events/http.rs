@@ -625,6 +625,13 @@ mod openapi {
         for value in &values {
             doc.check_json("Record", value);
         }
+        // A record carried into another run names where it was first written (BUG-0398); the
+        // place is closed, as the producer is.
+        let mut carried = values[0].clone();
+        carried["stream"]["producer"]["carried_from"] = json!({"instance": "inst-1", "seq": 3});
+        doc.check_json("Record", &carried);
+        carried["stream"]["producer"]["carried_from"]["extra"] = json!(1);
+        assert!(!doc.accepts_json("Record", &carried));
         // The producer and stream identities, as a typed value serialises them.
         doc.check("Stream", &stream());
         doc.check("Producer", &stream().producer);

@@ -603,6 +603,13 @@ mod openapi {
         for value in &values {
             doc.check_json("Record", value);
         }
+        // A record carried into another run names where it was first written (BUG-0398); the
+        // place is closed, as the stream is.
+        let mut carried = values[2].clone();
+        carried["stream"]["carried_from"] = json!({"instance": "inst-1", "seq": 3});
+        doc.check_json("Record", &carried);
+        carried["stream"]["carried_from"]["extra"] = json!(1);
+        assert!(!doc.accepts_json("Record", &carried));
         for outcome in [
             Outcome::Permit,
             Outcome::Deny,
