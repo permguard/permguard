@@ -75,6 +75,12 @@ is cut.
 - **A held key activation names the memberships it waits for.**
   A prepublished key of a pinned ring past its window waits until every membership holds its pin, and only an INFO line without names said so.
   `host status` now lists `keys.<ring>.activation` under `degraded` with the epoch, when it fell due and the memberships that have not pinned it, and `host.keys.activation_held` carries them in `memberships`; the entry clears once the key takes over (BUG-0439).
+- **A Host running both Planes reads its first decisions once.**
+  The local `decisions.ship` task, first to cover a stream whose first run no membership fenced, rolled that run over and carried its records into its own run, while it reads every run, so its Control Plane, `decisions list`, `decisions export` and Permguard Admin showed each of those decisions twice.
+  The local task no longer carries a run it reads itself; a membership's task still carries one, as before (BUG-0408).
+- **A member restored `dr` from a backup taken while it shipped ships again.**
+  A coordinator holding more of the run the restore ended than the snapshot kept, the case the restore's rollover exists for, stopped the subscription `ack_ahead`, and nothing of the stream, the successors included, shipped again.
+  The restore now names the runs it ends, and such an answer counts the run as shipped, logged `host.stream.restore_ended_run_ahead` at WARN, so the successors ship; an answer past any other run is still `ack_ahead` (BUG-0410).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

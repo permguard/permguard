@@ -467,6 +467,9 @@ pub(super) fn acknowledged_by(
 const CARRY: &str = "CARRY";
 /// The runs a stream carried into a fenced successor (BUG-0115): `{1 [run]}`.
 const CARRIED: &str = "CARRIED";
+/// The runs a `dr` restore ended (BUG-0410): `{1 [run]}`. A coordinator may hold more of one
+/// than the snapshot kept, which is what the restore's rollover is for.
+const RESTORE_ENDED: &str = "RESTORE_ENDED";
 /// How many records a carry reads at a time.
 const CARRY_PAGE: usize = 256;
 
@@ -487,28 +490,43 @@ fn decode_carry(bytes: &[u8]) -> Result<([u8; 16], u64, u64), StreamError> {
     Ok((run, through, done.min(through)))
 }
 
-fn encode_carried(runs: &[[u8; 16]]) -> Result<Vec<u8>, StreamError> {
+fn encode_runs(runs: &[[u8; 16]]) -> Result<Vec<u8>, StreamError> {
     encode(vec![(
         1,
         Value::Array(runs.iter().map(|run| Value::Bytes(run.to_vec())).collect()),
     )])
 }
 
-/// The runs `dir`'s stream carried into a fenced successor (BUG-0115).
-pub(super) fn carried_runs(dir: &Dir) -> Result<Vec<[u8; 16]>, StreamError> {
-    let Some(bytes) = read_view(dir, CARRIED, format::VIEW)? else {
+/// The runs the view `name` of `dir`'s stream lists, `what` naming them in an error.
+fn runs_view(dir: &Dir, name: &str, what: &'static str) -> Result<Vec<[u8; 16]>, StreamError> {
+    let Some(bytes) = read_view(dir, name, format::VIEW)? else {
         return Ok(Vec::new());
     };
-    let mut map = Map::read(&bytes, "a stream's carried runs")?;
+    let mut map = Map::read(&bytes, what)?;
     let mut runs = Vec::new();
     for value in map.array(1)? {
         let Value::Bytes(bytes) = value else {
-            return Err(StreamError::Invalid("a carried run is 16 bytes".to_owned()));
+            return Err(StreamError::Invalid(format!("{what}: a run is 16 bytes")));
         };
-        runs.push(super::super::codec::fixed(bytes, "a carried run")?);
+        runs.push(super::super::codec::fixed(bytes, what)?);
     }
     map.finish()?;
     Ok(runs)
+}
+
+/// The runs `dir`'s stream carried into a fenced successor (BUG-0115).
+pub(super) fn carried_runs(dir: &Dir) -> Result<Vec<[u8; 16]>, StreamError> {
+    runs_view(dir, CARRIED, "a stream's carried runs")
+}
+
+/// Names `run` of `dir`'s stream as ended by a `dr` restore (BUG-0410), before it is rolled over.
+pub(super) fn note_restore_ended(dir: &Dir, run: [u8; 16]) -> Result<(), StreamError> {
+    let mut ended = runs_view(dir, RESTORE_ENDED, "a stream's runs a restore ended")?;
+    if !ended.contains(&run) {
+        ended.push(run);
+        replace_view(dir, RESTORE_ENDED, format::VIEW, &encode_runs(&ended)?)?;
+    }
+    Ok(())
 }
 
 /// Whether a subscription of `membership_id` reads a run fenced by `fence` (DEC-0034 option A):
@@ -646,11 +664,15 @@ impl<C: RecordCodec> Producer<C> {
             // The open run no membership fenced, with records, when the Plane can rewrite them and
             // no local task reads them already: carried into the run this subscription fences, so
             // what was recorded before the first membership reaches its coordinator (BUG-0115).
+            // The local task reads every run, so a run it rolls over itself, as the first
+            // subscription of the stream, is never carried: it would read each record twice
+            // (BUG-0408).
             let carry = {
                 let writer = physical.writer();
-                let local = subscriptions_held(&writer.dir)?
-                    .iter()
-                    .any(|held| held.membership_id == LOCAL_MEMBERSHIP);
+                let local = subscribed.membership_id == LOCAL_MEMBERSHIP
+                    || subscriptions_held(&writer.dir)?
+                        .iter()
+                        .any(|held| held.membership_id == LOCAL_MEMBERSHIP);
                 writer
                     .run
                     .as_ref()
@@ -752,12 +774,7 @@ impl<C: RecordCodec> Producer<C> {
         let mut carried = carried_runs(&writer.dir)?;
         if !carried.contains(&run) {
             carried.push(run);
-            replace_view(
-                &writer.dir,
-                CARRIED,
-                format::VIEW,
-                &encode_carried(&carried)?,
-            )?;
+            replace_view(&writer.dir, CARRIED, format::VIEW, &encode_runs(&carried)?)?;
         }
         writer.dir.unlink(CARRY)?;
         drop(writer);
@@ -1724,12 +1741,12 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         let signer = self.signer_ring().map_err(wrap)?;
         let physical = self.stream_of(resource).map_err(wrap)?;
         // What was sealed of the run: no consumer holds more than it was sent (after the review).
-        let sealed = physical
+        let (last, sealed) = physical
             .runs(signer, &self.descriptor)
             .map_err(wrap)?
             .into_iter()
             .find(|(run, ..)| *run == shipment.run)
-            .map_or(0, |(.., sealed)| sealed);
+            .map_or((0, 0), |(_, _, last, sealed)| (last, sealed));
         let go_on = {
             let writer = physical.writer();
             let mut subscription =
@@ -1738,6 +1755,14 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     .unwrap_or_else(|| Subscription::new(subscribed));
             let held = subscription.acked(&shipment.run);
             let stopped_before = matches!(subscription.state, SubscriptionState::Stopped { .. });
+            let restore_ended = answer.acked > sealed
+                && runs_view(
+                    &writer.dir,
+                    RESTORE_ENDED,
+                    "a stream's runs a restore ended",
+                )
+                .map_err(wrap)?
+                .contains(&shipment.run);
             // A coordinator restored from a snapshot answers under a new boot id with what it
             // held then (WP-7.9b): the first answer below the ack under another incarnation.
             let restored = match (
@@ -1758,6 +1783,23 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 0
             };
             let go_on = match answer.outcome {
+                // A run a `dr` restore ended, of which the coordinator holds more than the
+                // snapshot kept: what the restore's rollover is for. The run counts as shipped
+                // whole, and its successors ship (BUG-0410).
+                Outcome::Ok | Outcome::OutOfOrder if restore_ended && last >= held => {
+                    tracing::warn!(
+                        event.name = "host.stream.restore_ended_run_ahead",
+                        component = "host",
+                        stream = %resource,
+                        run = %hex(&shipment.run),
+                        held = last,
+                        acked = answer.acked,
+                        "the coordinator holds more of a run a dr restore ended than this member \
+                         kept: the run counts as shipped, and its successors ship"
+                    );
+                    subscription.set_acked(shipment.run, last);
+                    true
+                }
                 Outcome::Ok | Outcome::OutOfOrder if answer.acked > sealed => {
                     subscription.state = SubscriptionState::Stopped {
                         reason: codes::stream::ACK_AHEAD.to_owned(),

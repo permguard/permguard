@@ -658,6 +658,79 @@ fn a_restored_producer_rolls_every_run_over_and_appends_only_to_successors() {
     }
 }
 
+/// BUG-0410: after a `dr` restore from a backup taken while the member shipped, the coordinator
+/// holds more of the run the restore ended than the snapshot kept; its answer counts that run as
+/// shipped and the successor ships, where it stopped the subscription `ack_ahead`. A run no
+/// restore ended is still stopped.
+#[test]
+fn a_coordinator_ahead_of_a_run_a_restore_ended_lets_the_successor_ship() {
+    let host = Host::new("restored-ahead");
+    let producer = host.sealer();
+    let run = producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened")
+        .run_id;
+    for n in 0..2 {
+        producer
+            .append(&ledger(1), &format!("r{n}"))
+            .expect("appended");
+    }
+    let resource = ledger(1).to_string();
+    let subscription = subscribed("decisions", true, 1);
+    producer.due(&subscription).expect("due");
+    let shipment = producer
+        .next(&subscription, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+        .expect("a batch");
+    assert_eq!((shipment.first_seq, shipment.last_seq), (1, 2));
+    // The backup holds this; the coordinator went on to 5 of the run before the loss.
+    drop(producer);
+    host.producer().succeed_restored().expect("restored");
+    let producer = host.sealer();
+    let ahead = Answer::of(Outcome::Ok, 5).encode().expect("encodes");
+    assert!(
+        producer
+            .answered(&subscription, &resource, &shipment, &ahead)
+            .expect("answered"),
+        "ships on"
+    );
+    let held = producer
+        .subscription(&ledger(1), &MEMBERSHIP, "decisions")
+        .expect("read")
+        .expect("held");
+    assert_eq!(held.state, SubscriptionState::Active);
+    assert_eq!(held.acked(&run), 2, "the run counts as shipped whole");
+    let successor = producer
+        .append(&ledger(1), &"after".to_owned())
+        .expect("appended")
+        .run_id;
+    assert_ne!(successor, run);
+    producer.due(&subscription).expect("due");
+    let next = producer
+        .next(&subscription, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+        .expect("the successor ships");
+    assert_eq!(next.run, successor);
+
+    // The successor, which no restore ended: an answer past it is still `ack_ahead`.
+    let past = Answer::of(Outcome::Ok, 9).encode().expect("encodes");
+    assert!(
+        !producer
+            .answered(&subscription, &resource, &next, &past)
+            .expect("answered")
+    );
+    assert_eq!(
+        producer
+            .subscription(&ledger(1), &MEMBERSHIP, "decisions")
+            .expect("read")
+            .expect("held")
+            .state,
+        SubscriptionState::Stopped {
+            reason: permguard_core::codes::stream::ACK_AHEAD.to_owned()
+        }
+    );
+}
+
 /// WP-7.7: a restore leaves a forked stream to its operator: not rolled over, named, still forked.
 #[test]
 fn a_restore_leaves_a_forked_stream_forked() {
@@ -8916,6 +8989,62 @@ fn records_before_the_first_membership_are_carried_into_its_run_and_ship() {
         .expect("read")
         .expect("held");
     assert_eq!(subscription.acked(&fenced), 3, "two carried and one after");
+}
+
+/// BUG-0408: on a Host running both Planes the local task, first to cover a stream with records,
+/// rolls the unfenced run over without carrying it: it reads that run itself, so a carried copy
+/// reached its Control Plane twice.
+#[test]
+fn the_local_task_never_carries_a_run_it_reads_itself() {
+    use permguard_host::composition::StreamAppender as _;
+    use permguard_host::membership::local::LOCAL_MEMBERSHIP;
+
+    let host = Host::new("carry-local");
+    let consumer = consumer_on(&host);
+    let producer = host.sealer();
+    let rebased = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counting = Arc::clone(&rebased);
+    producer.carry_with(Arc::new(move |bytes: &[u8], _| {
+        counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(bytes.to_vec())
+    }));
+    let unfenced = producer
+        .append(&ledger(1), &"e1".to_owned())
+        .expect("appended")
+        .run_id;
+    producer
+        .append(&ledger(1), &"e2".to_owned())
+        .expect("appended");
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let local = subscribed_by(LOCAL_MEMBERSHIP, &covering, 1);
+    producer.due(&local).expect("registered");
+    assert_eq!(
+        rebased.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing carried"
+    );
+    let fenced = producer
+        .append(&ledger(1), &"d1".to_owned())
+        .expect("appended")
+        .run_id;
+    assert_ne!(fenced, unfenced, "rolled over to the local task's run");
+    assert_eq!(
+        producer
+            .produced_records(&ledger(1), &fenced, 1, 10)
+            .expect("read")
+            .records
+            .len(),
+        1,
+        "only what followed"
+    );
+    // Every record reaches the consumer once: the two of the unfenced run, the one after.
+    pump_as(&producer, &consumer, &host, &local);
+    let acked = |run: &[u8; 16]| {
+        consumer
+            .acked(&ledger(1), host.identity.host_id(), *run)
+            .expect("acked")
+    };
+    assert_eq!((acked(&unfenced), acked(&fenced)), (2, 1));
 }
 
 /// [`pump`], each shipment ingested under `subscription`'s own membership, as its coordinator

@@ -682,6 +682,9 @@ impl<C: RecordCodec> Producer<C> {
                     .push((physical.key.resource.clone(), at_seq));
                 continue;
             }
+            // Named before it ends, so the coordinator's answer past what the snapshot kept is
+            // taken as the loss it is, not as an incident (BUG-0410).
+            ship::note_restore_ended(&physical.writer().dir, run.statement.run_id)?;
             restored.rolled.push(physical.rollover(
                 &self.context,
                 run.statement.fence.clone(),
