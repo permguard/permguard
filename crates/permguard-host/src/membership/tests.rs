@@ -1544,6 +1544,28 @@ pub(crate) mod protocol {
             time: Arc<TimeGuard>,
             handlers: impl FnOnce(&Host, &Arc<TimeGuard>) -> crate::membership::task::TaskHandlers,
         ) -> Self {
+            Self::built(host, service, time, handlers, Duration::ZERO)
+        }
+
+        /// A coordinator on `time` that waits `clone_grace` on another incarnation's open session
+        /// before its clone alarm (BUG-0411).
+        pub(crate) fn graced(host: Host, time: Arc<TimeGuard>, clone_grace: Duration) -> Self {
+            Self::built(
+                host,
+                true,
+                time,
+                |_, _| crate::membership::task::TaskHandlers::default(),
+                clone_grace,
+            )
+        }
+
+        fn built(
+            host: Host,
+            service: bool,
+            time: Arc<TimeGuard>,
+            handlers: impl FnOnce(&Host, &Arc<TimeGuard>) -> crate::membership::task::TaskHandlers,
+            clone_grace: Duration,
+        ) -> Self {
             let trail = Arc::new(Recording::default());
             let mutations = Arc::new(
                 Mutations::open(
@@ -1569,6 +1591,7 @@ pub(crate) mod protocol {
                 handlers: handlers(&host, &time)
                     .register(TaskType::DecisionsShip, 1, Arc::new(Echo))
                     .expect("one handler"),
+                clone_grace,
                 ..crate::membership::task::Tasks::default()
             });
             let service = service.then(|| {

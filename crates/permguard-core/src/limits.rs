@@ -123,6 +123,14 @@ const DEFAULT_BODY_BYTES: usize = 1024 * 1024;
 /// decision requests of a few kilobytes still run by the thousand. Never less than one body.
 const DEFAULT_INFLIGHT_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+/// How often a surface pings an idle HTTP/2 connection to check the peer is still on the other end.
+///
+/// Not a configured limit: it is a livability detail, not a defence, and there is no deployment whose
+/// correctness turns on whether a dead peer's streams are reclaimed in twenty seconds or forty. Thirty
+/// seconds reclaims them promptly without a quiet connection generating a PING every few seconds for
+/// as long as it stays open.
+pub const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
 /// The bounds every surface serves within.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
@@ -311,6 +319,13 @@ impl Limits {
         self.header_timeout
     }
 
+    /// Returns how long a surface can take to drop a connection whose peer is gone without a
+    /// close: an idle connection is pinged every [`KEEP_ALIVE_INTERVAL`], and dropped when the
+    /// ping is not answered within the header timeout.
+    pub fn dead_peer_noticed_within(&self) -> Duration {
+        KEEP_ALIVE_INTERVAL.saturating_add(self.header_timeout)
+    }
+
     /// Returns how many bytes one request head may carry.
     pub fn header_bytes(&self) -> usize {
         self.header_bytes
@@ -443,6 +458,22 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// BUG-0411: a dead peer is noticed within the keep-alive interval and the header timeout the
+    /// ping's answer is waited for, whatever that timeout is configured to.
+    #[test]
+    fn test_a_dead_peer_is_noticed_within_the_keep_alive_and_its_answer() {
+        assert_eq!(
+            Limits::new().dead_peer_noticed_within(),
+            Duration::from_secs(40)
+        );
+        assert_eq!(
+            Limits::new()
+                .with_header_timeout(Duration::from_millis(2_500))
+                .dead_peer_noticed_within(),
+            Duration::from_millis(32_500)
+        );
+    }
 
     #[test]
     fn test_a_deployment_that_says_nothing_is_still_bounded() {

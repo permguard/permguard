@@ -425,6 +425,97 @@ async fn a_copied_volume_beside_the_original_suspends_the_membership_with_a_clon
     assert_eq!(code_of(&refused), codes::host::EPOCH_STALE);
 }
 
+/// BUG-0411: a member restarted while a cut path kept its old session open on the coordinator
+/// is refused `task_busy`, not taken for a clone, until the listener drops the dead session; then
+/// it is leased. An incarnation whose conflict outlasts the grace is a clone.
+#[tokio::test]
+async fn a_restart_behind_a_dead_session_waits_for_it_and_a_clone_outlasting_the_grace_is_alarmed()
+{
+    let wall = Arc::new(ManualClock::at(
+        i64::try_from(permguard_core::time::unix_now() + 3).expect("in range"),
+    ));
+    let mono = Arc::new(ManualMonotonic::default());
+    let time = Arc::new(TimeGuard::new(
+        wall.clone(),
+        mono.clone(),
+        Duration::from_secs(30),
+    ));
+    let c = Side::graced(
+        Host::timed("graced-c", Arc::clone(&time)),
+        time,
+        Duration::from_secs(20),
+    );
+    let m = Side::new("graced-m", false);
+    let id = active(&c, &m, None).await;
+    let original = loopback(&m, &c);
+    let dead = member(&m, &original)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased");
+    // The same volume started again, a new boot id, while the old session is still held.
+    let restarted = Side::of(m.host.copy("graced-restart"), false);
+    let again = loopback(&restarted, &c);
+    let refused = member(&restarted, &again)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .err()
+        .expect("refused while the old session is held");
+    assert_eq!(code_of(&refused), codes::host::TASK_BUSY);
+    wall.jump(19);
+    let refused = member(&restarted, &again)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .err()
+        .expect("still inside the grace");
+    assert_eq!(code_of(&refused), codes::host::TASK_BUSY);
+    assert_eq!(
+        c.host.store.membership(&id).expect("held").status,
+        Status::Active
+    );
+    let alarms = |side: &Side| {
+        side.trail
+            .facts
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|(recorded, _)| recorded == AUDIT_CLONE_ALARM)
+            .count()
+    };
+    assert_eq!(alarms(&c), 0, "no alarm in the grace");
+    // The listener drops the dead connection: the restarted member is leased.
+    drop(dead);
+    let _running = member(&restarted, &again)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased once the dead session is gone");
+    assert_eq!(
+        c.host.store.membership(&id).expect("held").status,
+        Status::Active
+    );
+
+    // A copy beside the running member: its conflict outlasts the grace, and is a clone.
+    let copy = Side::of(m.host.copy("graced-copy"), false);
+    let cloned = loopback(&copy, &c);
+    let refused = member(&copy, &cloned)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(code_of(&refused), codes::host::TASK_BUSY);
+    wall.jump(20);
+    let refused = member(&copy, &cloned)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .err()
+        .expect("a clone");
+    assert_eq!(code_of(&refused), codes::host::CLONE_SUSPECTED);
+    assert_eq!(
+        c.host.store.membership(&id).expect("held").status,
+        Status::Suspended
+    );
+    assert_eq!(alarms(&c), 1, "the alarm is recorded");
+}
+
 /// WP-5.3: a handler reporting a stream's fork through the session's incidents records the
 /// incident in the `security` trail and suspends the membership: a new epoch, and the session's
 /// next message is stale.

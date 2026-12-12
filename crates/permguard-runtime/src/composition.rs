@@ -2784,6 +2784,9 @@ impl Composition {
                 appraisal: Arc::new(appraisal.clone()),
                 handlers,
                 hub: Arc::clone(&watch_hub),
+                // A member restarted while a cut path kept its old sessions open is refused until
+                // the Host listener drops them, not taken for a clone (BUG-0411).
+                clone_grace: config.limits().dead_peer_noticed_within(),
                 ..permguard_host::membership::task::Tasks::default()
             });
             // What a coordinator serves on a proven session: an enrollment, a manifest fetch, a
