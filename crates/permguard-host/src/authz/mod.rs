@@ -484,6 +484,44 @@ mod tests {
         );
     }
 
+    /// BUG-0392: a public grant limited to `resource_types: [plane]` gives an anonymous caller
+    /// nothing under a zone, so the first stage of a lookup refuses it there as `authorize` does,
+    /// whether the zone exists or not; on the Plane itself it still stands.
+    #[test]
+    fn a_typed_public_grant_reaches_only_what_its_type_names() {
+        let public = Authorization::public_only(&[PublicGrant {
+            resource_types: vec![permguard_core::authz::resource_types::PLANE.to_owned()],
+            ..PublicGrant::new(
+                &[operations::CATALOG_READ],
+                Selector::parse("plane/control/*").expect("a selector"),
+            )
+        }]);
+        let zone = Resource::zone("control", "z1");
+        assert_eq!(
+            public
+                .may_act_under(&Actor::Anonymous, operations::CATALOG_READ, &zone)
+                .expect_err("nothing of type plane under a zone")
+                .http_status(),
+            401
+        );
+        assert_eq!(
+            public
+                .authorize(&Actor::Anonymous, operations::CATALOG_READ, &zone)
+                .expect_err("not a plane")
+                .http_status(),
+            401
+        );
+        assert!(
+            public
+                .may_act_under(
+                    &Actor::Anonymous,
+                    operations::CATALOG_READ,
+                    &Resource::plane("control")
+                )
+                .is_ok()
+        );
+    }
+
     /// The bootstrap principal holds the per-Host operations on its own Host and Planes, never an
     /// evaluation, the catalog or the Authority Plane's accounts; the same principal by a token, a
     /// stranger and nobody hold nothing.

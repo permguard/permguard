@@ -127,6 +127,33 @@ async fn a_backend_with_no_volume_refuses_every_backup_operation() {
     ];
     for refusal in &refusals {
         assert_eq!(code(refusal), codes::storage::BACKEND_UNSUPPORTED);
+        assert_eq!(
+            refusal.error().expect("a domain refusal").http_status(),
+            409
+        );
+    }
+    // BUG-0384: the contract lists the refusal for each of the four routes, by its code.
+    let contract: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../contracts/openapi/host.json"),
+        )
+        .expect("the contract reads"),
+    )
+    .expect("the contract parses");
+    for (route, method) in [
+        ("/host/v1/backup/prepare", "post"),
+        ("/host/v1/backup/finalize", "post"),
+        ("/host/v1/backup/abort", "post"),
+        ("/host/v1/backups", "get"),
+    ] {
+        let conflict = contract["paths"][route][method]["responses"]["409"]["description"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{method} {route} lists no 409"));
+        assert!(
+            conflict.contains(codes::storage::BACKEND_UNSUPPORTED),
+            "{method} {route}: {conflict}"
+        );
     }
     assert!(
         recorded(&trail)

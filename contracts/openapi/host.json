@@ -72,7 +72,7 @@
             }
           },
           "409": {
-            "description": "A backup is already prepared (`conflict`).",
+            "description": "A backup is already prepared (`conflict`); this process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -187,7 +187,7 @@
             }
           },
           "409": {
-            "description": "A credential was cut off while the backup was prepared: the backup is aborted, prepare it again (`conflict`).",
+            "description": "A credential was cut off while the backup was prepared: the backup is aborted, prepare it again (`conflict`); this process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -291,6 +291,16 @@
               }
             }
           },
+          "409": {
+            "description": "This process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
           "503": {
             "description": "This Host keeps no backups, or the record could not be written (`unavailable`); the principal is over its bound (`principal_bound_exceeded`).",
             "content": {
@@ -351,6 +361,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
                 }
               }
             }
@@ -1265,7 +1285,7 @@
           "category": "keys",
           "credential": "access token",
           "operation": "keys.read",
-          "target": "host"
+          "target": "host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]"
         }
       }
     },

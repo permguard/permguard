@@ -187,6 +187,20 @@ is cut.
 - **`decisions list` names the member that decided.**
   The Control Plane consumes `decisions.ship` and `events.ship` and provides neither, and only a Plane that provided a task named its members, so `member` and `member_name` were empty on every record a member shipped.
   A Plane now names the members of a task it declared on either side (BUG-0425).
+- **The verification bundle is served under `keys.read` on the resource asked for.**
+  The route's contract named `host` as its only target, so a caller needed `keys.read` on the Host beside the one on its Plane, zone or ledger, over REST and gRPC, and a Plane-scoped grant was refused `forbidden` for its own Plane.
+  The target is now the Host or a Plane, zone or ledger, as the audit and stream routes', and `contracts/endpoints.csv` says so (BUG-0391).
+- **The backup routes' contract lists `storage_backend_unsupported`.**
+  On `postgresql-s3` the four backup routes answer `409` with that code, which `contracts/openapi/host.json` listed for none of them; each now lists it (BUG-0384).
+- **A public grant limited to a resource type says nothing about the zones it does not reach.**
+  The first stage of a lookup by name ignored a grant's type: with `catalog.read` on `plane/control/*` typed `plane`, `ledgers list --zone` answered an anonymous caller `200` and an empty list for a zone that exists and `401` for one that does not.
+  The first stage now reads the type as the grant itself does, so both are refused alike (BUG-0392).
+- **A trail whose creation stopped before its `META.cbor` is removed at the next start.**
+  A Host killed between a trail's directory and its `META.cbor` left a directory that `audit verify` failed and that refused the offline identity reset until a record was written to it.
+  A start now removes a trail directory that holds nothing, or only a temporary file; one holding anything else is still reported (BUG-0356).
+- **`scripts/cli-tour.sh` runs on the current release.**
+  It defaulted to the `0.1.26` image, which refuses the tour's configuration, and the workspace's remote was pinned to no Host identity, which `checkout` refuses.
+  It now defaults to `0.1.39` and pins the remote to the identity the Host's operator reads with `host identity show` (BUG-0332).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

@@ -930,6 +930,33 @@ impl Allow {
             && (self.resource_type == resource_types::ANY
                 || self.resource_type == resource.resource_type())
     }
+
+    /// Whether this allow selects a resource of its type at or under `scope`: the selector
+    /// reaches there, and its type is one found there (BUG-0392). An allow of `plane` on
+    /// `plane/control/*` selects nothing under a zone, which holds zones and ledgers only.
+    fn reaches_typed_under(&self, scope: &Resource) -> bool {
+        let descends = self.selector.covers_descendants();
+        (self.selector.contains(scope) && self.types_at(scope, descends))
+            || (self.selector.reaches_under(scope)
+                && self.types_at(self.selector.prefix(), descends))
+    }
+
+    /// Whether this allow's type is the type of `at`, or, when `below`, the type of a resource
+    /// below it.
+    fn types_at(&self, at: &Resource, below: bool) -> bool {
+        const DEPTH: [&str; 4] = [
+            resource_types::HOST,
+            resource_types::PLANE,
+            resource_types::ZONE,
+            resource_types::LEDGER,
+        ];
+        let depth = |resource_type: &str| DEPTH.iter().position(|known| *known == resource_type);
+        self.resource_type == resource_types::ANY
+            || self.resource_type == at.resource_type()
+            || (below
+                && depth(&self.resource_type)
+                    .is_some_and(|own| depth(at.resource_type()).is_some_and(|there| own > there)))
+    }
 }
 
 /// The active allows at one revision: what `authorize` decides from.
@@ -979,7 +1006,7 @@ impl AllowSet {
         self.allows.iter().any(|allow| {
             &allow.principal == principal
                 && allow.operation == operation
-                && (allow.selector.contains(scope) || allow.selector.reaches_under(scope))
+                && allow.reaches_typed_under(scope)
         })
     }
 
@@ -1469,6 +1496,51 @@ mod tests {
             "catalog.read",
             &Resource::zone("control", "anything")
         ));
+    }
+
+    /// BUG-0392: the first stage reads an allow's type as `permits` does. An allow of `plane` on
+    /// `plane/control/*` reaches the Plane and nothing under a zone; one of `zone` reaches a
+    /// zone and nothing under a ledger; one of `ledger` reaches the ledgers under a zone; one on a
+    /// single ledger reaches it from its zone only when its type is the ledger's.
+    #[test]
+    fn the_first_stage_reads_the_type_of_an_allow() {
+        let set = AllowSet::new(
+            vec![
+                allow("planes", "catalog.read", "plane/control/*", "plane"),
+                allow("zones", "catalog.read", "plane/control/*", "zone"),
+                allow("ledgers", "catalog.read", "plane/control/*", "ledger"),
+                allow(
+                    "one",
+                    "catalog.read",
+                    "plane/control/zone/z/ledger/l",
+                    "ledger",
+                ),
+                allow(
+                    "wrong",
+                    "catalog.read",
+                    "plane/control/zone/z/ledger/l",
+                    "zone",
+                ),
+            ],
+            1,
+        );
+        let plane = Resource::plane("control");
+        let zone = Resource::zone("control", "z");
+        let ledger = Resource::ledger("control", "z", "l");
+        let reaches = |who: &str, scope: &Resource| {
+            set.permits_anywhere_under(&principal(who), "catalog.read", scope)
+        };
+        assert!(reaches("planes", &plane));
+        assert!(!reaches("planes", &zone), "a zone holds no Plane");
+        assert!(reaches("zones", &plane));
+        assert!(reaches("zones", &zone));
+        assert!(!reaches("zones", &ledger), "a ledger holds no zone");
+        assert!(reaches("ledgers", &zone));
+        assert!(reaches("ledgers", &ledger));
+        assert!(reaches("one", &plane));
+        assert!(reaches("one", &zone));
+        assert!(!reaches("wrong", &zone), "the ledger it selects is no zone");
+        assert!(!reaches("wrong", &plane));
     }
 
     #[test]

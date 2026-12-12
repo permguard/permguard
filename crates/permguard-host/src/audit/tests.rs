@@ -2000,6 +2000,49 @@ fn a_host_identity_without_its_security_trail_fails_verification() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// BUG-0356: a creation killed between a trail's directory and its `META.cbor` leaves a directory
+/// holding nothing, or only that file's temporary. The next start removes it, so the verifier
+/// does not fail on a trail that never held a record; a directory holding anything else is left
+/// for the verifier to report.
+#[test]
+fn a_start_removes_a_trail_whose_creation_stopped_before_its_meta() {
+    let root = scratch("creation-stopped");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let (engine, _ring) = sealing(&volume, Arc::clone(&time));
+    zone(&engine, "a");
+    start(&engine);
+    drop(engine);
+    let security = trails_of(&volume).path().join("security");
+    let empty = security.join("1".repeat(64));
+    let temporary = security.join("2".repeat(64));
+    let kept = security.join("3".repeat(64));
+    for dir in [&empty, &temporary, &kept] {
+        std::fs::create_dir_all(dir).expect("a trail directory");
+    }
+    std::fs::write(temporary.join(".tmp-0f"), b"half a META.cbor").expect("written");
+    std::fs::write(kept.join("seg-00000000000000000001.pgj"), b"a record").expect("written");
+    let before = verified(&root);
+    assert!(!before.sound(), "{}", before.render());
+
+    drop(open_engine(&volume, Arc::clone(&time)));
+    assert!(!empty.exists(), "an empty trail directory is removed");
+    assert!(
+        !temporary.exists(),
+        "one holding only a temporary is removed"
+    );
+    assert!(kept.exists(), "one holding anything else is kept");
+    let after = verified(&root);
+    let rendered = after.render();
+    assert!(rendered.contains(&"3".repeat(64)), "{rendered}");
+    assert!(!rendered.contains(&"1".repeat(64)), "{rendered}");
+    assert!(!rendered.contains(&"2".repeat(64)), "{rendered}");
+
+    std::fs::remove_dir_all(&kept).expect("removed");
+    assert!(verified(&root).sound(), "{}", verified(&root).render());
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// BUG-0078: a `META.cbor` really missing is said to be missing, not undecodable.
 #[test]
 fn a_missing_meta_is_reported_missing() {

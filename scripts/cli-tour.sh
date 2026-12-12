@@ -17,7 +17,9 @@
 # another workspace). Ports 15443 to 18443 on 127.0.0.1, never a lab's.
 set -euo pipefail
 
-IMAGE="${IMAGE:-ghcr.io/permguard/permguard/all-in-one:0.1.26}"
+# A release that has the Authority Plane the tour uses (0.1.27 on); 0.1.26 refused its configuration
+# (BUG-0332).
+IMAGE="${IMAGE:-ghcr.io/permguard/permguard/all-in-one:0.1.39}"
 PG="${PG:-permguard}"
 EXAMPLE="${EXAMPLE:-$(cd "$(dirname "$0")/.." && pwd)/examples/basics}"
 NAME="${NAME:-permguard-tour}"
@@ -117,6 +119,13 @@ authority() {
     "${PG}" "${CA[@]}" --authority-endpoint "${AUTHORITY}" --secret-key-file "${WORK}/admin.key" authority "$@"
 }
 authority service-accounts get admin
+# The Host identity the workspace pins its remote to, as the Host's operator reads it: its first
+# fingerprint, which a rotation keeps. A remote pinned to none is refused `identity_unpinned`.
+IDENTITY="$("${PG}" "${CA[@]}" --authority-endpoint "${AUTHORITY}" --secret-key-file "${WORK}/admin.key" \
+    --host-endpoint "${HOST_API}" -o json host identity show |
+    sed -n 's/^ *"first_fingerprint": *"\(sha256:[0-9a-f]*\)".*/\1/p')"
+[ -n "${IDENTITY}" ] || { echo "error: the Host identity could not be read" >&2; exit 1; }
+echo "the Host identity: ${IDENTITY}"
 
 # ---------------------------------------------------------------------------------------------
 step "3. a service account and its scopes"
@@ -147,7 +156,7 @@ ws() { "${PG}" -w "${WORK}/basics" "$@"; }
 # development convenience; over TLS billing's token would ask them.
 check() { "${PG}" -w "${WORK}/basics" --data-endpoint "${DATA}" check "$@"; }
 ws init basics --language cedar,rego
-ws remote add origin "${CONTROL}"
+ws remote add origin "${CONTROL}" --identity "${IDENTITY}"
 ws validate
 ws test
 ws checkout origin/tour/basics

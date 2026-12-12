@@ -74,7 +74,7 @@ host,identity,POST,/host/v1/identity/rotate,access token,identity.admin,host
 host,identity,POST,/host/v1/identity/verify,access token,identity.read,host
 host,identity,GET,/host/v1/ring-bindings,access token,identity.read,host
 host,keys,GET,/host/v1/keys,access token,keys.read,host
-host,keys,GET,/host/v1/keys/bundle,access token,keys.read,host
+host,keys,GET,/host/v1/keys/bundle,access token,keys.read,host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]
 host,keys,GET,/host/v1/keys/{ring},no,,
 host,keys,POST,/host/v1/keys/{ring}/revoke/plan,access token,keys.admin,host
 host,keys,POST,/host/v1/keys/{ring}/revoke/run,access token,keys.admin,host

@@ -22,6 +22,7 @@
 //! volume can remove the index as well; what this answers is the deletion of a trail that leaves
 //! its index behind, and the verifier says when a volume keeps no index at all.
 
+use crate::storage::dir::TEMP_PREFIX;
 use crate::storage::write::{Published, publish_immutable};
 use crate::storage::{Dir, Result as StorageResult, StorageError};
 
@@ -158,9 +159,24 @@ pub fn reconcile(index: &Dir, trails: &Dir, day: &str) -> StorageResult<Vec<Stri
             {
                 continue;
             }
-            // A trail without a readable `META.cbor` names no resource to index; the sweep and
-            // the verifier report it.
-            let Some(meta) = class_dir.subdir(&digest, false)?.read(META)? else {
+            let trail_dir = class_dir.subdir(&digest, false)?;
+            let Some(meta) = trail_dir.read(META)? else {
+                // A creation stopped before its `META.cbor` leaves a directory holding nothing,
+                // or only that file's temporary: it never held a record and names no resource,
+                // so it is removed, as if the creation never began (BUG-0356). One holding
+                // anything else names no resource to index either; the sweep and the verifier
+                // report it.
+                if trail_dir.subdirs()?.is_empty()
+                    && trail_dir
+                        .names()?
+                        .iter()
+                        .all(|name| name.starts_with(TEMP_PREFIX))
+                {
+                    trail_dir.sweep_temps()?;
+                    drop(trail_dir);
+                    class_dir.remove_subdir(&digest)?;
+                    class_dir.sync()?;
+                }
                 continue;
             };
             let Ok(meta) = TrailMeta::decode(&meta) else {
