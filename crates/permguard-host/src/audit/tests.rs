@@ -305,6 +305,33 @@ fn an_unregistered_action_an_undeclared_fact_or_a_wrong_resource_appends_nothing
 }
 
 #[test]
+fn a_key_made_offline_is_recorded_with_its_access_key() {
+    // BUG-0348: the registry declared no fact, so the start's record was refused and dropped.
+    let root = scratch("offline-key");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let engine = open_engine(&volume, time);
+    engine
+        .append(
+            &AuditEvent::new(AUDIT_ADMIN_KEY_OFFLINE, Subject::System("offline"))
+                .on("sa:admin")
+                .with_facts(&[("access_key_id", Fact::Text("pgak_ABCDEFGHIJKLMNOPQRST"))]),
+            None,
+        )
+        .expect("the registry declares the access key");
+    let trail = engine.trail_dir(Class::Security, AUTHORITY).expect("trail");
+    let record = trail::read_day(&trail, &trail::days(&trail).expect("listed")[0])
+        .expect("read")
+        .remove(0);
+    assert_eq!(record.action, AUDIT_ADMIN_KEY_OFFLINE);
+    assert_eq!(
+        record.facts["access_key_id"],
+        record::FactValue::Text("pgak_ABCDEFGHIJKLMNOPQRST".to_owned())
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn a_narrower_resource_has_its_own_trail_and_facts_and_phases_are_recorded() {
     let root = scratch("narrow");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");

@@ -191,13 +191,21 @@ pub fn offline_key(
     Ok(access_key)
 }
 
-/// The access key an offline command made since the last start, the mark removed: what the start
-/// records in the audit trail.
-pub fn take_offline_mark(plane_dir: &Path) -> Option<String> {
+/// The access key an offline command made since the last start: what the start records in the
+/// audit trail. The mark stays until [`clear_offline_mark`] removes it, once the record is written,
+/// so a start that could not write it leaves it to the next (BUG-0348).
+pub fn offline_mark(plane_dir: &Path) -> Option<String> {
     let mark: PathBuf = plane_dir.join(OFFLINE_MARK);
     let text = std::fs::read_to_string(&mark).ok()?;
-    let _ = std::fs::remove_file(&mark);
     Some(text.trim().to_owned()).filter(|key| access_keys::is_access_key(key))
+}
+
+/// Removes the mark [`offline_mark`] read, its record written.
+pub fn clear_offline_mark(plane_dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(plane_dir.join(OFFLINE_MARK)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// The secret key a file holds: the `secret_key:` line of a key file, or the whole file trimmed.
@@ -263,8 +271,14 @@ mod tests {
         // Offline, a new key beside the first; a third replaces the oldest.
         let out = root.join("lost.key");
         let second = offline_key(&*accounts, &root, &out, 20).expect("made");
-        assert_eq!(take_offline_mark(&root).as_deref(), Some(second.as_str()));
-        assert_eq!(take_offline_mark(&root), None);
+        assert_eq!(offline_mark(&root).as_deref(), Some(second.as_str()));
+        assert_eq!(
+            offline_mark(&root).as_deref(),
+            Some(second.as_str()),
+            "kept until its record is written"
+        );
+        clear_offline_mark(&root).expect("cleared");
+        assert_eq!(offline_mark(&root), None);
         assert!(
             offline_key(&*accounts, &root, &out, 30).is_err(),
             "never overwrites"

@@ -68,6 +68,9 @@ is cut.
   They retired only the rings their configuration enabled: `authority.tokens` never, so the reset Host or the clone kept signing tokens with the old Host's key and accepted every token issued before; and a reset completed without `--server-config` left `control.attest` and `data.attest` signing under the new identity.
   Every ring the volume holds is now retired, each starting from a new key at the next start, and every access token issued before the reset is refused from then on; the reset's report lists the rings retired and says so.
   A ring that does not open under the default custody makes the completion say to pass `--server-config`.
+- **A key made offline for `admin` is recorded in the audit trail.**
+  `permguard authority admin-key` leaves a mark for the next start to record, but the registry declared no fact for that record, so it was refused and dropped in silence after the mark was removed.
+  The record now carries the key's identifier as `access_key_id`, the mark stays until the record is written, and a record that cannot be written is logged as `authority.admin_key.offline_unrecorded` and tried again at the next start.
 
 ## [0.1.39] - 2026-12-10
 

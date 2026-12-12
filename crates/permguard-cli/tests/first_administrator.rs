@@ -168,7 +168,7 @@ fn the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret()
         assert_eq!(mode & 0o077, 0, "the key file is its owner's alone");
     }
     assert_eq!(
-        admin::take_offline_mark(&plane_dir).as_deref(),
+        admin::offline_mark(&plane_dir).as_deref(),
         Some(access_key.as_str()),
         "the next start records it"
     );

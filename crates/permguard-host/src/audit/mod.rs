@@ -240,7 +240,11 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 4 * 1024,
         phases: false,
     },
-    action(AUDIT_ADMIN_KEY_OFFLINE, Class::Security, AUTHORITY),
+    // The access key made offline, by its identifier: never its secret (BUG-0348).
+    ActionSchema {
+        facts: &[("access_key_id", FactType::Text(64))],
+        ..action(AUDIT_ADMIN_KEY_OFFLINE, Class::Security, AUTHORITY)
+    },
     ActionSchema {
         action: AUDIT_TOKENS_COMPLETED,
         class: Class::Security,

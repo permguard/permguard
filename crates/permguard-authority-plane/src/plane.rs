@@ -242,7 +242,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             return None;
         }
     }
-    let offline = admin::take_offline_mark(dir.path());
+    let offline = admin::offline_mark(dir.path());
     let signer = |what: &str| {
         tracing::warn!(
             event.name = "authority.unsigned",
@@ -334,15 +334,38 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         });
     }
     if let (Some(access_key), Some(audit)) = (offline, audit) {
+        let plane_dir = dir.path().to_path_buf();
         tokio::spawn(async move {
-            let facts = [("access_key", permguard_core::Fact::Text(&access_key))];
+            let facts = [("access_key_id", permguard_core::Fact::Text(&access_key))];
             let event = permguard_core::AuditEvent::new(
                 permguard_host::audit::AUDIT_ADMIN_KEY_OFFLINE,
                 permguard_core::Subject::System("offline"),
             )
             .on("sa:admin")
             .with_facts(&facts);
-            let _ = audit.record_event(&event).await;
+            // The mark goes once its record is in the trail; a record not written is said, and
+            // the next start writes it (BUG-0348).
+            match audit.record_event(&event).await {
+                Ok(()) => {
+                    if let Err(error) = admin::clear_offline_mark(&plane_dir) {
+                        tracing::warn!(
+                            event.name = "authority.admin_key.offline_mark_kept",
+                            component = crate::COMPONENT,
+                            error = %error,
+                            "the offline key is recorded and its mark could not be removed: the \
+                             next start records it again"
+                        );
+                    }
+                }
+                Err(refused) => tracing::warn!(
+                    event.name = "authority.admin_key.offline_unrecorded",
+                    component = crate::COMPONENT,
+                    access_key = %access_key,
+                    error = %refused,
+                    "the key made offline for `admin` could not be recorded in the audit trail: \
+                     the next start tries again"
+                ),
+            }
         });
     }
     tracing::info!(
