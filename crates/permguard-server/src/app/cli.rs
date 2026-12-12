@@ -439,16 +439,30 @@ fn verify_volume(
         &mut Budget::unbounded(),
     )
     .with_context(|| format!("verifying the volume at {}", root.display()))?;
+    // Every entry is its owner's alone too (TS-5): what a start's hardening reports, a mode or an
+    // access list others can reach, a link, a foreign file kind, judged offline (BUG-0324). Who
+    // owns an entry is not judged here: the operator may verify as another user than the
+    // server's, root included.
+    let private = permguard_host::storage::private::inspect_access(root)
+        .with_context(|| format!("verifying the volume at {} is private", root.display()))?;
     for finding in &report.findings {
         writeln!(out, "{}: {}", finding.path.display(), finding.what)
             .context("writing a finding")?;
     }
+    for finding in &private.findings {
+        writeln!(out, "{finding}").context("writing a finding")?;
+    }
+    if private.more > 0 {
+        writeln!(out, "and {} more entries of the volume", private.more)
+            .context("writing a finding")?;
+    }
+    let exposed = private.findings.len() as u64 + private.more;
     writeln!(
         out,
         "{} files and {} bytes checked, {} findings",
         report.files_checked,
         report.bytes_read,
-        report.findings.len()
+        report.findings.len() as u64 + exposed
     )
     .context("writing the result")?;
     if !report.findings.is_empty() {
@@ -456,6 +470,13 @@ fn verify_volume(
             "the volume at {} holds {} damaged files; nothing was repaired",
             root.display(),
             report.findings.len()
+        );
+    }
+    if exposed > 0 {
+        bail!(
+            "the volume at {} holds {exposed} entries that are not its owner's alone; nothing \
+             was changed",
+            root.display()
         );
     }
 

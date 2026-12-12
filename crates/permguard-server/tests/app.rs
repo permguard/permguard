@@ -396,7 +396,8 @@ async fn test_volume_verify_reports_damage_startup_does_not_read_and_fails() {
         std::thread::current().id()
     ));
     let _ = fs::remove_dir_all(&volume);
-    fs::create_dir_all(&volume).expect("a volume root");
+    // Owner-only, as a Host creates it: the check also judges that (BUG-0324).
+    Dir::create_root(&volume).expect("a volume root");
     let verify = || {
         Cli::try_parse_from([
             "demo-x",
@@ -423,7 +424,7 @@ async fn test_volume_verify_reports_damage_startup_does_not_read_and_fails() {
     // A volume with one journal of several segments.
     permguard_host::storage::volume::set_claim(&volume, 1).expect("a volume");
     let journal = volume.join("data").join("journal");
-    fs::create_dir_all(&journal).expect("journal dir");
+    Dir::create_root(&journal).expect("journal dir");
     let (mut handle, _) = Journal::open(
         Dir::open(&journal).expect("dir"),
         Options {
@@ -466,6 +467,59 @@ async fn test_volume_verify_reports_damage_startup_does_not_read_and_fails() {
         bytes,
         "left as it was"
     );
+}
+
+/// BUG-0324: `volume verify` reports an entry others can reach, as a start's hardening does, and
+/// fails without changing it.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_volume_verify_reports_an_entry_others_can_reach_and_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let volume = env::temp_dir().join(format!(
+        "permguard-app-test-verify-private-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = fs::remove_dir_all(&volume);
+    permguard_host::storage::Dir::create_root(&volume).expect("a volume root");
+    permguard_host::storage::volume::set_claim(&volume, 1).expect("a volume");
+    let verify = Cli::try_parse_from([
+        "demo-x",
+        "volume",
+        "verify",
+        "--volume",
+        volume.to_str().expect("a UTF-8 path"),
+    ])
+    .expect("the command parses")
+    .action()
+    .expect("the invocation resolves to an action");
+    let out = output_of(&app(), &verify).await;
+    assert!(out.contains(", 0 findings"), "{out}");
+
+    let claim = volume.join("host").join("VOLUME-CLAIM");
+    fs::set_permissions(&claim, fs::Permissions::from_mode(0o644)).expect("widened");
+    let mut out = Vec::new();
+    let refused = app()
+        .dispatch_to(&verify, &mut out)
+        .await
+        .expect_err("an entry others can reach fails the command");
+    assert!(
+        format!("{refused:#}").contains("1 entries that are not its owner's alone"),
+        "{refused:#}"
+    );
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert!(
+        out.contains(&format!("storage_mode: {}: mode 0644", claim.display())),
+        "{out}"
+    );
+    assert!(out.contains(", 1 findings"), "{out}");
+    assert_eq!(
+        fs::metadata(&claim).expect("read").permissions().mode() & 0o777,
+        0o644,
+        "left as it was"
+    );
+    let _ = fs::remove_dir_all(&volume);
 }
 
 #[tokio::test]

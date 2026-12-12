@@ -123,23 +123,33 @@ pub fn restrict_creation_mask() {
 #[cfg(not(unix))]
 pub fn restrict_creation_mask() {}
 
-/// Restricts the volume root this process just created to its owner, everything below it
-/// inheriting: on Windows a protected access list (BUG-0324); on Unix nothing more, the mode and
-/// the creation mask doing it.
-pub fn restrict_root(root: &Path) -> Result<()> {
-    permguard_owner_only::restrict_to_owner(root).map_err(|source| super::StorageError::Io {
-        what: format!("restricting {} to its owner", root.display()),
-        source,
-    })
-}
-
 /// Walks the volume at `root` and reports every entry that is not private to this process's
 /// effective user.
 #[cfg(unix)]
 pub fn inspect(root: &Path) -> Result<Inspection> {
+    inspect_judging(root, Some(rustix::process::geteuid().as_raw()))
+}
+
+/// Walks the volume at `root` as [`inspect`] does, without judging who owns each entry: what the
+/// group and others can reach, links and foreign kinds. What an offline check run by another user
+/// than the server's, root included, can say of the volume (BUG-0324).
+#[cfg(unix)]
+pub fn inspect_access(root: &Path) -> Result<Inspection> {
+    inspect_judging(root, None)
+}
+
+/// Walks the volume at `root` as [`inspect`] does: Windows judges no owner apart from the access
+/// list, which names whoever may reach an entry.
+#[cfg(not(unix))]
+pub fn inspect_access(root: &Path) -> Result<Inspection> {
+    inspect(root)
+}
+
+/// The walk of [`inspect`], judging each entry's owner against `uid` when one is given.
+#[cfg(unix)]
+fn inspect_judging(root: &Path, uid: Option<u32>) -> Result<Inspection> {
     use rustix::fs::{AtFlags, CWD, FileType, OFlags};
 
-    let uid = rustix::process::geteuid().as_raw();
     let mut inspection = Inspection::default();
     let stat = match rustix::fs::statat(CWD, root, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => stat,
@@ -277,9 +287,10 @@ fn mode_of(stat: &rustix::fs::Stat) -> u32 {
     u32::from(stat.st_mode)
 }
 
-/// Judges one entry by its owner and mode.
-fn judge(inspection: &mut Inspection, uid: u32, path: &Path, owner: u32, mode: u32) {
-    if owner != uid {
+/// Judges one entry by its mode, and by its owner when `uid` is given.
+#[cfg(unix)]
+fn judge(inspection: &mut Inspection, uid: Option<u32>, path: &Path, owner: u32, mode: u32) {
+    if let Some(uid) = uid.filter(|uid| *uid != owner) {
         inspection.found(
             Breach::Owner,
             path.to_path_buf(),
@@ -299,7 +310,7 @@ fn judge(inspection: &mut Inspection, uid: u32, path: &Path, owner: u32, mode: u
 #[cfg(unix)]
 fn walk(
     inspection: &mut Inspection,
-    uid: u32,
+    uid: Option<u32>,
     device: rustix::fs::Dev,
     dir: &rustix::fd::OwnedFd,
     path: &Path,
@@ -587,15 +598,30 @@ mod tests {
     #[test]
     fn an_entry_another_user_owns_is_an_owner_breach() {
         let mut inspection = Inspection::default();
-        judge(&mut inspection, 65532, Path::new("v/host"), 65532, 0o40700);
+        judge(
+            &mut inspection,
+            Some(65532),
+            Path::new("v/host"),
+            65532,
+            0o40700,
+        );
         assert!(inspection.is_private());
-        judge(&mut inspection, 65532, Path::new("v/host"), 0, 0o40700);
+        judge(
+            &mut inspection,
+            Some(65532),
+            Path::new("v/host"),
+            0,
+            0o40700,
+        );
         assert_eq!(inspection.findings.len(), 1);
         assert_eq!(inspection.findings[0].breach, Breach::Owner);
         assert_eq!(
             inspection.findings[0].breach.code(),
             permguard_core::codes::storage::OWNER
         );
+        // A walk that judges no owner, `volume verify`'s, says nothing of it (BUG-0324).
+        judge(&mut inspection, None, Path::new("v/host"), 0, 0o40700);
+        assert_eq!(inspection.findings.len(), 1);
     }
 
     /// What the claim step does after an orchestrator re-granted the volume's group: every entry
@@ -754,5 +780,39 @@ mod windows_tests {
         assert_eq!(inspection.findings[0].path, file);
         assert!(inspection.findings[0].detail.contains("S-1-5-32-545"));
         drop(volume);
+    }
+
+    /// BUG-0324: a volume a startup check creates before the claim, under a folder that grants
+    /// `Users`, is its owner's alone all the same: the outermost directory `create_root` makes
+    /// takes nothing from the folder it was made in.
+    #[test]
+    fn a_volume_a_startup_check_creates_first_is_its_owners_alone() {
+        let parent = std::env::temp_dir().join(format!(
+            "pg-host-private-windows-open-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::create_dir_all(&parent).expect("creates");
+        let granted = std::process::Command::new("icacls")
+            .arg(&parent)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)M"])
+            .output()
+            .expect("icacls runs");
+        assert!(granted.status.success(), "{granted:?}");
+        let root = parent.join("volume");
+        crate::storage::Dir::create_root(&root.join("data").join("decisions")).expect("created");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let inspection = inspect(&root).expect("inspects");
+        assert!(inspection.is_private(), "{:?}", inspection.findings);
+        // The folder it was made in still grants `Users`: what the volume no longer inherits.
+        let open = inspect(&parent).expect("inspects");
+        assert!(
+            open.findings.iter().any(|finding| finding.path == parent),
+            "{:?}",
+            open.findings
+        );
+        drop(volume);
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }

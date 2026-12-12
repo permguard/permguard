@@ -68,8 +68,11 @@ fn binary() -> Command {
     command
 }
 
+/// Copies the baseline volume owner-only, as the Host that wrote it kept it (TS-5): git keeps no
+/// mode, and `volume verify` judges it (BUG-0324).
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("a directory");
+    owner_only(to, 0o700);
     for entry in std::fs::read_dir(from).expect("readable") {
         let entry = entry.expect("an entry");
         let target = to.join(entry.file_name());
@@ -77,9 +80,20 @@ fn copy_tree(from: &Path, to: &Path) {
             copy_tree(&entry.path(), &target);
         } else {
             std::fs::copy(entry.path(), &target).expect("copied");
+            owner_only(&target, 0o600);
         }
     }
 }
+
+#[cfg(unix)]
+fn owner_only(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("owner-only");
+}
+
+/// On Windows the copy inherits the scratch folder's list, the user's own.
+#[cfg(not(unix))]
+fn owner_only(_path: &Path, _mode: u32) {}
 
 /// Three loopback ports nothing listens on at this moment, all held at once so that no two are
 /// the same. The listeners are released before the server is started, a process of its own that

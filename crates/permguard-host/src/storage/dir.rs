@@ -133,7 +133,10 @@ impl Dir {
     ///
     /// Every directory it creates is owner-only, as `subdir` makes them, whatever the process's
     /// creation mask: a startup check may create one before the mask is narrowed, and the
-    /// hardening check that follows refuses what the group or others can reach (BUG-0489).
+    /// hardening check that follows refuses what the group or others can reach (BUG-0489). On
+    /// Windows the outermost one it creates gets an access list that is its owner's alone, which
+    /// every directory and file below it inherits, rather than the list of the folder it was made
+    /// in (BUG-0324).
     pub fn create_root(path: &Path) -> Result<Self> {
         let missing: Vec<PathBuf> = path
             .ancestors()
@@ -151,6 +154,12 @@ impl Dir {
         #[cfg(not(unix))]
         let created = std::fs::create_dir_all(path);
         created.map_err(io(format!("creating {}", path.display())))?;
+        if let Some(outermost) = missing.last() {
+            permguard_owner_only::restrict_to_owner(outermost).map_err(io(format!(
+                "restricting {} to its owner",
+                outermost.display()
+            )))?;
+        }
         let parent_of = |dir: &Path| match dir.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
             _ => PathBuf::from("."),

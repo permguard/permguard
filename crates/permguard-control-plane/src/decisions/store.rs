@@ -116,8 +116,11 @@ impl DecisionStore {
     /// Opens the store rooted at `directory`.
     pub fn open(directory: impl Into<PathBuf>) -> Result<Self> {
         let root = directory.into();
-        fs::create_dir_all(root.join("streams")).context("creating the decision store")?;
-        fs::create_dir_all(root.join(KEYS_DIRECTORY)).context("creating the decision store")?;
+        // Through the storage library, owner-only whatever the creation mask: the startup check
+        // opens the store before the volume is claimed, and may be what creates the volume
+        // (BUG-0324).
+        Dir::create_root(&root.join("streams")).context("creating the decision store")?;
+        Dir::create_root(&root.join(KEYS_DIRECTORY)).context("creating the decision store")?;
         // The temporaries a crashed replacement left below the store are never records.
         sweep_temporaries(&root)?;
 
@@ -724,4 +727,42 @@ pub fn check_name(name: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::expect_used)]
+mod opened {
+    use super::{DecisionStore, KEYS_DIRECTORY};
+
+    /// BUG-0324: the store the startup check opens before the volume is claimed creates every
+    /// directory owner-only, the volume itself included when it is what creates it, whatever the
+    /// creation mask the process started with.
+    #[test]
+    fn a_store_opened_on_a_fresh_volume_creates_its_directories_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "permguard-decision-store-owner-only-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let volume = root.join("volume");
+        let store = volume.join("data").join("decisions").join("store");
+        DecisionStore::open(&store).expect("opened");
+        for created in [
+            volume.clone(),
+            volume.join("data"),
+            volume.join("data").join("decisions"),
+            store.clone(),
+            store.join("streams"),
+            store.join(KEYS_DIRECTORY),
+        ] {
+            let mode = std::fs::metadata(&created)
+                .expect("created")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{}: {mode:o}", created.display());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
