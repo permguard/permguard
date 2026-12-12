@@ -145,6 +145,18 @@ is cut.
 - **A pull that cannot finish leaves the working tree as it was.**
   A write that failed part way, a read-only file on Windows among the causes, left the files written before it, which `status` and `plan` then offered as the author's own changes.
   Every file the pull touches is now read first and put back when a write fails, and the refusal says the tree is as it was (BUG-0429).
+- **A clone that was stopped is named as one, not as a destination that is not empty.**
+  A clone interrupted by Ctrl-C or SIGTERM left a half-made destination, and the same clone was then refused because the folder was not empty.
+  A clone now marks its destination until it finishes, and a destination holding that mark is refused with what happened and what to do: remove the folder and clone again (BUG-0373).
+- **A required schema that fails its own check is named with its refusal.**
+  A partition's schema that did not parse was reported only as "the sources hold none", which hid the parser's message, and the build stopped before naming any other problem.
+  The schema's own refusal is now listed beside the others, and "hold none" is said only when no schema file is there (BUG-0376).
+- **An un-aliased policy deleted here and edited on the remote is a conflict.**
+  An un-aliased policy is named by its text, so an edit on the remote reads as a removal and an addition: `pull` wrote the remote's version under its new name and exited `0`, undoing the author's deletion in silence.
+  `pull` now refuses, exit `64`, naming the deleted file and the remote's addition beside it; `--resolved` keeps the deletion and leaves the addition out, which the next `apply` removes from the ledger (BUG-0363).
+- **`pull` refuses a policy the workspace's `.permguardignore` hides.**
+  A policy another author published under a path an anchored entry such as `/cedar/drafts/` hides was written, then read as the author's deletion, and the next `apply` removed it from the ledger.
+  `pull` and `clone` now refuse it, exit `64`, naming the path and the entry, `--resolved` or not, and write nothing (BUG-0364).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

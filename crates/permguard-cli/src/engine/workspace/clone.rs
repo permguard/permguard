@@ -43,6 +43,16 @@ pub fn clone(
             .map(|mut entries| entries.next().is_some())
             .unwrap_or(false)
     {
+        // A clone stopped before it could undo itself, by a signal or a power cut, is told from a
+        // folder that was not empty: nothing is removed for the operator, who may have written
+        // there since, and the refusal says how to run the same clone again (BUG-0373).
+        if target.join(CLONING).exists() {
+            return Err(err(format!(
+                "destination `{}` holds a clone that was stopped before it finished: remove the \
+                 folder and run the same clone again",
+                target.display()
+            )));
+        }
         return Err(err(format!(
             "destination `{}` already exists and is not empty",
             target.display()
@@ -71,6 +81,9 @@ fn outermost_missing(target: &Path) -> Option<std::path::PathBuf> {
 
 /// The entries a clone writes at the top of its destination.
 const WRITTEN: &[&str] = &[".permguard", IGNORE_FILE, "manifest.yml"];
+
+/// What a clone writes first and removes last: present, the clone did not finish (BUG-0373).
+pub const CLONING: &str = ".permguard/cloning";
 
 /// Undoes a clone that failed: the folders removed when the clone created them, its missing
 /// parents included; otherwise only the entries a clone writes, so nothing the folder held besides
@@ -111,6 +124,7 @@ fn clone_into(
     std::fs::create_dir_all(target)
         .map_err(|error| err(format!("creating {}: {error}", target.display())))?;
     let store = FsStore::new(target);
+    store.write(CLONING, b"").map_err(err)?;
     let workspace = Workspace::open(&store);
     let mut config = WorkspaceConfig::new();
     config.remotes.insert(
@@ -135,6 +149,7 @@ fn clone_into(
             .ok_or_else(|| err("this build carries no policy language to author in"))?;
         workspace.init(ledger, &[language])?;
     }
+    store.remove(CLONING).map_err(err)?;
     Ok(pulled)
 }
 

@@ -778,6 +778,24 @@ impl Workspace<'_> {
                  on a Linux or macOS checkout, apply, and pull again; nothing was written"
             )));
         }
+        // A file the workspace's own `.permguardignore` hides is one its build never reads: landed,
+        // it reads as the author's deletion, and the next `apply` removes another author's policy
+        // from the ledger. Refused by path and entry, `--resolved` or not (BUG-0364, DEC-0002).
+        let ignores = super::build::read_ignores(self.store)?;
+        if let Some((path, entry)) =
+            plan.creates
+                .iter()
+                .chain(&plan.updates)
+                .find_map(|(path, _)| {
+                    super::build::hiding_entry(&ignores, path, false).map(|entry| (path, entry))
+                })
+        {
+            return Err(err(format!(
+                "the ledger holds `{path}`, which the `.permguardignore` entry `{entry}` hides: \
+                 the build would never read it, and the next `apply` would delete it from the \
+                 ledger; remove or narrow the entry, then pull again; nothing was written"
+            )));
+        }
         // The head is logically atomic, and so is the tree it lands in: every path the pull
         // touches is read first, and a write or a removal that fails puts back what was there, so
         // a pull that cannot finish leaves the tree as it found it rather than presenting what
@@ -1083,14 +1101,45 @@ impl Workspace<'_> {
                     &held.source == canonical
                         && !base.policies.contains_key(&held.id)
                         && !incoming.policies.contains_key(&held.id)
-                }) && !plan
-                    .conflicts
+                }) {
+                    if !plan
+                        .conflicts
+                        .iter()
+                        .any(|conflict| conflict.path == edited.source)
+                    {
+                        plan.conflicts.push(Conflict {
+                            path: edited.source.clone(),
+                            reason: Reason::ReplacedBoth,
+                        });
+                    }
+                    continue;
+                }
+                // Deleted here, and dropped there while the remote added an un-aliased policy
+                // beside it: a remote edit of an un-aliased policy reads exactly so, its new text
+                // a new id. The two cannot be told from a removal and an unrelated addition, and
+                // writing the addition would undo the author's deletion in silence: the author
+                // weighs it, and `--resolved` keeps the deletion (BUG-0363).
+                if incoming.unaliased.contains(id) || !base.unaliased.contains(id) {
+                    continue;
+                }
+                let folder = canonical.rsplit_once('/').map(|(folder, _)| folder);
+                let added: Vec<(String, Digest)> = incoming
+                    .policies
                     .iter()
-                    .any(|conflict| conflict.path == edited.source)
-                {
+                    .filter(|(other, (_, path))| {
+                        incoming.unaliased.contains(*other)
+                            && !base.policies.contains_key(*other)
+                            && !local.contains_key(*other)
+                            && path.rsplit_once('/').map(|(folder, _)| folder) == folder
+                    })
+                    .map(|(_, (digest, path))| (path.clone(), digest.clone()))
+                    .collect();
+                if !added.is_empty() {
+                    plan.creates
+                        .retain(|(path, _)| !added.iter().any(|(other, _)| other == path));
                     plan.conflicts.push(Conflict {
-                        path: edited.source.clone(),
-                        reason: Reason::ReplacedBoth,
+                        path: canonical.clone(),
+                        reason: Reason::ReplacedThere { added },
                     });
                 }
                 continue;
@@ -1363,6 +1412,21 @@ impl Materialization {
                      `permguard objects cat {incoming}` to keep the change, or keep it deleted \
                      and pull with --resolved"
                 )),
+                Reason::ReplacedThere { added } => {
+                    let named: Vec<String> = added
+                        .iter()
+                        .map(|(path, digest)| format!("{path} (`permguard objects cat {digest}`)"))
+                        .collect();
+                    message.push_str(&format!(
+                        "\n  - {path}: deleted here, and the remote removed it and added {} \
+                         beside it — an un-aliased policy is named by its text, so an edit on \
+                         the remote reads as exactly that: to keep the remote's version, restore \
+                         it into a file and pull again; to keep the deletion, pull with \
+                         --resolved, which leaves the addition out, and the next `apply` removes \
+                         it from the ledger",
+                        named.join(", ")
+                    ));
+                }
                 Reason::NameTaken { incoming } => message.push_str(&format!(
                     "\n  - {path}: the remote adds a policy that would be written here, but the \
                      name is taken — move the file aside, or add the policy yourself from \
@@ -1396,6 +1460,10 @@ enum Reason {
     ReplacedBoth,
     /// This workspace deleted it, and the remote changed it.
     DeletedHere { incoming: Digest },
+    /// An un-aliased policy this workspace deleted, which the remote dropped while adding the
+    /// un-aliased policies listed, path and blob, in its folder: an edit there gives the policy a
+    /// new id, so it cannot be told from a removal and an unrelated addition (BUG-0363).
+    ReplacedThere { added: Vec<(String, Digest)> },
     /// The remote adds a policy whose file name this workspace already uses
     /// for something else.
     NameTaken { incoming: Digest },
@@ -1497,6 +1565,8 @@ struct HeadContents {
     policies: BTreeMap<String, (Digest, String)>,
     /// Non-policy blobs: path → blob.
     others: BTreeMap<String, Digest>,
+    /// The ids of the policies that carry no alias: named by their text, so an edit is a new id.
+    unaliased: BTreeSet<String>,
 }
 
 /// Reads one head's contents from the local store.
@@ -1533,11 +1603,11 @@ fn read_tree_contents(
             )?,
             Kind::Blob => match item.annotations.get(ANNOTATION_POLICY_ID) {
                 Some(id) => {
-                    let stem = item
-                        .annotations
-                        .get(ANNOTATION_POLICY_ALIAS)
-                        .cloned()
-                        .unwrap_or_else(|| id.clone());
+                    let alias = item.annotations.get(ANNOTATION_POLICY_ALIAS);
+                    if alias.is_none() {
+                        contents.unaliased.insert(id.clone());
+                    }
+                    let stem = alias.cloned().unwrap_or_else(|| id.clone());
                     let extension = item.name.rsplit('.').next().unwrap_or("txt");
                     contents.policies.insert(
                         id.clone(),

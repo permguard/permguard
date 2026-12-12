@@ -8,7 +8,7 @@
 //! identity through the cascade, and builds the trees. Duplicates are
 //! ambiguity and reject, naming every path involved.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_objects::digest::Digest;
 use permguard_objects::manifest::Manifest;
@@ -170,6 +170,7 @@ pub(crate) fn build_snapshot(
             ids_seen: &mut ids_seen,
             aliases_seen: &mut aliases_seen,
             artifact_files: BTreeMap::new(),
+            refused_artifacts: BTreeSet::new(),
             policy_sources: Vec::new(),
             artifacts: BTreeMap::new(),
             problems: &mut problems,
@@ -189,6 +190,10 @@ pub(crate) fn build_snapshot(
         // Cardinality and requirement, from the registry rather than from a rule written here: an
         // author cannot redefine either, and a walker that decided them would be a second opinion
         // about what a partition holds.
+        // A required artifact missing, or refused by its own check, is a problem listed beside the
+        // others rather than the one refusal the build stops at, and "none" is said only when no
+        // file of it is there (BUG-0376).
+        let mut incomplete = false;
         for (artifact, required) in &declared {
             let held = context
                 .artifact_files
@@ -196,10 +201,14 @@ pub(crate) fn build_snapshot(
                 .map(Vec::len)
                 .unwrap_or_default();
             if *required && held == 0 {
-                return Err(err(format!(
-                    "the partition `{partition_name}` declares `{}` and the sources hold none",
-                    artifact.name()
-                )));
+                incomplete = true;
+                if !context.refused_artifacts.contains(artifact.name()) {
+                    context.problems.push(format!(
+                        "the partition `{partition_name}` declares `{}` and the sources hold none",
+                        artifact.name()
+                    ));
+                }
+                continue;
             }
             if held > 1
                 && !matches!(
@@ -232,7 +241,12 @@ pub(crate) fn build_snapshot(
         // lowers its policies against an action schema *and* an event schema *and* its macros, and
         // a check handed one of the four would be checking something the plane will not serve.
         let artifacts = std::mem::take(&mut context.artifacts);
-        if let Err(error) = plugin.validate_bundle(partition_name, &named, &artifacts, partition) {
+        if incomplete {
+            // The set-level check of a bundle without its required artifact would only say again
+            // what is listed above.
+        } else if let Err(error) =
+            plugin.validate_bundle(partition_name, &named, &artifacts, partition)
+        {
             problems.push(error);
         } else {
             // The check push acceptance and every plane's load run, reported here where the
@@ -331,6 +345,9 @@ struct PartitionContext<'a> {
     aliases_seen: &'a mut BTreeMap<String, String>,
     /// The files of each registered artifact type, for the cardinality check after the walk.
     artifact_files: BTreeMap<&'static str, Vec<String>>,
+    /// The artifact types a file was present for and refused by its own check, which is listed
+    /// as a problem: the sources hold one, and it is that refusal the author reads (BUG-0376).
+    refused_artifacts: BTreeSet<&'static str>,
     /// Every policy's `(source file, verbatim bytes)`, for the set-level semantic check.
     policy_sources: Vec<(String, Vec<u8>)>,
     /// The bundle the set-level check is run against.
@@ -528,6 +545,7 @@ fn build_directory(
             if let Err(error) = permguard_languages::registry::validate_artifact(artifact, &source)
             {
                 context.problems.push(format!("{child_fs}: {error}"));
+                context.refused_artifacts.insert(artifact.name());
                 continue;
             }
             context

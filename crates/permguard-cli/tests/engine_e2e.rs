@@ -825,7 +825,12 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     assert_eq!(cedar_files(&store_c).len(), 1, "one policy for alice");
 
     // A remote edit of a policy this workspace left alone lands without a conflict.
-    store_a.remove("cedar/alice.cedar").unwrap();
+    store_a
+        .write(
+            "cedar/alice.cedar",
+            UNALIASED.replace("\"read\"", "\"list\"").as_bytes(),
+        )
+        .unwrap();
     ws_a.pull(&remote, false).unwrap();
     let ours = cedar_files(&store_a);
     assert_eq!(ours.len(), 1, "{ours:?}");
@@ -851,6 +856,199 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     )
     .unwrap();
     assert!(text.contains("\"delete\""), "{text}");
+}
+
+/// The Cedar file of `store` whose text holds `needle`, as a path.
+fn cedar_file_holding(store: &FsStore, needle: &str) -> Option<String> {
+    cedar_files(store)
+        .into_iter()
+        .map(|name| format!("cedar/{name}"))
+        .find(|path| {
+            String::from_utf8(store.read(path).unwrap().unwrap())
+                .unwrap()
+                .contains(needle)
+        })
+}
+
+/// BUG-0363: an un-aliased policy deleted here and edited on the remote. Its new text is a new
+/// id, so the remote's edit reads as a removal and an addition: the pull refuses, naming the file,
+/// and writes nothing; `--resolved` keeps the deletion, which the next apply sends. A deletion
+/// beside an unrelated remote addition is still kept.
+#[test]
+fn an_unaliased_policy_deleted_here_and_edited_there_is_a_conflict() {
+    let remote = EngineRemote::new("unaliased-deleted");
+    let carol = "permit (principal == User::\"carol\", action, resource);\n";
+    let bob = "@alias(\"bob\")\npermit (principal == User::\"bob\", action, resource);\n";
+
+    let store_a = FsStore::new(scratch("unaliased-deleted-a"));
+    let ws_a = bind(&store_a);
+    store_a
+        .write("cedar/alice.cedar", UNALIASED.as_bytes())
+        .unwrap();
+    store_a
+        .write("cedar/carol.cedar", carol.as_bytes())
+        .unwrap();
+    store_a.write("cedar/bob.cedar", bob.as_bytes()).unwrap();
+    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
+        1
+    );
+
+    let store_b = FsStore::new(scratch("unaliased-deleted-b"));
+    let ws_b = bind(&store_b);
+    std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
+    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .unwrap();
+    let alice = cedar_file_holding(&store_b, "alice").unwrap();
+
+    // Author one narrows alice; author two revokes it.
+    store_a
+        .write(
+            "cedar/alice.cedar",
+            UNALIASED.replace("\"read\"", "\"write\"").as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "narrow").unwrap().counter,
+        2
+    );
+    store_b.remove(&alice).unwrap();
+    let before = cedar_files(&store_b);
+
+    let refused = ws_b.pull(&remote, false).unwrap_err().to_string();
+    assert!(
+        refused.contains(&alice) && refused.contains("deleted here, and the remote removed it"),
+        "{refused}"
+    );
+    assert_eq!(cedar_files(&store_b), before, "no file was written");
+    assert_eq!(ws_b.status().unwrap().checkpoint.unwrap().counter, 1);
+
+    // `--resolved` keeps the deletion: the remote's version is not written, and the plan sends
+    // its removal.
+    ws_b.pull(&remote, true).unwrap();
+    assert_eq!(ws_b.status().unwrap().checkpoint.unwrap().counter, 2);
+    assert_eq!(cedar_file_holding(&store_b, "alice"), None);
+    let (_, plan) = ws_b.plan().unwrap();
+    assert!(
+        matches!(
+            plan.actions.as_slice(),
+            [permguard_cli::engine::workspace::PlanAction::Delete { .. }]
+        ),
+        "{:?}",
+        plan.actions
+    );
+    assert_eq!(
+        ws_b.apply(&remote, "b@acme.com", "revoke").unwrap().counter,
+        3
+    );
+    let store_c = FsStore::new(scratch("unaliased-deleted-c"));
+    let ws_c = bind(&store_c);
+    std::fs::remove_file(store_c.root().join("manifest.yml")).unwrap();
+    ws_c.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .unwrap();
+    assert_eq!(
+        cedar_file_holding(&store_c, "alice"),
+        None,
+        "the revocation landed"
+    );
+
+    // A deletion beside an unrelated remote addition in the same folder is kept, and the
+    // addition lands.
+    ws_a.pull(&remote, false).unwrap();
+    store_a
+        .write(
+            "cedar/dave.cedar",
+            carol.replace("carol", "dave").as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "dave").unwrap().counter,
+        4
+    );
+    store_b
+        .remove(&cedar_file_holding(&store_b, "carol").unwrap())
+        .unwrap();
+    ws_b.pull(&remote, false)
+        .expect("a remote addition beside a deletion lands");
+    assert!(cedar_file_holding(&store_b, "dave").is_some());
+    assert_eq!(cedar_file_holding(&store_b, "carol"), None);
+    let (_, plan) = ws_b.plan().unwrap();
+    assert!(
+        matches!(
+            plan.actions.as_slice(),
+            [permguard_cli::engine::workspace::PlanAction::Delete { .. }]
+        ),
+        "{:?}",
+        plan.actions
+    );
+}
+
+/// BUG-0364: a policy another author publishes at a path this workspace's `.permguardignore`
+/// hides is refused by the pull, naming the path and the entry, `--resolved` or not: landed, the
+/// build would never read it, and the next apply would delete it from the ledger.
+#[test]
+fn a_pull_refuses_a_policy_the_workspace_ignore_file_hides() {
+    let remote = EngineRemote::new("ignored-draft");
+    let alice = "@alias(\"alice\")\npermit (principal == User::\"alice\", action, resource);\n";
+    let carol = "@alias(\"carol\")\nforbid (principal == User::\"carol\", action, resource);\n";
+
+    let store_a = FsStore::new(scratch("ignored-draft-a"));
+    let ws_a = bind(&store_a);
+    store_a
+        .write("cedar/alice.cedar", alice.as_bytes())
+        .unwrap();
+    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
+        1
+    );
+
+    let store_b = FsStore::new(scratch("ignored-draft-b"));
+    let ws_b = bind(&store_b);
+    std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
+    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .unwrap();
+    let ignores = String::from_utf8(store_b.read(".permguardignore").unwrap().unwrap()).unwrap();
+    store_b
+        .write(
+            ".permguardignore",
+            format!("{ignores}/cedar/drafts/\n").as_bytes(),
+        )
+        .unwrap();
+
+    store_a
+        .write("cedar/drafts/carol.cedar", carol.as_bytes())
+        .unwrap();
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "forbid carol")
+            .unwrap()
+            .counter,
+        2
+    );
+
+    for resolved in [false, true] {
+        let refused = ws_b.pull(&remote, resolved).unwrap_err().to_string();
+        assert!(
+            refused.contains("`cedar/drafts/carol.cedar`")
+                && refused.contains("entry `/cedar/drafts/` hides"),
+            "{refused}"
+        );
+        assert!(
+            !store_b.exists("cedar/drafts/carol.cedar"),
+            "nothing was written"
+        );
+        assert_eq!(ws_b.status().unwrap().checkpoint.unwrap().counter, 1);
+    }
+
+    // The entry removed, the forbid lands and nothing is pending.
+    store_b
+        .write(".permguardignore", ignores.as_bytes())
+        .unwrap();
+    ws_b.pull(&remote, false).unwrap();
+    assert!(store_b.exists("cedar/drafts/carol.cedar"));
+    let (_, plan) = ws_b.plan().unwrap();
+    assert!(plan.is_empty(), "{:?}", plan.actions);
 }
 
 /// One Cedar file, two policies.
@@ -1820,7 +2018,7 @@ fn a_plane_that_has_not_enabled_dogwood_refuses_the_push() {
 /// pull finds through `tracked`.
 #[test]
 fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
-    use permguard_cli::engine::workspace::clone::{ORIGIN, clone};
+    use permguard_cli::engine::workspace::clone::{CLONING, ORIGIN, clone};
 
     let remote = EngineRemote::new("clone");
     let dir_a = scratch("clone-author");
@@ -1848,9 +2046,38 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
         1
     );
 
+    // BUG-0373: a clone stopped before it could undo itself leaves its marker, and the same clone
+    // is refused saying how to run it again, nothing removed for the operator.
+    let stopped = scratch("clone-stopped").join("main-ledger");
+    std::fs::create_dir_all(stopped.join(".permguard")).unwrap();
+    std::fs::write(stopped.join(CLONING), b"").unwrap();
+    std::fs::write(stopped.join(".permguardignore"), b"").unwrap();
+    let refused = clone(&stopped, "test://", "delivery", "main-ledger", &remote)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("stopped before it finished") && refused.contains("remove the folder"),
+        "{refused}"
+    );
+    assert!(
+        stopped.join(".permguardignore").is_file(),
+        "nothing removed"
+    );
+    std::fs::remove_dir_all(&stopped).unwrap();
+    assert_eq!(
+        clone(&stopped, "test://", "delivery", "main-ledger", &remote)
+            .unwrap()
+            .counter,
+        1
+    );
+
     let target = scratch("clone-target").join("main-ledger");
     let pulled = clone(&target, "test://", "delivery", "main-ledger", &remote).unwrap();
     assert_eq!(pulled.counter, 1);
+    assert!(
+        !target.join(CLONING).exists(),
+        "a finished clone leaves no marker"
+    );
     assert!(
         pulled
             .materialized

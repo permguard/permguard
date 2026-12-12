@@ -4434,3 +4434,45 @@ fn an_alias_windows_reads_as_a_device_is_refused_where_it_is_declared() {
         assert!(said.contains("Windows"), "{alias}: {said}");
     }
 }
+
+/// BUG-0376: a required schema that is there and refused by its own check is reported with its
+/// file and its refusal, beside the workspace's other problems, and "the sources hold none" is
+/// said only when no such file is there.
+#[test]
+fn a_required_schema_that_does_not_parse_is_named_with_its_own_refusal() {
+    let dir = scratch("required-schema-refused");
+    write_sources(&dir);
+    let manifest = std::fs::read_to_string(dir.join("manifest.yml")).expect("read");
+    std::fs::write(
+        dir.join("manifest.yml"),
+        manifest.replace(
+            "app: { runtime: cedar, schema: false }",
+            "app: { runtime: cedar, schema: true }",
+        ),
+    )
+    .expect("written");
+    std::fs::write(dir.join("app/model.cedarschema"), "entity User {").expect("written");
+    std::fs::write(dir.join("app/rules.cedr"), "not a policy").expect("written");
+    assert!(run(&dir, &["init", "cli-test"]).status.success());
+
+    let output = run(&dir, &["validate"]);
+    assert_eq!(output.status.code(), Some(64), "{}", stdout(&output));
+    let said = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(said.contains("app/model.cedarschema: "), "{said}");
+    assert!(said.contains("error parsing schema"), "{said}");
+    assert!(!said.contains("the sources hold none"), "{said}");
+    assert!(
+        said.contains("app/rules.cedr"),
+        "the other problem is listed: {said}"
+    );
+
+    std::fs::remove_file(dir.join("app/model.cedarschema")).expect("removed");
+    let output = run(&dir, &["validate"]);
+    let said = format!("{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(64), "{said}");
+    assert!(said.contains("the sources hold none"), "{said}");
+    assert!(
+        said.contains("app/rules.cedr"),
+        "the other problem is listed: {said}"
+    );
+}

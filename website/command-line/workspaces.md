@@ -126,6 +126,9 @@ permguard clone https://permguard.internal:6443/delivery/release-pipeline ./rele
 permguard checkout origin/delivery/release-pipeline@main
 ```
 
+`clone` refuses a destination that exists and is not empty.
+A clone stopped before it finished, by Ctrl-C or a signal, leaves its destination marked: the next clone into it says so, and the way out is to remove the folder and clone again.
+
 ## refresh and validate
 
 `refresh` scans the sources and builds the local snapshot; `validate` is `refresh` plus every local check: the manifest, the identities and duplicates.
@@ -206,6 +209,8 @@ permguard pull --resolved
 ```
 
 Without `--resolved`, a file changed both locally and in the incoming head is refused rather than overwritten.
+A file deleted locally and changed in the incoming head is refused too, and so is an un-aliased policy deleted locally when the incoming head removed it and added an un-aliased policy beside it, since an edit of an un-aliased policy gives it a new name; `--resolved` keeps the deletion.
+A file the incoming head holds at a path the workspace's `.permguardignore` hides is refused, `--resolved` or not, naming the path and the entry: the build would never read it, and the next `apply` would delete it from the ledger.
 
 ## status and history
 
