@@ -408,6 +408,10 @@ is cut.
   A re-home journalled each ledger under `{id}#{index}`, an id a plain catalog change can name, so a ledger created with the id `cc#0` made an archive import under `cc` fail `409 request_id_reused`, saying it had "already re-homed" a ledger, and refused a re-home under `cc` `request_id_reused` too.
   An import now asks every zone's archives before it keeps an archive or creates a ledger, and is answered `409 request_id_reused` when another zone keeps one under its id, without that archive named.
   A re-home journals each ledger under a key no `request_id` can be, so `cc` and `cc#0` are two requests, and a re-home an earlier release journalled is still answered to its retry inside the replay window (BUG-0187, BUG-0349).
+- **A hold lifted together with its index line no longer passes every check.**
+  The holds' index, `host/holds/INDEX.json`, sits beside the holds unsigned, so whoever could write a stopped volume could remove a hold, or move its expiry into the past, and rewrite the index to match: `host holds list`, `host holds verify` and `audit verify` exited `0` and the garbage collection swept the ledger, while the security trail still held the hold's `host.hold.added` record and no `host.hold.released`.
+  The holds are now also read against the security trail: a hold it records added and not released that is not held, or that is held with another resource, deadline or content than its add recorded, makes `list` refuse naming it, exit `65`, `verify` report it, exit `2` (`holds_unverified`), and the garbage collection sweep nothing (`holds_unreadable`).
+  A `host.hold.added` record now also carries the hold's `expires_at` or `review_at` and the SHA-256 `digest` of the hold as written, never its owner or reason; a hold whose add an earlier release recorded is checked for its presence and its resource (BUG-0365).
 
 ### Security
 

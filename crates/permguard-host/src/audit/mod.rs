@@ -281,7 +281,20 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("host.backup.prepared", HOST),
     mutation("host.backup.finalized", HOST),
     mutation("host.backup.aborted", HOST),
-    mutation("host.hold.added", HOST),
+    // A hold (WP-7.3c): its add records, inside its operation, what it was added with (BUG-0365):
+    // its deadline and the digest of the hold as written, never its free text.
+    ActionSchema {
+        action: "host.hold.added",
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("expires_at", FactType::Uint),
+            ("review_at", FactType::Uint),
+            ("digest", FactType::Text(80)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: true,
+    },
     mutation("host.hold.released", HOST),
     // An approval of a plan (WP-3.9): a mutation of the plan's domain.
     mutation("host.plan.approved", HOST),
@@ -1177,6 +1190,16 @@ impl Engine {
         };
         self.inner.ask_witness(&[(class, resource.to_owned())]);
         Ok(newest)
+    }
+
+    /// What the trail of `(class, resource)` is kept in, to read from where a reader stopped:
+    /// `None` when the Host holds no such trail. What the holds are checked against (BUG-0365).
+    pub fn trail_view(
+        &self,
+        class: Class,
+        resource: &str,
+    ) -> Result<Option<Box<dyn trail::TrailStore>>, String> {
+        self.inner.trails.view(class, resource)
     }
 
     /// One page of the records of `(class, resource)`, with the gaps it cannot show.

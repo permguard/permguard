@@ -1250,8 +1250,32 @@ mod stores {
         .expect("released");
     }
 
+    /// The holds the security trail of `volume` records held, each with what its add recorded,
+    /// once the holds are checked to agree with it (BUG-0365).
+    fn agreeing_with_the_trail(
+        volume: &Volume,
+        store: FileHolds,
+    ) -> Vec<permguard_host::holds::trail::Recorded> {
+        use permguard_host::holds::files::VolumeTrail;
+        use permguard_host::holds::trail::{Fold, SecurityTrail, TrailChecked};
+
+        let trail = Arc::new(VolumeTrail::open(volume).expect("the trail opens"));
+        let findings = TrailChecked::new(
+            Arc::new(store) as Arc<dyn permguard_host::holds::HoldStore>,
+            Arc::clone(&trail) as Arc<dyn SecurityTrail>,
+        )
+        .verify()
+        .expect("the holds read");
+        assert!(findings.is_empty(), "{findings:?}");
+        let mut fold = Fold::default();
+        fold.read(trail.as_ref()).expect("the trail reads");
+        fold.live().values().cloned().collect()
+    }
+
     /// An add killed before its write leaves no hold and a failed operation; killed after it,
-    /// the hold with its record and an operation recovery commits.
+    /// the hold with its record and an operation recovery commits. Either way the holds agree
+    /// with the trail: an add recovery commits is checked against what it recorded before its
+    /// write (BUG-0365).
     #[test]
     fn a_hold_add_killed_midway_is_whole_or_absent() {
         for point in POINTS_OF_A_WRITE {
@@ -1276,13 +1300,22 @@ mod stores {
                 store.verify().expect("the holds read").is_empty(),
                 "{point}: every hold has its record"
             );
-            drop((mutations, store, volume));
+            let recorded = agreeing_with_the_trail(&volume, store);
+            if point == "mutation.applied" {
+                assert!(
+                    recorded.len() == 1 && recorded[0].digest.is_some(),
+                    "{point}: the add recovery committed is checked against its digest"
+                );
+            } else {
+                assert!(recorded.is_empty(), "{point}: a failed add holds nothing");
+            }
+            drop((mutations, volume));
             let _ = std::fs::remove_dir_all(path);
         }
     }
 
     /// A release killed before its write leaves the hold keeping; killed after it, no hold and
-    /// an operation recovery commits.
+    /// an operation recovery commits. Either way the holds agree with the trail (BUG-0365).
     #[test]
     fn a_hold_release_killed_midway_keeps_or_ends_the_hold() {
         for point in POINTS_OF_A_WRITE {
@@ -1311,7 +1344,13 @@ mod stores {
                 store.verify().expect("the holds read").is_empty(),
                 "{point}"
             );
-            drop((mutations, store, volume));
+            let recorded = agreeing_with_the_trail(&volume, store);
+            assert_eq!(
+                recorded.len(),
+                usize::from(point != "mutation.applied"),
+                "{point}: a release recovery committed ends the hold in the trail too"
+            );
+            drop((mutations, volume));
             let _ = std::fs::remove_dir_all(path);
         }
     }

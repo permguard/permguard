@@ -352,8 +352,9 @@ pub mod client {
     pub const EVENT_EXPORT_UNREADABLE: &str = "event_export_unreadable";
     pub const EVENT_KEYS_REQUIRED: &str = "event_keys_required";
     pub const EVENTS_UNVERIFIED: &str = "events_unverified";
-    /// `host holds verify` found a hold file and the index of the holds disagreeing (BUG-0172):
-    /// the check ran and its subject did not pass, exit 2.
+    /// `host holds verify` found a hold file, the index of the holds, or the security trail that
+    /// recorded them disagreeing (BUG-0172, BUG-0365): the check ran and its subject did not pass,
+    /// exit 2.
     pub const HOLDS_UNVERIFIED: &str = "holds_unverified";
     /// A decision read with `--verify` whose chain or signatures did not hold (TC-1): the read
     /// completed and its subject did not pass, exit 2.

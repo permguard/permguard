@@ -18,13 +18,19 @@
 //! operation records it, and [`HoldStore::verify`] names it until one does. An index that is
 //! missing beside hold files makes the holds unreadable too; a volume written before the index
 //! existed is indexed by the first writable open.
+//!
+//! [`VolumeTrail`] is the file backend's [`SecurityTrail`]: the `security` trail of the volume's
+//! Host, which the holds are read against (BUG-0365), read in place and never written.
 
 use permguard_core::catalog::is_guid_shaped;
 use serde::{Deserialize, Serialize};
 
+use super::trail::SecurityTrail;
 use super::{
     Hold, HoldError, HoldStore, MAX_HOLD_BYTES, MAX_TIME, is_catalog_id, is_text, resource_ids,
 };
+use crate::audit::trail::{self, TrailStore};
+use crate::audit::{Class, HOST, TRAILS};
 use crate::operations::mutation::Applying;
 use crate::storage::volume::Volume;
 use crate::storage::write::replace_bytes;
@@ -54,7 +60,7 @@ struct Index {
 }
 
 /// The digest an index records of a hold's file.
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     use sha2::Digest as _;
 
     permguard_objects::digest::Digest::from_raw(sha2::Sha256::digest(bytes).into()).to_string()
@@ -439,5 +445,49 @@ impl HoldStore for FileHolds {
         self.dir.unlink(&name)?;
         self.dir.sync()?;
         Ok(hold)
+    }
+}
+
+/// The `security` trail of a volume, read in place and never written: what a listing of a
+/// volume restored for forensics reads (BUG-0188).
+pub struct VolumeTrail {
+    /// `host/audit/`, when the volume has one.
+    audit: Option<Dir>,
+}
+
+fn absent(error: &StorageError) -> bool {
+    matches!(error, StorageError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+}
+
+impl VolumeTrail {
+    /// The trail of `volume`, creating nothing.
+    pub fn open(volume: &Volume) -> Result<Self, StorageError> {
+        let audit = if volume
+            .host()
+            .subdirs()?
+            .iter()
+            .any(|name| name == crate::audit::DIRECTORY)
+        {
+            Some(volume.host().subdir(crate::audit::DIRECTORY, false)?)
+        } else {
+            None
+        };
+        Ok(Self { audit })
+    }
+}
+
+impl SecurityTrail for VolumeTrail {
+    fn security_trail(&self) -> Result<Option<Box<dyn TrailStore>>, String> {
+        let Some(audit) = &self.audit else {
+            return Ok(None);
+        };
+        let held = audit
+            .subdir(TRAILS, false)
+            .and_then(|trails| trail::directory(&trails, Class::Security, HOST, false));
+        match held {
+            Ok(dir) => Ok(Some(Box::new(dir))),
+            Err(error) if absent(&error) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 }

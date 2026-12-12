@@ -126,7 +126,7 @@
     },
     {
       "path": "crates/permguard-host/src/holds/files.rs",
-      "reason": "the file implementation of `holds::HoldStore`"
+      "reason": "the file implementations of `holds::HoldStore` and `holds::trail::SecurityTrail`"
     },
     {
       "path": "crates/permguard-host/src/identity/files.rs",

@@ -515,6 +515,7 @@ Legal and incident holds that keep a ledger, or every ledger of a zone, from gar
 permguard host holds add [OPTIONS] --resource <RESOURCE> --owner <OWNER> --reason <REASON> <--expires-at <INSTANT>|--review-at <INSTANT>>
 permguard host holds list [OPTIONS]
 permguard host holds release [OPTIONS] <ID>
+permguard host holds verify [OPTIONS]
 ```
 
 | Flag                     | Meaning                                                                              |
@@ -531,6 +532,7 @@ permguard host holds list --volume ./volume
 ```
 
 `list` shows each hold as `active`, `review_due` or `expired`; `release` returns what it kept to the garbage collection's rules.
+A hold removed or changed outside `add` and `release`, as its index and the security trail recorded it, makes `list` refuse naming it, exit `65`, and the garbage collection keep everything; `verify` names every such hold and exits `2`.
 
 ## backup verify
 

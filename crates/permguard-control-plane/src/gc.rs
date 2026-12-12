@@ -1260,6 +1260,8 @@ mod tests {
     struct Fixture {
         sweep: Sweep,
         holds: Arc<FileHolds>,
+        /// The volume's security trail, which the transaction writes, read in place.
+        trail: Arc<permguard_host::holds::files::VolumeTrail>,
         mutations: Mutations,
         zone: String,
         ledgers: Vec<(String, Arc<FileObjectStore>, permguard_objects::Digest)>,
@@ -1304,6 +1306,8 @@ mod tests {
             Volume::claim(&root.join("volume"), AssuranceProfile::Development).expect("a volume");
         let holds = Arc::new(FileHolds::open(&volume).expect("the holds"));
         let mutations = Mutations::open_offline(&volume, "test").expect("the transaction");
+        let trail =
+            Arc::new(permguard_host::holds::files::VolumeTrail::open(&volume).expect("the trail"));
         Fixture {
             sweep: Sweep {
                 catalog,
@@ -1318,6 +1322,7 @@ mod tests {
                 serial: Arc::new(Mutex::new(())),
             },
             holds,
+            trail,
             mutations,
             zone: zone.id,
             ledgers,
@@ -1527,6 +1532,77 @@ mod tests {
         assert!(outcome.holds_unreadable);
         assert_eq!((outcome.removed, outcome.ledgers), (0, 0));
         assert_eq!(present(&fixture), vec![true, true]);
+    }
+
+    /// BUG-0365: the holds a Host hands its planes are read against the security trail. A hold
+    /// whose expiry is moved into the past, its index entry rewritten to match, reads as expired
+    /// to the index alone; against the trail its add recorded it does not read, so the pass
+    /// sweeps nothing, the held ledger's objects and its neighbour's alike. So too for a hold
+    /// removed with its index entry.
+    #[test]
+    fn a_hold_lifted_with_its_index_rewritten_sweeps_nothing() {
+        use permguard_host::holds::trail::{SecurityTrail, TrailChecked};
+
+        let mut fixture = fixture("lifted");
+        fixture.sweep.holds = Ok(Some(Arc::new(TrailChecked::new(
+            Arc::clone(&fixture.holds) as Arc<dyn HoldStore>,
+            Arc::clone(&fixture.trail) as Arc<dyn SecurityTrail>,
+        )) as Arc<dyn HoldStore>));
+        let id = hold(
+            &fixture,
+            format!(
+                "plane/control/zone/{}/ledger/{}",
+                fixture.zone, fixture.ledgers[0].0
+            ),
+        );
+        // Read against the trail, the hold keeps its ledger and its neighbour is swept.
+        let outcome = fixture.sweep.run();
+        assert!(!outcome.holds_unreadable);
+        assert_eq!((outcome.held, outcome.removed), (1, 1));
+        assert_eq!(present(&fixture), vec![true, false]);
+
+        let now = permguard_core::time::unix_now();
+        let mut held = fixture.holds.get(&id).expect("read").expect("held");
+        held.review_at = None;
+        held.expires_at = Some(1);
+        fixture.holds.rewrite_for_tests(&held).expect("rewritten");
+        assert!(
+            !fixture
+                .holds
+                .keeps(&fixture.zone, &fixture.ledgers[0].0, now)
+                .expect("the index agrees"),
+            "the index alone reads the hold as expired"
+        );
+
+        let outcome = fixture.sweep.run();
+        assert!(outcome.holds_unreadable);
+        assert_eq!((outcome.removed, outcome.ledgers), (0, 0));
+        assert_eq!(present(&fixture), vec![true, false]);
+
+        // Removed with its entry: the same.
+        let holds = fixture
+            .root
+            .parent()
+            .expect("the root")
+            .join("volume")
+            .join("host")
+            .join(permguard_host::holds::DIRECTORY);
+        std::fs::remove_file(holds.join(format!("{id}.json"))).expect("removed");
+        let index = holds.join(permguard_host::holds::files::INDEX);
+        let mut entries: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&index).expect("read")).expect("json");
+        entries["holds"]
+            .as_object_mut()
+            .expect("the entries")
+            .remove(&id)
+            .expect("its entry");
+        std::fs::write(&index, serde_json::to_vec(&entries).expect("json")).expect("rewritten");
+        assert!(fixture.holds.list().expect("the index agrees").is_empty());
+
+        let outcome = fixture.sweep.run();
+        assert!(outcome.holds_unreadable);
+        assert_eq!((outcome.removed, outcome.ledgers), (0, 0));
+        assert_eq!(present(&fixture), vec![true, false]);
     }
 
     /// WP-7.3c, owner decision of 2026-10-21: holds that cannot be read sweep nothing that pass.

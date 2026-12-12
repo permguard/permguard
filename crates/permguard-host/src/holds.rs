@@ -20,8 +20,10 @@
 //! Exactly one of `expires_at` and `review_at` is set. Adding and releasing a hold are operations
 //! of the Host's security-mutation transaction (WP-3.6), domain `holds`, under the phased actions
 //! `host.hold.added` and `host.hold.released`; their records name the hold's id and resource and
-//! never its free text, and neither does the answer the transaction's journal commits. A release
-//! removes the file.
+//! never its free text, and neither does the answer the transaction's journal commits. An add
+//! also records, inside its operation and before its file is written, the hold's deadline
+//! (`expires_at` or `review_at`) and the SHA-256 of the hold as its file holds it (`digest`,
+//! [`digest_of`]): a time and a digest, never the text (BUG-0365). A release removes the file.
 //!
 //! A hold's file is read whole or refused: at most [`MAX_HOLD_BYTES`], closed, its ids lowercase
 //! GUIDs of a Control Plane zone or ledger, exactly one deadline, times no later than the year
@@ -38,11 +40,17 @@
 //! direction that can only keep more; an operation records it, and [`HoldStore::verify`] names it
 //! until one does. An index that is missing beside hold files makes the holds unreadable too; a
 //! volume written before the index existed is indexed by the first writable open.
+//!
+//! The index sits beside the holds, so whoever rewrites a hold can rewrite its entry too: the
+//! holds are also read against the security trail that recorded them ([`trail`], BUG-0365). A
+//! hold the trail records added and not released that is not held, or held with another
+//! resource, deadline or digest than its add recorded, makes the holds unreadable as well.
 
 use std::fmt;
 
 use permguard_core::authz::Resource;
 use permguard_core::catalog::is_guid_shaped;
+use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
 use serde::{Deserialize, Serialize};
 
 use crate::operations::journal::{Initiator, OperationId};
@@ -53,6 +61,7 @@ use crate::operations::mutation::{
 pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
+pub mod trail;
 
 pub use files::DIRECTORY;
 
@@ -66,6 +75,12 @@ pub const RELEASE: &str = "holds.release";
 /// The `security` audit actions their records carry.
 pub const AUDIT_ADDED: &str = "host.hold.added";
 pub const AUDIT_RELEASED: &str = "host.hold.released";
+
+/// The facts an add records of its hold (BUG-0365): its deadline, and the digest of the hold as
+/// written.
+pub const FACT_EXPIRES_AT: &str = "expires_at";
+pub const FACT_REVIEW_AT: &str = "review_at";
+pub const FACT_DIGEST: &str = "digest";
 
 /// The Plane whose ledgers a hold keeps.
 const PLANE: &str = "control";
@@ -273,6 +288,15 @@ pub fn validate(new: &NewHold, now: u64) -> Result<(), HoldError> {
     Ok(())
 }
 
+/// The SHA-256 of `hold` as its file holds it, `sha256:<hex>`: the bytes the file backend writes,
+/// which an add records in the security trail (BUG-0365). Any backend digests a hold it reads the
+/// same way, so a hold changed in any field no longer has the digest its add recorded.
+pub fn digest_of(hold: &Hold) -> Result<String, HoldError> {
+    let bytes =
+        serde_json::to_vec_pretty(hold).map_err(|error| HoldError::Record(error.to_string()))?;
+    Ok(files::digest(&bytes))
+}
+
 /// What the transaction's journal commits of a hold change: its id and resource, never its free
 /// text (after the review); the caller answers the whole hold.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -402,6 +426,7 @@ pub fn add(
         Deadline::Expires(at) => (Some(at), None),
         Deadline::Review(at) => (None, Some(at)),
     };
+    let subject = initiator.clone();
     let outcome = mutations.run(
         Begin {
             domain: DOMAIN,
@@ -422,6 +447,36 @@ pub fn add(
                 review_at,
                 operation: Some(applying.operation_id().to_string()),
             };
+            // What the hold is added with, recorded before its file is written (BUG-0365): an
+            // add the trail records applied is checked against it, and a record that cannot be
+            // written refuses the add, nothing written.
+            let digest = digest_of(&hold).map_err(Failure::Refused)?;
+            let deadline = match new.deadline {
+                Deadline::Expires(at) => (FACT_EXPIRES_AT, Fact::Uint(at)),
+                Deadline::Review(at) => (FACT_REVIEW_AT, Fact::Uint(at)),
+            };
+            let facts = [deadline, (FACT_DIGEST, Fact::Text(&digest))];
+            let operation_id = applying.operation_id();
+            mutations
+                .project(
+                    &AuditEvent::new(
+                        AUDIT_ADDED,
+                        match &subject {
+                            Initiator::Principal(name) => Subject::Principal(name),
+                            Initiator::System(name) => Subject::System(name),
+                        },
+                    )
+                    .in_operation(operation_id.as_bytes(), AuditPhase::Intent)
+                    .with_outcome(AuditOutcome::Ok)
+                    .on(&target)
+                    .with_facts(&facts),
+                )
+                .map_err(|error| {
+                    Failure::Refused(HoldError::Unavailable(
+                        format!("the security trail did not take the hold's record: {error}")
+                            .into(),
+                    ))
+                })?;
             store.add(applying, &hold).map_err(failure)?;
             Ok(Applied {
                 revision: 1,

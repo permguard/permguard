@@ -3250,15 +3250,21 @@ impl Composition {
             // A Plane's security mutations run in the Host's transaction (WP-3.6): the Control
             // Plane's ref updates (WP-7.12).
             .mutations(Arc::clone(&mutations))
-            // What the Control Plane's garbage collection keeps (WP-7.3c).
-            .holds(match (&volume, &shared) {
-                (Some(volume), _) => Arc::new(
-                    permguard_host::holds::files::FileHolds::open(volume)
-                        .context("opening the holds")?,
-                ),
-                (None, Some(shared)) => Arc::clone(&shared.holds),
-                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-            })
+            // What the Control Plane's garbage collection keeps (WP-7.3c), read against the
+            // security trail that recorded each hold (BUG-0365).
+            .holds(Arc::new(permguard_host::holds::trail::TrailChecked::new(
+                match (&volume, &shared) {
+                    (Some(volume), _) => Arc::new(
+                        permguard_host::holds::files::FileHolds::open(volume)
+                            .context("opening the holds")?,
+                    ),
+                    (None, Some(shared)) => Arc::clone(&shared.holds),
+                    (None, None) => {
+                        unreachable!("a process is on a volume or on a shared backend")
+                    }
+                },
+                Arc::clone(&audit_engine) as Arc<dyn permguard_host::holds::trail::SecurityTrail>,
+            )))
             .task_slot(
                 permguard_host::membership::record::TaskType::PolicyMirror,
                 1,

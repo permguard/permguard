@@ -201,7 +201,7 @@ fn holds(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     use permguard_host::holds::files::FileHolds;
-    use permguard_host::holds::{self, Deadline, HoldStore as _, NewHold};
+    use permguard_host::holds::{self, Deadline, NewHold};
 
     super::shared::on_volume(server_config, "`host holds` on a volume")?;
     let volume = volume_of(globals)?;
@@ -217,15 +217,13 @@ fn holds(
     match action {
         // A list is a read: it holds the volume without the forensic refusal and opens the holds
         // creating nothing, so a volume restored for forensics is read and left as it was
-        // (BUG-0188).
+        // (BUG-0188). The holds are read against the security trail that recorded them, even
+        // where the volume has no holds left (BUG-0365).
         HoldsAction::List => {
             let held = hold(&volume, trace)?;
-            let listed = match FileHolds::open_to_read(&held)
-                .map_err(|error| Failure::unavailable(format!("opening the holds: {error}")))?
-            {
-                Some(store) => store.list().map_err(hold_refused)?,
-                None => Vec::new(),
-            };
+            let (store, fold) = holds_to_read(&held)?;
+            let listed = holds::trail::list(store.as_ref().map(|store| store as _), &fold)
+                .map_err(hold_refused)?;
             std::mem::forget(held);
             render(
                 &HoldListReport {
@@ -237,18 +235,16 @@ fn holds(
         }
         HoldsAction::Verify => {
             let held = hold(&volume, trace)?;
-            let findings = match FileHolds::open_to_read(&held)
-                .map_err(|error| Failure::unavailable(format!("opening the holds: {error}")))?
-            {
-                Some(store) => store.verify().map_err(hold_refused)?,
-                None => Vec::new(),
-            };
+            let (store, fold) = holds_to_read(&held)?;
+            let findings = holds::trail::verify(store.as_ref().map(|store| store as _), &fold)
+                .map_err(hold_refused)?;
             std::mem::forget(held);
             let passed = findings.is_empty();
             render(&HoldVerifyReport { findings }, globals.output, trace)?;
             if !passed {
                 return Err(Failure::not_passed(
-                    "the holds do not agree with their index: see the report above",
+                    "the holds do not agree with their index or the security trail: see the \
+                     report above",
                     permguard_core::codes::client::HOLDS_UNVERIFIED,
                 ));
             }
@@ -322,6 +318,29 @@ fn holds(
     Ok(ExitCode::from(EXIT_READY))
 }
 
+/// The holds of `held` and what its security trail recorded of them, both read creating nothing
+/// (BUG-0188, BUG-0365).
+fn holds_to_read(
+    held: &Volume,
+) -> Result<
+    (
+        Option<permguard_host::holds::files::FileHolds>,
+        permguard_host::holds::trail::Fold,
+    ),
+    Failure,
+> {
+    use permguard_host::holds::files::VolumeTrail;
+    use permguard_host::holds::trail::Fold;
+
+    let store = permguard_host::holds::files::FileHolds::open_to_read(held)
+        .map_err(|error| Failure::unavailable(format!("opening the holds: {error}")))?;
+    let trail = VolumeTrail::open(held)
+        .map_err(|error| Failure::unavailable(format!("opening the security trail: {error}")))?;
+    let mut fold = Fold::default();
+    fold.read(&trail).map_err(hold_refused)?;
+    Ok((store, fold))
+}
+
 /// Refuses a hold whose zone, or whose ledger in that zone, the volume's catalog does not hold.
 /// A resource that is not a zone or a ledger by ids is left to the hold's own validation, which
 /// says what one is.
@@ -391,8 +410,9 @@ fn hold_refused(error: permguard_host::holds::HoldError) -> Failure {
     match error {
         HoldError::Invalid(_) | HoldError::NotFound(_) => Failure::usage(error.to_string()),
         HoldError::Unavailable(_) => Failure::unavailable(error.to_string()),
-        // A hold file, or the index beside the files, that is not what the operations wrote:
-        // damaged at rest, exit 65, named (BUG-0172).
+        // A hold file, or the index beside the files, that is not what the operations wrote, or
+        // a hold that is not what the security trail recorded: damaged at rest, exit 65, named
+        // (BUG-0172, BUG-0365).
         HoldError::Record(_) => Failure::corrupt(error.to_string()),
     }
 }
@@ -482,7 +502,10 @@ struct HoldVerifyReport {
 impl Report for HoldVerifyReport {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         if self.findings.is_empty() {
-            return writeln!(out, "the holds agree with their index");
+            return writeln!(
+                out,
+                "the holds agree with their index and the security trail"
+            );
         }
         for finding in &self.findings {
             writeln!(out, "  {finding}")?;

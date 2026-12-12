@@ -1718,6 +1718,16 @@
       "reason": "the holds' own directory on the Host's volume, written by this process or the offline CLI under the volume's lock; every read of the contract (`list`, `get`, `verify`) is bounded (`MAX_HOLD_BYTES`, `MAX_INDEX_BYTES`), and a hold that does not read is refused or a finding, never skipped or trusted"
     },
     {
+      "source": "crates/permguard-host/src/holds/files.rs",
+      "item": "VolumeTrail::open",
+      "reason": "`host/audit/` on the Host's own volume, opened creating nothing and reading no bytes (BUG-0365); the `security` trail of `host` is read through `trail::read_written`, each record through `AuditRecord::decode`, registered and fuzzed"
+    },
+    {
+      "source": "crates/permguard-host/src/holds/trail.rs",
+      "item": "verify",
+      "reason": "the Host's own holds and the `security` trail of `host` that recorded them (BUG-0365): the holds through the store's bounded reads, the trail's records through `AuditRecord::decode`, registered and fuzzed; nothing it reads is acted on but the findings"
+    },
+    {
       "source": "crates/permguard-host/src/operations/backup.rs",
       "item": "Backups::open",
       "reason": "the backups' own state views, written by this Host through the storage library under its volume lock"
