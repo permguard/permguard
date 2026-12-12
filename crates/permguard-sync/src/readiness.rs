@@ -128,8 +128,17 @@ fn shortfall(key: &str, outcome: &Outcome) -> Option<String> {
         .iter()
         .find(|reported| reported.url == key && reported.answered && reported.failed > 0)
         .map(|reported| {
+            let damaged = if reported.damaged.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; damaged and refused `ledger_damaged` until a round fetches them whole: {}",
+                    reported.damaged.join(", ")
+                )
+            };
             format!(
-                "{} of its ledgers failed to mirror this round: they serve what they last verified",
+                "{} of its ledgers failed to mirror this round: a ledger whose mirror is whole \
+                 serves what it last verified{damaged}",
                 reported.failed
             )
         })
@@ -261,6 +270,7 @@ mod tests {
                         url: key(authority),
                         answered: *answered,
                         failed: 0,
+                        damaged: Vec::new(),
                     },
                 )
                 .collect(),
@@ -341,6 +351,25 @@ mod tests {
 
     /// BUG-0424: a coordinator whose required task `mirrors.tasks` leaves out is awaited all the
     /// same, and the plane says that is why, not that the coordinator did not answer.
+    /// BUG-0431: a damaged mirror is named as refused, not counted among those that serve what
+    /// they last verified.
+    #[test]
+    fn a_damaged_mirror_is_named_as_refused_in_what_the_round_left_behind() {
+        let mut outcome = round(&[(CP, true, true)]);
+        outcome.sources[0].failed = 2;
+        outcome.sources[0].damaged = vec!["acme/main".to_owned()];
+        let reason = super::shortfall(&key(CP), &outcome).expect("left behind");
+        assert!(reason.starts_with("2 of its ledgers failed"), "{reason}");
+        assert!(
+            reason
+                .ends_with("refused `ledger_damaged` until a round fetches them whole: acme/main"),
+            "{reason}"
+        );
+        outcome.sources[0].damaged.clear();
+        let reason = super::shortfall(&key(CP), &outcome).expect("left behind");
+        assert!(!reason.contains("ledger_damaged"), "{reason}");
+    }
+
     #[test]
     fn a_required_task_left_out_is_named_as_what_the_plane_waits_for() {
         let root = scratch("left-out");

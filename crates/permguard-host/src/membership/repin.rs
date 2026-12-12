@@ -797,30 +797,36 @@ pub struct PinGate {
 }
 
 impl crate::keys::ring::ActivationGate for PinGate {
-    fn may_activate(&self, ring: &str, epoch: u64) -> bool {
-        self.store.memberships().iter().all(|(id, held)| {
-            let Some((manifest, ..)) = &held.manifest else {
-                return true;
-            };
-            if held.status != Status::Active {
-                return true;
-            }
-            let Some(pin) = current(manifest, held.role, ring) else {
-                return true;
-            };
-            match held.role {
-                Role::Member => pin.epoch >= epoch,
-                Role::Coordinator => {
-                    pin.epoch >= epoch
-                        && self
-                            .store
-                            .delivered(id)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|delivered| delivered.epoch >= manifest.epoch)
+    fn waiting_for(&self, ring: &str, epoch: u64) -> Vec<String> {
+        self.store
+            .memberships()
+            .iter()
+            .filter(|(id, held)| {
+                let Some((manifest, ..)) = &held.manifest else {
+                    return false;
+                };
+                if held.status != Status::Active {
+                    return false;
                 }
-            }
-        })
+                let Some(pin) = current(manifest, held.role, ring) else {
+                    return false;
+                };
+                let pinned = match held.role {
+                    Role::Member => pin.epoch >= epoch,
+                    Role::Coordinator => {
+                        pin.epoch >= epoch
+                            && self
+                                .store
+                                .delivered(id)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|delivered| delivered.epoch >= manifest.epoch)
+                    }
+                };
+                !pinned
+            })
+            .map(|(id, _)| crate::identity::record::uuid_text(id))
+            .collect()
     }
 }
 

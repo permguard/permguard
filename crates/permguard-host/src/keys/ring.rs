@@ -235,8 +235,20 @@ impl Binder for crate::identity::Identity {
 /// What a ring asks before a prepublished key takes over from the active one (WP-4.5, owner
 /// decision): every peer that verifies the ring holds the pin of its epoch.
 pub trait ActivationGate: Send + Sync {
-    /// Whether `ring`, at `epoch`, may activate its prepublished key now.
-    fn may_activate(&self, ring: &str, epoch: u64) -> bool;
+    /// The memberships, as UUID text, that do not hold the pin of `ring` at `epoch` yet: what
+    /// holds its prepublished key back. None, and the key may take over now (BUG-0439).
+    fn waiting_for(&self, ring: &str, epoch: u64) -> Vec<String>;
+}
+
+/// A prepublished key past its window that the [`ActivationGate`] holds back (BUG-0439).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldActivation {
+    /// The ring's epoch, whose pin the memberships do not hold yet.
+    pub epoch: u64,
+    /// When the key fell due, in Unix seconds.
+    pub due_at: u64,
+    /// The memberships it waits for, as UUID text.
+    pub waiting: Vec<String>,
 }
 
 /// What holds a ring's background maintenance: a backup barrier, during which no key is published,
@@ -1285,6 +1297,32 @@ impl Ring {
     /// `publish_ahead` takes over and its predecessor's private half is destroyed; a successor is
     /// prepublished `publish_ahead` before the active key's turn ends; a retired key past
     /// `retain` is archived; the binding is issued for a new epoch and before it ends.
+    /// The prepublished key past its window the gate holds back, when one is (BUG-0439): what
+    /// the Host reports as a degraded capability until every membership pins its epoch.
+    pub fn held_activation(&self) -> Option<HeldActivation> {
+        let gate = self
+            .gate
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let now = self.time.now_secs();
+        let (epoch, due_at) = {
+            let state = self.read();
+            state.active()?;
+            let due_at = state
+                .prepublished()?
+                .prepublished_at
+                .saturating_add(self.policy.publish_ahead.as_secs());
+            (due_at <= now).then_some((state.epoch, due_at))?
+        };
+        let waiting = gate.waiting_for(self.id, epoch);
+        (!waiting.is_empty()).then_some(HeldActivation {
+            epoch,
+            due_at,
+            waiting,
+        })
+    }
+
     pub fn maintain_now(&self) -> Result<Maintenance, RingError> {
         let _serial = self.writing()?;
         let now = self.time.now_secs();
@@ -1343,22 +1381,26 @@ impl Ring {
                 break;
             };
             // A key takes over only once every peer holds the pin of this epoch (WP-4.5); until
-            // then the active key goes on signing.
+            // then the active key goes on signing, and the memberships it waits for are named
+            // (BUG-0439).
             if active.is_some()
                 && let Some(gate) = self
                     .gate
                     .read()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone()
-                && !gate.may_activate(self.id, self.read().epoch)
             {
-                tracing::info!(
-                    event.name = "host.keys.activation_held",
-                    component = "host",
-                    ring = self.id,
-                    "a prepublished key waits for every peer to hold its pin"
-                );
-                break;
+                let waiting = gate.waiting_for(self.id, self.read().epoch);
+                if !waiting.is_empty() {
+                    tracing::info!(
+                        event.name = "host.keys.activation_held",
+                        component = "host",
+                        ring = self.id,
+                        memberships = waiting.join(", ").as_str(),
+                        "a prepublished key waits for every peer to hold its pin"
+                    );
+                    break;
+                }
             }
             let activated = match &active {
                 Some(active) => {

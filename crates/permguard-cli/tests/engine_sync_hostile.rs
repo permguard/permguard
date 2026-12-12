@@ -450,6 +450,36 @@ fn a_newer_head_that_does_not_descend_from_the_one_held_is_refused() {
     assert_eq!(checkpoint_of(&store), held, "the pull moves nothing");
 }
 
+/// BUG-0431: an object held here and damaged at rest, one byte flipped, is fetched again from the
+/// remote, which still holds it, and the pull goes on; before, every pull failed on it for good.
+#[test]
+fn a_damaged_local_object_is_fetched_again_and_the_pull_goes_on() {
+    let remote = EngineRemote::new("damaged");
+    let (store, _) = seeded("damaged", &remote);
+    let held = checkpoint_of(&store);
+    advance_remote(&remote);
+    let hex = held.head.trim_start_matches("sha256:").to_owned();
+    let path = store
+        .root()
+        .join(permguard_cli::engine::workspace::inventory::OBJECTS_DIR)
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    let mut bytes = std::fs::read(&path).expect("the head held is stored");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&path, &bytes).expect("damaged");
+
+    Workspace::open(&store)
+        .pull(&remote, false)
+        .expect("the damaged object is fetched again");
+    assert_ne!(checkpoint_of(&store).head, held.head, "the pull advanced");
+    assert_ne!(
+        std::fs::read(&path).expect("stored again"),
+        bytes,
+        "the object is whole again"
+    );
+}
+
 #[test]
 fn an_object_nobody_asked_for_is_refused_and_the_checkpoint_stays() {
     let honest = EngineRemote::new("smuggle");
@@ -711,4 +741,26 @@ fn a_head_signed_under_a_ring_the_pin_does_not_name_is_refused() {
 fn anchor_of_epoch_two() -> permguard_client::verify::Anchor {
     let other = EngineRemote::new("epoch-two");
     anchor_of(&other, 2)
+}
+
+/// BUG-0431: an object of the closure gone from the store is fetched again the same way.
+#[test]
+fn a_missing_local_object_is_fetched_again_and_the_pull_goes_on() {
+    let remote = EngineRemote::new("missing");
+    let (store, _) = seeded("missing", &remote);
+    let held = checkpoint_of(&store);
+    advance_remote(&remote);
+    let hex = held.head.trim_start_matches("sha256:").to_owned();
+    let path = store
+        .root()
+        .join(permguard_cli::engine::workspace::inventory::OBJECTS_DIR)
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    std::fs::remove_file(&path).expect("removed");
+
+    Workspace::open(&store)
+        .pull(&remote, false)
+        .expect("the missing object is fetched again");
+    assert_ne!(checkpoint_of(&store).head, held.head, "the pull advanced");
+    assert!(path.exists(), "the object is held again");
 }

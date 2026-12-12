@@ -63,6 +63,9 @@ pub struct Outcome {
     /// Failures by the coordinator that listed the mirror, folded into `sources`
     /// once the round is over; of no interest after that.
     pub failed_by_server: std::collections::BTreeMap<String, usize>,
+    /// Of those failures, the mirrors present and damaged, by label and by the coordinator that
+    /// listed them, folded into `sources` likewise (BUG-0431).
+    pub damaged_by_server: std::collections::BTreeMap<String, Vec<String>>,
     /// The coordinators this round's `policy.mirror` tasks named, by source key, and whether any
     /// of their tasks is required (WP-7.2a): what readiness waits for.
     pub coordinators: Vec<(String, bool)>,
@@ -89,6 +92,9 @@ pub struct SourceOutcome {
     pub answered: bool,
     /// Mirrors it offered that were not mirrored this round.
     pub failed: usize,
+    /// Of those, the mirrors present and damaged, by label: refused `ledger_damaged` rather than
+    /// serving what they last verified (BUG-0431).
+    pub damaged: Vec<String>,
 }
 
 impl SourceOutcome {
@@ -400,6 +406,11 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         .map(|url| SourceOutcome {
             answered: answered.iter().any(|answered| answered == &url),
             failed: outcome.failed_by_server.get(&url).copied().unwrap_or(0),
+            damaged: outcome
+                .damaged_by_server
+                .get(&url)
+                .cloned()
+                .unwrap_or_default(),
             url,
         })
         .collect();
@@ -426,6 +437,12 @@ impl Outcome {
         for (server, failed) in tally.failed_by_server {
             *self.failed_by_server.entry(server).or_default() += failed;
         }
+        for (server, damaged) in tally.damaged_by_server {
+            self.damaged_by_server
+                .entry(server)
+                .or_default()
+                .extend(damaged);
+        }
     }
 }
 
@@ -442,6 +459,15 @@ async fn join(running: &mut Vec<(String, tokio::task::JoinHandle<(Mirror, Attemp
             Ok((_, Attempt::Failed)) => {
                 tally.failed += 1;
                 *tally.failed_by_server.entry(server).or_default() += 1;
+            }
+            Ok((mirror, Attempt::Damaged)) => {
+                tally.failed += 1;
+                *tally.failed_by_server.entry(server.clone()).or_default() += 1;
+                tally
+                    .damaged_by_server
+                    .entry(server)
+                    .or_default()
+                    .push(mirror.label());
             }
             // A panicking mirror is a bug, and it must not take the loop with it; it is a
             // failure of the server's round like any other.
@@ -468,6 +494,7 @@ struct Tally {
     blocked: usize,
     failed: usize,
     failed_by_server: std::collections::BTreeMap<String, usize>,
+    damaged_by_server: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// How one mirror's round ended.
@@ -479,6 +506,8 @@ enum Attempt {
     Blocked,
     /// Not mirrored.
     Failed,
+    /// Present, and damaged: not mirrored, and refused rather than served (BUG-0431).
+    Damaged,
 }
 
 /// One ledger a coordinator's task listed: where it goes, who told us, and what it is called —
@@ -1095,10 +1124,11 @@ async fn warm(context: &Context, served: &Served) -> Attempt {
                 component = COMPONENT,
                 ledger = served.mirror.label().as_str(),
                 error = detail.as_str(),
-                "the mirror is present and could not be read for serving"
+                "the mirror is present and could not be read for serving: it is refused \
+                 `ledger_damaged` until a round fetches it whole"
             );
 
-            Attempt::Failed
+            Attempt::Damaged
         }
     }
 }

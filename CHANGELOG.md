@@ -69,6 +69,16 @@ is cut.
   The default grace is 86400 seconds; a task this Host never leased, or leased under another incarnation, is not bounded by it (BUG-0437).
 - **`host members approve --lease-policy <FILE>` sets the lease policy the manifest signs.**
   The contract's `ApproveMemberBody.lease_policy` had no flag, so every membership approved from the command line signed the default policy and its offline grace could not be chosen; the flag takes a closed JSON `LeasePolicy` file, and without it the default is signed as before (BUG-0437).
+- **An append under way while the decision spool is measured stays counted against `spool.bytes`.**
+  A measure reset the bytes appended since the last one to zero, and an append still under way while the measure read the journal was counted by neither, so concurrent decisions could overshoot the bound by what was in flight.
+  The log now counts the bytes each append charges and those whose append ended, and a measure keeps what was charged after the appends it could read had settled (BUG-0119).
+- **A held key activation names the memberships it waits for.**
+  A prepublished key of a pinned ring past its window waits until every membership holds its pin, and only an INFO line without names said so.
+  `host status` now lists `keys.<ring>.activation` under `degraded` with the epoch, when it fell due and the memberships that have not pinned it, and `host.keys.activation_held` carries them in `memberships`; the entry clears once the key takes over (BUG-0439).
+- **A damaged mirror object is fetched again from the coordinator.**
+  An object of the mirror whose bytes no longer match its digest kept the ledger refused `ledger_damaged` for good: the pull negotiated from what the checkpoint named, counted the object as held and never asked for it.
+  The pull now removes it, negotiates again with nothing claimed as held, and fetches what is missing, once per object, and fetches an object gone from the store the same way; a coordinator that moved meanwhile leaves it to the next round, and an object still damaged or missing stops the pull.
+  While a mirror present on the volume cannot be read for serving, the plane's degraded reason names it as refused `ledger_damaged`, instead of counting it among the ledgers that serve what they last verified (BUG-0431).
 - **An offline command given a `postgresql-s3` server configuration never acts on the volume it is also given.**
   `host holds add|release|list|verify`, `host identity reset plan|run` and `migrate status` with `--volume` and a `--server-config` naming `postgresql-s3` acted on the directory, where that server never looks, and reported success.
   They now answer `storage_backend_unsupported` and leave the volume as it was; `host identity provision` and `host grants bootstrap` act on the database, as they did without `--volume` (BUG-0347).

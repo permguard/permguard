@@ -67,6 +67,27 @@ struct Measured {
     oldest_at: Option<u64>,
     /// The record bytes this log appended since the measure.
     appended: u64,
+    /// The record bytes ever charged against the bound, and those of them whose append ended,
+    /// written or not: what a measure that reads the journal beside appends under way leaves
+    /// uncounted is told from them (BUG-0119).
+    charged: u64,
+    settled: u64,
+}
+
+impl Measured {
+    /// Takes `measured`, read once every append settled by `settled_before` had ended: what was
+    /// charged since, or still under way then, may be missing from it, and stays counted.
+    fn take(
+        &mut self,
+        measured: &permguard_host::composition::PressureMeasure,
+        settled_before: u64,
+    ) {
+        self.pressure = measured.verdict;
+        self.unacknowledged = measured.unacknowledged_bytes;
+        self.oldest_at = measured.oldest_unacknowledged_at;
+        self.appended = self.charged.saturating_sub(settled_before);
+        self.at = std::time::Instant::now();
+    }
 }
 
 impl Measured {
@@ -177,6 +198,8 @@ impl HostLog {
         let mut marked_now = false;
         // Set when the bound refuses the record under the engine's lock (BUG-0119).
         let mut full = false;
+        // What this append charged against the bound, settled once it ends.
+        let mut charged = 0;
         let appended = self.producer.append_with(&resource, &mut |position| {
             let mut marked = lock(&self.marked);
             let marker = marked.get(&key) != Some(&position.run_id);
@@ -225,6 +248,8 @@ impl HostLog {
                 }
                 held.written = true;
                 held.appended = held.appended.saturating_add(length);
+                held.charged = held.charged.saturating_add(length);
+                charged = length;
             }
             // Taken only once every record is built and checked: past this point the engine
             // gives them their sequences, or stops the stream.
@@ -232,6 +257,11 @@ impl HostLog {
             marked_now = marker;
             Ok(records)
         });
+        if charged > 0
+            && let Some(held) = lock(&self.pressure).get_mut(&key)
+        {
+            held.settled = held.settled.saturating_add(charged);
+        }
         let receipt = match appended {
             Ok(receipt) => receipt,
             Err(_) if full => {
@@ -270,22 +300,18 @@ impl HostLog {
             .measures
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .is_multiple_of(MEASURE_ALL_EVERY);
-        let streams: Vec<(String, Resource)> = lock(&self.pressure)
+        let streams: Vec<(String, Resource, u64)> = lock(&self.pressure)
             .iter_mut()
             .filter(|(_, held)| all || held.written || held.pressure.is_some())
             .map(|(key, held)| {
                 held.written = false;
-                (key.clone(), held.resource.clone())
+                (key.clone(), held.resource.clone(), held.settled)
             })
             .collect();
-        for (key, resource) in streams {
+        for (key, resource, settled) in streams {
             let measured = self.measured(&resource);
             if let Some(held) = lock(&self.pressure).get_mut(&key) {
-                held.pressure = measured.verdict;
-                held.unacknowledged = measured.unacknowledged_bytes;
-                held.oldest_at = measured.oldest_unacknowledged_at;
-                held.appended = 0;
-                held.at = std::time::Instant::now();
+                held.take(&measured, settled);
             }
         }
     }
@@ -323,6 +349,7 @@ impl HostLog {
         {
             return held.pressure;
         }
+        let settled = lock(&self.pressure).get(key).map_or(0, |held| held.settled);
         let measured = self.measured(resource);
         let mut pressure = lock(&self.pressure);
         let held = pressure.entry(key.to_owned()).or_insert_with(|| Measured {
@@ -333,12 +360,10 @@ impl HostLog {
             unacknowledged: None,
             oldest_at: None,
             appended: 0,
+            charged: 0,
+            settled: 0,
         });
-        held.pressure = measured.verdict;
-        held.unacknowledged = measured.unacknowledged_bytes;
-        held.oldest_at = measured.oldest_unacknowledged_at;
-        held.appended = 0;
-        held.at = std::time::Instant::now();
+        held.take(&measured, settled);
         held.pressure
     }
 
@@ -578,5 +603,46 @@ mod pressure_tests {
             None,
             "one stream was acknowledged again"
         );
+    }
+
+    /// BUG-0119: a measure that reads the journal while an append is under way may miss its
+    /// record; the bytes that append charged stay counted until a measure taken after it ended.
+    #[test]
+    fn an_append_under_way_across_a_measure_stays_counted() {
+        let log = HostLog::new(
+            StreamProducer::over(Arc::new(Pressed::default())),
+            [1; 16],
+            Epoch {
+                version: "test".to_owned(),
+                build: None,
+                engines: BTreeMap::new(),
+                sampling: "1".to_owned(),
+            },
+            Commitment::new(*b"key", "v1"),
+            Bounds {
+                max_bytes: 1,
+                max_age_secs: 1,
+            },
+            Metrics::none(),
+        );
+        let one = Resource::ledger(crate::PLANE, "zone", "one");
+        assert_eq!(log.pressure_of(&one, &one.to_string()), None);
+        let appended = |log: &HostLog| lock(&log.pressure)[&one.to_string()].appended;
+        // Two appends charged; the first ended, the second is still under way.
+        if let Some(held) = lock(&log.pressure).get_mut(&one.to_string()) {
+            held.written = true;
+            held.charged = 300;
+            held.appended = 300;
+            held.settled = 100;
+        }
+        log.measure();
+        assert_eq!(appended(&log), 200, "the append under way is not dropped");
+        // It ended: the next measure read it from the journal.
+        if let Some(held) = lock(&log.pressure).get_mut(&one.to_string()) {
+            held.written = true;
+            held.settled = 300;
+        }
+        log.measure();
+        assert_eq!(appended(&log), 0, "what ended is the journal's to count");
     }
 }

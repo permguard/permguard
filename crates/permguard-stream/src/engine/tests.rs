@@ -458,6 +458,18 @@ fn an_ended_runs_missing_batches_are_found_and_never_sealed_again() {
             "{refused:?}"
         );
     }
+    // Its pressure is not measured as if it could record: a Plane refuses its records and,
+    // when it can record nowhere else, holds its readiness (AC2).
+    assert!(matches!(
+        fresh.measure_pressure(
+            &ledger(1),
+            PressureBounds {
+                max_bytes: u64::MAX,
+                max_age_secs: u64::MAX,
+            }
+        ),
+        Err(StreamError::Corruption(_))
+    ));
     // What `host streams runs` reads: the ended run stays sealed through its end, as the later
     // run's batches prove, not read back as never sealed (AC3).
     {
