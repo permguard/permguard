@@ -241,6 +241,9 @@ is cut.
 - **A member's lease no longer spoils a backup taken under the barrier.**
   A member Host rewrote its task lease, `host/members/leases/<membership>/<task>.cose`, at every session its mirror rounds opened, backup barrier or not, so a snapshot of an idle member taken inside the barrier verified only crash-consistent (`backup verify` exit `2`).
   A lease granted while the barrier holds is now kept in memory, read from there, and written once the barrier lowers, as the key rings' maintenance waits (BUG-0475).
+- **A re-home stopped before its objects landed is resumed by the same import.**
+  A server stopped during `ledgers import --mode re-home` or `zones import --mode re-home` left a ledger created, `active`, with none of the imported history, and running the import again was refused `name_taken`, since each run of the CLI names a new request id and only the same id resumed it.
+  An import of the same archive now resumes a ledger its re-home created and did not fill, one whose provenance names this archive and its source ledger and whose imported heads are not all kept as roots, and logs it at WARN (`zone.import_resumed`); a ledger the import filled, or one it did not create, keeps the name taken (BUG-0390).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).
