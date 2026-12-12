@@ -48,6 +48,9 @@ is cut.
 - **A new deployment refused a populated bucket prefix is refused at every start.**
   It was told new only by the start that minted its id, so its second start, or a CLI command, took a prefix holding another deployment's objects, logged `storage.prefix_adopted`, and refused the owner from then on.
   The database now records whether the deployment has claimed a prefix (schema version 23; a deployment kept from an earlier build counts as having claimed one): one that has not adopts nothing, at every start, until the prefix is emptied or another is named (BUG-0483).
+- **The sessions an instance killed left open no longer suspend a member or hold its task's concurrency.**
+  On `postgresql-s3` a session row outlived an instance killed without closing it until its lease ended, an hour: a member restarted then was taken for a clone and every membership suspended, and a task at its `max_concurrency` refused every new session (`task_busy`).
+  Every instance now holds a presence in the database while it runs, which the database lets go when its connection ends; the sessions of an instance that no longer holds it meet no incarnation, count against no concurrency, are not listed by `host members sessions`, and are removed by the next open (BUG-0405, BUG-0406).
 - **An offline command given a `postgresql-s3` server configuration never acts on the volume it is also given.**
   `host holds add|release|list|verify`, `host identity reset plan|run` and `migrate status` with `--volume` and a `--server-config` naming `postgresql-s3` acted on the directory, where that server never looks, and reported success.
   They now answer `storage_backend_unsupported` and leave the volume as it was; `host identity provision` and `host grants bootstrap` act on the database, as they did without `--volume` (BUG-0347).
