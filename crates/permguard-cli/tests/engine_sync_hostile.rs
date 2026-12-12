@@ -409,6 +409,47 @@ fn a_ref_state_the_statement_does_not_sign_is_refused_and_the_checkpoint_stays()
     assert_eq!(checkpoint_of(&store), synced, "the apply moves nothing");
 }
 
+/// BUG-0481: a ref store moved behind the plane to an older head at a higher counter, its cached
+/// statement dropped so the plane signs it as it would a first state, is refused by a pull that
+/// holds a newer head: history only moves forward, whatever the counter says.
+#[test]
+fn a_newer_head_that_does_not_descend_from_the_one_held_is_refused() {
+    use permguard_control_plane::store::LedgerStore as _;
+
+    let remote = EngineRemote::new("rewound");
+    let (store, _) = seeded("rewound", &remote);
+    let first = remote.store.read_ref("main").unwrap().unwrap();
+    advance_remote(&remote);
+    let ws = Workspace::open(&store);
+    ws.pull(&remote, false).unwrap();
+    let held = checkpoint_of(&store);
+    let current = remote.store.read_ref("main").unwrap().unwrap();
+    assert_eq!(held.head, current.head.to_string());
+
+    let ledger = remote.store.root().to_path_buf();
+    std::fs::write(
+        ledger.join("refs").join("main"),
+        format!(
+            "{{\"version\":1,\"head\":\"{}\",\"counter\":{},\"previous\":\"{}\"}}\n",
+            first.head,
+            current.counter + 1,
+            current.ref_digest().unwrap()
+        ),
+    )
+    .unwrap();
+    std::fs::remove_file(ledger.join("signatures").join("main")).unwrap();
+
+    let error = ws
+        .pull(&remote, false)
+        .expect_err("an older head is not an advance");
+    assert!(
+        error.message.contains("does not descend"),
+        "{}",
+        error.message
+    );
+    assert_eq!(checkpoint_of(&store), held, "the pull moves nothing");
+}
+
 #[test]
 fn an_object_nobody_asked_for_is_refused_and_the_checkpoint_stays() {
     let honest = EngineRemote::new("smuggle");

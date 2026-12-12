@@ -182,7 +182,7 @@ pub mod labels {
         /// How an operation ended. Words, never a message or anything a client wrote.
         OUTCOME, "outcome", [
             "accepted", "blocked", "conflict", "damaged", "decided", "deferred", "denied", "deny",
-            "deny_by_default", "dropped", "empty", "expired", "failed", "indeterminate",
+            "deny_by_default", "diverged", "dropped", "empty", "expired", "failed", "indeterminate",
             "internal", "not_found", "ok", "out_of_order", "partial", "permit", "quarantined",
             "queued", "ready", "refused", "rejected", "replay", "replayed", "served", "skipped",
             "timeout", "unavailable", "unchanged", "validation", "written",
@@ -196,7 +196,7 @@ pub mod labels {
             "event_application_incomplete", "event_id_conflict", "event_out_of_order",
             "event_routing_conflict", "event_too_late", "expired", "history_incomplete",
             "history_stale", "history_unorderable", "journal_full", "journal_unavailable",
-            "ledger_damaged", "ledger_empty", "ledger_expired", "ledger_incompatible",
+            "ledger_damaged", "ledger_diverged", "ledger_empty", "ledger_expired", "ledger_incompatible",
             "ledger_not_served", "malformed", "not_followed", "profile_unknown", "quarantined",
             "rollback", "signature", "size", "spool_full", "unattributable", "unavailable",
             "unrecordable", "unverifiable",

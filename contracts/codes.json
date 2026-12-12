@@ -1074,6 +1074,12 @@
       "kind": "refusal",
       "class": "unavailable"
     },
+    "pdp_native.LEDGER_DIVERGED": {
+      "code": "ledger_diverged",
+      "contract": "7-contracts/1-contract-pdp-native-v1.md",
+      "kind": "refusal",
+      "class": "unavailable"
+    },
     "pdp_native.LEDGER_EXPIRED": {
       "code": "ledger_expired",
       "contract": "7-contracts/1-contract-pdp-native-v1.md",

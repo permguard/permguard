@@ -122,6 +122,42 @@ pub fn synced_age(mirror_path: &Path) -> Option<std::time::Duration> {
     std::time::SystemTime::now().duration_since(modified).ok()
 }
 
+/// The divergence marker: present while the coordinator presents a history this mirror does not
+/// continue — a head below the one held, another head at its counter, or one that does not descend
+/// from it — and holding the refusal's words (BUG-0445).
+///
+/// Written by the synchronization loop on such a refusal and removed by the next round that ends
+/// in a verified answer. While it is there the mirror is not served: what it holds is a commit its
+/// coordinator no longer stands behind.
+pub const DIVERGED_FILE: &str = "DIVERGED";
+
+/// Marks this mirror as diverged from its coordinator, `reason` the refusal.
+///
+/// Atomic and flushed, through the storage library: the marker is what stops the mirror from
+/// being served, so a failure to write it is the caller's to report.
+pub fn mark_diverged(mirror_path: &Path, reason: &str) -> Result<(), String> {
+    permguard_host::storage::Dir::open(mirror_path)
+        .and_then(|dir| {
+            permguard_host::storage::write::replace_bytes(&dir, DIVERGED_FILE, reason.as_bytes())
+        })
+        .map_err(|error| format!("marking the mirror diverged: {error}"))
+}
+
+/// Why this mirror diverged from its coordinator, while it does.
+pub fn diverged(mirror_path: &Path) -> Option<String> {
+    let bytes = std::fs::read(mirror_path.join(DIVERGED_FILE)).ok()?;
+
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Forgets the divergence: the coordinator's answer verified again.
+pub fn clear_diverged(mirror_path: &Path) {
+    let path = mirror_path.join(DIVERGED_FILE);
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Reads the identity file of one mirror.
 pub fn identity_of(mirror_path: &Path) -> Option<Identity> {
     let bytes = std::fs::read(mirror_path.join(IDENTITY_FILE)).ok()?;

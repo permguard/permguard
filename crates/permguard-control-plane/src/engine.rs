@@ -2071,6 +2071,9 @@ impl Engine<'_> {
     /// The current signed statement for a ref: the cache when it still
     /// matches `(head, counter, ref_digest)`, the authority and the ring in force, a fresh
     /// signature otherwise: a rotation re-signs what it serves.
+    ///
+    /// A fresh signature only for the state this authority signed last, or the state one push
+    /// moved it to: a ref store changed behind the plane is never signed (BUG-0481).
     fn current_statement(
         &self,
         name: &str,
@@ -2080,9 +2083,14 @@ impl Engine<'_> {
         // Served only when it matches the current ref — the cache never
         // becomes a second source of truth.
         let ref_digest = crate::store::ref_digest(state)?;
-        if let Some(cached) = self.store.read_signature(name)?
-            && let Ok(envelope) = permguard_objects::statement::SignedHead::decode(&cached)
-            && let Ok(statement) = envelope.statement_unverified()
+        let last = self.store.read_signature(name)?.and_then(|cached| {
+            let statement = permguard_objects::statement::SignedHead::decode(&cached)
+                .ok()?
+                .statement_unverified()
+                .ok()?;
+            Some((cached, statement))
+        });
+        if let Some((cached, statement)) = &last
             && statement.digest == state.head
             && statement.counter == state.counter
             && statement.ref_digest == ref_digest
@@ -2090,11 +2098,50 @@ impl Engine<'_> {
             && statement.ring_epoch == self.ring.0
             && statement.key_set_digest == self.ring.1
         {
-            return Ok(cached);
+            return Ok(cached.clone());
+        }
+        if let Some((_, signed)) = &last
+            && signed.authority_host_id == self.authority
+            && !self.continues(signed, state, &ref_digest)?
+        {
+            tracing::error!(
+                event.name = "control.ref_unsigned",
+                component = "control-plane",
+                zone = %self.identity.zone_id,
+                ledger = %self.identity.ledger_id,
+                r#ref = name,
+                signed_counter = signed.counter,
+                counter = state.counter,
+                "the ref store holds a state this Control Plane did not sign, and that does not \
+                 continue the one it signed last: it is not signed nor served"
+            );
+            return Err(EngineError::Internal {
+                detail: format!(
+                    "the ref `{name}` holds a state this Control Plane did not sign (counter {}), \
+                     not the one it signed last (counter {}) nor one push past it",
+                    state.counter, signed.counter
+                ),
+            });
         }
         let envelope = signer(&self.statement(name, state)?)?;
         self.store.write_signature(name, &envelope)?;
         Ok(envelope)
+    }
+
+    /// Whether `state` is the state `signed` names, or the one a push moved it to: the counter
+    /// one past, the signed state as its previous, and a head that descends from the signed one.
+    fn continues(
+        &self,
+        signed: &HeadStatement,
+        state: &RefState,
+        ref_digest: &Digest,
+    ) -> Result<bool> {
+        if signed.counter == state.counter {
+            return Ok(signed.ref_digest == *ref_digest && signed.digest == state.head);
+        }
+        Ok(signed.counter.checked_add(1) == Some(state.counter)
+            && state.previous_ref_digest.as_ref() == Some(&signed.ref_digest)
+            && self.is_ancestor(&signed.digest, &state.head)?)
     }
 
     fn sign_and_cache(

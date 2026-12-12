@@ -129,6 +129,36 @@ impl Loading {
             )
         })?;
 
+        // A coordinator whose history this mirror no longer continues stands behind none of what
+        // it holds: refused, never decided on, until a synchronization verifies again
+        // (BUG-0445).
+        if let Some(reason) = store::diverged(&mirror.path) {
+            self.metrics.count(
+                &super::measure::REFUSALS,
+                &[(
+                    permguard_core::metrics::labels::REASON,
+                    permguard_core::codes::pdp_native::LEDGER_DIVERGED,
+                )],
+            );
+            warn!(
+                event.name = "authz.ledger_diverged",
+                component = COMPONENT,
+                ledger = mirror.log_id().as_str(),
+                "this mirror diverged from its coordinator: refusing rather than deciding on a \
+                 commit the coordinator no longer holds"
+            );
+
+            return Err(ApiError::new(
+                ErrorClass::Unavailable,
+                permguard_core::codes::pdp_native::LEDGER_DIVERGED,
+                format!(
+                    "`{}` diverged from its coordinator ({reason}): refusing to decide on a \
+                     commit the coordinator no longer holds",
+                    mirror.display_name()
+                ),
+            ));
+        }
+
         // Freshness, before anything is read: a deployment that set a bound
         // gets a refusal, not an answer from a state that may have revoked
         // somebody since. A mirror with no marker — a volume fed by other

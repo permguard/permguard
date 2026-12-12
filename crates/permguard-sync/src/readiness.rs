@@ -75,8 +75,9 @@ pub fn hold_unservable(
     let servable = held
         .iter()
         .filter(|mirror| {
-            store::synced_age(&mirror.path)
-                .is_some_and(|age| expire_after.is_none_or(|bound| age < bound))
+            store::diverged(&mirror.path).is_none()
+                && store::synced_age(&mirror.path)
+                    .is_some_and(|age| expire_after.is_none_or(|bound| age < bound))
         })
         .count();
     let reason = if ready_without_mirrors || servable > 0 || (held.is_empty() && answered_once) {
@@ -89,8 +90,9 @@ pub fn hold_unservable(
         )
     } else {
         Some(format!(
-            "every mirror this plane holds ({}) is unverified or past `mirrors.expire_after`: it \
-             can answer no request until a synchronization succeeds",
+            "every mirror this plane holds ({}) is unverified, diverged from its coordinator or \
+             past `mirrors.expire_after`: it can answer no request until a synchronization \
+             succeeds",
             held.len()
         ))
     };
@@ -134,6 +136,13 @@ fn satisfied(
     }
     let mut fresh = 0;
     for mirror in &matching {
+        // A mirror its coordinator's history no longer continues is not served (BUG-0445).
+        if let Some(reason) = store::diverged(&mirror.path) {
+            return Err(format!(
+                "{round}, and the mirror {} diverged from its coordinator: {reason}",
+                mirror.log_id()
+            ));
+        }
         match store::synced_age(&mirror.path) {
             None => {
                 return Err(format!(
@@ -533,5 +542,66 @@ mod tests {
         );
         hold_unservable(&plane, &root, bound, true, false);
         assert!(!held(&health));
+    }
+
+    /// BUG-0445: a fresh mirror diverged from its coordinator is not served. The coordinator
+    /// answered and its round failed: a serving plane names it degraded with the refusal, and a
+    /// plane whose only mirror diverged holds its readiness.
+    #[test]
+    fn a_diverged_mirror_degrades_its_coordinator_and_serves_nothing() {
+        let root = scratch("diverged");
+        mirror(&root, CP, "acme", Some(SystemTime::now()));
+        let (health, plane) = plane_in_load();
+        health.lifecycle().settle("data");
+        health
+            .lifecycle()
+            .advance(permguard_core::lifecycle::HOST, Phase::Serving);
+        health.set_ready(true);
+        let mut failed = round(&[(CP, true, true)]);
+        failed.sources[0].failed = 1;
+        report(&plane, &root, None, &failed, SystemTime::now());
+        let degraded = |health: &Health| {
+            health
+                .lifecycle()
+                .component("data")
+                .expect("listed")
+                .degraded
+        };
+        assert!(degraded(&health).is_empty(), "a fresh mirror satisfies");
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(!health.lifecycle().holds().contains_key(UNSERVABLE));
+
+        let path = root.join(CP).join("acme-id").join("main-id");
+        store::mark_diverged(
+            &path,
+            "equivocation: the server presented a different head for counter 2",
+        )
+        .expect("marked");
+        report(&plane, &root, None, &failed, SystemTime::now());
+        let named = degraded(&health);
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0].capability, format!("mirrors:{}", key(CP)));
+        assert!(
+            named[0]
+                .reason
+                .contains("diverged from its coordinator: equivocation"),
+            "{}",
+            named[0].reason
+        );
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(health.lifecycle().holds().contains_key(UNSERVABLE));
+        assert!(!health.is_ready());
+
+        store::clear_diverged(&path);
+        report(
+            &plane,
+            &root,
+            None,
+            &round(&[(CP, true, true)]),
+            SystemTime::now(),
+        );
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(degraded(&health).is_empty());
+        assert!(health.is_ready());
     }
 }

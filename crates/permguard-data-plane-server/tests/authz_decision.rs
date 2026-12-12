@@ -1779,6 +1779,53 @@ async fn an_expired_mirror_is_refused_and_a_fresh_one_is_served() {
     assert_eq!(refused.code(), "ledger_expired");
 }
 
+/// BUG-0445: a mirror diverged from its coordinator is refused as unavailable, naming why, and
+/// served again once a synchronization verifies and clears the mark.
+#[tokio::test]
+async fn a_diverged_mirror_is_refused_until_it_verifies_again() {
+    let root = scratch("diverged").join("mirrors");
+    let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+    let mirror = provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest,
+        &[("app", vec![&CEDAR_READ], None)],
+    );
+    let decider = Arc::new(Decider::new(
+        root.to_path_buf(),
+        Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+        Metrics::none(),
+        None,
+        256,
+    ));
+    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    let answer = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect("a verified mirror answers");
+    assert!(answer.decision);
+
+    permguard_data_plane::authz::store::mark_diverged(
+        &mirror.path,
+        "equivocation: the server presented a different head for counter 2",
+    )
+    .expect("marked");
+    let refused = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect_err("a diverged mirror is refused");
+    assert_eq!(refused.code(), "ledger_diverged");
+    assert!(refused.to_string().contains("equivocation"), "{refused}");
+
+    permguard_data_plane::authz::store::clear_diverged(&mirror.path);
+    let answer = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect("served again");
+    assert!(answer.decision);
+}
+
 #[tokio::test]
 async fn a_mirror_nobody_synchronizes_is_not_bounded_by_expiry() {
     // No SYNCED marker: a volume fed by other means. Its freshness belongs to

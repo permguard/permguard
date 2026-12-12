@@ -111,6 +111,9 @@ pub mod pdp_native {
     pub const EVALUATION_AT_CAPACITY: &str = "evaluation_at_capacity";
     pub const EVALUATION_QUARANTINED: &str = "evaluation_quarantined";
     pub const LEDGER_EXPIRED: &str = "ledger_expired";
+    /// The coordinator presented a history the mirror does not continue: a head below the one
+    /// held, another head at its counter, or one that does not descend from it (BUG-0445).
+    pub const LEDGER_DIVERGED: &str = "ledger_diverged";
     pub const LEDGER_INCOMPATIBLE: &str = "ledger_incompatible";
     pub const LEDGER_NOT_SERVED: &str = "ledger_not_served";
 }
@@ -650,6 +653,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         pdp_native::EVALUATION_AT_CAPACITY,
         pdp_native::EVALUATION_QUARANTINED,
         pdp_native::LEDGER_EXPIRED,
+        pdp_native::LEDGER_DIVERGED,
         pdp_native::LEDGER_INCOMPATIBLE,
         pdp_native::LEDGER_NOT_SERVED,
         pdp_temporal::EVENT_REQUIRED,

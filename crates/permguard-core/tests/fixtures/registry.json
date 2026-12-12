@@ -369,6 +369,7 @@
     "pdp_native.FIELD_RESERVED": "field_reserved",
     "pdp_native.FIELD_UNSUPPORTED": "field_unsupported",
     "pdp_native.LEDGER_DAMAGED": "ledger_damaged",
+    "pdp_native.LEDGER_DIVERGED": "ledger_diverged",
     "pdp_native.LEDGER_EMPTY": "ledger_empty",
     "pdp_native.LEDGER_EXPIRED": "ledger_expired",
     "pdp_native.LEDGER_INCOMPATIBLE": "ledger_incompatible",

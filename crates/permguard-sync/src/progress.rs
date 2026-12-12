@@ -32,6 +32,7 @@ const COMPONENT: &str = "data-plane";
 
 /// The progress states, most urgent first.
 pub const UNVERIFIED: &str = "unverified";
+pub const DIVERGED: &str = "diverged";
 pub const BLOCKED: &str = "blocked";
 pub const STALE: &str = "stale";
 pub const TOMBSTONED: &str = "tombstoned";
@@ -120,7 +121,9 @@ fn one(
         }
     };
     let head = state.head.to_string();
-    let (state_name, reason) = if let Some(block) = permguard_mirror::block::blocks(path, &head) {
+    let (state_name, reason) = if let Some(reason) = permguard_mirror::held::diverged(path) {
+        (DIVERGED, Some(reason))
+    } else if let Some(block) = permguard_mirror::block::blocks(path, &head) {
         (BLOCKED, Some(block.reason))
     } else if let (Some(bound), Some(age)) = (stale_after, permguard_mirror::held::synced_age(path))
         && age >= bound

@@ -27,6 +27,14 @@ is cut.
 
 ### Fixed
 
+- **A member stops serving a ledger its restored coordinator no longer holds, and follows it again through the membership's re-anchor.**
+  After a `dr` restore of the coordinator to an older snapshot, a member mirror that held a later commit refused every head the coordinator signed (`rollback`, `equivocation`) while it went on deciding on the lost commit, reported ready and not degraded.
+  A mirror whose coordinator presents a history it does not continue is now marked diverged: its decisions are refused with `ledger_diverged` (unavailable), its coordinator is named degraded (or awaited) on `/health` and `host status` with the refusal, the mirror reports `diverged` in its progress, and the round logs `sync.mirror_diverged` at ERROR.
+  The coordinator's first revision of the membership after the restore (`host members fence`, as for BUG-0199) re-anchors it: the mirror takes the head the coordinator signs now in place of its checkpoint, logs `sync.mirror_reanchored` at WARN when the head changes, and serves again (BUG-0445).
+- **A ref store changed behind the Control Plane is not signed, and a head that does not descend from the one held is refused.**
+  One write to the ledger's refs (a PostgreSQL row, an S3 object) could move a ledger back to an old commit at a new counter, and the Control Plane signed it as the next head that every client and member accepted.
+  The Control Plane now signs a ref state only when it continues the last statement it signed (the same state, or one counter more whose previous state is the signed one and whose head descends from the signed head); otherwise it refuses with an internal error and logs `control.ref_unsigned` at ERROR.
+  A pull, on a workspace and on a member mirror, refuses a newer head whose closure does not hold the head held, as `not a descendant` (BUG-0481).
 - **A Cedar policy chains at most 128 operators along one path, refused where it is pushed.**
   `a || b || c …` nests one node per operator without a bracket, which the nesting bound did not count: a chain of tens of thousands of terms aborted the server that accepted the push, and again after every restart, and a chain of a thousand made every decision of its ledger indeterminate on the Data Plane while `permguard test` passed it.
   `validate`, `test`, the push and the load now refuse a policy whose `||`, `&&`, `+`, `-` and `*` chain past 128 along one path, naming the bound; what they accept evaluates the same on every thread.

@@ -1314,6 +1314,10 @@ fn a_coordinator_restored_from_an_older_snapshot_re_anchors_the_chain_its_member
         .expect("a successor");
     assert_eq!(ordinary.epoch, 2 + REANCHOR_EPOCHS);
     assert!(ordinary.restore.is_none());
+    // What a mirror verified at epoch 2 learns of it, and what it does not (BUG-0445).
+    assert!(reanchored_since(2, 1 + REANCHOR_EPOCHS));
+    assert!(!reanchored_since(1 + REANCHOR_EPOCHS, ordinary.epoch));
+    assert!(!reanchored_since(1, 2));
     restored
         .store
         .transition(

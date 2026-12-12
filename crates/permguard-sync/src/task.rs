@@ -89,12 +89,17 @@ pub use super::state::RING_BINDING;
 /// fetched; the statement verifies under the pinned `control.attest` keys only, names the task's
 /// coordinator as its authority and the pin's epoch and key-set digest. The switch, the binding
 /// with it, is the caller's, through the mirror's journal (WP-7.2c).
+///
+/// `reanchor` when the membership was re-anchored since the mirror was last verified: the
+/// coordinator was restored from a snapshot, and its head is taken in place of the checkpoint,
+/// which names a history the coordinator lost (BUG-0445).
 pub fn verified_pull(
     store: &dyn permguard_mirror::store::Store,
     tracked: &permguard_mirror::pull::TrackedRef,
     remote: &TaskRemote,
     ring: &permguard_host::composition::PinnedRing,
     coordinator: [u8; 16],
+    reanchor: bool,
 ) -> Result<permguard_mirror::pull::VerifiedHead, String> {
     use permguard_mirror::pull;
 
@@ -103,15 +108,17 @@ pub fn verified_pull(
         ring_epoch: ring.epoch,
         key_set_digest: permguard_objects::digest::Digest::from_raw(ring.key_set_digest),
     };
-    let verified = pull::fetch_closure_expecting(
+    if reanchor {
+        return pull::fetch_closure_reanchoring(store, "objects", remote, tracked, &expected);
+    }
+    pull::fetch_closure_expecting(
         store,
         "objects",
         "refs/main",
         remote,
         tracked,
         Some(&expected),
-    )?;
-    Ok(verified)
+    )
 }
 
 /// The reads of one ledger over a task session, for the shared pull.
@@ -358,6 +365,11 @@ mod tests {
 
     /// A one-commit closure: its objects and its head.
     fn closure() -> (Vec<Vec<u8>>, Digest) {
+        closure_of("first")
+    }
+
+    /// [`closure`], its commit message `message`: another message, another head.
+    fn closure_of(message: &str) -> (Vec<Vec<u8>>, Digest) {
         let manifest = Blob {
             media_type: "application/vnd.permguard.policy.cedar".into(),
             data: b"permit(principal, action, resource);".to_vec(),
@@ -375,7 +387,7 @@ mod tests {
             predecessors: Vec::new(),
             author: "test".into(),
             author_at: 1_700_000_000,
-            message: "first".into(),
+            message: message.into(),
         }
         .encode()
         .expect("a commit");
@@ -660,8 +672,8 @@ mod tests {
         let root = scratch("pinned");
         let store = permguard_mirror::FsStore::new(&root);
 
-        let verified =
-            verified_pull(&store, &tracked(), &remote, &ring, COORDINATOR).expect("verified");
+        let verified = verified_pull(&store, &tracked(), &remote, &ring, COORDINATOR, false)
+            .expect("verified");
         assert_eq!(verified.head, head);
         assert_eq!(
             verified.statement, signed_bytes,
@@ -720,8 +732,8 @@ mod tests {
                 remote_with(1 << 20, &ring, serving(signed, statement, objects.clone()));
             let root = scratch(&case.replace(' ', "-"));
             let store = permguard_mirror::FsStore::new(&root);
-            let refused =
-                verified_pull(&store, &tracked(), &remote, &ring, COORDINATOR).expect_err(case);
+            let refused = verified_pull(&store, &tracked(), &remote, &ring, COORDINATOR, false)
+                .expect_err(case);
             assert!(refused.contains(says), "{case}: {refused}");
             // Refused before a byte of policy crossed: no fetch, no object, no binding.
             assert!(
@@ -773,8 +785,8 @@ mod tests {
                 &ring,
                 Box::new(|_: &MirrorRequest| panic!("nothing is asked")),
             );
-            let refused =
-                verified_pull(&store, &tracked(), &remote, &ring, COORDINATOR).expect_err(case);
+            let refused = verified_pull(&store, &tracked(), &remote, &ring, COORDINATOR, false)
+                .expect_err(case);
             assert!(refused.contains(case), "{case}: {refused}");
             assert!(carried.lock().expect("the log").is_empty(), "{case}");
         }
@@ -786,6 +798,8 @@ mod tests {
         ring: PinnedRing,
         answer: std::sync::Arc<Mutex<Answer>>,
         reported: Reported,
+        /// The epoch of the membership's manifest in force: the task's revision.
+        revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
     }
 
     struct Answering {
@@ -861,7 +875,7 @@ mod tests {
                 membership_id: [1; 16],
                 task_id: "mirror".into(),
                 coordinator: COORDINATOR,
-                revision: 5,
+                revision: self.revision.load(std::sync::atomic::Ordering::SeqCst),
                 resource: "plane/control".into(),
                 required: true,
                 max_body_bytes: 1 << 20,
@@ -908,6 +922,7 @@ mod tests {
                 ring: ring.clone(),
                 answer: std::sync::Arc::clone(&answer),
                 reported: std::sync::Arc::clone(&reported),
+                revision: std::sync::Arc::new(5.into()),
             })),
             selections: Default::default(),
             root: root.clone(),
@@ -986,6 +1001,118 @@ mod tests {
         .expect("reads")
         .items;
         assert_eq!(items.len(), 1, "the same head again appends nothing");
+    }
+
+    /// BUG-0445: a coordinator restored from an older snapshot signs a head below the one the
+    /// mirror holds. The mirror is marked diverged and reported so, and stays so over an ordinary
+    /// revision of the membership; the coordinator's re-anchor of the membership switches it to the
+    /// head signed now, below the checkpoint, and clears the mark.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mirror_follows_a_restored_coordinator_only_through_its_re_anchor() {
+        let key = keypair(1);
+        let ring = pinned(&key);
+        let set = Digest::from_raw(ring.key_set_digest);
+        let signed = |head: &Digest, counter: u64| {
+            let mut statement = statement(head, COORDINATOR, ring.epoch, &set);
+            statement.counter = counter;
+            let signed = SignedHead::sign(&statement, &key, kid_of(&key).as_bytes())
+                .expect("signed")
+                .encode()
+                .expect("encoded");
+            (signed, statement)
+        };
+        let (lost_objects, lost) = closure_of("lost by the restore");
+        let (kept_objects, kept) = closure_of("kept by the snapshot");
+        let (bytes, statement) = signed(&lost, 2);
+        let answer = std::sync::Arc::new(Mutex::new(serving(bytes, statement, lost_objects)));
+        let root = scratch("round-reanchor");
+        let reported: Reported = Default::default();
+        let revision = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(5));
+        let context = std::sync::Arc::new(super::super::round::Context {
+            tasks: Some(std::sync::Arc::new(OneTask {
+                ring: ring.clone(),
+                answer: std::sync::Arc::clone(&answer),
+                reported: std::sync::Arc::clone(&reported),
+                revision: std::sync::Arc::clone(&revision),
+            })),
+            selections: Default::default(),
+            root: root.clone(),
+            decider: None,
+            deadline: std::time::Duration::from_secs(30),
+            parallelism: 1,
+            stale_after: None,
+            reap_grace: std::time::Duration::ZERO,
+            holds: Default::default(),
+            permits: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
+            metrics: permguard_core::Metrics::none(),
+        });
+        let mirror = root
+            .join(super::super::layout::authority_name(&COORDINATOR))
+            .join("zone-id")
+            .join("ledger-id");
+        let held = |mirror: &std::path::Path| {
+            let state = super::super::state::recover(mirror)
+                .expect("reads")
+                .expect("switched");
+            let json = permguard_mirror::checkpoint::read(
+                &permguard_mirror::store::FsStore::new(mirror),
+                "refs/main",
+            )
+            .expect("reads")
+            .expect("a view");
+            assert_eq!(
+                (json.counter, json.head.as_str()),
+                (state.counter, state.head.to_string().as_str()),
+                "the views follow the journal"
+            );
+            (state.head, state.counter, state.revision)
+        };
+        let last_report = || {
+            reported
+                .lock()
+                .expect("the log")
+                .last()
+                .and_then(|resources| resources.first().cloned())
+                .expect("a report")
+        };
+
+        let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
+        assert_eq!(outcome.failed, 0, "{outcome:?}");
+        assert_eq!(held(&mirror), (lost.clone(), 2, 5));
+
+        // The restored coordinator signs the snapshot's head, at a lower counter.
+        let (bytes, statement) = signed(&kept, 1);
+        *answer.lock().expect("the script") = serving(bytes, statement, kept_objects);
+        for epoch in [5, 6] {
+            revision.store(epoch, std::sync::atomic::Ordering::SeqCst);
+            let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
+            assert_eq!(outcome.failed, 1, "epoch {epoch}: {outcome:?}");
+            assert_eq!(held(&mirror), (lost.clone(), 2, 5), "epoch {epoch}");
+            let diverged = permguard_mirror::held::diverged(&mirror).expect("marked diverged");
+            assert!(diverged.starts_with("rollback:"), "{diverged}");
+            let report = last_report();
+            assert_eq!(report.state, super::super::progress::DIVERGED);
+            assert_eq!(report.reason.as_deref(), Some(diverged.as_str()));
+        }
+
+        // The coordinator's re-anchor of the membership.
+        let reanchored = 6 + permguard_host::membership::REANCHOR_EPOCHS;
+        revision.store(reanchored, std::sync::atomic::Ordering::SeqCst);
+        let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
+        assert_eq!(outcome.failed, 0, "{outcome:?}");
+        assert_eq!(held(&mirror), (kept.clone(), 1, reanchored));
+        assert_eq!(permguard_mirror::held::diverged(&mirror), None);
+        assert_eq!(last_report().state, super::super::progress::VERIFIED);
+
+        // From the re-anchor on, the checkpoint holds again: the lost head is a rollback.
+        let (bytes, statement) = signed(&lost, 2);
+        let (lost_objects, _) = closure_of("lost by the restore");
+        *answer.lock().expect("the script") = serving(bytes, statement, lost_objects);
+        let outcome = super::super::round::run(context).await;
+        assert_eq!(outcome.failed, 1, "{outcome:?}");
+        assert_eq!(held(&mirror), (kept, 1, reanchored));
+        let diverged = permguard_mirror::held::diverged(&mirror).expect("marked diverged");
+        assert!(diverged.starts_with("not a descendant:"), "{diverged}");
     }
 
     /// BUG-0192: a listing names the ledgers the member mirrors and reads back those the

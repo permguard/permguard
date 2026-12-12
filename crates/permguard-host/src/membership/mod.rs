@@ -139,6 +139,13 @@ pub const AUDIT_REANCHORED: &str = "host.membership.reanchored";
 /// How far a re-anchoring manifest's epoch leaps past the one it revises: above any epoch a member
 /// may have reached after the snapshot the coordinator was restored from (BUG-0199).
 pub const REANCHOR_EPOCHS: u64 = 1 << 20;
+
+/// Whether a membership at epoch `revision` was re-anchored since epoch `held` (BUG-0445): a
+/// re-anchor leaps [`REANCHOR_EPOCHS`] past the epoch it revises, into a later multiple of it,
+/// which no ordinary revision of one chain reaches.
+pub fn reanchored_since(held: u64, revision: u64) -> bool {
+    revision / REANCHOR_EPOCHS > held / REANCHOR_EPOCHS
+}
 pub const AUDIT_VERIFIED: &str = "host.membership.verified";
 pub const AUDIT_ORPHANED: &str = "host.membership.orphaned";
 pub const AUDIT_APPRAISED: &str = "host.membership.appraised";

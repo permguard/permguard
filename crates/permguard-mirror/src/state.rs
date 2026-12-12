@@ -271,6 +271,17 @@ pub fn commit(mirror: &Path, state: &MirrorState) -> Result<(), String> {
     materialize(mirror, &dir, state)
 }
 
+/// Switches `mirror` to `state` in place of a history its coordinator lost (BUG-0445): the JSON
+/// checkpoint of the state in force is dropped first, so this one switch may go below it. The
+/// journal keeps both, the re-anchored state last; a crash between the two leaves the state in
+/// force, whose views [`recover`] writes again.
+pub fn reanchor(mirror: &Path, state: &MirrorState) -> Result<(), String> {
+    use crate::store::Store as _;
+
+    FsStore::new(mirror).remove(REFS_MAIN)?;
+    commit(mirror, state)
+}
+
 /// The state in force, the last item of the journal, a torn final item cut; the views rewritten
 /// from it wherever they differ. `None` for a mirror that has never switched.
 pub fn recover(mirror: &Path) -> Result<Option<MirrorState>, String> {

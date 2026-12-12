@@ -83,6 +83,20 @@ fn key_set_digest(ring: &JwkSet, epoch: u64) -> Result<Digest, String> {
         .map_err(|error| format!("the `{RING}` set: {error}"))
 }
 
+/// How a refusal of a history that does not continue the one held begins: a head below the
+/// counter accepted, another head at it, or a newer head that does not descend from it.
+pub const ROLLBACK: &str = "rollback";
+pub const EQUIVOCATION: &str = "equivocation";
+pub const NOT_A_DESCENDANT: &str = "not a descendant";
+
+/// Whether `error`, a pull's refusal, says the server presented a history that does not continue
+/// the one held (BUG-0445): no later round of the same history lifts it.
+pub fn diverged(error: &str) -> bool {
+    [ROLLBACK, EQUIVOCATION, NOT_A_DESCENDANT]
+        .iter()
+        .any(|kind| error.starts_with(&format!("{kind}:")))
+}
+
 /// Verifies one envelope end to end and returns the statement it attests:
 ///
 /// 1. the `kid` must name a ring key of a pinned profile, its `alg`, `kty` and `crv` one suite's:
@@ -207,12 +221,12 @@ pub fn verify_statement(
     match verdict {
         Freshness::Newer | Freshness::Same => Ok(statement),
         Freshness::Rollback => Err(format!(
-            "rollback: the server presented counter {} below the accepted {}",
+            "{ROLLBACK}: the server presented counter {} below the accepted {}",
             statement.counter,
             last.map(|(c, _)| c).unwrap_or_default()
         )),
         Freshness::Equivocation => Err(format!(
-            "equivocation: the server presented a different head for counter {}",
+            "{EQUIVOCATION}: the server presented a different head for counter {}",
             statement.counter
         )),
     }

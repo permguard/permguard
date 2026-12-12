@@ -31,7 +31,7 @@ use permguard_mirror::FsStore;
 use permguard_mirror::pull::TrackedRef;
 
 use permguard_mirror::held::Identity;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::layout::{self, Mirror};
 use crate::measure;
@@ -717,7 +717,13 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             revision,
         } = via;
         // The state in force first: views a crash left behind the journal are rewritten.
-        super::state::recover(&path)?;
+        let held = super::state::recover(&path)?;
+        // The coordinator restored from a snapshot since this mirror was verified, as its
+        // membership's re-anchor says: the head it signs now replaces the history it lost
+        // (BUG-0445).
+        let reanchor = held.as_ref().is_some_and(|held| {
+            permguard_host::membership::reanchored_since(held.revision, revision)
+        });
         let remote = super::task::TaskRemote::new(
             session,
             runtime,
@@ -726,34 +732,57 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             max_body_bytes,
             &ring,
         );
-        let verified = super::task::verified_pull(&store, &tracked, &remote, &ring, coordinator)?;
-        super::state::commit(
-            &path,
-            &super::state::MirrorState {
-                revision,
-                authority: verified.authority_host_id,
-                zone: tracked.zone_id.clone(),
-                ledger: tracked.ledger_id.clone(),
-                reference: verified.reference.clone(),
-                head: verified.head.clone(),
-                counter: verified.counter,
-                ref_digest: verified.ref_digest.clone(),
-                ring_epoch: verified.ring_epoch,
-                key_set_digest: ring.key_set_digest,
-                verified_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|since| since.as_secs())
-                    .unwrap_or_default(),
-                closure_digest: super::state::closure_digest(&verified.closure),
-                verified: verified.statement.clone(),
-                ring_binding: ring.binding.clone(),
-            },
-        )?;
-        Ok((verified.counter, verified.fetched))
+        let verified =
+            super::task::verified_pull(&store, &tracked, &remote, &ring, coordinator, reanchor)?;
+        let state = super::state::MirrorState {
+            revision,
+            authority: verified.authority_host_id,
+            zone: tracked.zone_id.clone(),
+            ledger: tracked.ledger_id.clone(),
+            reference: verified.reference.clone(),
+            head: verified.head.clone(),
+            counter: verified.counter,
+            ref_digest: verified.ref_digest.clone(),
+            ring_epoch: verified.ring_epoch,
+            key_set_digest: ring.key_set_digest,
+            verified_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since| since.as_secs())
+                .unwrap_or_default(),
+            closure_digest: super::state::closure_digest(&verified.closure),
+            verified: verified.statement.clone(),
+            ring_binding: ring.binding.clone(),
+        };
+        // What the mirror held before, when the re-anchor replaced it.
+        let replaced = match held {
+            Some(held) if reanchor => {
+                super::state::reanchor(&path, &state)?;
+                (held.head != state.head).then_some((held.counter, held.head))
+            }
+            _ => {
+                super::state::commit(&path, &state)?;
+                None
+            }
+        };
+        Ok((verified.counter, verified.fetched, replaced))
     });
 
     match tokio::time::timeout(context.deadline, work).await {
-        Ok(Ok((counter, fetched))) => {
+        Ok(Ok((counter, fetched, replaced))) => {
+            if let Some((held_counter, held_head)) = replaced {
+                warn!(
+                    event.name = "sync.mirror_reanchored",
+                    component = COMPONENT,
+                    server = server,
+                    ledger = mirror.label().as_str(),
+                    counter = counter,
+                    replaced.counter = held_counter,
+                    replaced.head = %held_head,
+                    "the coordinator was restored from a snapshot and re-anchored its membership: \
+                     the mirror follows the head it signs now, in place of the one it lost"
+                );
+            }
+            permguard_mirror::held::clear_diverged(&mirror_path);
             context.metrics.count(
                 &measure::MIRRORS,
                 &[(
@@ -819,6 +848,37 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             );
 
             Attempt::Current
+        }
+        // A coordinator that presents a history this mirror does not continue: what the mirror
+        // holds is a commit its coordinator no longer stands behind, and it is not served until a
+        // round verifies again — after a restore, once the coordinator re-anchors the membership
+        // (BUG-0445).
+        Ok(Err(error)) if permguard_mirror::verify::diverged(&error) => {
+            context.metrics.count(
+                &measure::MIRRORS,
+                &[(permguard_core::metrics::labels::OUTCOME, "diverged")],
+            );
+            if let Err(marking) = permguard_mirror::held::mark_diverged(&mirror_path, &error) {
+                error!(
+                    event.name = "sync.mirror_unmarked",
+                    component = COMPONENT,
+                    ledger = mirror.label().as_str(),
+                    error = %marking,
+                    "the divergence could not be recorded: the mirror is still served"
+                );
+            }
+            error!(
+                event.name = "sync.mirror_diverged",
+                component = COMPONENT,
+                server = server,
+                ledger = mirror.label().as_str(),
+                error = %error,
+                "the coordinator presents a history this mirror does not continue: the ledger is \
+                 not served until it verifies again; a coordinator restored from a snapshot \
+                 re-anchors it with its next revision of the membership"
+            );
+
+            Attempt::Failed
         }
         Ok(Err(error)) => {
             context.metrics.count(

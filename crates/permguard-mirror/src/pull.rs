@@ -109,7 +109,34 @@ pub fn fetch_closure_expecting(
             &expected.key_set_digest,
         )?;
     }
+    fetch_from(store, objects_root, checkpoint, remote, tracked, expected)
+}
 
+/// [`fetch_closure_expecting`] with no checkpoint: the head the coordinator presents now, signed
+/// under `expected`, taken in place of the one held whatever its counter (BUG-0445).
+///
+/// Only for a mirror whose coordinator was restored from a snapshot since it was last verified,
+/// as the membership's re-anchor says: the checkpoint names a history the coordinator lost, and
+/// holding to it would refuse every head the coordinator signs from now on.
+pub fn fetch_closure_reanchoring(
+    store: &dyn Store,
+    objects_root: &str,
+    remote: &dyn Remote,
+    tracked: &TrackedRef,
+    expected: &Expected,
+) -> Result<VerifiedHead, String> {
+    fetch_from(store, objects_root, None, remote, tracked, Some(expected))
+}
+
+/// Negotiate from `checkpoint`, verify, fetch and prove.
+fn fetch_from(
+    store: &dyn Store,
+    objects_root: &str,
+    checkpoint: Option<Checkpoint>,
+    remote: &dyn Remote,
+    tracked: &TrackedRef,
+    expected: Option<&Expected>,
+) -> Result<VerifiedHead, String> {
     let have = match &checkpoint {
         Some(checkpoint) => vec![
             Digest::parse(&checkpoint.head).map_err(|_| "the checkpoint is corrupt".to_owned())?,
@@ -131,7 +158,7 @@ pub fn fetch_closure_expecting(
     let negotiated = remote.negotiate_pull(&NegotiatePullRequest {
         r#ref: tracked.r#ref.clone(),
         at: None,
-        have,
+        have: have.clone(),
         checkpoint: held,
     })?;
 
@@ -198,6 +225,20 @@ pub fn fetch_closure_expecting(
     // The whole closure must be present and hash-verified.
     let head = statement.digest.clone();
     let closure = walk_local(store, objects_root, &head)?;
+    // History only moves forward: a newer head continues the one held, whatever its counter
+    // says (BUG-0481).
+    if let Some(held) = have.first()
+        && checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| statement.counter > checkpoint.counter)
+        && !closure.contains(held)
+    {
+        return Err(format!(
+            "{}: the head at counter {} does not descend from the head {held} held",
+            verify::NOT_A_DESCENDANT,
+            statement.counter
+        ));
+    }
 
     Ok(VerifiedHead {
         head,
