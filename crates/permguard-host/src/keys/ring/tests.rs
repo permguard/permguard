@@ -1015,7 +1015,7 @@ fn a_binding_is_issued_again_after_the_identity_rotates_or_the_file_changes() {
         .into_iter()
         .filter(|entry| entry.kind == Kind::Bound)
         .map(|entry| entry.seq)
-        .last()
+        .next_back()
         .expect("bound");
     let bindings = fixture.dir().subdir(files::BINDINGS, false).expect("kept");
     let name = format!("{last_bound}.cose");
