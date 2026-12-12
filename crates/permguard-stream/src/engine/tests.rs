@@ -3363,6 +3363,75 @@ fn a_batch_of_a_zone_the_coordinator_never_created_is_gone() {
     assert_eq!(answered(true), Answer::of(Outcome::Ok, 2));
 }
 
+/// BUG-0399: a coordinator refuses `batch_rejected` a batch carrying more records than the
+/// task's signed `max_batch_records`, keeping nothing of it; one within the bound is taken.
+#[test]
+fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
+    use permguard_host::membership::task::{TaskContext, TaskHandler as _};
+    struct Pinned(permguard_host::membership::record::RingPin);
+    impl super::ingest::StreamPins for Pinned {
+        fn verifying_pins(
+            &self,
+            _: &[u8; 16],
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> Vec<permguard_host::membership::record::RingPin> {
+            vec![self.0.clone()]
+        }
+    }
+    let host = Host::new("ingest-record-bound");
+    let (_producer, run, batches) = shipped(&host, 2, 2);
+    let context = |max_batch_records| TaskContext {
+        selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
+        membership_id: MEMBERSHIP,
+        task_id: "decisions".to_owned(),
+        task_type: TaskType::DecisionsShip,
+        version: super::ingest::VERSION,
+        epoch: 1,
+        resource: ledger(1).to_string(),
+        member: host.identity.host_id(),
+        request_id: "r".to_owned(),
+        limits: permguard_host::membership::record::Limits {
+            max_body_bytes: 1 << 20,
+            max_concurrency: 1,
+            max_rate_per_minute: 60,
+            max_batch_records,
+            retention_seconds: 3600,
+        },
+        channel_binding: [0; 32],
+    };
+    let consumer = Arc::new(consumer_on(&host));
+    let handler = super::ingest::Ingest {
+        zones: None,
+        consumer: Arc::clone(&consumer),
+        pins: Arc::new(Pinned(pin_of(&host))),
+    };
+    let body = ship_of(&host, &batches[0]);
+    let refused = handler
+        .handle(&context(1), &body)
+        .expect_err("over the bound");
+    assert_eq!(refused.code, permguard_core::codes::stream::BATCH_REJECTED);
+    assert!(
+        refused.reason.contains("2 records") && refused.reason.contains("of 1"),
+        "{}",
+        refused.reason
+    );
+    assert!(
+        !consumer_run_dir(&host, &host, &run).exists(),
+        "nothing of a refused batch is kept"
+    );
+    assert_eq!(
+        Answer::decode(
+            &handler
+                .handle(&context(2), &body)
+                .expect("within the bound")
+        )
+        .expect("decodes"),
+        Answer::of(Outcome::Ok, 2)
+    );
+}
+
 /// WP-5.3: the handler answers through the session's incidents: a fork is reported with its
 /// stream and sequence, and again on the next delivery; a store that cannot keep a batch is the
 /// refusal `store_unavailable`.
@@ -3833,7 +3902,7 @@ fn pump(
         return outcomes;
     }
     while let Some(shipment) = producer
-        .next(subscription, &resource, 448 * 1024)
+        .next(subscription, &resource, 448 * 1024, u64::MAX)
         .expect("next")
     {
         let (answer, _) =
@@ -3938,7 +4007,11 @@ fn each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required()
     // The optional one, behind, never blocked it, and now cannot be served what is deleted.
     assert_eq!(ack("decisions-tail"), 0);
     let resource = ledger(1).to_string();
-    assert!(producer.next(&optional, &resource, 448 * 1024).is_err());
+    assert!(
+        producer
+            .next(&optional, &resource, 448 * 1024, u64::MAX)
+            .is_err()
+    );
     // Sealing goes on after the deleted files.
     producer
         .append(&ledger(1), &"r4".to_owned())
@@ -4065,7 +4138,7 @@ fn a_refused_producer_ships_once_approved_without_restart() {
     }
     // An acknowledgement beyond what the producer holds stops it as `ack_ahead`.
     let shipment = producer
-        .next(&approved, &resource, 448 * 1024)
+        .next(&approved, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let ahead = Answer::of(Outcome::Ok, 99).encode().expect("encodes");
@@ -4104,7 +4177,7 @@ fn a_refused_producer_ships_once_approved_without_restart() {
     let other = subscribed("decisions-copy", true, 2);
     producer.due(&other).expect("due");
     let shipment = producer
-        .next(&other, &resource, 448 * 1024)
+        .next(&other, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let fork = Answer::of(Outcome::Fork, 0).encode().expect("encodes");
@@ -4127,7 +4200,7 @@ fn a_refused_producer_ships_once_approved_without_restart() {
     let resend = subscribed("decisions-resend", true, 2);
     producer.due(&resend).expect("due");
     let shipment = producer
-        .next(&resend, &resource, 448 * 1024)
+        .next(&resend, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let behind = Answer {
@@ -4143,7 +4216,7 @@ fn a_refused_producer_ships_once_approved_without_restart() {
             .expect("answered")
     );
     let again = producer
-        .next(&resend, &resource, 448 * 1024)
+        .next(&resend, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     assert_eq!(again.first_seq, 1);
@@ -4672,7 +4745,7 @@ fn an_acknowledgement_never_moves_back_nor_past_what_was_sealed() {
         .append(&ledger(1), &"r4".to_owned())
         .expect("appended");
     let shipment = producer
-        .next(&shipping, &resource, 448 * 1024)
+        .next(&shipping, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let behind = Answer {
@@ -4713,7 +4786,7 @@ fn an_acknowledgement_never_moves_back_nor_past_what_was_sealed() {
     producer.due(&ahead).expect("due");
     sealed(producer.seal(&ledger(1), 2).expect("sealed"));
     let shipment = producer
-        .next(&ahead, &resource, 448 * 1024)
+        .next(&ahead, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let past = Answer::of(Outcome::Ok, 3).encode().expect("encodes");
@@ -4736,7 +4809,7 @@ fn an_acknowledgement_never_moves_back_nor_past_what_was_sealed() {
     let short = subscribed("decisions-short", true, 1);
     producer.due(&short).expect("due");
     let shipment = producer
-        .next(&short, &resource, 448 * 1024)
+        .next(&short, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     assert_eq!((shipment.first_seq, shipment.last_seq), (1, 2));
@@ -4767,7 +4840,76 @@ fn a_batch_over_a_subscriptions_bound_stops_it_as_unshippable() {
     sealed(producer.seal(&ledger(1), 10).expect("sealed"));
     let resource = ledger(1).to_string();
     assert_eq!(
-        producer.next(&narrow, &resource, 8 * 1024).expect("next"),
+        producer
+            .next(&narrow, &resource, 8 * 1024, u64::MAX)
+            .expect("next"),
+        None
+    );
+    assert_eq!(
+        producer
+            .subscription(&ledger(1), &MEMBERSHIP, "decisions")
+            .expect("read")
+            .expect("held")
+            .state,
+        SubscriptionState::Stopped {
+            reason: permguard_core::codes::stream::UNSHIPPABLE.to_owned()
+        }
+    );
+}
+
+/// BUG-0399: the task's signed `max_batch_records` bounds the batches sealed for it, and a batch
+/// already sealed over it stops the subscription as one over its bytes does.
+#[test]
+fn a_subscriptions_signed_record_bound_sizes_its_batches() {
+    let host = Host::new("fanout-records");
+    let producer = host.sealer();
+    producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened");
+    for n in 0..5 {
+        producer
+            .append(&ledger(1), &format!("r{n}"))
+            .expect("appended");
+    }
+    let resource = ledger(1).to_string();
+    let bounded = subscribed("decisions", true, 1);
+    producer.due(&bounded).expect("due");
+    let mut spans = Vec::new();
+    while let Some(shipment) = producer
+        .next(&bounded, &resource, 448 * 1024, 2)
+        .expect("next")
+    {
+        spans.push((shipment.first_seq, shipment.last_seq));
+        let ok = Answer::of(Outcome::Ok, shipment.last_seq)
+            .encode()
+            .expect("encodes");
+        if !producer
+            .answered(&bounded, &resource, &shipment, &ok)
+            .expect("answered")
+        {
+            break;
+        }
+    }
+    assert_eq!(spans, vec![(1, 2), (3, 4), (5, 5)]);
+
+    // A batch sealed for a wider bound is never sent to this one.
+    let host = Host::new("fanout-records-wide");
+    let producer = host.sealer();
+    producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened");
+    for n in 0..3 {
+        producer
+            .append(&ledger(1), &format!("r{n}"))
+            .expect("appended");
+    }
+    let narrow = subscribed("decisions", true, 1);
+    producer.due(&narrow).expect("due");
+    sealed(producer.seal(&ledger(1), 10).expect("sealed"));
+    assert_eq!(
+        producer
+            .next(&narrow, &resource, 448 * 1024, 2)
+            .expect("next"),
         None
     );
     assert_eq!(
@@ -4800,7 +4942,7 @@ fn the_bounds_of_what_is_due_and_deleted_are_exact() {
     pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1);
     // The second takes only the first batch: `truncate_safe` is 2, and 3-3 stays.
     let shipment = producer
-        .next(&second, &resource, 448 * 1024)
+        .next(&second, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     assert_eq!(shipment.last_seq, 2);
@@ -4964,7 +5106,7 @@ fn an_incomplete_drain_marks_the_streams_behind_and_shipping_settles_them() {
     // Acknowledged short of the tail: the mark stays and reports what is acknowledged.
     producer.due(&shipping).expect("due");
     let shipment = producer
-        .next(&shipping, &resource, 448 * 1024)
+        .next(&shipping, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let short = Answer {
@@ -5056,7 +5198,7 @@ fn a_mark_goes_once_its_tail_is_acknowledged_whatever_was_appended_since() {
         .expect("appended");
     producer.due(&shipping).expect("due");
     let shipment = producer
-        .next(&shipping, &resource, 448 * 1024)
+        .next(&shipping, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let through_tail = Answer {
@@ -5116,7 +5258,7 @@ fn a_mark_waits_for_every_older_run_whichever_membership_fences_it() {
 
     // The newest run is shipped to its membership: the older run still owes the first.
     let shipment = producer
-        .next(&other, &resource, 448 * 1024)
+        .next(&other, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let all = Answer {
@@ -5137,7 +5279,7 @@ fn a_mark_waits_for_every_older_run_whichever_membership_fences_it() {
 
     // The older run acknowledged past the mark's tail but short of its own end still holds it.
     let shipment = producer
-        .next(&first, &resource, 448 * 1024)
+        .next(&first, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let partly = Answer {
@@ -7372,7 +7514,7 @@ fn drilled(host: &Host, prune_first: bool) -> (Producer<Text>, [u8; 16], PathBuf
     let before = under(1);
     producer.due(&before).expect("due");
     let first = producer
-        .next(&before, &resource, 448 * 1024)
+        .next(&before, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let (answer, _) = ingest(&consumer, host, &first.body).expect("ingested");
@@ -7447,7 +7589,10 @@ fn a_restored_coordinator_is_resent_from_its_restored_position() {
     let resource = ledger(1).to_string();
     let mut outcomes = Vec::new();
     let mut resent = Vec::new();
-    while let Some(shipment) = producer.next(&after, &resource, 448 * 1024).expect("next") {
+    while let Some(shipment) = producer
+        .next(&after, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+    {
         resent.push(shipment.body.clone());
         let (answer, _) = ingest(&consumer, &host, &shipment.body).expect("ingested");
         outcomes.push(answer.outcome);
@@ -7487,7 +7632,7 @@ fn a_restored_coordinator_is_resent_from_its_restored_position() {
         .append(&ledger(1), &"r7".to_owned())
         .expect("appended");
     let shipment = producer
-        .next(&after, &resource, 448 * 1024)
+        .next(&after, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let behind = Answer {
@@ -7626,7 +7771,7 @@ fn a_fully_acknowledged_stream_is_named_for_a_restored_coordinator() {
     let restored = under(2);
     let mut outcomes = Vec::new();
     while let Some(shipment) = producer
-        .next(&restored, &resource, 448 * 1024)
+        .next(&restored, &resource, 448 * 1024, u64::MAX)
         .expect("next")
     {
         let (answer, _) =
@@ -7757,7 +7902,7 @@ fn an_unverifiable_first_answer_leaves_the_restore_to_the_next() {
     let resource = ledger(1).to_string();
     let after = under(2);
     let shipment = producer
-        .next(&after, &resource, 448 * 1024)
+        .next(&after, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let unverifiable = Answer {
@@ -8745,7 +8890,7 @@ fn pump_as(
     let pins = vec![pin_of(member)];
     let pinned = move |_: &str, _: u64| pins.clone();
     while let Some(shipment) = producer
-        .next(subscription, &resource, 448 * 1024)
+        .next(subscription, &resource, 448 * 1024, u64::MAX)
         .expect("next")
     {
         let (answer, _) = consumer

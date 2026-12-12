@@ -721,9 +721,10 @@ impl permguard_host::composition::StreamShipping for Served {
         subscription: &permguard_host::composition::Subscribed<'_>,
         resource: &str,
         max_bytes: u64,
+        max_records: u64,
     ) -> Result<Option<permguard_host::composition::Shipment>, String> {
         for producer in &self.shipping {
-            if let Some(shipment) = producer.next(subscription, resource, max_bytes)? {
+            if let Some(shipment) = producer.next(subscription, resource, max_bytes, max_records)? {
                 return Ok(Some(shipment));
             }
         }

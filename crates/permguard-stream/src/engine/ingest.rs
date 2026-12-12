@@ -312,6 +312,28 @@ impl<C: RecordCodec> Ingest<C> {
             );
             return Answer::of(Outcome::Gone, 0).encode().map_err(deferred);
         }
+        // The task's signed bound on a batch (BUG-0399), read from what the batch claims: one over
+        // it is refused whole, before anything of it is verified or kept.
+        if let Some(records) = claimed_records(body)
+            && records > context.limits.max_batch_records
+        {
+            tracing::warn!(
+                event.name = "host.stream.batch_over_bound",
+                component = "stream",
+                task = %context.task_id,
+                records,
+                max_batch_records = context.limits.max_batch_records,
+                "a shipped batch carries more records than the task's signed bound: refused"
+            );
+            return Err(Refusal {
+                code: codes::stream::BATCH_REJECTED,
+                reason: format!(
+                    "the batch carries {records} records, over the task's signed \
+                     `max_batch_records` of {}",
+                    context.limits.max_batch_records
+                ),
+            });
+        }
         let (answer, forked) = self.consumer.ingest(&shipping, body).map_err(deferred)?;
         if let Some(forked) = forked {
             let suspended = match incidents {
@@ -353,6 +375,22 @@ impl<C> Ingest<C> {
             ))),
         }
     }
+}
+
+/// The records a shipped batch claims to carry, unverified; `None` for a body that does not decode,
+/// which the ingest answers itself.
+fn claimed_records(body: &[u8]) -> Option<u64> {
+    let ship = Ship::decode(body).ok()?;
+    let claimed = super::batch::SealedBatch::decode(&ship.batch)
+        .ok()?
+        .envelope_unverified()
+        .ok()?;
+    Some(
+        claimed
+            .last_seq
+            .checked_sub(claimed.first_seq)?
+            .saturating_add(1),
+    )
 }
 
 impl<C: RecordCodec> TaskHandler for Ingest<C> {

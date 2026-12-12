@@ -1934,6 +1934,8 @@ struct Shipping {
     boots: std::sync::Mutex<Vec<Option<[u8; 16]>>>,
     /// Every subscription kept, as its task id and epoch.
     subscribed: std::sync::Mutex<Vec<(String, u64)>>,
+    /// The record bound each `next` was asked under.
+    max_records: std::sync::Mutex<Vec<u64>>,
 }
 
 impl crate::composition::StreamShipping for Shipping {
@@ -1958,9 +1960,11 @@ impl crate::composition::StreamShipping for Shipping {
         _: &crate::composition::Subscribed<'_>,
         resource: &str,
         max_bytes: u64,
+        max_records: u64,
     ) -> Result<Option<crate::composition::Shipment>, String> {
         assert_eq!(resource, RESOURCE);
         assert!(max_bytes > 0, "the lease's bound");
+        self.max_records.lock().expect("lock").push(max_records);
         let mut shipped = self.shipped.lock().expect("lock");
         if *shipped {
             return Ok(None);
@@ -2047,6 +2051,79 @@ async fn the_ship_pass_sends_what_the_engine_has_due_and_hands_back_the_answers(
     let _ = id;
 }
 
+/// BUG-0409: a shipping round re-pins a ring the member moved since its membership pass before it
+/// ships, so the coordinator verifies the batch under the set it pins now.
+#[tokio::test]
+async fn a_shipping_round_repins_a_moved_ring_before_it_ships() {
+    let (c, m) = (
+        Side::new("ship-repin-c", true),
+        Side::new("ship-repin-m", false),
+    );
+    let id = active(&c, &m, None).await;
+    let ring = m
+        .host
+        .rings
+        .iter()
+        .find(|held| held.id() == crate::keys::ring::DATA_ATTEST)
+        .expect("the ring");
+    ring.rotate(
+        &crate::operations::mutation::Applying::for_tests(77),
+        ring.epoch(),
+    )
+    .expect("rotated");
+    ring.maintain_now().expect("bound");
+    let moved = ring.epoch();
+    let pinned = |side: &Side| {
+        side.host
+            .store
+            .membership(&id)
+            .expect("held")
+            .manifest
+            .expect("a manifest")
+            .0
+            .ring_pins
+            .iter()
+            .filter(|pin| {
+                pin.owner == Role::Member
+                    && pin.ring == crate::keys::ring::DATA_ATTEST
+                    && !pin.retiring
+            })
+            .map(|pin| pin.epoch)
+            .max()
+    };
+    assert!(pinned(&m) < Some(moved), "the pin lags the moved ring");
+    let connector = loopback(&m, &c);
+    let engine = Shipping::default();
+    let acting = Member {
+        shipping: Some(&engine),
+        ..member(&m, &connector)
+    };
+    assert_eq!(acting.ship_due(who()).await, 1);
+    assert_eq!(pinned(&m), Some(moved), "re-pinned by the round");
+    assert_eq!(pinned(&c), Some(moved), "the coordinator pins it");
+}
+
+/// BUG-0399: the member's ship pass asks the engine for batches within the task's signed
+/// `max_batch_records`, as it does within its `max_body_bytes`.
+#[tokio::test]
+async fn the_ship_pass_asks_for_batches_within_the_tasks_signed_record_bound() {
+    let (c, m) = (
+        Side::new("ship-bound-c", true),
+        Side::new("ship-bound-m", false),
+    );
+    let task = decisions_with(|task| task.limits.max_batch_records = 77);
+    let id = crate::membership::tests::protocol::active_with(&c, &m, task, &[], &[]).await;
+    let connector = loopback(&m, &c);
+    let engine = Shipping::default();
+    let acting = Member {
+        shipping: Some(&engine),
+        ..member(&m, &connector)
+    };
+    assert_eq!(acting.ship_due(who()).await, 1);
+    assert_eq!(engine.max_records.lock().expect("lock").first(), Some(&77));
+    let _ = id;
+}
+
 /// TD-3: a manifest the member syncs registers its ship tasks at once, without waiting for the
 /// next pass: a record the plane writes between the sync and that pass opens its run under the
 /// task's fence, and is shipped, instead of landing in an unfenced run nothing ships.
@@ -2104,6 +2181,7 @@ impl crate::composition::StreamShipping for Queue {
         &self,
         _: &crate::composition::Subscribed<'_>,
         _: &str,
+        _: u64,
         _: u64,
     ) -> Result<Option<crate::composition::Shipment>, String> {
         let mut due = self.due.lock().expect("lock");

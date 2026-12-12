@@ -75,6 +75,13 @@ is cut.
 - **A held key activation names the memberships it waits for.**
   A prepublished key of a pinned ring past its window waits until every membership holds its pin, and only an INFO line without names said so.
   `host status` now lists `keys.<ring>.activation` under `degraded` with the epoch, when it fell due and the memberships that have not pinned it, and `host.keys.activation_held` carries them in `memberships`; the entry clears once the key takes over (BUG-0439).
+- **A member re-pins a moved ring and cuts over an activated key before it ships.**
+  Shipping runs about 200 ms after a decision is recorded, while the re-pin of a published `data.attest` key and the cutover to an activated one waited for the membership pass, once a minute: each rotation answered shipments `unverifiable`, paused the subscription and turned the Host `degraded: evidence_shipping` until that pass.
+  Every shipping round now re-pins a ring the coordinator pins at an older epoch and sends a cutover that is due before it ships, as the pass did before continuous shipping; nothing is sent when nothing moved (BUG-0409).
+- **A member's batches stay within the task's signed `max_batch_records`.**
+  The coordinator signs `max_batch_records` into each ship task, "the most records a batch carries", and the member sealed batches to the stream's own bound of 1000 records instead, so a burst under `max_batch_records: 2` shipped as one batch of 11.
+  The member now seals the batches it ships under a task to that task's bound, a batch already sealed for a wider one stops the subscription `unshippable` as one over its `max_body_bytes` does, and the coordinator refuses a batch over the bound `batch_rejected`, keeping nothing of it (`host.stream.batch_over_bound` at WARN).
+  A stream shipped under two tasks is sealed for the one that asks first, so tasks sharing a stream should sign the same bound (BUG-0399).
 - **A damaged mirror object is fetched again from the coordinator.**
   An object of the mirror whose bytes no longer match its digest kept the ledger refused `ledger_damaged` for good: the pull negotiated from what the checkpoint named, counted the object as held and never asked for it.
   The pull now removes it, negotiates again with nothing claimed as held, and fetches what is missing, once per object, and fetches an object gone from the store the same way; a coordinator that moved meanwhile leaves it to the next round, and an object still damaged or missing stops the pull.

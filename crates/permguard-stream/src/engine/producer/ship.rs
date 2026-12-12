@@ -1118,7 +1118,8 @@ impl<C: RecordCodec> Producer<C> {
         self.physical(&resource)
     }
 
-    /// The batch file holding `seq` of `run`, sealing the next when none does yet.
+    /// The batch file holding `seq` of `run`, sealing the next when none does yet, of at most
+    /// `max_records` records.
     fn batch_holding(
         &self,
         physical: &Physical,
@@ -1126,6 +1127,7 @@ impl<C: RecordCodec> Producer<C> {
         run: [u8; 16],
         seq: u64,
         max_record_bytes: usize,
+        max_records: u64,
     ) -> Result<Option<Vec<u8>>, StreamError> {
         let resource =
             Resource::parse(resource).map_err(|error| StreamError::Invalid(error.to_string()))?;
@@ -1149,11 +1151,7 @@ impl<C: RecordCodec> Producer<C> {
                     hex(&run)
                 )));
             }
-            match self.seal_within(
-                &resource,
-                u64::from(self.descriptor.max_batch_records),
-                max_record_bytes,
-            )? {
+            match self.seal_within(&resource, max_records, max_record_bytes)? {
                 super::Sealing::Sealed { .. } => continue,
                 super::Sealing::Nothing | super::Sealing::AwaitingCutover { .. } => {
                     return Ok(None);
@@ -1581,6 +1579,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         subscribed: &Subscribed<'_>,
         resource: &str,
         max_bytes: u64,
+        max_records: u64,
     ) -> Result<Option<Shipment>, String> {
         let wrap = |error: StreamError| error.to_string();
         if !self.ships(subscribed) {
@@ -1635,7 +1634,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             None => {
                 let seq = subscription.acked(run) + 1;
                 let Some(batch) = self
-                    .batch_holding(&physical, resource, *run, seq, budget)
+                    .batch_holding(&physical, resource, *run, seq, budget, max_records)
                     .map_err(wrap)?
                 else {
                     return Ok(None);
@@ -1647,9 +1646,14 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             .and_then(|batch| batch.envelope_unverified())
             .map_err(wrap)?;
         let body = Ship { batch, statement }.encode().map_err(wrap)?;
-        if body.len() as u64 > max_bytes {
-            // Sealed for another task's wider bound, and immutable: this subscription cannot be
-            // sent it, and stops rather than failing every pass (after the review).
+        let records = envelope
+            .last_seq
+            .saturating_sub(envelope.first_seq)
+            .saturating_add(1);
+        if body.len() as u64 > max_bytes || records > max_records {
+            // Sealed for another task's wider bound, of bytes or of records (BUG-0399), and
+            // immutable: this subscription cannot be sent it, and stops rather than failing every
+            // pass (after the review).
             let writer = physical.writer();
             let mut subscription =
                 subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)

@@ -1169,6 +1169,12 @@ impl Member<'_> {
         let Some(engine) = self.shipping else {
             return round;
         };
+        // A ring moved since the coordinator last saw it is re-pinned, and a key activated since
+        // cut over, before anything is shipped: a batch shipped under a set the coordinator does
+        // not pin yet is answered `unverifiable`, and its subscription would wait for the
+        // membership pass (BUG-0409). Nothing is sent when nothing moved.
+        self.repin_due(initiator.clone()).await;
+        self.cutover_due(initiator.clone()).await;
         let mut live = std::collections::BTreeSet::new();
         let ignored = self.store.ignored();
         for (id, held) in self.store.memberships() {
@@ -1450,6 +1456,8 @@ impl Member<'_> {
             .limits
             .max_body_bytes
             .min(u64::try_from(super::record::MAX_BODY_BYTES).unwrap_or(u64::MAX));
+        // And the most records a batch carries, which a batch is sealed to likewise (BUG-0399).
+        let max_records = held.task.lease.limits.max_batch_records;
         // The lease's epoch: a revision the session took is the one a pause is set at (after the
         // review); its coordinator boot id tells a restored coordinator (WP-7.9b).
         let subscription = &crate::composition::Subscribed {
@@ -1476,7 +1484,7 @@ impl Member<'_> {
                     break;
                 }
                 let Some(shipment) = engine
-                    .next(subscription, resource, max_bytes)
+                    .next(subscription, resource, max_bytes, max_records)
                     .map_err(storage)?
                 else {
                     break;

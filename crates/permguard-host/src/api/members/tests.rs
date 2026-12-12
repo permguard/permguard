@@ -2303,6 +2303,7 @@ impl crate::composition::StreamShipping for Refusing {
         _: &crate::composition::Subscribed<'_>,
         _: &str,
         _: u64,
+        _: u64,
     ) -> Result<Option<crate::composition::Shipment>, String> {
         Ok(None)
     }

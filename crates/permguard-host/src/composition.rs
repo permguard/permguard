@@ -2749,12 +2749,15 @@ pub trait StreamShipping: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// The next message to ship on `resource`, within `max_bytes`; `None` when nothing is due.
+    /// The next message to ship on `resource`, within `max_bytes` and a batch of at most
+    /// `max_records`, the task's signed `max_batch_records` (BUG-0399); `None` when nothing is
+    /// due.
     fn next(
         &self,
         subscription: &Subscribed<'_>,
         resource: &str,
         max_bytes: u64,
+        max_records: u64,
     ) -> Result<Option<Shipment>, String>;
 
     /// The coordinator answered `answer` to `shipment`: whether to ship on.
