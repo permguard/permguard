@@ -430,6 +430,47 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
             profile.as_str()
         );
     }
+    readable_by_verifiers(config)
+}
+
+/// A Host verifying this Authority Plane's tokens in another process fetches its key set and
+/// status lists with no certificate: a listener that requires one closes them to it, and that
+/// Host then refuses every token, or keeps honouring a revoked one until its list expires
+/// (BUG-0487). `client_auth: optional` keeps them open, and every other route still asks for a
+/// certificate or a token.
+fn readable_by_verifiers(config: &permguard_core::Config) -> anyhow::Result<()> {
+    use permguard_core::planes::settings::{PlaneEndpointKeys, PlaneSettingKeys, tls_for};
+
+    let endpoints: [(&str, PlaneEndpointKeys); 2] = [
+        (
+            "authorityPlane.public.http",
+            PlaneSettingKeys::AUTHORITY.http(),
+        ),
+        (
+            "authorityPlane.public.grpc",
+            PlaneSettingKeys::AUTHORITY.grpc(),
+        ),
+    ];
+    for (section, keys) in endpoints {
+        let Some(address) = permguard_core::planes::PlaneAddress::setting(keys.enabled, keys.addr)
+            .resolve(config)?
+        else {
+            continue;
+        };
+        if let Some(tls) = tls_for(config, keys.tls)?
+            && tls.is_mutual()
+            && tls.client_auth() == permguard_core::ClientAuth::Required
+        {
+            anyhow::bail!(
+                "the Authority Plane listener {section} ({address}) requires a client \
+                 certificate, so a Host verifying its tokens elsewhere cannot fetch its key set \
+                 and status lists: set its client_auth to `optional` ({}, or \
+                 public.tls.client_auth for a listener that takes public.tls), which keeps them \
+                 open and asks every other route for a certificate or a token",
+                keys.tls.client_auth
+            );
+        }
+    }
     Ok(())
 }
 
@@ -539,7 +580,7 @@ mod dormancy_tests {
 
     use super::dormant;
 
-    fn config_with(pairs: &[(&str, &str)]) -> Config {
+    pub(super) fn config_with(pairs: &[(&str, &str)]) -> Config {
         let mut declared: Vec<&str> = AUTHORITY_SETTINGS.to_vec();
         declared.extend(PlaneSettingKeys::AUTHORITY.settings());
         Config::from_layers(
@@ -583,5 +624,48 @@ mod dormancy_tests {
             (SETTING_AUTHORITY_EXTERNAL, "false"),
         ]);
         assert!(!dormant(&here));
+    }
+}
+
+/// BUG-0487: a Host verifying the tokens elsewhere fetches the key set and the lists with no
+/// certificate, so a listener that requires one is refused before anything binds.
+#[cfg(test)]
+mod verifier_tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::planes::settings::{
+        SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_GRPC_TLS_CERT,
+        SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA,
+        SETTING_AUTHORITY_GRPC_TLS_KEY, SETTING_AUTHORITY_HTTP_ADDR,
+        SETTING_AUTHORITY_HTTP_TLS_CERT, SETTING_AUTHORITY_HTTP_TLS_KEY,
+    };
+
+    use super::dormancy_tests::config_with;
+    use super::startup_check;
+
+    const LISTENERS: [(&str, &str); 6] = [
+        (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
+        (SETTING_AUTHORITY_HTTP_TLS_CERT, "tls/server.pem"),
+        (SETTING_AUTHORITY_HTTP_TLS_KEY, "tls/server.key"),
+        (SETTING_AUTHORITY_GRPC_ADDR, "127.0.0.1:8444"),
+        (SETTING_AUTHORITY_GRPC_TLS_CERT, "tls/server.pem"),
+        (SETTING_AUTHORITY_GRPC_TLS_KEY, "tls/server.key"),
+    ];
+
+    #[test]
+    fn a_listener_requiring_a_client_certificate_is_refused_naming_its_setting() {
+        let mut pairs = LISTENERS.to_vec();
+        pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA, "tls/ca.pem"));
+        let refused = startup_check(&config_with(&pairs)).expect_err("required by default");
+        let message = format!("{refused:#}");
+        assert!(message.contains("authorityPlane.public.grpc"), "{message}");
+        assert!(
+            message.contains(SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH),
+            "{message}"
+        );
+
+        pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, "optional"));
+        startup_check(&config_with(&pairs)).expect("optional keeps the key set open");
+        startup_check(&config_with(&LISTENERS)).expect("no client CA, nothing required");
     }
 }

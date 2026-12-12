@@ -161,6 +161,13 @@ pub trait PlaneModule: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Paths whose documents anybody may read: served to a caller with neither a certificate nor
+    /// a token on a listener with `client_auth: optional`, which refuses such a caller elsewhere
+    /// (BUG-0487). A path, or a prefix ending in `/`. None by default.
+    fn open_paths(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether this plane, though selected, has nothing to serve under `config`: it is then not
     /// declared to the Host, and runs no check and no service. The default is never dormant.
     fn dormant(&self, config: &permguard_core::Config) -> bool {
@@ -479,6 +486,7 @@ impl PlaneService {
             .metrics(context.metrics().clone())
             .authenticator(context.authenticator())
             .client_authentication(self.module.client_authentication_paths())
+            .open(self.module.open_paths())
             // A TLS terminator declared for this listener, in its own block, or for every one
             // (BUG-0322): the bearer rule reads the declaration the start check accepted.
             .upstream_tls(terminated_upstream || context.config().public_tls_terminated_upstream())

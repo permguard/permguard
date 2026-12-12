@@ -66,10 +66,13 @@ fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
 /// The Authority Plane of a Host over the volume under `dir`, served over TLS on a runtime of its
 /// own: the address it bound, the trust the Host verifies its tokens with, and the authenticator
 /// its listener runs.
+/// Serves the Authority Plane over TLS on a loopback port; with `client_ca`, its listener verifies
+/// client certificates under it and admits a connection without one, `client_auth: optional`.
 fn serve(
     dir: &Path,
     certificate: &Path,
     key: &Path,
+    client_ca: Option<&Path>,
 ) -> (std::net::SocketAddr, Arc<AuthorityTrust>) {
     let root = dir.join("volume");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
@@ -181,7 +184,13 @@ fn serve(
         time,
     });
     let token_paths = module.client_authentication_paths();
-    let settings = TlsSettings::new(certificate, key);
+    let open_paths = module.open_paths();
+    let settings = match client_ca {
+        Some(client_ca) => TlsSettings::new(certificate, key)
+            .with_client_ca(client_ca)
+            .with_client_auth(permguard_core::ClientAuth::Optional),
+        None => TlsSettings::new(certificate, key),
+    };
     let (bound, address) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -195,6 +204,7 @@ fn serve(
                     .tls(Some(&settings))
                     .authenticator(Some(authenticator))
                     .client_authentication(token_paths)
+                    .open(open_paths)
                     .start()
                     .await
                     .expect("the plane binds");
@@ -243,11 +253,71 @@ fn printed_a_secret(output: &Output) -> bool {
     printed.contains("pgsk_") || printed.contains("eyJ")
 }
 
+/// BUG-0487: a Host verifying the tokens in another process fetches the key set with no
+/// certificate and no token, over REST and gRPC, from an Authority Plane listener with a client CA
+/// that admits a connection without a certificate; every other route still refuses such a caller.
+#[test]
+fn a_verifier_elsewhere_holds_the_key_set_of_a_listener_with_a_client_ca() {
+    let dir = scratch("client-ca");
+    let (ca, certificate, key) = pki(&dir);
+    let (address, _) = serve(&dir, &certificate, &key, Some(&ca));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    for scheme in ["https", "grpcs"] {
+        let remote = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+        runtime.block_on(async {
+            let _refreshing = permguard_client::authority_refresh::drive(
+                Arc::clone(&remote),
+                permguard_client::authority_refresh::Source {
+                    url: format!("{scheme}://localhost:{}", address.port()),
+                    ca: Some(ca.clone()),
+                    allow_http: false,
+                },
+                permguard_client::authority_refresh::Observing {
+                    health: permguard_core::server::Health::default(),
+                    metrics: permguard_core::Metrics::default(),
+                    time: Arc::new(permguard_host::time::TimeGuard::system(
+                        Duration::from_secs(30),
+                    )),
+                },
+            )
+            .expect("the refresh starts");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while remote.anchor().is_none() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        assert!(remote.anchor().is_some(), "{scheme}: the key set is held");
+    }
+
+    // Anybody without a certificate or a token is refused anything else.
+    let output = cli(
+        &dir,
+        &[
+            "--authority-endpoint",
+            &format!("https://localhost:{}", address.port()),
+            "--tls-ca-file",
+            ca.to_str().expect("a UTF-8 path"),
+            "authority",
+            "tokens",
+            "list",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("present a certificate or a token"),
+        "{output:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked() {
     let dir = scratch("commands");
     let (ca, certificate, key) = pki(&dir);
-    let (address, trust) = serve(&dir, &certificate, &key);
+    let (address, trust) = serve(&dir, &certificate, &key, None);
     let admin_key = dir.join("volume/planes/authority/admin.key");
     let admin_access_key = std::fs::read_to_string(&admin_key)
         .expect("the administrator's key file is written at the first start")

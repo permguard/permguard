@@ -95,6 +95,9 @@ is cut.
 - **A token of a key rotated in is not refused while a remote Plane fetches the key.**
   After the active `authority.tokens` key was revoked, a Control Plane or Data Plane in another process answered the first token of the new key `401`, "the access token is not valid", and the key fetch it triggered was bounded to once a minute for the whole Host, so one token naming an unknown key held every new token refused for up to a minute.
   Such a token is now not judged until the key set fetched for it is held: the request waits up to two seconds, then `503` with `Retry-After`, never `401`; the fetch is bounded once a minute per key, and a key missing from the set fetched since is refused `401` as before.
+- **An Authority Plane listener with a client CA stays readable by the Planes that verify its tokens.**
+  A Host verifying the tokens in another process fetches the key set and the status lists with no certificate and no token, so a listener with a client CA refused it: under `client_auth: required` at the handshake, under `optional` with `401`; that Host then refused every token, or kept honouring a revoked one until its held list expired.
+  Under `optional` the key set and the status lists (`/authority/v1/keys`, `/authority/v1/status-lists`, and `GetKeys`, `ListStatusLists` and `GetStatusList` over gRPC) are now open to a caller with neither, like the discovery documents, and every other route still asks for a certificate or a token; an Authority Plane listener that requires a client certificate is refused at start, naming its `client_auth`.
 
 ## [0.1.39] - 2026-12-10
 

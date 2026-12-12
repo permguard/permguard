@@ -197,6 +197,9 @@ authority:
 # The Authority Plane: service accounts, their access keys and scopes, and the token endpoint.
 # Its first start makes `admin`, its access key and secret key in planes/authority/admin.key on
 # the volume, readable by the volume's owner alone: move them somewhere safe and delete the file.
+# A listener with a `client_ca` takes `client_auth: optional`, never `required`: a Host verifying
+# its tokens elsewhere fetches the key set and the status lists with no certificate, and those
+# stay open to it while every other route asks for a certificate or a token.
 authorityPlane:
   public:
     http:

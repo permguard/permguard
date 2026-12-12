@@ -160,6 +160,19 @@ impl PlaneModule for AuthorityPlaneModule {
         ]
     }
 
+    /// The key set and the status lists a Host verifying tokens in another process fetches with
+    /// no credential (BUG-0487).
+    fn open_paths(&self) -> Vec<String> {
+        vec![
+            crate::http::KEYS_PATH.to_owned(),
+            crate::http::STATUS_LISTS_PATH.to_owned(),
+            format!("{}/", crate::http::STATUS_LISTS_PATH),
+            crate::grpc::GET_KEYS_PATH.to_owned(),
+            crate::grpc::LIST_STATUS_LISTS_PATH.to_owned(),
+            crate::grpc::GET_STATUS_LIST_PATH.to_owned(),
+        ]
+    }
+
     fn startup_check(&self, config: &permguard_core::Config) -> anyhow::Result<()> {
         domain::startup_check(config)
     }
