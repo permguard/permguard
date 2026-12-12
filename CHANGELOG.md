@@ -74,6 +74,9 @@ is cut.
 - **`restore run` is refused after a start under the claim its plan proved.**
   `restore plan` refuses a volume a start or an offline open already recorded a boot on under the current claim, but `run` did not check it again: a server started after the plan, under the same claim, was restored over, and the marker named the snapshot's boot as the previous incarnation.
   The plan now binds the boot its own open recorded, and `run` refuses with "a start or an offline open recorded a boot on the volume … since the plan: raise it again with `volume claim` and plan again"; a refused run leaves that boot in place, so it can run again under the same plan.
+- **A crash during a key rotation no longer leaves a ring binding twice in every bundle.**
+  A server stopped after a new epoch's binding was journaled and before `binding.cose` was rewritten opened on the binding before, and issued the new epoch's again: in the same second the two are the same bytes, so `host keys bundle export` carried one item twice and `backup verify` and `ledgers import` refused every bundle of that Host, "an item appears twice".
+  A ring now holds the binding kept for its journal's last `bound` entry, the view counting only where none is kept, and a bundle carries a binding journaled twice once, which makes a Host it already happened to verify again.
 
 ## [0.1.39] - 2026-12-10
 

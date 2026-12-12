@@ -1007,18 +1007,97 @@ fn a_binding_is_issued_again_after_the_identity_rotates_or_the_file_changes() {
     )
     .expect("signed by the current identity key");
 
-    // A binding file changed on the volume is not trusted at the next open.
+    // A binding changed on the volume is not trusted at the next open: the one kept for the last
+    // `bound` entry, which the ring holds (BUG-0388).
     drop(ring);
-    let held = read_view(&fixture.dir(), BINDING, format::VIEW)
+    let last_bound = journal_entries(&fixture.dir())
+        .expect("journal")
+        .into_iter()
+        .filter(|entry| entry.kind == Kind::Bound)
+        .map(|entry| entry.seq)
+        .last()
+        .expect("bound");
+    let bindings = fixture.dir().subdir(files::BINDINGS, false).expect("kept");
+    let name = format!("{last_bound}.cose");
+    let held = read_view(&bindings, &name, format::VIEW)
         .expect("read")
         .expect("held");
     let mut tampered = held.clone();
     let last = tampered.len() - 1;
     tampered[last] ^= 1;
-    replace_view(&fixture.dir(), BINDING, format::VIEW, &tampered).expect("tampered");
+    replace_view(&bindings, &name, format::VIEW, &tampered).expect("tampered");
     let ring = fixture.ring().with_binder(identity.clone());
     ring.maintain().expect("rebound");
     assert_eq!(bound(&ring), 3);
+}
+
+/// BUG-0388: a crash after a new epoch's `bound` entry and before the binding view is rewritten
+/// leaves the view on the binding before. The next open holds the binding the journal names and
+/// issues none again: the bundle carries each binding once.
+#[test]
+fn a_binding_view_left_behind_by_a_crash_is_not_issued_again() {
+    let fixture = Fixture::new("view-behind");
+    let identity = identity(&fixture);
+    let ring = fixture.ring().with_binder(identity.clone());
+    ring.maintain().expect("first");
+    let before = read_view(&fixture.dir(), BINDING, format::VIEW)
+        .expect("read")
+        .expect("held");
+    ring.rotate(&Applying::for_tests(2), 1).expect("rotated");
+    let bound = || {
+        journal_entries(&fixture.dir())
+            .expect("journal")
+            .into_iter()
+            .filter(|entry| entry.kind == Kind::Bound)
+            .count()
+    };
+    assert_eq!(bound(), 2, "the new epoch is bound");
+    drop(ring);
+    // What the crash leaves: the view still on the first epoch's binding.
+    replace_view(&fixture.dir(), BINDING, format::VIEW, &before).expect("left behind");
+    let ring = fixture.ring().with_binder(identity.clone());
+    ring.maintain().expect("maintained");
+    assert_eq!(bound(), 2, "the binding the journal names is held");
+    let statement = ring.statement().expect("statement");
+    let binding = statement.binding.expect("bound");
+    let public = identity.public_key();
+    let verified = verify_binding(
+        &binding,
+        public.suite,
+        &public.bytes,
+        &identity.host_id(),
+        DATA_ATTEST,
+        fixture.time.now_secs(),
+    )
+    .expect("verifies");
+    assert_eq!(verified.epoch, statement.epoch);
+}
+
+/// BUG-0388: the same binding journaled twice, as a crash could leave it before the fix, is one
+/// item of a bundle, so a Host it happened to verifies its backups again.
+#[test]
+fn the_same_binding_kept_twice_is_one_binding_of_the_history() {
+    let fixture = Fixture::new("bound-twice");
+    let identity = identity(&fixture);
+    let ring = fixture.ring().with_binder(identity.clone());
+    ring.maintain().expect("first");
+    let held = ring.statement().expect("statement").binding.expect("bound");
+    let entry = ring.entry(
+        Kind::Bound,
+        &Binder::kid(identity.as_ref()).expect("the kid"),
+        0,
+        fixture.time.now_secs(),
+    );
+    ring.store
+        .keep_binding(entry.seq, &held)
+        .expect("kept again");
+    let entry = ring.commit(entry).expect("journaled again");
+    let history = ring.history(entry.seq).expect("history");
+    assert_eq!(history.bound.len(), 2);
+    assert_eq!(
+        ring.kept_bindings(&history).expect("kept"),
+        vec![(history.epoch, held)]
+    );
 }
 
 #[test]

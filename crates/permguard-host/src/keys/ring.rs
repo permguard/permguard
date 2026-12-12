@@ -800,11 +800,15 @@ impl Ring {
         time: Arc<TimeGuard>,
     ) -> Result<Self, RingError> {
         let mut state = Materialized::default();
+        let mut last_bound = None;
         for item in store.entries()? {
             let entry = Entry::decode(item)?;
             state
                 .apply(ring, &entry)
                 .map_err(|detail| RingError::Corrupt(format!("{}: {detail}", ring)))?;
+            if entry.kind == Kind::Bound {
+                last_bound = Some(entry.seq);
+            }
         }
         if let Some(held) = state.suite
             && held != suite
@@ -814,7 +818,7 @@ impl Ring {
                  transition is explicit, and this build makes none"
             )));
         }
-        let binding = binding_of(store.as_ref(), ring)?;
+        let binding = binding_of(store.as_ref(), ring, last_bound)?;
         let opened = Self {
             id: ring,
             suite,
@@ -953,13 +957,17 @@ impl Ring {
     /// by a write the store refused takes transitions again: it now reads what the store holds.
     fn reload(&self) -> Result<(), RingError> {
         let mut state = Materialized::default();
+        let mut last_bound = None;
         for item in self.store.entries()? {
             let entry = Entry::decode(item)?;
             state
                 .apply(self.id, &entry)
                 .map_err(|detail| RingError::Corrupt(format!("{}: {detail}", self.id)))?;
+            if entry.kind == Kind::Bound {
+                last_bound = Some(entry.seq);
+            }
         }
-        let binding = binding_of(self.store.as_ref(), self.id)?;
+        let binding = binding_of(self.store.as_ref(), self.id, last_bound)?;
         *self.write() = state;
         *self.binding.write().unwrap_or_else(PoisonError::into_inner) = binding;
         self.stopped.store(false, Ordering::SeqCst);
@@ -1532,10 +1540,14 @@ impl Ring {
     /// binding counts only once its `bound` entry is in the journal's prefix, so every page of a
     /// frontier carries the same ones.
     pub fn kept_bindings(&self, history: &History) -> Result<Vec<(u64, Vec<u8>)>, RingError> {
-        let mut kept = Vec::new();
+        let mut kept: Vec<(u64, Vec<u8>)> = Vec::new();
         for (seq, epoch) in &history.bound {
             if let Some(bytes) = self.store.kept_binding(*seq)? {
-                kept.push((*epoch, bytes));
+                // The same binding journaled twice, as a crash before BUG-0388's fix could leave
+                // it, is one item: a bundle never carries the same bytes twice.
+                if !kept.iter().any(|(_, held)| *held == bytes) {
+                    kept.push((*epoch, bytes));
+                }
             }
         }
         Ok(kept)
@@ -1831,9 +1843,25 @@ impl permguard_core::KeyManager for Ring {
     }
 }
 
-/// The binding `store` keeps for `ring`, with its bytes, when it holds one of this ring.
-fn binding_of(store: &dyn RingStore, ring: &str) -> Result<Option<(Binding, Vec<u8>)>, RingError> {
-    Ok(match store.binding()? {
+/// The binding `store` keeps for `ring`, with its bytes, when it holds one of this ring: the one
+/// kept for the journal's last `bound` entry, `last_bound`. The binding view is written after that
+/// entry, and a crash between the two leaves the view on the binding before, which would have the
+/// ring issue the one it holds again, a second item of the same bytes in every bundle (BUG-0388);
+/// the view counts only where no binding is kept, as before WP-3.4.
+fn binding_of(
+    store: &dyn RingStore,
+    ring: &str,
+    last_bound: Option<u64>,
+) -> Result<Option<(Binding, Vec<u8>)>, RingError> {
+    let kept = match last_bound {
+        Some(seq) => store.kept_binding(seq)?,
+        None => None,
+    };
+    let held = match kept {
+        Some(bytes) => Some(bytes),
+        None => store.binding()?,
+    };
+    Ok(match held {
         Some(bytes) => Sign1::decode(&bytes)
             .ok()
             .and_then(|sign1| Binding::decode(sign1.payload_unverified()).ok())
