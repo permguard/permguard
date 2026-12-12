@@ -479,18 +479,23 @@ impl Catalog for PostgresCatalog {
             }
             mark_name(unit, ZONE_NAMES, &found.name, found.revision)?;
             // Its ledgers leave their paths under the old name with it: a zone that takes that
-            // name later creates its ledgers above them.
+            // name later creates its ledgers above them. They take the paths under the new name
+            // above every revision a ledger reached there, as a ledger created there would: a
+            // change read from a ledger deleted under that path never matches them (BUG-0146).
             for row in unit.query(
-                "SELECT name, revision FROM permguard_ledgers WHERE zone_id = $1",
+                "SELECT id, name, revision FROM permguard_ledgers WHERE zone_id = $1",
                 &[&found.id],
             )? {
-                let ledger: String = row.get(0);
-                mark_name(
-                    unit,
-                    LEDGER_PATHS,
-                    &path(&found.name, &ledger),
-                    number(&row, 1)?,
-                )?;
+                let (id, ledger): (String, String) = (row.get(0), row.get(1));
+                let revision = number(&row, 2)?;
+                mark_name(unit, LEDGER_PATHS, &path(&found.name, &ledger), revision)?;
+                let floor = first_revision_for(unit, LEDGER_PATHS, &path(name, &ledger))?;
+                if revision < floor {
+                    unit.execute(
+                        "UPDATE permguard_ledgers SET revision = $2 WHERE id = $1",
+                        &[&id, &stored(floor)?],
+                    )?;
+                }
             }
             found.name = name.to_owned();
             found.updated_at = permguard_core::time::unix_now();

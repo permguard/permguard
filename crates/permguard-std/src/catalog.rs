@@ -638,19 +638,34 @@ impl Catalog for FileCatalog {
         }
         self.mark_name(&self.zone_names_path(), &found.name, found.revision)?;
         // Its ledgers leave their paths under the old name with it: a zone that takes that name
-        // later creates its ledgers above them (BUG-0146).
+        // later creates its ledgers above them (BUG-0146). They take the paths under the new name
+        // above every revision a ledger reached there, as a ledger created there would: a change
+        // read from a ledger deleted under that path never matches them. Written before the zone,
+        // so a crash leaves a revision only higher.
         {
             let ledger_lock = self.ledger_lock(&found.id)?;
             let _ledgers = ledger_lock
                 .lock()
                 .map_err(|_| CatalogError::backend("the ledger lock is poisoned"))?;
-            let ledgers: LedgerIndex = self.read_index(&self.ledgers_path(&found.id))?;
-            for ledger in &ledgers.ledgers {
+            let mut ledgers: LedgerIndex = self.read_index(&self.ledgers_path(&found.id))?;
+            let mut raised = false;
+            for ledger in &mut ledgers.ledgers {
                 self.mark_name(
                     &self.ledger_paths_path(),
                     &Self::ledger_path_key(&found.name, &ledger.name),
                     ledger.revision,
                 )?;
+                let floor = self.first_revision_for(
+                    &self.ledger_paths_path(),
+                    &Self::ledger_path_key(name, &ledger.name),
+                )?;
+                if ledger.revision < floor {
+                    ledger.revision = floor;
+                    raised = true;
+                }
+            }
+            if raised {
+                self.write_index(&self.ledgers_path(&found.id), &ledgers)?;
             }
         }
         found.name = name.to_owned();

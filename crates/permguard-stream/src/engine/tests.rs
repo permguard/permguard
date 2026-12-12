@@ -9022,6 +9022,16 @@ fn a_run_started_past_its_beginning_admits_the_batch_that_chains_from_its_anchor
         .start_run(&ledger(1), &host_id, &run, 3, &envelope.previous_head)
         .expect("started");
     assert_eq!(consumer.held(&ledger(1), &host_id, &run).expect("read"), 2);
+    // Listed as held through 2 before any batch lands: what a shared decision compares with the
+    // checkpoint (BUG-0128).
+    let listed = StreamConsumerReads::runs(&consumer, &ledger(1)).expect("listed");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|held| (held.producer, held.run, held.acked))
+            .collect::<Vec<_>>(),
+        vec![(host_id, run, 2)]
+    );
     assert_eq!(
         consumer
             .import(&ledger(1), &from, &ship_of(&origin, &batches[1]))

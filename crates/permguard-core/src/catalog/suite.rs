@@ -47,6 +47,7 @@ pub fn run(make: &dyn Fn() -> Arc<dyn Catalog>) {
     records_are_listed_as_created(make().as_ref());
     a_revision_starts_at_1_and_moves(make().as_ref());
     a_stale_revision_changes_nothing(make().as_ref());
+    a_zone_renamed_onto_a_deleted_zones_name_raises_its_ledgers(make().as_ref());
     a_deleted_ledger_leaves_a_tombstone(make().as_ref());
     a_deleted_zone_leaves_a_tombstone(make().as_ref());
     a_ledger_is_archived_and_restored(make().as_ref());
@@ -317,6 +318,60 @@ fn a_stale_revision_changes_nothing(catalog: &dyn Catalog) {
     assert_eq!(
         catalog.get_ledger(&zone_id, &ledger_id).expect("kept"),
         ledger
+    );
+}
+
+/// BUG-0146: a zone renamed onto the name of a deleted zone takes its ledgers' paths above every
+/// revision a ledger reached under them, so a change read from a deleted ledger, addressed by the
+/// names, is a conflict on the ledger that now holds them, never applied to it.
+fn a_zone_renamed_onto_a_deleted_zones_name_raises_its_ledgers(catalog: &dyn Catalog) {
+    let gone = catalog.create_zone("north").expect("a zone");
+    let gone_id = Selector::Id(gone.id.clone());
+    let read = catalog
+        .create_ledger(&gone_id, "payments")
+        .expect("a ledger");
+    catalog
+        .delete_ledger_with(&gone_id, &Selector::Id(read.id.clone()), &at(1, "op-1"))
+        .expect("the ledger deleted");
+    catalog
+        .delete_zone_with(&gone_id, &at(gone.revision, "op-2"))
+        .expect("the zone deleted");
+    let zone = catalog.create_zone("south").expect("another zone");
+    let zone_id = Selector::Id(zone.id.clone());
+    let held = catalog
+        .create_ledger(&zone_id, "payments")
+        .expect("its ledger");
+    let untouched = catalog.create_ledger(&zone_id, "billing").expect("another");
+    catalog
+        .rename_zone_with(&zone_id, "north", &at(zone.revision, "op-3"))
+        .expect("renamed onto the deleted zone's name");
+    let refused = catalog
+        .set_ledger_state_with(
+            &Selector::Name("north".to_owned()),
+            &Selector::Name("payments".to_owned()),
+            LedgerState::Archived,
+            &at(read.revision, "op-4"),
+        )
+        .err();
+    assert!(
+        matches!(
+            refused,
+            Some(CatalogError::RevisionConflict { kind: "ledger", .. })
+        ),
+        "{refused:?}"
+    );
+    let moved = catalog
+        .get_ledger(&zone_id, &Selector::Id(held.id.clone()))
+        .expect("kept");
+    assert!(moved.revision > read.revision, "{moved:?}");
+    assert_eq!(moved.state, LedgerState::Active);
+    assert_eq!(
+        catalog
+            .get_ledger(&zone_id, &Selector::Id(untouched.id.clone()))
+            .expect("kept")
+            .revision,
+        untouched.revision,
+        "a path no ledger held keeps its revision"
     );
 }
 
