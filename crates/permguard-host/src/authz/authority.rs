@@ -39,8 +39,8 @@ pub struct AuthorityTrust {
     store: Option<Arc<dyn HeldStore>>,
     /// A token named a key the held set lacks: the next refresh fetches the key set.
     keys_wanted: AtomicBool,
-    /// When the key set was last asked for after an unknown key, to bound how often.
-    asked: Mutex<Option<std::time::Instant>>,
+    /// The unknown keys asked for, and which asks a fetched key set has answered (BUG-0451).
+    asked: Mutex<KeyAsks>,
     /// A token named a list none of which is held: the next refresh fetches the lists at once.
     lists_wanted: AtomicBool,
     /// When each unknown list was last asked for, to bound how often (BUG-0336).
@@ -57,8 +57,26 @@ impl std::fmt::Debug for AuthorityTrust {
     }
 }
 
-/// How often an unknown key may ask for the key set again.
+/// How often one unknown key may ask for the key set again: a token naming a key the Authority
+/// Plane does not publish costs one fetch in this long, never one per request.
 const ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The most unknown keys remembered at once; past it the memory starts again.
+const MAX_KEYS_ASKED: usize = 1024;
+
+/// The unknown keys tokens named, each with when it asked for the key set and its ask's number.
+/// An ask is answered by the first key set accepted after a fetch that took it: until then a
+/// token naming that key is not judged, after it the key is known to be missing (BUG-0451).
+#[derive(Debug, Default)]
+struct KeyAsks {
+    by_kid: std::collections::HashMap<String, (std::time::Instant, u64)>,
+    /// The number of the latest ask.
+    last: u64,
+    /// The latest ask a fetch took, when it started.
+    taken: u64,
+    /// The latest ask a key set accepted answered.
+    answered: u64,
+}
 
 /// How often one unknown list may ask for the lists again (BUG-0336): a token naming a list the
 /// issuer does not publish costs one fetch in this long, never one per request.
@@ -214,6 +232,8 @@ impl AuthorityTrust {
         }
         let count = keys.len();
         *self.keys.write().unwrap_or_else(PoisonError::into_inner) = keys;
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.answered = asked.taken;
         Ok(count)
     }
 
@@ -274,9 +294,15 @@ impl AuthorityTrust {
         self.lists.take_refused()
     }
 
-    /// Whether a token asked for the key set since the last call.
+    /// Whether a token asked for the key set since the last call: the caller then fetches it, and
+    /// the key set it accepts next answers every ask made until now.
     pub fn take_keys_wanted(&self) -> bool {
-        self.keys_wanted.swap(false, Ordering::SeqCst)
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let wanted = self.keys_wanted.swap(false, Ordering::SeqCst);
+        if wanted {
+            asked.taken = asked.last;
+        }
+        wanted
     }
 
     /// Whether a token asked for the lists since the last call (BUG-0336).
@@ -309,12 +335,23 @@ impl Trust for AuthorityTrust {
         &self.lists
     }
 
-    fn unknown_key(&self, _kid: &str) {
+    fn unknown_key(&self, kid: &str) -> bool {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        if asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
-            *asked = Some(std::time::Instant::now());
-            self.keys_wanted.store(true, Ordering::SeqCst);
+        if let Some(&(at, number)) = asked.by_kid.get(kid)
+            && at.elapsed() < ASK_EVERY
+        {
+            return asked.answered < number;
         }
+        if asked.by_kid.len() >= MAX_KEYS_ASKED {
+            asked.by_kid.clear();
+        }
+        asked.last += 1;
+        let number = asked.last;
+        asked
+            .by_kid
+            .insert(kid.to_owned(), (std::time::Instant::now(), number));
+        self.keys_wanted.store(true, Ordering::SeqCst);
+        true
     }
 
     fn unknown_list(&self, uri: &str) {
@@ -597,6 +634,48 @@ mod tests {
         assert!(!trust.take_lists_wanted(), "the same uri waits its turn");
         trust.unknown_list("https://iam.example/authority/v1/status-lists/b");
         assert!(trust.take_lists_wanted(), "another uri asks at once");
+    }
+
+    /// BUG-0451: a token naming a key the set lacks is not judged until a key set fetched after
+    /// its ask is accepted, and one unknown key asking does not hold back the ask of another.
+    #[test]
+    fn an_unknown_key_waits_for_the_fetch_it_asked_for() {
+        let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE);
+        trust.accept_keys(&jwks(&pair())).expect("held");
+        assert!(
+            trust.unknown_key("authority.tokens:forged"),
+            "asked, not judged"
+        );
+        assert!(trust.take_keys_wanted());
+        assert!(
+            trust.unknown_key("authority.tokens:forged"),
+            "the fetch is not in"
+        );
+        trust.accept_keys(&jwks(&pair())).expect("fetched");
+        assert!(
+            !trust.unknown_key("authority.tokens:forged"),
+            "missing from the set fetched since its ask"
+        );
+        assert!(!trust.take_keys_wanted(), "asked once a minute at most");
+
+        // A key the Authority Plane signs with since, asked a moment after: fetched at once.
+        assert!(trust.unknown_key("authority.tokens:new"));
+        // A fetch that started before the ask, and so did not take it, does not answer it.
+        trust
+            .accept_keys(&jwks(&pair()))
+            .expect("a fetch already under way");
+        assert!(
+            trust.unknown_key("authority.tokens:new"),
+            "not answered yet"
+        );
+        assert!(
+            trust.take_keys_wanted(),
+            "the other key does not hold it back"
+        );
+        trust
+            .accept_keys(&jwks(&pair()))
+            .expect("the fetch it asked for");
+        assert!(!trust.unknown_key("authority.tokens:new"));
     }
 
     #[test]

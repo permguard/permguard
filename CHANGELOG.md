@@ -92,6 +92,9 @@ is cut.
 - **Waiting tail reads keep within the Control Plane's request bounds.**
   The reads waiting for their next record could number 256 per stream, the whole default `limits.concurrent_requests`, so 256 held tails refused every other request of the Control Plane, catalog changes and pushes included, `overloaded`; and a wait ran to 25 s whatever `limits.request_timeout` said, so under a timeout of 10 s a caught-up tail was answered `408` and `tail --follow` ended.
   Decisions and events now each let at most a quarter of `limits.concurrent_requests` wait, past which a read is answered at once with what it holds, and a wait ends 5 s before `limits.request_timeout`, at most 25 s; the discovery documents announce that bound as `max_wait_ms`.
+- **A token of a key rotated in is not refused while a remote Plane fetches the key.**
+  After the active `authority.tokens` key was revoked, a Control Plane or Data Plane in another process answered the first token of the new key `401`, "the access token is not valid", and the key fetch it triggered was bounded to once a minute for the whole Host, so one token naming an unknown key held every new token refused for up to a minute.
+  Such a token is now not judged until the key set fetched for it is held: the request waits up to two seconds, then `503` with `Retry-After`, never `401`; the fetch is bounded once a minute per key, and a key missing from the set fetched since is refused `401` as before.
 
 ## [0.1.39] - 2026-12-10
 
