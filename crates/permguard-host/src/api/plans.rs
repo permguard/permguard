@@ -344,14 +344,15 @@ pub fn sign_plan(
     })
 }
 
-/// The plan the receipt `bytes` names, when `replay` holds it for `principal`, it was neither run
-/// nor expired at `now`, the bytes are the receipt the plan step answered, and it holds the
-/// approvals it requires, each still standing under `standing` (BUG-0099): what every run step
-/// reads before it changes anything.
+/// The plan the receipt `bytes` names, when the receipt names `host_id`, the Host identity the
+/// run is on, `replay` holds it for `principal`, it was neither run nor expired at `now`, the bytes
+/// are the receipt the plan step answered, and it holds the approvals it requires, each still
+/// standing under `standing` (BUG-0099): what every run step reads before it changes anything.
 pub fn held_plan(
     replay: &Replay,
     principal: &Principal,
     bytes: &[u8],
+    host_id: [u8; 16],
     now: u64,
     standing: &Standing<'_>,
 ) -> Result<Plan, Refusal> {
@@ -368,6 +369,17 @@ pub fn held_plan(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let plan = replay.plan_of(principal, &plan_id, now)?;
+    // A receipt is its Host identity's: one made before an identity reset names the identity that
+    // was retired, and runs nothing on the one that took its place, whether the run is the Host
+    // API's or an offline command's (BUG-0346). After the store's answer, so a receipt already
+    // spent still says so.
+    if receipt.host_id != host_id {
+        return Err(Refusal::new(
+            ErrorClass::NotFound,
+            codes::host::PLAN_UNKNOWN,
+            "the receipt names another Host identity than this one: plan again",
+        ));
+    }
     let held = URL_SAFE_NO_PAD.decode(&plan.receipt).unwrap_or_default();
     if held != bytes {
         return Err(Refusal::new(
@@ -518,18 +530,14 @@ impl HostApi {
                 "`receipt` is the plan receipt the plan step answered, base64url",
             )
         })?;
-        // A receipt is its Host identity's: one made before an identity reset names the identity
-        // that was retired, and runs nothing on the one that took its place.
-        if let Ok(receipt) = plan::read_receipt(&bytes)
-            && receipt.host_id != self.receipt_host_id()?
-        {
-            return Err(Refusal::new(
-                ErrorClass::NotFound,
-                codes::host::PLAN_UNKNOWN,
-                "the receipt names another Host identity than this one: plan again",
-            ));
-        }
-        held_plan(&self.replay, principal, &bytes, now, &self.standing())
+        held_plan(
+            &self.replay,
+            principal,
+            &bytes,
+            self.receipt_host_id()?,
+            now,
+            &self.standing(),
+        )
     }
 
     /// `GET /host/v1/plans?status`: the plans whose operation the caller may do on the Host.

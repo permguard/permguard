@@ -62,6 +62,8 @@ is cut.
 - **A connection that sends nothing is closed after `limits.header_timeout`.**
   Before the first request the server reads the protocol preface with no timer of its own, so a socket that sent nothing held its connection slot for good, and a few hundred of them from two addresses filled the pool and took the readiness probe and the token endpoint with it.
   Every surface now closes a connection that sends no byte within `limits.header_timeout` (10 seconds by default) of its handshake.
+- **An offline run refuses a plan receipt of another Host identity.**
+  Only the Host API compared a receipt's Host identity with its own, so a second `host identity reset plan` made before a reset reset, offline, the identity provisioned in its place (same epoch, same memberships); `reset run`, `restore run` and `migrate run` now refuse it as the Host API does, `plan_unknown`, "the receipt names another Host identity than this one: plan again".
 
 ## [0.1.39] - 2026-12-10
 

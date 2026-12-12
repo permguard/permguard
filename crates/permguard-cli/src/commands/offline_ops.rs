@@ -566,6 +566,7 @@ fn run(
             &replay,
             &planner,
             &receipt,
+            opened.host_id(),
             now,
             &permguard_host::api::plans::Standing::offline(),
         )

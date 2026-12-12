@@ -277,6 +277,18 @@ fn the_offline_reset_writes_a_receipt_readable_by_its_owner_only_and_runs_it() {
         stderr(&refused)
     );
 
+    // A second plan of the same identity, kept aside (BUG-0346).
+    let second = dir.join("second.plan");
+    let second_arg = second.to_str().expect("utf-8");
+    json(&host(&[
+        "reset",
+        "plan",
+        "--reason",
+        "a second drill",
+        "--out",
+        second_arg,
+    ]));
+
     let sealed = checkpoint_files(&volume);
     let reset = json(&host(&["reset", "run", "--confirm-file", plan_arg]));
     assert_eq!(reset["old_host_id"], provisioned["host_id"]);
@@ -301,6 +313,22 @@ fn the_offline_reset_writes_a_receipt_readable_by_its_owner_only_and_runs_it() {
     let stale = host(&["reset", "run", "--confirm-file", plan_arg]);
     assert!(!stale.status.success());
     assert!(stderr(&stale).contains("already run"), "{}", stderr(&stale));
+
+    // The second plan names the identity the reset retired: after a start, at the same epoch, it
+    // resets nothing on the identity provisioned in its place (BUG-0346).
+    first_start(&volume, &config);
+    let other = host(&["reset", "run", "--confirm-file", second_arg]);
+    assert!(!other.status.success());
+    assert!(
+        stderr(&other).contains("another Host identity"),
+        "{}",
+        stderr(&other)
+    );
+    let current = volume.join(format!(
+        "host/identity/retired/{}",
+        reset["host_id"].as_str().expect("a host id")
+    ));
+    assert!(!current.exists(), "the identity stays");
 }
 
 /// How many checkpoint files the audit trails of `volume` hold.
