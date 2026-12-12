@@ -6,7 +6,9 @@
 //!
 //! An archive is kept verbatim, once, with the request that kept it and the record of what it
 //! holds. It is never a ledger and never served. The store keeps the two rules that make a kept
-//! archive one import: a zone keeps one archive a name, and one archive a request id.
+//! archive one import: a zone keeps one archive a name, and one archive a request id. It answers
+//! which zones keep an archive under a request id, which an import asks first, so the id names one
+//! import across the zones.
 //!
 //! | Backend            | Keeps a zone's archives in                                         |
 //! | ------------------ | ------------------------------------------------------------------ |
@@ -79,6 +81,11 @@ pub trait ArchiveStore: Send + Sync {
         zone: &str,
         request_id: &str,
     ) -> Result<Option<(ArchiveRecord, Requested)>, ArchiveError>;
+
+    /// The zones that keep an archive under the request `request_id`, in the order of their ids:
+    /// what an import asks before it keeps an archive or creates a ledger, so one request id names
+    /// one import across the zones (BUG-0187).
+    fn zones_keeping(&self, request_id: &str) -> Result<Vec<String>, ArchiveError>;
 
     /// Keeps `archive` in `zone` under `record.id`, with the request that asks it, unless the
     /// zone already keeps one under `asked.request_id` or under `record.name`. The whole rule

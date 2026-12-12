@@ -403,6 +403,11 @@ is cut.
 - **An Authority Plane listener with a client CA stays readable by the Planes that verify its tokens.**
   A Host verifying the tokens in another process fetches the key set and the status lists with no certificate and no token, so a listener with a client CA refused it: under `client_auth: required` at the handshake, under `optional` with `401`; that Host then refused every token, or kept honouring a revoked one until its held list expired.
   Under `optional` the key set and the status lists (`/authority/v1/keys`, `/authority/v1/status-lists`, and `GetKeys`, `ListStatusLists` and `GetStatusList` over gRPC) are now open to a caller with neither, like the discovery documents, and every other route still asks for a certificate or a token; an Authority Plane listener that requires a client certificate is refused at start, naming its `client_auth`.
+- **An import's `request_id` names one import across the zones, and a plain change's id is never taken for a re-home.**
+  An archive kept under one `request_id` in one zone did not stop the same id from keeping a second archive, or re-homing a ledger, in another zone.
+  A re-home journalled each ledger under `{id}#{index}`, an id a plain catalog change can name, so a ledger created with the id `cc#0` made an archive import under `cc` fail `409 request_id_reused`, saying it had "already re-homed" a ledger, and refused a re-home under `cc` `request_id_reused` too.
+  An import now asks every zone's archives before it keeps an archive or creates a ledger, and is answered `409 request_id_reused` when another zone keeps one under its id, without that archive named.
+  A re-home journals each ledger under a key no `request_id` can be, so `cc` and `cc#0` are two requests, and a re-home an earlier release journalled is still answered to its retry inside the replay window (BUG-0187, BUG-0349).
 
 ### Security
 

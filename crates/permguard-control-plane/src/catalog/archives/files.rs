@@ -135,6 +135,28 @@ impl ArchiveStore for FileArchives {
         }))
     }
 
+    fn zones_keeping(&self, request_id: &str) -> Result<Vec<String>, ArchiveError> {
+        if !self.zones_root.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut zones = Vec::new();
+        for zone in Dir::create_root(&self.zones_root)?.subdirs()? {
+            // Read without writing: a zone that never kept an archive has no directory for them.
+            if !self.zones_root.join(&zone).join(ARCHIVES).is_dir() {
+                continue;
+            }
+            let kept = self
+                .kept(&zone)?
+                .into_iter()
+                .any(|(_, asked)| asked.is_some_and(|asked| asked.request_id == request_id));
+            if kept {
+                zones.push(zone);
+            }
+        }
+        zones.sort();
+        Ok(zones)
+    }
+
     fn keep(
         &self,
         zone: &str,

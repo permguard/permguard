@@ -1559,6 +1559,39 @@ mod tests {
         assert_eq!(status, 503, "{answer}");
     }
 
+    /// BUG-0187: over REST an import without a `request_id`, empty or blank, is `400
+    /// invalid_argument` in both modes, before the archive is read.
+    #[tokio::test]
+    async fn over_rest_an_import_names_its_request_id_in_both_modes() {
+        let fixture = crate::testing::exports::fixture("http-import-request-id", 1 << 20);
+        let served = routes(CatalogFacade {
+            host: None,
+            authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
+            mutations: None,
+            catalog: Arc::clone(&fixture.catalog) as Arc<dyn permguard_core::Catalog>,
+            recorder: None,
+            disclosure: Disclosure::Minimal,
+            audit_refusals: false,
+            metrics: permguard_core::metrics::Metrics::none(),
+            exports: Some(Arc::new(fixture.exports)),
+        });
+        let path = format!("/catalog/v1/zones/{}/import", fixture.zone.id);
+        for mode in ["archive", "re-home"] {
+            for request_id in ["", "   "] {
+                let sent = format!(
+                    r#"{{"request_id":"{request_id}","mode":"{mode}","name":"evidence","archive":"oA","bundle":{{"manifest":"oA","items":[]}},"pin":"p"}}"#
+                );
+                let (status, answer) = send(&served, "POST", &path, Some(&sent)).await;
+                assert_eq!(status, 400, "{mode} {request_id:?}: {answer}");
+                assert!(
+                    answer.contains(r#""code":"invalid_argument""#)
+                        && answer.contains("request_id"),
+                    "{mode} {request_id:?}: {answer}"
+                );
+            }
+        }
+    }
+
     /// WP-7.3a: a Host that composes no mutation transaction refuses every change `503`
     /// `unavailable`, and still answers reads.
     #[tokio::test]

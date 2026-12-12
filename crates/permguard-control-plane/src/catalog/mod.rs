@@ -224,6 +224,24 @@ pub struct Change<'a> {
     pub request_id: &'a str,
     pub request: serde_json::Value,
     pub name: Option<&'a str>,
+    /// The part of a request that makes several changes, a re-home's ledger by its index: the
+    /// journal keys it `{request_id}`, `PART`, `{index}`, which no caller's `request_id` can be.
+    pub part: Option<usize>,
+}
+
+/// What joins a request id and its part in the journal's key: a control character, which
+/// `CatalogFacade::begin` refuses in every `request_id` a caller names, so a part of one request
+/// is never another caller's change (BUG-0349).
+const PART: char = '\u{1f}';
+
+impl Change<'_> {
+    /// The key the journal holds this change under.
+    fn journal_key(&self) -> String {
+        match self.part {
+            None => self.request_id.to_owned(),
+            Some(part) => format!("{}{PART}{part}", self.request_id),
+        }
+    }
 }
 
 /// The intent target of a catalog operation (WP-7.3a): a record by its ids, or, for a create
@@ -482,7 +500,7 @@ impl CatalogFacade {
                 action: mutation.action,
                 initiator: Initiator::Principal(principal.to_string()),
                 request: Some(RequestKey {
-                    request_id: change.request_id.to_owned(),
+                    request_id: change.journal_key(),
                     digest,
                 }),
                 target,

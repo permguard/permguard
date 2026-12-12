@@ -40,6 +40,7 @@ pub async fn create(
         request_id,
         request: serde_json::json!({ "zone": zone, "name": name }),
         name: Some(name),
+        part: None,
     };
     if let Some(done) = replayed(facade, actor, super::LEDGER_CREATE, &change).await? {
         return Ok(Ledger::public(done));
@@ -164,6 +165,7 @@ pub async fn rename(
             "expected_revision": expected_revision,
         }),
         name: Some(name),
+        part: None,
     };
     if let Some(done) = replayed(facade, actor, super::LEDGER_RENAME, &change).await? {
         return Ok(Ledger::public(done));
@@ -216,6 +218,7 @@ pub async fn delete(
             "expected_revision": expected_revision,
         }),
         name: None,
+        part: None,
     };
     if let Some(done) = replayed(facade, actor, super::LEDGER_DELETE, &change).await? {
         return Ok(Ledger::public(done));
@@ -309,6 +312,7 @@ async fn set_state(
             "expected_revision": expected_revision,
         }),
         name: None,
+        part: None,
     };
     if let Some(done) = replayed(facade, actor, mutation, &change).await? {
         return Ok(Ledger::public(done));
