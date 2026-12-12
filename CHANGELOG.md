@@ -256,6 +256,8 @@ is cut.
 - **A member whose coordinator answers as another Host says it on its health.**
   After a coordinator's identity reset, a member's sync logged `host.membership.coordinator_changed` at WARN, but its health stayed `serving` while the membership shipped nothing, until the operator ended it.
   A live membership with a `decisions.ship` or `events.ship` task whose coordinator answered the last sync as another Host, or under a key no pin names, is now named on `degraded: evidence_shipping` with its tasks and the way out, `permguard host members revoke plan` and `revoke run`; it is restored once the coordinator answers again or the membership is ended (BUG-0164).
+- **`task lab:where` prints only addresses that answer.**
+  It printed Grafana, Prometheus and Loki whether or not the observability profile ran, so a lab without it named addresses that refused every connection; each is now printed only while its service runs, by `task lab:where` and `make lab-where` alike (BUG-0032).
 - **A coordinator that restarted is not announced as restored at every pass.**
   A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
   Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).

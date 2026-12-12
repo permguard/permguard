@@ -152,9 +152,10 @@ lab-logs: ## Follow the compose lab's logs. SERVICE names one service.
 	docker compose -f docker-compose.lab.yml logs --follow --tail 50 $(SERVICE)
 
 lab-where: ## Print where the lab is listening. Its ports are ephemeral, on the host's loopback.
-	@printf 'Grafana     http://127.0.0.1:%s   (with the observability profile)\n' "$${PERMGUARD_GRAFANA_PORT:-7590}"
-	@printf 'Prometheus  http://127.0.0.1:%s\n' "$${PERMGUARD_PROMETHEUS_PORT:-7591}"
-	@printf 'Loki        http://127.0.0.1:%s\n' "$${PERMGUARD_LOKI_PORT:-7592}"
+	@running="$$(docker compose -f docker-compose.lab.yml --profile '*' ps --services --status running 2>/dev/null || true)"; \
+	if printf '%s\n' "$$running" | grep -qx grafana; then printf 'Grafana     http://127.0.0.1:%s\n' "$${PERMGUARD_GRAFANA_PORT:-7590}"; fi; \
+	if printf '%s\n' "$$running" | grep -qx prometheus; then printf 'Prometheus  http://127.0.0.1:%s\n' "$${PERMGUARD_PROMETHEUS_PORT:-7591}"; fi; \
+	if printf '%s\n' "$$running" | grep -qx loki; then printf 'Loki        http://127.0.0.1:%s\n' "$${PERMGUARD_LOKI_PORT:-7592}"; fi
 	@docker compose -f docker-compose.lab.yml --profile '*' ps
 	@printf '\nThe certificates name the service: pass --tls-server-name <service> with the lab authority,\n'
 	@printf 'docker compose -f docker-compose.lab.yml cp lab-pki:/lab/pki/ca.crt .\n'
