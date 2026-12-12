@@ -373,7 +373,7 @@ impl Trails for PostgresTrails {
             }
             Ok(())
         };
-        let held = if self.database.in_unit() {
+        let held = if self.database.inside() {
             self.database.transaction(hold)
         } else {
             self.database.under_scope(

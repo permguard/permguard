@@ -1250,11 +1250,6 @@ impl Database {
         })
     }
 
-    /// Whether this thread runs inside a unit of work of this pool, which work it calls joins.
-    pub fn in_unit(&self) -> bool {
-        self.entered().is_some()
-    }
-
     /// Runs `work` in one `SERIALIZABLE` unit of work and commits it. A unit the database could
     /// not serialize changed nothing and is run again; `work` may therefore run more than once
     /// and does everything inside the unit it is given. A refusal of `work` keeps nothing and
