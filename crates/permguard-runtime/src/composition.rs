@@ -2336,6 +2336,11 @@ impl Composition {
         // A Host running a Control Plane is its own `control` coordinator: every remote one it
         // holds is ignored (iteration 05, decision C6).
         members.hold_control_plane(self.runs_plane(config, "control"));
+        // A member's leases are written once a backup barrier lowers, as the rings' maintenance
+        // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
+        if let Some(engine) = &file_mutations {
+            members.set_hold(Arc::new(engine.barrier()));
+        }
         // The root version keys are delivered at, what the member view compares a receipt with
         // (BUG-0097).
         if let Some(coordinator) = &coordinator {

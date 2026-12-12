@@ -700,6 +700,67 @@ async fn a_lease_signed_by_a_key_outside_the_pinned_operations_set_is_refused() 
     );
 }
 
+/// A backup barrier, raised or lowered as told.
+struct Barrier(std::sync::atomic::AtomicBool);
+
+impl crate::keys::ring::MaintenanceHold for Barrier {
+    fn holds(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// BUG-0475: a lease the member is granted while a backup barrier holds is read from memory and
+/// leaves the volume as inventoried; once the barrier lowers it is written.
+#[tokio::test]
+async fn a_lease_granted_under_a_backup_barrier_is_written_once_it_lowers() {
+    let m = Side::new("barrier-m", false);
+    let (wall, _, c) = timed_coordinator("barrier-c");
+    let id = active(&c, &m, None).await;
+    let connector = loopback(&m, &c);
+    let on_volume = || {
+        crate::membership::Store::open(m.host.volume())
+            .expect("reopens")
+            .lease(&id, "decisions")
+            .expect("read")
+            .expect("kept")
+    };
+    let first = member(&m, &connector)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased");
+    let before = on_volume();
+    drop(first);
+    // Another lease than the first: issued later.
+    wall.jump(5);
+
+    let barrier = Arc::new(Barrier(std::sync::atomic::AtomicBool::new(true)));
+    m.host
+        .store
+        .set_hold(Arc::clone(&barrier) as Arc<dyn crate::keys::ring::MaintenanceHold>);
+    let second = member(&m, &connector)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased under the barrier");
+    let granted = m
+        .host
+        .store
+        .lease(&id, "decisions")
+        .expect("read")
+        .expect("kept");
+    let sign1 = Sign1::decode(&granted).expect("COSE");
+    assert_eq!(
+        Lease::decode(sign1.payload_unverified()).expect("a lease"),
+        second.lease,
+        "the member reads the lease it was granted"
+    );
+    assert_ne!(granted, before, "a lease of its own");
+    assert_eq!(on_volume(), before, "the volume as inventoried");
+
+    barrier.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    m.host.store.lease(&id, "decisions").expect("read");
+    assert_eq!(on_volume(), granted, "written once the barrier lowered");
+}
+
 #[tokio::test]
 async fn the_member_keeps_its_lease_and_reads_it_back_after_a_restart() {
     let (c, m) = (Side::new("keep-c", true), Side::new("keep-m", false));

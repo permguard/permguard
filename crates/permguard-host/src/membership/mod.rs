@@ -590,11 +590,20 @@ pub struct Store {
     /// The endpoints each member last reported, with when they arrived, by membership: kept in
     /// memory, back within one pass after a restart (iteration 05, decision I7).
     reported: Mutex<BTreeMap<[u8; 16], (record::Endpoints, u64)>>,
+    /// The backup barrier the leases a member keeps wait for: a lease is a membership view, which
+    /// a snapshot taken under the barrier must hold as inventoried (BUG-0475).
+    hold: RwLock<Option<Arc<dyn crate::keys::ring::MaintenanceHold>>>,
+    /// The leases kept while the barrier held, by membership and task: read from here, and
+    /// written once it lowers.
+    deferred_leases: Mutex<DeferredLeases>,
     /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
     /// hold the memberships such a build left behind.
     #[cfg(test)]
     before_the_rule: std::sync::atomic::AtomicBool,
 }
+
+/// The leases a backup barrier deferred, by membership and task, each its envelope.
+type DeferredLeases = BTreeMap<([u8; 16], String), Vec<u8>>;
 
 /// How long a reader waits for the state's other readers before it leaves what it read of the
 /// store for the next read (WP-29.1): never long, as one of those readers may be its own thread.
@@ -1333,6 +1342,8 @@ impl Store {
             zone_ambiguity: Mutex::new(BTreeMap::new()),
             endpoints: RwLock::new(record::Endpoints::default()),
             reported: Mutex::new(BTreeMap::new()),
+            hold: RwLock::new(None),
+            deferred_leases: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
@@ -1933,13 +1944,73 @@ impl Store {
         )
     }
 
+    /// Asks `hold` before a lease is written: the Host's backup barrier (BUG-0475).
+    pub fn set_hold(&self, hold: Arc<dyn crate::keys::ring::MaintenanceHold>) {
+        *self.hold.write().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Whether a backup barrier holds now.
+    fn barrier_holds(&self) -> bool {
+        self.hold
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|hold| hold.holds())
+    }
+
+    /// Writes the leases kept while the barrier held, oldest key first; one that is not written
+    /// stays deferred, with those after it.
+    fn write_deferred_leases(&self) -> Result<(), MembershipError> {
+        let mut deferred = self
+            .deferred_leases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while let Some(((membership, task), envelope)) = deferred.pop_first() {
+            let kept = self.store.keep(
+                &Doc::Lease {
+                    membership: &membership,
+                    task: &task,
+                },
+                &envelope,
+            );
+            if let Err(error) = kept {
+                deferred.insert((membership, task), envelope);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Keeps the lease a member holds for `task_id` of `id`, replacing the one before (WP-4.3).
+    /// While a backup barrier holds it is kept in memory, read from there, and written once the
+    /// barrier lowers, as the key rings wait (BUG-0207): a snapshot taken under the barrier holds
+    /// the memberships as inventoried (BUG-0475). A process ended before then leaves the lease
+    /// before it on the volume, an earlier grant, never a later one.
     pub fn keep_lease(
         &self,
         id: &[u8; 16],
         task_id: &str,
         envelope: &[u8],
     ) -> Result<(), MembershipError> {
+        if self.barrier_holds() {
+            self.deferred_leases
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((*id, task_id.to_owned()), envelope.to_vec());
+            tracing::debug!(
+                event.name = "host.membership.lease_deferred",
+                component = "host",
+                membership_id = %crate::identity::record::uuid_text(id),
+                task = task_id,
+                "a backup barrier holds: the lease is written once it lowers"
+            );
+            return Ok(());
+        }
+        self.deferred_leases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(*id, task_id.to_owned()));
+        self.write_deferred_leases()?;
         self.store.keep(
             &Doc::Lease {
                 membership: id,
@@ -1949,8 +2020,28 @@ impl Store {
         )
     }
 
-    /// The lease a member holds for `task_id` of `id`, if any.
+    /// The lease a member holds for `task_id` of `id`, if any: once a backup barrier lowered, the
+    /// leases it deferred are written first; one still deferred is answered from memory.
     pub fn lease(&self, id: &[u8; 16], task_id: &str) -> Result<Option<Vec<u8>>, MembershipError> {
+        if !self.barrier_holds()
+            && let Err(error) = self.write_deferred_leases()
+        {
+            tracing::warn!(
+                event.name = "host.membership.lease_unwritten",
+                component = "host",
+                error = %error,
+                "a lease deferred by a backup barrier could not be written; the next lease kept \
+                 tries again"
+            );
+        }
+        if let Some(deferred) = self
+            .deferred_leases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(*id, task_id.to_owned()))
+        {
+            return Ok(Some(deferred.clone()));
+        }
         self.store.doc(&Doc::Lease {
             membership: id,
             task: task_id,

@@ -17,7 +17,9 @@
 //! and the collections. Reads and decisions go on, and so do the writers outside the transaction —
 //! the audit trail, the stream engine's journals and views, the decision spool, the mirrors —
 //! which the barrier does not pause. The key rings' maintenance waits for the barrier to lower
-//! (BUG-0207), and a push or an archive import is refused before it writes anything (BUG-0208).
+//! (BUG-0207), so does the writing of the leases a member is granted, which it reads from memory
+//! meanwhile (BUG-0475), and a push or an archive import is refused before it writes anything
+//! (BUG-0208).
 //! Verification, not the barrier, decides whether a snapshot is application-consistent: a journal
 //! of a writer outside the barrier grown past the inventory is a prefix and passes, and the clock's
 //! high-water mark may have been refreshed (BUG-0206); a journal of a store the barrier holds —
