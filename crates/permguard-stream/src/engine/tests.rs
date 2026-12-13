@@ -1269,6 +1269,184 @@ fn a_stopped_stream_has_no_pressure_to_measure() {
     );
 }
 
+/// BUG-0430: a write the volume refuses for want of space stops the stream: its appends and its
+/// measure are refused, and a retry due while the volume stays full finds no room. Once there is
+/// room again the next due retry resumes it in this process, without opening its journal again:
+/// the next record takes the sequence and `prev` that follow the last durable one, none of the
+/// refused records is written, and a new process reads the same records.
+#[test]
+fn a_stream_refused_for_want_of_space_resumes_once_there_is_room() {
+    let (host, _wall, mono) = manual_host("refused-space");
+    let producer = host.sealer();
+    let bounds = PressureBounds {
+        max_bytes: u64::MAX,
+        max_age_secs: u64::MAX,
+    };
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    let dir = host.producer_dir(&ledger(1));
+    {
+        // The stream's whole directory full: no failure record could be written either.
+        let _full = fault::inject(&dir, Fault::DiskFull { remaining_bytes: 0 });
+        let refused = producer
+            .append(&ledger(1), &"b".to_owned())
+            .expect_err("no space");
+        assert!(refused.to_string().contains("no space left"), "{refused}");
+        let measured = producer
+            .measure_pressure(&ledger(1), bounds)
+            .expect_err("a stopped stream is not measured");
+        assert!(
+            measured.to_string().contains("the stream stopped"),
+            "{measured}"
+        );
+        // Due, and still full: the retry finds no room.
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.measure_pressure(&ledger(1), bounds).is_err());
+        mono.advance(Duration::from_secs(60));
+        assert!(
+            producer.append(&ledger(1), &"c".to_owned()).is_err(),
+            "refused, never written"
+        );
+    }
+    assert!(
+        !records_dir(&dir).join("FAILED").exists(),
+        "the journal kept its handle: nothing to recover"
+    );
+    mono.advance(Duration::from_secs(60));
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("resumed by the measure, without a restart");
+    let resumed = producer
+        .append_with(&ledger(1), |position| {
+            assert_eq!(position.run_id, first.run_id);
+            assert_eq!(position.seq, 2, "no gap where the refused records were");
+            assert_eq!(position.prev, first.record_digest, "the chain goes on");
+            Ok(vec![b"d".to_vec()])
+        })
+        .expect("d");
+    assert_eq!((resumed.run_id, resumed.seq), (first.run_id, 2));
+    let held = vec![(1, "a".to_owned()), (2, "d".to_owned())];
+    assert_eq!(
+        producer.read(&ledger(1), 1, 10).expect("read").records,
+        held
+    );
+    drop(producer);
+    let reopened = host.sealer();
+    assert_eq!(
+        reopened.read(&ledger(1), 1, 10).expect("read").records,
+        held
+    );
+    assert_eq!(
+        reopened.append(&ledger(1), &"e".to_owned()).expect("e").seq,
+        3
+    );
+}
+
+/// BUG-0430: appends racing a volume that fills: every append answered a receipt has its record
+/// at that sequence, no refused one is written, and the stream resumed holds one contiguous run
+/// of sequences, whatever the interleaving.
+#[test]
+fn appends_racing_a_full_volume_answer_only_what_is_durable() {
+    let (host, _wall, mono) = manual_host("refused-race");
+    let producer = Arc::new(host.sealer());
+    producer
+        .append(&ledger(1), &"first".to_owned())
+        .expect("first");
+    let dir = host.producer_dir(&ledger(1));
+    let answered = {
+        let _filling = fault::inject(
+            &dir,
+            Fault::DiskFull {
+                remaining_bytes: 2_000,
+            },
+        );
+        let threads: Vec<_> = (0..4)
+            .map(|thread| {
+                let producer = Arc::clone(&producer);
+                std::thread::spawn(move || {
+                    let mut answered = Vec::new();
+                    for n in 0..40 {
+                        let record = format!("t{thread}-{n}");
+                        if let Ok(receipt) = producer.append(&ledger(1), &record) {
+                            answered.push((receipt.seq, record));
+                        }
+                    }
+                    answered
+                })
+            })
+            .collect();
+        let mut answered: Vec<(u64, String)> = threads
+            .into_iter()
+            .flat_map(|thread| thread.join().expect("joined"))
+            .collect();
+        answered.push((1, "first".to_owned()));
+        answered.sort();
+        answered
+    };
+    assert!(answered.len() < 161, "the volume filled under the appends");
+    // Each advance passes the longest backoff: the first due retry finds room.
+    mono.advance(Duration::from_secs(60));
+    let resumed = producer
+        .append(&ledger(1), &"after".to_owned())
+        .expect("resumed by its append, without a restart");
+    let held = producer.read(&ledger(1), 1, 1000).expect("read").records;
+    let mut expected = answered.clone();
+    expected.push((resumed.seq, "after".to_owned()));
+    assert_eq!(held, expected, "the answered records, and nothing else");
+    let sequences: Vec<u64> = held.iter().map(|(seq, _)| *seq).collect();
+    assert_eq!(
+        sequences,
+        (1..=resumed.seq).collect::<Vec<_>>(),
+        "one contiguous run"
+    );
+}
+
+/// BUG-0430: a stream a failed flush, or a write failed for another reason than want of space,
+/// stopped is not retried in this process: not once a refusal's backoff has passed, nor once the
+/// fault is gone. A new process opens its journal again, the failed record cut.
+#[test]
+fn a_stream_stopped_by_another_failure_stays_stopped_until_a_restart() {
+    for (tag, fault) in [
+        ("stays-fsync", Fault::Fsync),
+        ("stays-write", Fault::WriteFails),
+    ] {
+        let (host, _wall, mono) = manual_host(tag);
+        let producer = host.sealer();
+        let bounds = PressureBounds {
+            max_bytes: u64::MAX,
+            max_age_secs: u64::MAX,
+        };
+        producer.append(&ledger(1), &"a".to_owned()).expect("a");
+        let records = records_dir(&host.producer_dir(&ledger(1)));
+        {
+            let _failing = fault::inject_exact(segment(&records), fault);
+            assert!(producer.append(&ledger(1), &"b".to_owned()).is_err());
+        }
+        mono.advance(Duration::from_secs(3600));
+        let refused = producer
+            .measure_pressure(&ledger(1), bounds)
+            .expect_err("stopped for good");
+        assert!(
+            refused.to_string().contains("the stream stopped"),
+            "{refused}"
+        );
+        assert!(
+            producer.append(&ledger(1), &"c".to_owned()).is_err(),
+            "{tag}: refused"
+        );
+        drop(producer);
+        let reopened = host.sealer();
+        assert_eq!(
+            reopened.read(&ledger(1), 1, 10).expect("read").records,
+            vec![(1, "a".to_owned())],
+            "{tag}"
+        );
+        assert_eq!(
+            reopened.append(&ledger(1), &"d".to_owned()).expect("d").seq,
+            2
+        );
+    }
+}
+
 /// WP-5.1: recovery re-derives the head from the segments, cutting a torn final frame.
 #[test]
 fn recovery_rederives_the_head_and_truncates_a_torn_tail() {

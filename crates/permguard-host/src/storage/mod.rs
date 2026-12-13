@@ -118,6 +118,22 @@ impl StorageError {
             _ => None,
         }
     }
+
+    /// Whether a write was refused for want of space (BUG-0430): the filesystem full or over its
+    /// quota (`ENOSPC`, `EDQUOT`, a full disk on Windows), or a quota or floor of this library
+    /// refusing before anything was written. A failed flush is never one, whatever its cause: it
+    /// is final. This names the cause only; whether what refused takes a write again is its
+    /// owner's to say, as a journal's readiness does.
+    pub fn is_out_of_space(&self) -> bool {
+        match self {
+            Self::Io { source, .. } => matches!(
+                source.kind(),
+                std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+            ),
+            Self::QuotaExceeded(_) | Self::BelowFloor(_) => true,
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for StorageError {

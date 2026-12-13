@@ -81,8 +81,13 @@ is cut.
   On `postgresql-s3` a session row outlived an instance killed without closing it until its lease ended, an hour: a member restarted then was taken for a clone and every membership suspended, and a task at its `max_concurrency` refused every new session (`task_busy`).
   Every instance now holds a presence in the database while it runs, which the database lets go when its connection ends; the sessions of an instance that no longer holds it meet no incarnation, count against no concurrency, are not listed by `host members sessions`, and are removed by the next open (BUG-0405, BUG-0406).
 - **A decision stream a failed write stopped is refused, not measured as if it could record.**
-  One append that failed, a full volume among others, stops the stream until the process starts again: its journal is not reopened on what may be only the page cache.
+  One append that failed stops the stream, until a restart unless the write was refused for want of space (below): its journal is not reopened on what may be only the page cache.
   Its pressure measure answered as if it could still record; it is now refused, `store_unavailable`, said by `decisions.pressure_unknown`, so the plane's readiness is held as below (BUG-0430).
+- **A decision stream a full volume stopped resumes once the volume has room, without a restart.**
+  One append refused for a full volume or a quota stopped the stream until the process started again, so every decision was refused `decision_unrecordable` long after the space came back.
+  The journal now cuts what a write refused for want of space left and keeps its handle, so nothing is left to recover, and the stream is retried a full-jitter backoff apart, 100 ms doubling to 30 s, from the plane's measure and from its appends.
+  It resumes once its journal has room for the write it refused, `host.stream.write_refused` at WARN when it stops and `host.stream.resumed` at INFO when it resumes, and the readiness it held is released at the next measure.
+  The next record takes the sequence and the `prev` that follow the last durable one, and the decision log writes again the marker the refused write held; a failed flush, or a write that failed for another reason, still stops the stream until a restart (BUG-0430).
 - **A data plane that records no decision is not ready.**
   A plane whose every decision stream refused its decisions, past `spool.bytes` or `spool.age` with its coordinator down, or unmeasurable, answered `ready` while it refused every decision, so a balancer kept sending it requests.
   Readiness is now held while every stream it writes refuses, a stopped one among them, the Host's line naming `decisions.recordable` and the reason, `decisions.unrecordable` at WARN, and released at the first measure that finds one recording again, `decisions.recordable` at INFO (BUG-0417).

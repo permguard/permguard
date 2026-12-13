@@ -6349,6 +6349,112 @@ async fn a_slow_disk_delays_or_refuses_decisions_and_never_answers_one_unrecorde
     );
 }
 
+/// BUG-0430: the Host's volume fills. The decision whose record cannot be written is refused
+/// `decision_unrecordable`, and so is every later one, while the log says it records none, what
+/// holds the plane's readiness. Once the volume has room again the log's own measure resumes the
+/// stream, without a restart: the next decision is answered and recorded at the sequence that
+/// follows the last durable record, after the marker the refused write lost, and the stream holds
+/// exactly the answered decisions in one verifiable chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_volume_refuses_decisions_until_it_has_room_and_then_records_every_one() {
+    use permguard_core::fault::{Fault, inject};
+
+    let host = host_log::HostStream::new("full-volume");
+    let producer = host.producer();
+    let log = Arc::new(host.log(&producer, host_log::LOOSE));
+    let root = scratch("full-volume-mirrors").join("mirrors");
+    let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+    provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest,
+        &[("app", vec![&CEDAR_READ, &CEDAR_NOT_BOB], None)],
+    );
+    let decider = Decider::new(
+        root.to_path_buf(),
+        Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+        Metrics::none(),
+        None,
+        256,
+    )
+    .with_journal(
+        Some(Arc::clone(&log) as Arc<dyn permguard_data_plane::decisions::DecisionRecorder>),
+        subjects(),
+        permguard_core::decisions::IncludeSection::default(),
+    );
+    let request = ask("acme", "main-ledger", "alice", "read");
+    assert!(
+        decider
+            .decide(&request, None)
+            .await
+            .expect("answered")
+            .decision
+    );
+    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    // A new run: the next decision is preceded by its marker, which the full volume refuses too.
+    producer.rollover(&resource, None).expect("rolled over");
+
+    {
+        let _full = inject(host.root(), Fault::DiskFull { remaining_bytes: 0 });
+        for _ in 0..2 {
+            let refused = decider
+                .decide(&request, None)
+                .await
+                .expect_err("nothing answered unrecorded");
+            assert_eq!(refused.code(), "decision_unrecordable", "{refused}");
+            log.measure();
+            assert!(
+                log.unrecordable()
+                    .is_some_and(|reason| reason.contains("store_unavailable")),
+                "readiness held: {:?}",
+                log.unrecordable()
+            );
+        }
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while log.unrecordable().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the stream never resumed once the volume had room"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        log.measure();
+    }
+    let answered = decider
+        .decide(&request, None)
+        .await
+        .expect("answered again");
+    assert!(answered.decision);
+    assert!(
+        decider
+            .decide(&request, None)
+            .await
+            .expect("answered")
+            .decision
+    );
+
+    let records = host_log::records(&producer, &resource);
+    let kinds: Vec<(u64, &str)> = records
+        .iter()
+        .map(|(seq, record)| (*seq, record["kind"].as_str().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [(1, "marker"), (2, "decision"), (3, "decision")],
+        "the run's marker written again, then the answered decisions, nothing refused"
+    );
+    permguard_decisions::chain::verify(
+        &records
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>(),
+        None,
+    )
+    .expect("one chain");
+}
+
 /// TS-4: a decision's whole path runs inside the no-network scope — its record too, written on the
 /// evidence pool's thread. A recorder that looks finds itself on the decision path, so a network
 /// call it made would be refused.

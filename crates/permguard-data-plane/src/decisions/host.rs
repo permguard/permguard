@@ -173,6 +173,9 @@ struct Following {
 /// The keys a marker names, by which a stream is marked again when they change (BUG-0344).
 type Named = (Commitments, Option<Pseudonyms>);
 
+/// Where a stream was marked: its run, the sequence the marker took, and the keys it names.
+type Mark = ([u8; 16], u64, Named);
+
 /// The writing half of the decision log on the Host's producer.
 pub struct HostLog {
     producer: StreamProducer,
@@ -187,10 +190,12 @@ pub struct HostLog {
     following: Option<Following>,
     metrics: Metrics,
     bounds: Bounds,
-    /// The run each stream was marked in by this process, and the keys its marker names: a record
-    /// whose stream is in another run, or none yet, or whose keys are others, is preceded by its
-    /// marker.
-    marked: Mutex<BTreeMap<String, ([u8; 16], Named)>>,
+    /// The run each stream was marked in by this process, the sequence its marker took, and the
+    /// keys it names: a record whose stream is in another run, or none yet, or whose keys are
+    /// others, is preceded by its marker. So is a record at or before the marker's sequence: the
+    /// engine gave it again after a write that did not reach the journal, which wrote neither the
+    /// marker nor anything after it (BUG-0430).
+    marked: Mutex<BTreeMap<String, Mark>>,
     /// Each stream this log writes, and its pressure as last measured off the decision path.
     pressure: Mutex<BTreeMap<String, Measured>>,
     /// How many measures ran.
@@ -396,9 +401,9 @@ impl HostLog {
         let mut charged = 0;
         let appended = self.producer.append_with(&resource, &mut |position| {
             let mut marked = lock(&self.marked);
-            let marker = marked
-                .get(&key)
-                .is_none_or(|(run, keys)| *run != position.run_id || *keys != named);
+            let marker = marked.get(&key).is_none_or(|(run, at, keys)| {
+                *run != position.run_id || *at >= position.seq || *keys != named
+            });
             let instance = hex(&position.run_id);
             let mut seq = position.seq;
             let mut prev = previous(&position);
@@ -449,7 +454,9 @@ impl HostLog {
             }
             // Taken only once every record is built and checked: past this point the engine
             // gives them their sequences, or stops the stream.
-            marked.insert(key.clone(), (position.run_id, named.clone()));
+            if marker {
+                marked.insert(key.clone(), (position.run_id, position.seq, named.clone()));
+            }
             marked_now = marker;
             Ok(records)
         });
@@ -537,7 +544,8 @@ impl HostLog {
         Some(format!(
             "every decision stream this plane writes refuses its decisions ({}): `spool_full` and \
              `spool_age` end once its coordinator acknowledges them, `store_unavailable` once the \
-             stream can be measured again, after a restart when a failed write stopped it \
+             stream can be measured again: by itself once its volume has room when a write was \
+             refused for want of space, after a restart when a write failed otherwise \
              (`decisions.pressure_unknown`)",
             reasons.into_iter().collect::<Vec<_>>().join(", ")
         ))

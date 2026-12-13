@@ -589,14 +589,14 @@ fn unacknowledged_bytes(
 /// The longest hold-off after `deferrals` earlier deferrals in a row, in milliseconds: 100 ms,
 /// doubled each time, capped at 30 s. The hold-off itself is drawn in `[0, ceiling]` (full
 /// jitter).
-fn backoff_ceiling(deferrals: u32) -> u64 {
+pub(super) fn backoff_ceiling(deferrals: u32) -> u64 {
     BACKOFF_BASE_MS
         .saturating_mul(1u64.checked_shl(deferrals).unwrap_or(u64::MAX))
         .min(BACKOFF_CAP_MS)
 }
 
 /// Uniform in `[0, n]`, from the OS random source; 0 when it refuses.
-fn jitter(n: u64) -> u64 {
+pub(super) fn jitter(n: u64) -> u64 {
     use ring::rand::SecureRandom as _;
     let mut bytes = [0u8; 8];
     if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
@@ -959,7 +959,7 @@ impl<C: RecordCodec> Producer<C> {
 
     /// The monotonic clock a backoff is measured on, in milliseconds.
     fn monotonic_ms(&self) -> u64 {
-        u64::try_from(self.context.time.elapsed().as_millis()).unwrap_or(u64::MAX)
+        super::monotonic_ms(&self.context)
     }
 
     /// Holds `subscribed` off `resource` until the wall-clock second `until`, as a deferral would:
@@ -1033,10 +1033,11 @@ impl<C: RecordCodec> Producer<C> {
         use permguard_host::composition::PressureMeasure;
         let signer = self.signer_ring()?;
         let physical = self.physical(resource)?;
-        // A stream a failed write stopped records nothing until the process starts again: not a
-        // pressure that ends with an acknowledgement, a measure that fails, which a Plane refuses
-        // its records on (BUG-0430).
-        if let Some(failed) = physical.stopped() {
+        // A stream a failed write stopped records nothing: not a pressure that ends with an
+        // acknowledgement, a measure that fails, which a Plane refuses its records and holds its
+        // readiness on. One refused for want of space is retried here when due, so the measure a
+        // Plane takes on its cadence is what resumes it once there is room again (BUG-0430).
+        if let Some(failed) = physical.stopped(&self.context) {
             return Err(StreamError::Invalid(format!(
                 "the stream stopped: {failed}"
             )));
