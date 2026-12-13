@@ -109,3 +109,21 @@ Each one is owned by the phase that designs it, and WP-0.7 writes no golden vect
 | ledger export manifest                            | no byte shape                                                                                                                                                                        |
 | stream run                                        | no byte shape                                                                                                                                                                        |
 | audit checkpoint `permguard.audit.checkpoint.v1`  | member names only; no labels, types or cardinalities                                                                                                                                 |
+
+## Specified, frozen with their encoder
+
+The target of `req1-iam-community.md` gives these artifacts their members, and the package that writes their encoder and decoder gives them their labels here, in the same change.
+A registry is only admitted with samples built through the owning crate's public API, every map exercised and every optional label set by a sample, so no label is frozen before the code that writes it.
+What they carry is already read back by the REST and gRPC contracts: an Audit Plane record's `security_seq` and handover in `openapi/audit.json`, an Inventory report's endpoints in `openapi/inventory.json`.
+
+| Artifact                     | Members, as the specification states them                                                                              | Labels frozen by |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Host enrollment              | `host_id` and its identity key, a challenge signed by it, with the Host's own token                                    | WP-21            |
+| Space key registration       | the body of Key registration, one COSE message signed by `host/identity`, the attestation key and every key registered | WP-21            |
+| `security_seq`               | a security record's place in its space's order: `epoch` and `number`                                                   | WP-15            |
+| `audit.ship` batch           | one trail's records and seals in order, each record naming its tenant, a zone only when it has one                     | WP-26            |
+| Handover record              | the old Audit Plane's identifier and the digest of the last checkpoint it acknowledged                                 | WP-26            |
+| `audit.ship` heartbeat       | `host_id`, `boot_id`, the generation, each trail's last sequence and checkpoint                                        | WP-26            |
+| `inventory.report`           | the report of Inventory Plane: its Host, boot, generation and sequence, its `peer`, each space's `endpoint`            | WP-26            |
+| `inventory.report` heartbeat | `host_id`, `boot_id`, the generation, `sequence`, the digest of the report it stands for                               | WP-26            |
+| `policy.mirror` round        | the fence generations acknowledged, the cleanup under `deleting`, the replica's `expire_after`                         | WP-39, WP-40     |

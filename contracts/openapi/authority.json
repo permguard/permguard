@@ -2485,6 +2485,411 @@
       "fields": [
         "document_json"
       ]
+    },
+    {
+      "message": "permguard.authority.v1.ListRightsRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "identifier",
+        "page_size",
+        "page_token"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ListRightsResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "entries",
+        "revision",
+        "next_page_token"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.RightsEntry",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "identifier",
+        "grants"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.RightsGrant",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "resource",
+        "scopes"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.GetRightsRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "identifier"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.GetRightsResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "entry",
+        "revision"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.SetGrantRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "identifier",
+        "resource",
+        "scopes",
+        "expected_revision",
+        "barrier",
+        "expire_after",
+        "max_session",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.SetGrantResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "answer",
+        "entry"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ManagementAnswer",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "operation_id",
+        "state",
+        "revision",
+        "tokens_revoked",
+        "propagation",
+        "bounded_at",
+        "witnessed"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.DeleteGrantRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "identifier",
+        "resource",
+        "expected_revision",
+        "allow_widen",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.DeleteGrantResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "answer",
+        "changes"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.RightsChange",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "action",
+        "identifier",
+        "resource",
+        "before",
+        "after",
+        "replaced_by"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ExplainRightRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "identifier",
+        "resource"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ExplainRightResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "entry",
+        "destination",
+        "scopes",
+        "authorization_details",
+        "alternatives"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorizationDetail",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "type",
+        "selector",
+        "actions"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.OperationRoles",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "operation",
+        "roles"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ExportRightsRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": []
+    },
+    {
+      "message": "permguard.authority.v1.RightsDocument",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "version",
+        "revision",
+        "rights"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ApplyRightsRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "document",
+        "prune",
+        "dry_run",
+        "allow_widen",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ApplyRightsResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "answer",
+        "changes"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ListRolesRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "page_size",
+        "page_token"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ListRolesResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "roles",
+        "next_page_token"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.Role",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "name",
+        "operations",
+        "class"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.GetRoleRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "role"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.GetRoleResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
+      "fields": [
+        "role"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ListAuthoritiesRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "tenant",
+        "page_size",
+        "page_token"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ListAuthoritiesResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "authorities",
+        "revision",
+        "next_page_token"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.Authority",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "id",
+        "owner",
+        "state",
+        "format",
+        "anchor",
+        "crl",
+        "trust_domain",
+        "bundle",
+        "prefixes",
+        "mappings"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityAnchor",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "pem"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityCrl",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "url",
+        "pem"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityBundle",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "url",
+        "profile",
+        "endpoint_spiffe_id",
+        "initial",
+        "max_age"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.SpiffeMapping",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "spiffe",
+        "permguard"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.GetAuthorityRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "id",
+        "tenant"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.GetAuthorityResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "authority",
+        "revision"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.SetAuthorityRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "id",
+        "authority",
+        "tenant",
+        "expected_revision",
+        "allow_widen",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "answer",
+        "authority",
+        "prefixes"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.PrefixChange",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "prefix",
+        "before",
+        "after"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityStateRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "id",
+        "tenant",
+        "expected_revision",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.RetireAuthorityRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "id",
+        "tenant",
+        "release",
+        "allow_widen",
+        "expected_revision",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ExportAuthoritiesRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "tenant"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthoritiesDocument",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "version",
+        "owner",
+        "revision",
+        "authorities"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ApplyAuthoritiesRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "document",
+        "tenant",
+        "prune",
+        "dry_run",
+        "allow_widen",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.ApplyAuthoritiesResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "answer",
+        "changes",
+        "prefixes"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.AuthorityChange",
+      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "fields": [
+        "id",
+        "action"
+      ]
     }
   ],
   "x-grpc-unmapped-rpcs": [
@@ -2499,6 +2904,74 @@
     {
       "rpc": "permguard.authority.v1.AuthorityPlane/GetServerConfiguration",
       "note": "`/.well-known/server-configuration` of the Authority Plane, as every surface answers it (discovery.json)"
+    },
+    {
+      "rpc": "permguard.authority.v1.RightsService/ListRights",
+      "note": "`GET /authority/v1/rights`, under `rights.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.RightsService/GetRights",
+      "note": "`GET /authority/v1/rights/entry`, under `rights.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.RightsService/SetGrant",
+      "note": "`PUT /authority/v1/rights/entry`, under `rights.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.RightsService/DeleteGrant",
+      "note": "`DELETE /authority/v1/rights/entry`, under `rights.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.RightsService/ExplainRight",
+      "note": "`GET /authority/v1/rights/explain`, under `rights.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.RightsService/ExportRights",
+      "note": "`GET /authority/v1/rights/export`, under `rights.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.RightsService/ApplyRights",
+      "note": "`POST /authority/v1/rights/apply`, under `rights.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.RolesService/ListRoles",
+      "note": "`GET /authority/v1/roles`, under `rights.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.RolesService/GetRole",
+      "note": "`GET /authority/v1/roles/{role}`, under `rights.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.AttestationService/ListAuthorities",
+      "note": "`GET /authority/v1/attestations`, under `attestations.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.AttestationService/GetAuthority",
+      "note": "`GET /authority/v1/attestations/{id}`, under `attestations.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.AttestationService/SetAuthority",
+      "note": "`PUT /authority/v1/attestations/{id}`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.AttestationService/DisableAuthority",
+      "note": "`POST /authority/v1/attestations/{id}:disable`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.AttestationService/EnableAuthority",
+      "note": "`POST /authority/v1/attestations/{id}:enable`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.AttestationService/RetireAuthority",
+      "note": "`POST /authority/v1/attestations/{id}:retire`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.AttestationService/ExportAuthorities",
+      "note": "`GET /authority/v1/attestations:export`, under `attestations.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.authority.v1.AttestationService/ApplyAuthorities",
+      "note": "`POST /authority/v1/attestations:apply`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
     }
   ]
 }

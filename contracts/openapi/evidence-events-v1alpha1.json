@@ -113,13 +113,13 @@
           }
         },
         "x-grpc-rpc": "permguard.control.v1.EventLog/GetRecord",
-        "description": "Under `evidence.read` on the ledger in the Control Plane's tree, `plane/control/zone/{zone_id}/ledger/{ledger_id}`, authorized before any lookup (WP-6.3c).",
+        "description": "Under `evidence.read` on the ledger in the Control Plane's tree, `plane/control/tenant/{tenant}/profile/native/zone/{zone_id}/ledger/{ledger_id}`, authorized before any lookup (WP-6.3c).",
         "x-permguard-endpoint": {
           "plane": "control",
           "category": "evidence",
           "credential": "access token",
           "operation": "evidence.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -419,13 +419,13 @@
           "producer_class"
         ],
         "x-grpc-note": "gRPC-only input fields of `permguard.control.v1.ListRecordsRequest`: `producer_class`.",
-        "description": "Under `evidence.read` on the ledger in the Control Plane's tree, `plane/control/zone/{zone_id}/ledger/{ledger_id}`, authorized before any lookup (WP-6.3c).",
+        "description": "Under `evidence.read` on the ledger in the Control Plane's tree, `plane/control/tenant/{tenant}/profile/native/zone/{zone_id}/ledger/{ledger_id}`, authorized before any lookup (WP-6.3c).",
         "x-permguard-endpoint": {
           "plane": "control",
           "category": "evidence",
           "credential": "access token",
           "operation": "evidence.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },

@@ -10,6 +10,8 @@
 //! | [`data::v1`]         | `permguard.data.v1`      | `data`, `data-client`, `data-server`             |
 //! | [`host::v1`]         | `permguard.host.v1`      | `host`, `host-client`, `host-server`             |
 //! | [`authority::v1`]    | `permguard.authority.v1` | `authority`, `authority-client`, `authority-server` |
+//! | [`audit::v1`]        | `permguard.audit.v1`     | `audit`, `audit-client`, `audit-server`          |
+//! | [`inventory::v1`]    | `permguard.inventory.v1` | `inventory`, `inventory-client`, `inventory-server` |
 //! | [`health::v1`]       | `grpc.health.v1`         | `health`, `health-client`, `health-server`       |
 //!
 //! A contract's feature generates its messages; `-client` and `-server` add the stubs of its
@@ -49,6 +51,24 @@ pub mod authority {
     #[allow(clippy::all, clippy::pedantic, missing_docs)]
     pub mod v1 {
         tonic::include_proto!("permguard.authority.v1");
+    }
+}
+
+/// `permguard.audit.v1`: the Audit Plane's reads.
+#[cfg(feature = "audit")]
+pub mod audit {
+    #[allow(clippy::all, clippy::pedantic, missing_docs)]
+    pub mod v1 {
+        tonic::include_proto!("permguard.audit.v1");
+    }
+}
+
+/// `permguard.inventory.v1`: the Inventory Plane's reads.
+#[cfg(feature = "inventory")]
+pub mod inventory {
+    #[allow(clippy::all, clippy::pedantic, missing_docs)]
+    pub mod v1 {
+        tonic::include_proto!("permguard.inventory.v1");
     }
 }
 

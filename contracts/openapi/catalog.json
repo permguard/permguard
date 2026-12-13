@@ -293,7 +293,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       },
       "patch": {
@@ -409,7 +409,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       },
       "delete": {
@@ -535,7 +535,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       }
     },
@@ -657,7 +657,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       },
       "post": {
@@ -772,7 +772,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       }
     },
@@ -867,7 +867,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       },
       "patch": {
@@ -983,7 +983,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       },
       "delete": {
@@ -1109,7 +1109,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -1248,7 +1248,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -1387,7 +1387,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -1514,7 +1514,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -1631,7 +1631,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       }
     },
@@ -1766,7 +1766,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write + policy.push",
-          "target": "plane/control/zone/<zone_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       }
     }
@@ -2587,6 +2587,109 @@
       "fields": [
         "ledgers"
       ]
+    },
+    {
+      "message": "permguard.control.v1.SetFenceRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-39), member for field",
+      "fields": [
+        "tenant",
+        "state",
+        "expected_revision",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.FenceResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-39), member for field",
+      "fields": [
+        "answer",
+        "fence"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.ManagementAnswer",
+      "note": "its REST schema enters this document with the route that carries it (WP-39), member for field",
+      "fields": [
+        "operation_id",
+        "state",
+        "revision",
+        "tokens_revoked",
+        "propagation",
+        "bounded_at",
+        "witnessed"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.Fence",
+      "note": "its REST schema enters this document with the route that carries it (WP-39), member for field",
+      "fields": [
+        "tenant",
+        "state",
+        "generation",
+        "in_force",
+        "deletion",
+        "participants"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.FenceParticipant",
+      "note": "its REST schema enters this document with the route that carries it (WP-39), member for field",
+      "fields": [
+        "data_plane",
+        "host_id",
+        "plane_id",
+        "acknowledged_generation",
+        "cleanup",
+        "exclusion"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.FenceExclusion",
+      "note": "its REST schema enters this document with the route that carries it (WP-39), member for field",
+      "fields": [
+        "barrier",
+        "stated_by",
+        "at"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.GetFenceRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-39), member for field",
+      "fields": [
+        "tenant"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.GetFenceResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-39), member for field",
+      "fields": [
+        "fence"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.ExcludeDataPlaneRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-39), member for field",
+      "fields": [
+        "tenant",
+        "data_plane",
+        "host_id",
+        "barrier",
+        "idempotency_key"
+      ]
+    }
+  ],
+  "x-grpc-unmapped-rpcs": [
+    {
+      "rpc": "permguard.control.v1.TenantFenceService/SetFence",
+      "note": "`PUT /catalog/v1/tenants/{tenant}/fence`, under `tenants.fence` on `plane/control/tenant/<tenant>/*`: its REST route enters this document with its handler (WP-39), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.control.v1.TenantFenceService/GetFence",
+      "note": "`GET /catalog/v1/tenants/{tenant}/fence`, under `tenants.fence` on `plane/control/tenant/<tenant>/*`: its REST route enters this document with its handler (WP-39), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.control.v1.TenantFenceService/ExcludeDataPlane",
+      "note": "`POST /catalog/v1/tenants/{tenant}/fence/exclusions`, under `tenants.fence` on `plane/control/tenant/<tenant>/*`: its REST route enters this document with its handler (WP-39), the fields of its messages as the members of its body and answer"
     }
   ]
 }

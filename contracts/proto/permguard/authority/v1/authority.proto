@@ -3,9 +3,19 @@
 
 // The Authority Plane, `permguard.authority.v1` (`2-security/8`): its service accounts, their
 // scopes and access keys, the token endpoint, the keys and status lists every Plane verifies a
-// token with, and the tokens it issued. Every RPC has its REST route on the same listener,
-// `/authority/v1/…`, and answers what that route answers; `contracts/openapi/authority.json` is
-// the REST side.
+// token with, and the tokens it issued; the rights table, the built-in roles and the trusted
+// authorities (`req1-iam-community.md`, Manage the rights, Trust the CA at the Authority Plane).
+// Every RPC has its REST route on the same listener, `/authority/v1/…`, and answers what that
+// route answers; `contracts/openapi/authority.json` is the REST side.
+//
+// The rights, roles and authorities keep the contract of every management API (Management APIs):
+// a list is paginated by `page_size`, 100 when zero and at most 1 000, and `page_token`, and
+// answers `next_page_token`, empty on the last page; a change takes `expected_revision`, the
+// revision of the owner it changes, and an optional `idempotency_key`, `Idempotency-Key` over
+// REST, kept under the caller with the SHA-256 of the method, path, query and canonical body for
+// 24 hours (`idempotency_conflict`); every change answers a `ManagementAnswer`; an export is a
+// versioned document `apply` reads back. An identifier holds `://` and `/`, so it travels in the
+// query or the body of a REST route, never in its path.
 //
 // A call carries its access token as `authorization: Bearer <token>` metadata, as every Plane's
 // does; the token endpoint carries the access key and secret key in the request instead, and the
@@ -57,6 +67,73 @@ service ServiceAccountService {
   rpc ListAccessKeys(ListAccessKeysRequest) returns (ListAccessKeysResponse);
   rpc CreateAccessKey(CreateAccessKeyRequest) returns (CreateAccessKeyResponse);
   rpc DeleteAccessKey(DeleteAccessKeyRequest) returns (DeleteAccessKeyResponse);
+}
+
+// The rights table (Manage the rights): one entry per identifier or prefix, in canonical form,
+// each with its destinations and the scopes of each, `<roles>@<selector>`. Under `rights.read`
+// for the reads and `rights.write` for the changes, on `plane/authority`, or on
+// `plane/authority/tenant/<tenant>` for the entries tenant `<tenant>` owns.
+service RightsService {
+  // `GET /authority/v1/rights?identifier=…&page_size=…&page_token=…`: every entry, each
+  // destination, with the table's revision; `identifier` keeps the entries that match it, longest
+  // first.
+  rpc ListRights(ListRightsRequest) returns (ListRightsResponse);
+  // `GET /authority/v1/rights/entry?identifier=…`: the entry whose key is exactly `identifier`,
+  // with its owner's revision.
+  rpc GetRights(GetRightsRequest) returns (GetRightsResponse);
+  // `PUT /authority/v1/rights/entry`, body `identifier`, `resource`, `scopes`,
+  // `expected_revision`, and for a moved Data Plane `barrier`, `expire_after` and `max_session`:
+  // replaces the scopes of one destination whole, keeps the entry's other destinations, and
+  // creates the entry when there is none.
+  rpc SetGrant(SetGrantRequest) returns (SetGrantResponse);
+  // `DELETE /authority/v1/rights/entry?identifier=…[&resource=…][&expected_revision=…][&allow_widen=true]`:
+  // removes one destination, or the entry with its last one; answers what applies after it.
+  rpc DeleteGrant(DeleteGrantRequest) returns (DeleteGrantResponse);
+  // `GET /authority/v1/rights/explain?identifier=…&resource=…`: which entry and destination
+  // apply, and what a token would carry; changes nothing.
+  rpc ExplainRight(ExplainRightRequest) returns (ExplainRightResponse);
+  // `GET /authority/v1/rights/export`: the whole table but the built-in `admin` entry, in the
+  // format `apply` reads.
+  rpc ExportRights(ExportRightsRequest) returns (RightsDocument);
+  // `POST /authority/v1/rights/apply`, body the document, `prune`, `dry_run`, `allow_widen`: the
+  // document in one change, all of it or nothing.
+  rpc ApplyRights(ApplyRightsRequest) returns (ApplyRightsResponse);
+}
+
+// The built-in roles (Roles), under `rights.read` on `plane/authority`: listed and read, never
+// written.
+service RolesService {
+  // `GET /authority/v1/roles?page_size=…&page_token=…`.
+  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
+  // `GET /authority/v1/roles/{role}`.
+  rpc GetRole(GetRoleRequest) returns (GetRoleResponse);
+}
+
+// The authorities that attest identifiers at `/token` (Trust the CA at the Authority Plane), each
+// named by its owner, the platform or one tenant, and its `id`. Under `attestations.read` for the
+// reads and `attestations.write` for the changes, on `plane/authority` for the platform's, on
+// `plane/authority/tenant/<tenant>` with `tenant` for that tenant's.
+service AttestationService {
+  // `GET /authority/v1/attestations[?tenant=…]&page_size=…&page_token=…`.
+  rpc ListAuthorities(ListAuthoritiesRequest) returns (ListAuthoritiesResponse);
+  // `GET /authority/v1/attestations/{id}[?tenant=…]`.
+  rpc GetAuthority(GetAuthorityRequest) returns (GetAuthorityResponse);
+  // `PUT /authority/v1/attestations/{id}`, body the authority with its certificates, `tenant`,
+  // `expected_revision`, `allow_widen`.
+  rpc SetAuthority(SetAuthorityRequest) returns (AuthorityResponse);
+  // `POST /authority/v1/attestations/{id}:disable`, body `tenant`, `expected_revision`.
+  rpc DisableAuthority(AuthorityStateRequest) returns (AuthorityResponse);
+  // `POST /authority/v1/attestations/{id}:enable`, body `tenant`, `expected_revision`.
+  rpc EnableAuthority(AuthorityStateRequest) returns (AuthorityResponse);
+  // `POST /authority/v1/attestations/{id}:retire`, body `tenant`, `release`, `allow_widen`,
+  // `expected_revision`.
+  rpc RetireAuthority(RetireAuthorityRequest) returns (AuthorityResponse);
+  // `GET /authority/v1/attestations:export[?tenant=…]`: one owner's authorities, in the format
+  // `apply` reads.
+  rpc ExportAuthorities(ExportAuthoritiesRequest) returns (AuthoritiesDocument);
+  // `POST /authority/v1/attestations:apply`, body the document, `tenant`, `prune`, `dry_run`,
+  // `allow_widen`.
+  rpc ApplyAuthorities(ApplyAuthoritiesRequest) returns (ApplyAuthoritiesResponse);
 }
 
 message GetInfoRequest {}
@@ -328,4 +405,364 @@ message DeleteAccessKeyResponse {
   string access_key = 1;
   // The live tokens it obtained, marked `INVALID` with it.
   uint64 tokens_revoked = 2;
+}
+
+// What every change of a management API answers (Management APIs): how far it went.
+message ManagementAnswer {
+  // A UUID that correlates the answer with the audit and the logs.
+  string operation_id = 1;
+  // `committed` once the change is durable, `dry_run` when nothing was applied.
+  string state = 2;
+  // The revision the change raised, the owner's; the one held, for a dry run.
+  uint64 revision = 3;
+  // The tokens the change revoked, or would revoke for a dry run.
+  uint64 tokens_revoked = 4;
+  // What is proved of the change's reach, never inferred from time passed: `complete` once every
+  // enforcement point it reaches has acknowledged it, or at commit for what takes effect where it
+  // is committed; `pending` until then; `bounded` for what no Plane acknowledges, rights,
+  // authorities and service accounts, with `bounded_at`.
+  string propagation = 5;
+  // RFC 3339, with `bounded` only: from then no Plane serves under the state before the change,
+  // the commit plus `revocation.max_staleness`, and for `decision.evaluate` in `production` the end
+  // of the longest token the change revoked.
+  optional string bounded_at = 6;
+  // Whether the Audit Plane acknowledged the change, on another Host than the Plane's.
+  bool witnessed = 7;
+}
+
+// One element of `authorization_details` (RFC 9396), as a token carries it: no role.
+message AuthorizationDetail {
+  // `https://permguard.com/authorization-details/scope`.
+  string type = 1;
+  // A selector of Partitions and tenants, `plane/<plane>/…`; on a Control or Data Plane below the
+  // tenant always `profile/native`, as `plane/control/tenant/<tenant>/profile/native/zone/<zone id>/*`.
+  string selector = 2;
+  // The operations it allows on the selector.
+  repeated string actions = 3;
+}
+
+// One destination of an entry.
+message RightsGrant {
+  // A Plane's or a Host's identifier, or a prefix of them ending with `/`, in canonical form.
+  string resource = 1;
+  // `<roles>@<selector>`: built-in roles, comma separated, or an operation standing for itself;
+  // a Control or Data Plane selector below the tenant names `profile/native`.
+  repeated string scopes = 2;
+}
+
+// One entry of the table. Its owner, the platform or one tenant, follows from its key, never
+// given.
+message RightsEntry {
+  // An identifier, `permguard://{org}/{partition}/{region}/{kind}[/…]`, or a prefix of whole
+  // segments ending with `/`, in canonical form; `*` is refused.
+  string identifier = 1;
+  repeated RightsGrant grants = 2;
+}
+
+message ListRightsRequest {
+  // An identifier or a prefix: the entries that match it, longest first; every entry when empty.
+  string identifier = 1;
+  uint32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListRightsResponse {
+  repeated RightsEntry entries = 1;
+  // The table's revision.
+  uint64 revision = 2;
+  string next_page_token = 3;
+}
+
+message GetRightsRequest {
+  string identifier = 1;
+}
+
+message GetRightsResponse {
+  RightsEntry entry = 1;
+  // The revision of the entry's owner.
+  uint64 revision = 2;
+}
+
+message SetGrantRequest {
+  string identifier = 1;
+  string resource = 2;
+  repeated string scopes = 3;
+  // The revision of the entry's owner the caller read; the change is refused when another came
+  // first (`revision_conflict`).
+  optional uint64 expected_revision = 4;
+  // For a Data Plane whose move is recorded, toward its new Control Plane: `stopped`, every
+  // replica stopped as the caller states, or `expired`; refused without one that holds
+  // (`barrier_unmet`).
+  optional string barrier = 5;
+  // With `expired`: the Data Plane's `dataPlane.mirrors.expire_after`, in seconds, as the caller
+  // states it.
+  optional uint64 expire_after = 6;
+  // With `expired`: the longest session lease of its memberships at the old Control Plane, in
+  // seconds, as the caller states it; one hour when absent.
+  optional uint64 max_session = 7;
+  string idempotency_key = 8;
+}
+
+message SetGrantResponse {
+  ManagementAnswer answer = 1;
+  RightsEntry entry = 2;
+}
+
+message DeleteGrantRequest {
+  string identifier = 1;
+  // The destination removed; the entry when absent, or when it removes the last one.
+  optional string resource = 2;
+  optional uint64 expected_revision = 3;
+  // Whether a removal that widens what another entry or destination gives is applied.
+  bool allow_widen = 4;
+  string idempotency_key = 5;
+}
+
+message DeleteGrantResponse {
+  ManagementAnswer answer = 1;
+  // For each key the removal changes, what applied before and what applies after.
+  repeated RightsChange changes = 2;
+}
+
+// One key a change adds, removes or changes, with its scopes before and after.
+message RightsChange {
+  // `added`, `removed` or `changed`.
+  string action = 1;
+  string identifier = 2;
+  string resource = 3;
+  repeated string before = 4;
+  repeated string after = 5;
+  // The entry that applies in place of a removed one, when a shorter one does; empty when none.
+  string replaced_by = 6;
+}
+
+message ExplainRightRequest {
+  string identifier = 1;
+  string resource = 2;
+}
+
+message ExplainRightResponse {
+  // The key of the entry that applies: the longest match.
+  string entry = 1;
+  // Its destination that covers `resource`: the longest destination.
+  string destination = 2;
+  repeated string scopes = 3;
+  // The elements a token for `resource` would carry, one per selector.
+  repeated AuthorizationDetail authorization_details = 4;
+  // For each operation standing alone in a scope, the built-in roles that would give the same.
+  repeated OperationRoles alternatives = 5;
+}
+
+message OperationRoles {
+  string operation = 1;
+  repeated string roles = 2;
+}
+
+message ExportRightsRequest {}
+
+// The table as `export` writes it and `apply` reads it: version 1.
+message RightsDocument {
+  uint64 version = 1;
+  // The revision of the owner it was exported for; `apply` refuses it once that revision moved.
+  uint64 revision = 2;
+  repeated RightsEntry rights = 3;
+}
+
+message ApplyRightsRequest {
+  RightsDocument document = 1;
+  // Whether an entry the document lacks is removed; the built-in `admin` entry never is.
+  bool prune = 2;
+  // Whether the difference is answered and nothing applied.
+  bool dry_run = 3;
+  bool allow_widen = 4;
+  string idempotency_key = 5;
+}
+
+message ApplyRightsResponse {
+  ManagementAnswer answer = 1;
+  repeated RightsChange changes = 2;
+}
+
+// A built-in role: a named set of operations.
+message Role {
+  // A role's name never holds a `.`; an operation's always does.
+  string name = 1;
+  repeated string operations = 2;
+  // `zone`, `member` or `platform`.
+  string class = 3;
+}
+
+message ListRolesRequest {
+  uint32 page_size = 1;
+  string page_token = 2;
+}
+
+message ListRolesResponse {
+  repeated Role roles = 1;
+  string next_page_token = 2;
+}
+
+message GetRoleRequest {
+  string role = 1;
+}
+
+message GetRoleResponse {
+  Role role = 1;
+}
+
+// The certificates of an authority, as PEM: one or more CA certificates, a CA rotating by adding
+// its new one first. The Authority Plane keeps the certificates, never a path.
+message AuthorityAnchor {
+  string pem = 1;
+}
+
+// An authority's CRL: read through the trust fetcher from `url`, or given as `pem`.
+message AuthorityCrl {
+  optional string url = 1;
+  optional string pem = 2;
+}
+
+// A SPIFFE trust domain's bundle endpoint.
+message AuthorityBundle {
+  string url = 1;
+  // `https_web` or `https_spiffe`.
+  string profile = 2;
+  // With `https_spiffe`: the endpoint's SPIFFE ID.
+  optional string endpoint_spiffe_id = 3;
+  // With `https_spiffe`: the first bundle, in the SPIFFE trust bundle format, handed over once.
+  optional string initial = 4;
+  // Seconds past which, without a fresh bundle, no new token is issued under the authority;
+  // 24 hours when absent.
+  optional uint64 max_age = 5;
+}
+
+// One rule that maps a SPIFFE ID to a Permguard identifier, inside the authority's prefixes.
+message SpiffeMapping {
+  string spiffe = 1;
+  string permguard = 2;
+}
+
+message Authority {
+  // `[a-z0-9-]`, 1 to 63 characters, unique within its owner.
+  string id = 1;
+  // `platform` or a tenant; fixed when it is created, from the right the caller uses.
+  string owner = 2;
+  // `active`, `disabled` or `retired`.
+  string state = 3;
+  // `x509` or `spiffe`.
+  string format = 4;
+  AuthorityAnchor anchor = 5;
+  AuthorityCrl crl = 6;
+  // With `spiffe`.
+  optional string trust_domain = 7;
+  AuthorityBundle bundle = 8;
+  // Identifiers, or prefixes of whole segments ending with `/`, in canonical form; a tenant's
+  // authority only under `…/authority-plane/tenants/<tenant>/` and `…/application/tenants/<tenant>/`.
+  repeated string prefixes = 9;
+  // `map` in the file: with `spiffe`, the rules that map its SPIFFE IDs.
+  repeated SpiffeMapping mappings = 10;
+}
+
+message ListAuthoritiesRequest {
+  // A tenant: its authorities; the platform's when empty, and for a platform caller every
+  // owner's.
+  string tenant = 1;
+  uint32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListAuthoritiesResponse {
+  repeated Authority authorities = 1;
+  // The authorities' revision.
+  uint64 revision = 2;
+  string next_page_token = 3;
+}
+
+message GetAuthorityRequest {
+  string id = 1;
+  string tenant = 2;
+}
+
+message GetAuthorityResponse {
+  Authority authority = 1;
+  // The revision of its owner.
+  uint64 revision = 2;
+}
+
+message SetAuthorityRequest {
+  string id = 1;
+  Authority authority = 2;
+  string tenant = 3;
+  optional uint64 expected_revision = 4;
+  // Whether a prefix taken away may pass to a shorter authority (`trust_widening`).
+  bool allow_widen = 5;
+  string idempotency_key = 6;
+}
+
+message AuthorityStateRequest {
+  string id = 1;
+  string tenant = 2;
+  optional uint64 expected_revision = 3;
+  string idempotency_key = 4;
+}
+
+message RetireAuthorityRequest {
+  string id = 1;
+  string tenant = 2;
+  // Whether its prefixes are released to a shorter authority.
+  bool release = 3;
+  bool allow_widen = 4;
+  optional uint64 expected_revision = 5;
+  string idempotency_key = 6;
+}
+
+message AuthorityResponse {
+  ManagementAnswer answer = 1;
+  Authority authority = 2;
+  // Every prefix whose authority the change moves.
+  repeated PrefixChange prefixes = 3;
+}
+
+// A prefix and the authority that attests it, before and after: `<owner>/<id>`, empty for none.
+message PrefixChange {
+  string prefix = 1;
+  string before = 2;
+  string after = 3;
+}
+
+message ExportAuthoritiesRequest {
+  string tenant = 1;
+}
+
+// One owner's authorities as `export` writes them and `apply` reads them: version 1.
+message AuthoritiesDocument {
+  uint64 version = 1;
+  // `platform` or the tenant.
+  string owner = 2;
+  // The owner's revision at export; `apply` refuses it once that revision moved.
+  uint64 revision = 3;
+  repeated Authority authorities = 4;
+}
+
+message ApplyAuthoritiesRequest {
+  AuthoritiesDocument document = 1;
+  string tenant = 2;
+  // Whether an authority of the owner the document lacks is retired, never deleted.
+  bool prune = 3;
+  bool dry_run = 4;
+  bool allow_widen = 5;
+  string idempotency_key = 6;
+}
+
+message ApplyAuthoritiesResponse {
+  ManagementAnswer answer = 1;
+  repeated AuthorityChange changes = 2;
+  repeated PrefixChange prefixes = 3;
+}
+
+// One authority an apply adds, changes or retires.
+message AuthorityChange {
+  string id = 1;
+  // `added`, `changed` or `retired`.
+  string action = 2;
 }

@@ -593,6 +593,89 @@ pub mod host {
     pub const SESSION_REFUSED: &str = "session_refused";
 }
 
+/// Identity and access management, memberships and the shared Planes of the target
+/// (`req1-iam-community.md`, Change list, Contracts): rights, roles, attestations, tenants and their
+/// fences, the management APIs, key registrations, the Platform Plane and restore. Each answers the
+/// HTTP status and gRPC code the specification's table gives it.
+pub mod iam {
+    /// A principal of type `application` reaches outside its tenant, is given a role the role
+    /// policy refuses, an application's entry a role that is not a zone role, or a key covers a
+    /// tenant's identifiers from above its branch; `zones create --tenant administration`. `403`.
+    pub const TENANT_FORBIDDEN: &str = "tenant_forbidden";
+    /// A tenant the Authority Plane's tenant directory does not hold, in a principal's identifier,
+    /// at `rights set` or at `/token`; a Plane never answers it. `400`.
+    pub const TENANT_UNKNOWN: &str = "tenant_unknown";
+    /// A role or an operation the Authority Plane does not define, in a scope given to `rights set`
+    /// or `apply`, or asked of `roles get`. `400`.
+    pub const ROLE_UNKNOWN: &str = "role_unknown";
+    /// An entry that covers a Host or a Plane given a role other than a member role, or
+    /// `key-reporter` toward another Plane than its Authority Plane; the management entry of
+    /// `…/tenant-plane` given a role or a selector outside its bounds. `403`.
+    pub const ROLE_FORBIDDEN: &str = "role_forbidden";
+    /// A change of rights or of authorities that would leave no attested administrator identity
+    /// with `rights.write` on `plane/authority`. `409`.
+    pub const RIGHTS_LOCKOUT: &str = "rights_lockout";
+    /// Removing an entry or a destination would let a shorter one give an operation the removed
+    /// one did not, and `allow_widen` was not given. `409`.
+    pub const RIGHTS_WIDENING: &str = "rights_widening";
+    /// A gift beyond the giver's ceiling, read from its entry as it stood before the change. `403`.
+    pub const RIGHTS_CEILING: &str = "rights_ceiling";
+    /// A rights change on an entry of an owner the giver does not manage. `403`.
+    pub const OWNER_FORBIDDEN: &str = "owner_forbidden";
+    /// `rights set` or `apply` toward a second Control Plane destination for an entry that covers a
+    /// Data Plane, a prefix one, or a swap in one `apply`. `409`.
+    pub const CLUSTER_CONFLICT: &str = "cluster_conflict";
+    /// `rights set` toward a Control Plane for a Data Plane whose move is recorded, `apply` toward
+    /// a Control Plane for such a Data Plane, or `tenants fence exclude` for a replica, without a
+    /// barrier that holds. `409`.
+    pub const BARRIER_UNMET: &str = "barrier_unmet";
+    /// A tenant's authority given a prefix outside `…/authority-plane/tenants/<t>/` and
+    /// `…/application/tenants/<t>/`, or a Host's, a Plane's or a platform application's. `403`.
+    pub const AUTHORITY_FORBIDDEN: &str = "authority_forbidden";
+    /// Retiring or narrowing an authority would let a shorter one attest what it covered, and
+    /// `allow_widen` was not given or the caller may not manage that one. `409`.
+    pub const TRUST_WIDENING: &str = "trust_widening";
+    /// A rights destination of a shared Plane's kind other than the one the Platform Plane names;
+    /// an Audit or Inventory Plane that is not the named one, or one in its `history` asked to
+    /// write. `400`.
+    pub const INFRASTRUCTURE_MISMATCH: &str = "infrastructure_mismatch";
+    /// A `resource` that is not a destination of the caller's entry at `/token` (RFC 8707). `400`.
+    pub const INVALID_TARGET: &str = "invalid_target";
+    /// A token request whose `authorization_details` is malformed, of another `type` than the
+    /// scope type, or asks a selector or an operation its rights do not give (RFC 9396). `400`.
+    pub const INVALID_AUTHORIZATION_DETAILS: &str = "invalid_authorization_details";
+    /// An idempotency key used again by the same caller with another request: another method,
+    /// path, query or canonical body. `409`.
+    pub const IDEMPOTENCY_CONFLICT: &str = "idempotency_conflict";
+    /// A call about a tenant its fence does not serve. `403`.
+    pub const TENANT_FENCED: &str = "tenant_fenced";
+    /// A fence change other than `open` and `suspended` to each other, or either to `deleting`.
+    /// `409`.
+    pub const FENCE_TRANSITION: &str = "fence_transition";
+    /// `zones create` under a tenant whose tombstone the Control Plane holds. `409`.
+    pub const TENANT_DELETED: &str = "tenant_deleted";
+    /// `gc tenant run` before the tenant is fenced `deleting` with its fence in force, every
+    /// participant replica cleaned or excluded, and no zone or hold left. `409`.
+    pub const DELETION_INCOMPLETE: &str = "deletion_incomplete";
+    /// At start, an instance whose configuration names other spaces than the Host's registry,
+    /// without the lease or with a space removed or changed: the process stops, no API answers it.
+    pub const SPACES_MISMATCH: &str = "spaces_mismatch";
+    /// A DPoP proof whose `jti` this replica has seen while its nonce is valid. `401`.
+    pub const DPOP_PROOF_REPLAYED: &str = "dpop_proof_replayed";
+    /// A key registration under another `boot_id` beside a live session of the registration held:
+    /// two copies of one volume running at once. `409`.
+    pub const REGISTRATION_CLONE: &str = "registration_clone";
+    /// A key registration that does not continue the one held: a `previous` that skips or forks
+    /// the history, a challenge used before, or a generation lower than the one held. `409`.
+    pub const REGISTRATION_STALE: &str = "registration_stale";
+    /// A grant or a request outside its parent on a dimension: operations, task types, selector,
+    /// prefix, expiry, approval, assurance, limits or depth. `400`.
+    pub const GRANT_OUTSIDE_LINEAGE: &str = "grant_outside_lineage";
+    /// A restored Plane asked to serve before `restore reconcile` proved its security mutations, or
+    /// an operator accepted the risk. `503`.
+    pub const RESTORE_NOT_RECONCILED: &str = "restore_not_reconciled";
+}
+
 /// Codes in use that no contract document names yet.
 ///
 /// Each one is kept until the document that owns it is written; renaming one is a contract change.
@@ -957,6 +1040,32 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         host::NOT_SERVED_YET,
         host::PEER_SESSIONS_UNSERVEABLE,
         host::SESSION_REFUSED,
+        iam::TENANT_FORBIDDEN,
+        iam::TENANT_UNKNOWN,
+        iam::ROLE_UNKNOWN,
+        iam::ROLE_FORBIDDEN,
+        iam::RIGHTS_LOCKOUT,
+        iam::RIGHTS_WIDENING,
+        iam::RIGHTS_CEILING,
+        iam::OWNER_FORBIDDEN,
+        iam::CLUSTER_CONFLICT,
+        iam::BARRIER_UNMET,
+        iam::AUTHORITY_FORBIDDEN,
+        iam::TRUST_WIDENING,
+        iam::INFRASTRUCTURE_MISMATCH,
+        iam::INVALID_TARGET,
+        iam::INVALID_AUTHORIZATION_DETAILS,
+        iam::IDEMPOTENCY_CONFLICT,
+        iam::TENANT_FENCED,
+        iam::FENCE_TRANSITION,
+        iam::TENANT_DELETED,
+        iam::DELETION_INCOMPLETE,
+        iam::SPACES_MISMATCH,
+        iam::DPOP_PROOF_REPLAYED,
+        iam::REGISTRATION_CLONE,
+        iam::REGISTRATION_STALE,
+        iam::GRANT_OUTSIDE_LINEAGE,
+        iam::RESTORE_NOT_RECONCILED,
         legacy::REJECTED,
     ]
 }

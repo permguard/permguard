@@ -1,0 +1,804 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "Permguard Inventory Plane API",
+    "version": "1",
+    "description": "The Inventory Plane's reads (`req1-iam-community.md`, Inventory reads): `/inventory/v1` and `permguard.inventory.v1` on its public listener, `10443`. What every Host of the partition reports by `inventory.report`, a membership task of the Peer API whose CBOR is frozen with its encoder: at start and at every change a report whole, else a heartbeat at every `inventory.report_interval`. Infrastructure, never a tenant's: every route decides by the caller's access token toward the Inventory Plane, `inventory.read`, a platform operation. Advisory and eventually consistent: never a source for authorization, revocation, uniqueness or liveness."
+  },
+  "paths": {
+    "/inventory/v1/partition": {
+      "get": {
+        "operationId": "getInventoryPartition",
+        "summary": "The partition",
+        "description": "Under `inventory.read` on `plane/inventory/*`: the partition by region, cluster, Host and space, each where it answers and the tenants it serves; the Planes one per partition under their region; every identifier flagged `cluster_split`. Advisory.",
+        "parameters": [
+          {
+            "name": "region",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A region: its part of the partition only.",
+            "x-grpc-field": "region"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The partition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartitionView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate` naming the token's profile when a token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without an element whose `actions` hold `inventory.read` and whose `selector` covers `plane/inventory/*`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.inventory.v1.InventoryService/GetPartition",
+        "x-permguard-endpoint": {
+          "plane": "inventory",
+          "category": "partition",
+          "credential": "access token",
+          "operation": "inventory.read",
+          "target": "plane/inventory/*"
+        }
+      }
+    },
+    "/inventory/v1/tenants/{tenant}": {
+      "get": {
+        "operationId": "getInventoryTenant",
+        "summary": "The infrastructure serving a tenant",
+        "description": "Under `inventory.read` on `plane/inventory/*` or on `plane/inventory/tenant/<tenant>/*`: the Control and Data Planes that hold or serve the tenant's zones, their Hosts, and the tenant's usage by space and in all. Advisory: nothing reads it to allow or refuse.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "x-grpc-field": "tenant"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The infrastructure serving a tenant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate` naming the token's profile when a token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without an element whose `actions` hold `inventory.read` and whose `selector` covers `plane/inventory/* | plane/inventory/tenant/<tenant>/*`, or whose tenant is not the one asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.inventory.v1.InventoryService/GetTenant",
+        "x-permguard-endpoint": {
+          "plane": "inventory",
+          "category": "tenants",
+          "credential": "access token",
+          "operation": "inventory.read",
+          "target": "plane/inventory/* | plane/inventory/tenant/<tenant>/*"
+        }
+      }
+    },
+    "/inventory/v1/hosts/{host_id}": {
+      "get": {
+        "operationId": "getInventoryHost",
+        "summary": "One Host",
+        "description": "Under `inventory.read` on `plane/inventory/*`: one Host's last report, its endpoints, the Host's `peer` and each space's `endpoint`, its last contact and its state, `live`, `stale` or `dead`. An address says where, never who: whoever answers proves its identifier.",
+        "parameters": [
+          {
+            "name": "host_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The Host's `host_id`, a UUID.",
+            "x-grpc-field": "host_id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One Host.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate` naming the token's profile when a token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without an element whose `actions` hold `inventory.read` and whose `selector` covers `plane/inventory/*`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No Host of that id has reported here (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.inventory.v1.InventoryService/GetHost",
+        "x-permguard-endpoint": {
+          "plane": "inventory",
+          "category": "hosts",
+          "credential": "access token",
+          "operation": "inventory.read",
+          "target": "plane/inventory/*"
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PartitionView": {
+        "type": "object",
+        "properties": {
+          "partition": {
+            "type": "string",
+            "x-grpc-field": "partition"
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RegionView"
+            },
+            "x-grpc-field": "regions"
+          },
+          "splits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClusterSplit"
+            },
+            "x-grpc-field": "splits"
+          }
+        },
+        "required": [
+          "partition",
+          "regions",
+          "splits"
+        ],
+        "additionalProperties": false,
+        "description": "The partition as its Hosts report it: by region, cluster, Host and space.",
+        "x-grpc-message": "permguard.inventory.v1.PartitionView"
+      },
+      "RegionView": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string",
+            "x-grpc-field": "region"
+          },
+          "shared": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SharedPlaneView"
+            },
+            "x-grpc-field": "shared"
+          },
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClusterView"
+            },
+            "x-grpc-field": "clusters"
+          }
+        },
+        "required": [
+          "region",
+          "shared",
+          "clusters"
+        ],
+        "additionalProperties": false,
+        "description": "One region of the partition: the region segment of the identifiers reported.",
+        "x-grpc-message": "permguard.inventory.v1.RegionView"
+      },
+      "SharedPlaneView": {
+        "type": "object",
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "x-grpc-field": "identifier"
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The Hosts whose spaces report it.",
+            "x-grpc-field": "hosts"
+          }
+        },
+        "required": [
+          "identifier",
+          "hosts"
+        ],
+        "additionalProperties": false,
+        "description": "A Plane one per partition, the Authority, Audit or Inventory Plane, shown under its region, never under a tenant.",
+        "x-grpc-message": "permguard.inventory.v1.SharedPlaneView"
+      },
+      "ClusterView": {
+        "type": "object",
+        "properties": {
+          "control_plane": {
+            "type": "string",
+            "description": "The Control Plane's identifier.",
+            "x-grpc-field": "control_plane"
+          },
+          "tenants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenantZones"
+            },
+            "x-grpc-field": "tenants"
+          },
+          "spaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpaceView"
+            },
+            "x-grpc-field": "spaces"
+          }
+        },
+        "required": [
+          "control_plane",
+          "tenants",
+          "spaces"
+        ],
+        "additionalProperties": false,
+        "description": "A cluster: a Control Plane and the Data Planes that follow it, read from the memberships each space reports.",
+        "x-grpc-message": "permguard.inventory.v1.ClusterView"
+      },
+      "TenantZones": {
+        "type": "object",
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "x-grpc-field": "tenant"
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "x-grpc-field": "zones"
+          }
+        },
+        "required": [
+          "tenant",
+          "zones"
+        ],
+        "additionalProperties": false,
+        "description": "A zone list of one tenant.",
+        "x-grpc-message": "permguard.inventory.v1.TenantZones"
+      },
+      "SpaceView": {
+        "type": "object",
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "x-grpc-field": "identifier"
+          },
+          "host_id": {
+            "type": "string",
+            "x-grpc-field": "host_id"
+          },
+          "plane_id": {
+            "type": "string",
+            "x-grpc-field": "plane_id"
+          },
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-grpc-field": "endpoint"
+          },
+          "state": {
+            "type": "string",
+            "x-grpc-field": "state"
+          },
+          "tenants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenantZones"
+            },
+            "x-grpc-field": "tenants"
+          }
+        },
+        "required": [
+          "identifier",
+          "host_id",
+          "plane_id",
+          "endpoint",
+          "state",
+          "tenants"
+        ],
+        "additionalProperties": false,
+        "description": "One space as the partition view shows it.",
+        "x-grpc-message": "permguard.inventory.v1.SpaceView"
+      },
+      "ClusterSplit": {
+        "type": "object",
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "x-grpc-field": "identifier"
+          },
+          "control_planes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "x-grpc-field": "control_planes"
+          }
+        },
+        "required": [
+          "identifier",
+          "control_planes"
+        ],
+        "additionalProperties": false,
+        "description": "An identifier whose spaces report memberships with two Control Planes: `cluster_split`, advisory.",
+        "x-grpc-message": "permguard.inventory.v1.ClusterSplit"
+      },
+      "TenantView": {
+        "type": "object",
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "x-grpc-field": "tenant"
+          },
+          "spaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenantSpace"
+            },
+            "x-grpc-field": "spaces"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Usage",
+            "description": "The sum of the differences between reports, by tenant: advisory.",
+            "x-grpc-field": "total"
+          }
+        },
+        "required": [
+          "tenant",
+          "spaces",
+          "total"
+        ],
+        "additionalProperties": false,
+        "description": "The infrastructure serving one tenant, with its usage.",
+        "x-grpc-message": "permguard.inventory.v1.TenantView"
+      },
+      "TenantSpace": {
+        "type": "object",
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "x-grpc-field": "identifier"
+          },
+          "host_id": {
+            "type": "string",
+            "x-grpc-field": "host_id"
+          },
+          "plane_id": {
+            "type": "string",
+            "x-grpc-field": "plane_id"
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "x-grpc-field": "zones"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage",
+            "x-grpc-field": "usage"
+          }
+        },
+        "required": [
+          "identifier",
+          "host_id",
+          "plane_id",
+          "zones",
+          "usage"
+        ],
+        "additionalProperties": false,
+        "description": "One space that holds or serves a tenant's zones, with the tenant's usage there.",
+        "x-grpc-message": "permguard.inventory.v1.TenantSpace"
+      },
+      "Usage": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "x-grpc-field": "bytes"
+          },
+          "decisions": {
+            "type": "integer",
+            "minimum": 0,
+            "x-grpc-field": "decisions"
+          },
+          "events": {
+            "type": "integer",
+            "minimum": 0,
+            "x-grpc-field": "events"
+          }
+        },
+        "required": [
+          "bytes",
+          "decisions",
+          "events"
+        ],
+        "additionalProperties": false,
+        "description": "Counters of one tenant in one space: `bytes`, what its `tenants/<tenant>/` holds in the space; `decisions` and `events`, evaluated and submitted, rising within one `boot_id`.",
+        "x-grpc-message": "permguard.inventory.v1.Usage"
+      },
+      "HostView": {
+        "type": "object",
+        "properties": {
+          "host_id": {
+            "type": "string",
+            "x-grpc-field": "host_id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "live",
+              "stale",
+              "dead"
+            ],
+            "description": "`live`; `stale` after three `inventory.report_interval` without a report or a heartbeat; `dead` after `inventory.host_dead_after`.",
+            "x-grpc-field": "state"
+          },
+          "last_contact": {
+            "type": "string",
+            "description": "RFC 3339: the last report or heartbeat.",
+            "x-grpc-field": "last_contact"
+          },
+          "report": {
+            "$ref": "#/components/schemas/Report",
+            "x-grpc-field": "report"
+          }
+        },
+        "required": [
+          "host_id",
+          "state",
+          "last_contact",
+          "report"
+        ],
+        "additionalProperties": false,
+        "description": "One Host as the Inventory Plane holds it: its last report and its liveness.",
+        "x-grpc-message": "permguard.inventory.v1.HostView"
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "`permguard://{org}/{partition}/{region}/host/{host_id}`, the token's `sub`.",
+            "x-grpc-field": "host"
+          },
+          "host_id": {
+            "type": "string",
+            "x-grpc-field": "host_id"
+          },
+          "boot_id": {
+            "type": "string",
+            "x-grpc-field": "boot_id"
+          },
+          "claim_generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "On a volume.",
+            "x-grpc-field": "claim_generation"
+          },
+          "lease_generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "On a shared Host.",
+            "x-grpc-field": "lease_generation"
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Rises with every report of one boot.",
+            "x-grpc-field": "sequence"
+          },
+          "issued_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Seconds since the epoch.",
+            "x-grpc-field": "issued_at"
+          },
+          "peer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Host's Peer API, the `public_url` it is configured with; absent when not reachable from outside. The Operations API is never reported.",
+            "x-grpc-field": "peer"
+          },
+          "spaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpaceReport"
+            },
+            "x-grpc-field": "spaces"
+          }
+        },
+        "required": [
+          "host",
+          "host_id",
+          "boot_id",
+          "claim_generation",
+          "lease_generation",
+          "sequence",
+          "issued_at",
+          "peer",
+          "spaces"
+        ],
+        "additionalProperties": false,
+        "description": "A Host's report, as the Inventory Plane last kept it.",
+        "x-grpc-message": "permguard.inventory.v1.Report"
+      },
+      "SpaceReport": {
+        "type": "object",
+        "properties": {
+          "plane_id": {
+            "type": "string",
+            "x-grpc-field": "plane_id"
+          },
+          "identifier": {
+            "type": "string",
+            "x-grpc-field": "identifier"
+          },
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The space's public listener, the `public_url` it is configured with; absent for a listener not reachable from outside.",
+            "x-grpc-field": "endpoint"
+          },
+          "state": {
+            "type": "string",
+            "description": "The space's phase, as its health answers it: `ready` once it serves.",
+            "x-grpc-field": "state"
+          },
+          "tenants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenantServed"
+            },
+            "x-grpc-field": "tenants"
+          },
+          "memberships": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MembershipReport"
+            },
+            "x-grpc-field": "memberships"
+          }
+        },
+        "required": [
+          "plane_id",
+          "identifier",
+          "endpoint",
+          "state",
+          "tenants",
+          "memberships"
+        ],
+        "additionalProperties": false,
+        "description": "One space of a Host, as its report states it.",
+        "x-grpc-message": "permguard.inventory.v1.SpaceReport"
+      },
+      "TenantServed": {
+        "type": "object",
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "x-grpc-field": "tenant"
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only when the space holds zones of the tenant, by id.",
+            "x-grpc-field": "zones"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage",
+            "x-grpc-field": "usage"
+          }
+        },
+        "required": [
+          "tenant",
+          "zones",
+          "usage"
+        ],
+        "additionalProperties": false,
+        "description": "A tenant a space serves: a Control Plane's, the tenants of the zones it holds; any other's, those its memberships' selectors reach.",
+        "x-grpc-message": "permguard.inventory.v1.TenantServed"
+      },
+      "MembershipReport": {
+        "type": "object",
+        "properties": {
+          "with": {
+            "type": "string",
+            "description": "The coordinator's identifier: a Data Plane's Control Plane.",
+            "x-grpc-field": "with"
+          },
+          "state": {
+            "type": "string",
+            "description": "The membership's status, as the space holds it.",
+            "x-grpc-field": "state"
+          }
+        },
+        "required": [
+          "with",
+          "state"
+        ],
+        "additionalProperties": false,
+        "description": "One membership of a space, as its report states it.",
+        "x-grpc-message": "permguard.inventory.v1.MembershipReport"
+      }
+    }
+  }
+}

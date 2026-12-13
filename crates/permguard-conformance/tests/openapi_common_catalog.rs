@@ -74,5 +74,23 @@ fn test_common_wire_types_match_their_schemas() {
     doc.check("JwkSet", &JwkSet::new(Vec::new()));
     assert!(!doc.accepts_json("JwkSet", &serde_json::json!({"keys": [], "extra": true})));
 
+    // The answer of every management API's change, which no package answers yet: the
+    // specification's own answer, and a reach proved (`management_apis.rs` holds the contract).
+    doc.check_json(
+        "ManagementAnswer",
+        &serde_json::json!({
+            "operation_id": "0198f2b0-0000-7000-8000-000000000042", "state": "committed",
+            "revision": 42, "tokens_revoked": 12, "propagation": "bounded",
+            "bounded_at": "2026-12-13T10:05:00Z", "witnessed": false
+        }),
+    );
+    doc.check_json(
+        "ManagementAnswer",
+        &serde_json::json!({
+            "operation_id": "0198f2b0-0000-7000-8000-000000000043", "state": "committed",
+            "revision": 3, "tokens_revoked": 0, "propagation": "complete", "witnessed": true
+        }),
+    );
+
     doc.assert_covered();
 }

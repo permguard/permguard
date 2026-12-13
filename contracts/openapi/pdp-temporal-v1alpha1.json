@@ -121,7 +121,7 @@
           "category": "temporal events",
           "credential": "access token",
           "operation": "event.submit",
-          "target": "plane/data/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },

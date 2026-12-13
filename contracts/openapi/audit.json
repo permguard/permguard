@@ -1,0 +1,1189 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "Permguard Audit Plane API",
+    "version": "1",
+    "description": "The Audit Plane's reads (`req1-iam-community.md`, Audit reads): `/audit/v1` and `permguard.audit.v1` on its public listener, `9443`. The trails every Host of the partition ships by `audit.ship`, a membership task of the Peer API whose CBOR is frozen with its encoder, read back by tenant, whole and with their seals, and each Host's liveness. Every route decides by the caller's access token toward the Audit Plane, `audit.read`. A Control or Data Plane resource in a record is in the native form, `plane/<plane>/tenant/<tenant>/profile/native/zone/<zone id>[/ledger/<ledger id>]`."
+  },
+  "paths": {
+    "/audit/v1/tenants/{tenant}/trails": {
+      "get": {
+        "operationId": "listAuditPlaneTrails",
+        "summary": "The tenant's trails",
+        "description": "Under `audit.read` on the tenant: every trail of the tenant, each with its Host, space, class, resource, digest, last sequence and checkpoint; whole, never filtered.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "description": "Items a page carries: 1 to 1 000, 100 when absent.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The `next_page_token` of the page before.",
+            "x-grpc-field": "page_token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tenant's trails.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListTrailsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate` naming the token's profile when a token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without an element whose `actions` hold `audit.read` and whose `selector` covers `plane/audit/tenant/<tenant>/*`, or whose tenant is not the one asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.audit.v1.AuditService/ListTrails",
+        "x-permguard-endpoint": {
+          "plane": "audit",
+          "category": "trails",
+          "credential": "access token",
+          "operation": "audit.read",
+          "target": "plane/audit/tenant/<tenant>/*"
+        }
+      }
+    },
+    "/audit/v1/tenants/{tenant}/trails/{trail}/records": {
+      "get": {
+        "operationId": "listAuditPlaneTrailRecords",
+        "summary": "One page of a trail",
+        "description": "Under `audit.read` on the tenant: one page of one trail, in order. `zone` keeps the records that name it, a view that does not verify alone.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "trail",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The trail's digest, as the trail list gives it.",
+            "x-grpc-field": "trail"
+          },
+          {
+            "name": "zone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A zone id: the records that name it, a view that does not verify alone.",
+            "x-grpc-field": "zone"
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "The earliest record time, seconds since the epoch, inclusive.",
+            "x-grpc-field": "from"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "The latest record time, seconds since the epoch, inclusive.",
+            "x-grpc-field": "to"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the page starts, as the page before answered it.",
+            "x-grpc-field": "cursor"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "description": "Records a page carries: 1 to 1 000, 100 when absent.",
+            "x-grpc-field": "limit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of a trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate` naming the token's profile when a token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without an element whose `actions` hold `audit.read` and whose `selector` covers `plane/audit/tenant/<tenant>/*`, or whose tenant is not the one asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No trail of that digest in the tenant (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.audit.v1.AuditService/ListTrailRecords",
+        "x-permguard-endpoint": {
+          "plane": "audit",
+          "category": "trails",
+          "credential": "access token",
+          "operation": "audit.read",
+          "target": "plane/audit/tenant/<tenant>/*"
+        }
+      }
+    },
+    "/audit/v1/tenants/{tenant}/trails/{trail}/export": {
+      "get": {
+        "operationId": "exportAuditPlaneTrail",
+        "summary": "A whole trail",
+        "description": "Under `audit.read` on the tenant: the whole trail with its checkpoints, which verifies on its own; `restore reconcile` reads it, across handovers.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "trail",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The trail's digest, as the trail list gives it.",
+            "x-grpc-field": "trail"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A whole trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrailExport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate` naming the token's profile when a token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without an element whose `actions` hold `audit.read` and whose `selector` covers `plane/audit/tenant/<tenant>/*`, or whose tenant is not the one asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No trail of that digest in the tenant (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.audit.v1.AuditService/ExportTrail",
+        "x-permguard-endpoint": {
+          "plane": "audit",
+          "category": "trails",
+          "credential": "access token",
+          "operation": "audit.read",
+          "target": "plane/audit/tenant/<tenant>/*"
+        }
+      }
+    },
+    "/audit/v1/tenants/{tenant}/records": {
+      "get": {
+        "operationId": "queryAuditPlaneRecords",
+        "summary": "The tenant's records that match",
+        "description": "Under `audit.read` on the tenant: the records of every trail of the tenant that match, by time, then trail and sequence. A view across trails: each record names its trail and sequence, which that trail's export verifies.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant: `administration`, `application` or a UUID in lower case with hyphens; its form only is checked.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "host_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A Host: its trails only.",
+            "x-grpc-field": "host_id"
+          },
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A space, by its `plane_id`: its trails only.",
+            "x-grpc-field": "space"
+          },
+          {
+            "name": "class",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "security",
+                "operations",
+                "access"
+              ]
+            },
+            "description": "A class: its trails only.",
+            "x-grpc-field": "class"
+          },
+          {
+            "name": "zone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A zone id: the records that name it, a view that does not verify alone.",
+            "x-grpc-field": "zone"
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "The earliest record time, seconds since the epoch, inclusive.",
+            "x-grpc-field": "from"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "The latest record time, seconds since the epoch, inclusive.",
+            "x-grpc-field": "to"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the page starts, as the page before answered it.",
+            "x-grpc-field": "cursor"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "description": "Records a page carries: 1 to 1 000, 100 when absent.",
+            "x-grpc-field": "limit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tenant's records that match.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate` naming the token's profile when a token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without an element whose `actions` hold `audit.read` and whose `selector` covers `plane/audit/tenant/<tenant>/*`, or whose tenant is not the one asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.audit.v1.AuditService/QueryRecords",
+        "x-permguard-endpoint": {
+          "plane": "audit",
+          "category": "records",
+          "credential": "access token",
+          "operation": "audit.read",
+          "target": "plane/audit/tenant/<tenant>/*"
+        }
+      }
+    },
+    "/audit/v1/hosts": {
+      "get": {
+        "operationId": "listAuditPlaneHosts",
+        "summary": "Each Host that ships here",
+        "description": "Under `audit.read` on `plane/audit/*`, a platform read: each Host by its last contact, a batch or a heartbeat, `live`, `stale` or `dead`, with its trails, gaps and forks. No authorization reads it.",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "description": "Items a page carries: 1 to 1 000, 100 when absent.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The `next_page_token` of the page before.",
+            "x-grpc-field": "page_token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each Host that ships here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListHostsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate` naming the token's profile when a token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without an element whose `actions` hold `audit.read` and whose `selector` covers `plane/audit/*`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.audit.v1.AuditService/ListHosts",
+        "x-permguard-endpoint": {
+          "plane": "audit",
+          "category": "hosts",
+          "credential": "access token",
+          "operation": "audit.read",
+          "target": "plane/audit/*"
+        }
+      }
+    },
+    "/audit/v1/hosts/{host_id}": {
+      "get": {
+        "operationId": "getAuditPlaneHost",
+        "summary": "One Host that ships here",
+        "description": "Under `audit.read` on `plane/audit/*`: one Host by its last contact, with its trails, gaps and forks.",
+        "parameters": [
+          {
+            "name": "host_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The Host's `host_id`, a UUID.",
+            "x-grpc-field": "host_id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One Host that ships here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditHost"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate` naming the token's profile when a token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without an element whose `actions` hold `audit.read` and whose `selector` covers `plane/audit/*`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No Host of that id has shipped here (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.audit.v1.AuditService/GetHost",
+        "x-permguard-endpoint": {
+          "plane": "audit",
+          "category": "hosts",
+          "credential": "access token",
+          "operation": "audit.read",
+          "target": "plane/audit/*"
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ListTrailsResponse": {
+        "type": "object",
+        "properties": {
+          "trails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Trail"
+            },
+            "x-grpc-field": "trails"
+          },
+          "next_page_token": {
+            "type": "string",
+            "x-grpc-field": "next_page_token"
+          }
+        },
+        "required": [
+          "trails",
+          "next_page_token"
+        ],
+        "additionalProperties": false,
+        "description": "One page of a tenant's trails.",
+        "x-grpc-message": "permguard.audit.v1.ListTrailsResponse"
+      },
+      "Trail": {
+        "type": "object",
+        "properties": {
+          "digest": {
+            "type": "string",
+            "description": "The trail's digest, which names it in the other reads.",
+            "x-grpc-field": "digest"
+          },
+          "host_id": {
+            "type": "string",
+            "x-grpc-field": "host_id"
+          },
+          "plane_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The space that wrote it; absent for the Host's own trail.",
+            "x-grpc-field": "plane_id"
+          },
+          "class": {
+            "type": "string",
+            "enum": [
+              "security",
+              "operations",
+              "access"
+            ],
+            "description": "`security`, `operations` or `access`.",
+            "x-grpc-field": "class"
+          },
+          "resource": {
+            "type": "string",
+            "description": "The resource it covers, which names one tenant: `plane/<plane>/tenant/<tenant>[/…]`, a Control or Data Plane resource below the tenant in the native form, `…/profile/native/zone/<zone id>[/ledger/<ledger id>]`, or `host` and `plane/<plane>`, which are `administration`'s.",
+            "x-grpc-field": "resource"
+          },
+          "last_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The last sequence kept.",
+            "x-grpc-field": "last_seq"
+          },
+          "last_checkpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest of the last checkpoint kept; absent before the first.",
+            "x-grpc-field": "last_checkpoint"
+          }
+        },
+        "required": [
+          "digest",
+          "host_id",
+          "plane_id",
+          "class",
+          "resource",
+          "last_seq",
+          "last_checkpoint"
+        ],
+        "additionalProperties": false,
+        "description": "One trail as the Host wrote it, one per class and resource, under the Host and space that shipped it.",
+        "x-grpc-message": "permguard.audit.v1.Trail"
+      },
+      "RecordPage": {
+        "type": "object",
+        "properties": {
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditRecord"
+            },
+            "x-grpc-field": "records"
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "Where the next page starts; empty on the last.",
+            "x-grpc-field": "next_cursor"
+          }
+        },
+        "required": [
+          "records",
+          "next_cursor"
+        ],
+        "additionalProperties": false,
+        "description": "One page of records, in order.",
+        "x-grpc-message": "permguard.audit.v1.RecordPage"
+      },
+      "AuditRecord": {
+        "type": "object",
+        "properties": {
+          "trail": {
+            "type": "string",
+            "description": "The digest of its trail.",
+            "x-grpc-field": "trail"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "x-grpc-field": "seq"
+          },
+          "host_id": {
+            "type": "string",
+            "x-grpc-field": "host_id"
+          },
+          "plane_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent for the Host's own trail.",
+            "x-grpc-field": "plane_id"
+          },
+          "tenant": {
+            "type": "string",
+            "description": "`administration` when nothing else names one.",
+            "x-grpc-field": "tenant"
+          },
+          "zone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only when the event touched a zone.",
+            "x-grpc-field": "zone"
+          },
+          "at": {
+            "type": "string",
+            "description": "RFC 3339.",
+            "x-grpc-field": "at"
+          },
+          "record": {
+            "type": "string",
+            "description": "The record's canonical CBOR, base64url without padding, as the Host signed it.",
+            "x-grpc-field": "record"
+          },
+          "digest": {
+            "type": "string",
+            "description": "`sha256:` and 64 lowercase hex characters.",
+            "x-grpc-field": "digest"
+          },
+          "security_seq": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SecuritySeq"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A security mutation's place in its space's order.",
+            "x-grpc-field": "security_seq"
+          },
+          "handover": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Handover"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The handover that starts the trail here.",
+            "x-grpc-field": "handover"
+          }
+        },
+        "required": [
+          "trail",
+          "seq",
+          "host_id",
+          "plane_id",
+          "tenant",
+          "zone",
+          "at",
+          "record",
+          "digest",
+          "security_seq",
+          "handover"
+        ],
+        "additionalProperties": false,
+        "description": "One record of a trail, as the Host wrote, signed and shipped it, with what the Audit Plane reads from it to file and find it.",
+        "x-grpc-message": "permguard.audit.v1.AuditRecord"
+      },
+      "SecuritySeq": {
+        "type": "object",
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Raised by a start as `risk_accepted`.",
+            "x-grpc-field": "epoch"
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "From 1 in each epoch, raised in the transaction of each mutation of a registered type.",
+            "x-grpc-field": "number"
+          }
+        },
+        "required": [
+          "epoch",
+          "number"
+        ],
+        "additionalProperties": false,
+        "description": "A security record's place in its space's order (Restore and clone).",
+        "x-grpc-message": "permguard.audit.v1.SecuritySeq"
+      },
+      "Handover": {
+        "type": "object",
+        "properties": {
+          "audit_plane": {
+            "type": "string",
+            "description": "The identifier of the Audit Plane the trail was shipped to before.",
+            "x-grpc-field": "audit_plane"
+          },
+          "checkpoint": {
+            "type": "string",
+            "description": "The digest of the last checkpoint that Audit Plane acknowledged.",
+            "x-grpc-field": "checkpoint"
+          }
+        },
+        "required": [
+          "audit_plane",
+          "checkpoint"
+        ],
+        "additionalProperties": false,
+        "description": "The record that starts a trail at this Audit Plane after a change of Audit Plane, sealed in the trail: what follows it is bound to this Audit Plane.",
+        "x-grpc-message": "permguard.audit.v1.Handover"
+      },
+      "TrailExport": {
+        "type": "object",
+        "properties": {
+          "trail": {
+            "$ref": "#/components/schemas/Trail",
+            "x-grpc-field": "trail"
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditRecord"
+            },
+            "x-grpc-field": "records"
+          },
+          "checkpoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditCheckpoint"
+            },
+            "x-grpc-field": "checkpoints"
+          }
+        },
+        "required": [
+          "trail",
+          "records",
+          "checkpoints"
+        ],
+        "additionalProperties": false,
+        "description": "A whole trail: its records and every checkpoint that seals them, verifiable on its own with the keys the Host registered.",
+        "x-grpc-message": "permguard.audit.v1.TrailExport"
+      },
+      "AuditCheckpoint": {
+        "type": "object",
+        "properties": {
+          "envelope": {
+            "type": "string",
+            "description": "COSE_Sign1 `permguard.audit.checkpoint.v1` under the Host's `operations` key, base64url without padding.",
+            "x-grpc-field": "envelope"
+          }
+        },
+        "required": [
+          "envelope"
+        ],
+        "additionalProperties": false,
+        "description": "One seal of a trail.",
+        "x-grpc-message": "permguard.audit.v1.AuditCheckpoint"
+      },
+      "ListHostsResponse": {
+        "type": "object",
+        "properties": {
+          "hosts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditHost"
+            },
+            "x-grpc-field": "hosts"
+          },
+          "next_page_token": {
+            "type": "string",
+            "x-grpc-field": "next_page_token"
+          }
+        },
+        "required": [
+          "hosts",
+          "next_page_token"
+        ],
+        "additionalProperties": false,
+        "description": "One page of the Hosts that ship here.",
+        "x-grpc-message": "permguard.audit.v1.ListHostsResponse"
+      },
+      "AuditHost": {
+        "type": "object",
+        "properties": {
+          "host_id": {
+            "type": "string",
+            "x-grpc-field": "host_id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "live",
+              "stale",
+              "dead"
+            ],
+            "description": "`live`; `stale` after three `audit.ship_interval` without a contact; `dead` after `audit.host_dead_after`.",
+            "x-grpc-field": "state"
+          },
+          "last_contact": {
+            "type": "string",
+            "description": "RFC 3339.",
+            "x-grpc-field": "last_contact"
+          },
+          "trails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Trail"
+            },
+            "x-grpc-field": "trails"
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailGap"
+            },
+            "x-grpc-field": "gaps"
+          },
+          "forks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailFork"
+            },
+            "x-grpc-field": "forks"
+          }
+        },
+        "required": [
+          "host_id",
+          "state",
+          "last_contact",
+          "trails",
+          "gaps",
+          "forks"
+        ],
+        "additionalProperties": false,
+        "description": "A Host that ships here, by its last contact: a batch or a heartbeat.",
+        "x-grpc-message": "permguard.audit.v1.AuditHost"
+      },
+      "TrailGap": {
+        "type": "object",
+        "properties": {
+          "trail": {
+            "type": "string",
+            "x-grpc-field": "trail"
+          },
+          "from_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "x-grpc-field": "from_seq"
+          },
+          "to_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "x-grpc-field": "to_seq"
+          }
+        },
+        "required": [
+          "trail",
+          "from_seq",
+          "to_seq"
+        ],
+        "additionalProperties": false,
+        "description": "A gap in a trail: sequences the Audit Plane does not hold.",
+        "x-grpc-message": "permguard.audit.v1.TrailGap"
+      },
+      "TrailFork": {
+        "type": "object",
+        "properties": {
+          "trail": {
+            "type": "string",
+            "x-grpc-field": "trail"
+          },
+          "at_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "x-grpc-field": "at_seq"
+          },
+          "batch": {
+            "type": "string",
+            "description": "The digest of the batch refused.",
+            "x-grpc-field": "batch"
+          }
+        },
+        "required": [
+          "trail",
+          "at_seq",
+          "batch"
+        ],
+        "additionalProperties": false,
+        "description": "A fork of a trail: a batch whose first record does not continue the last kept, kept in the quarantine as evidence.",
+        "x-grpc-message": "permguard.audit.v1.TrailFork"
+      }
+    }
+  }
+}

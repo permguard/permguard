@@ -1,40 +1,40 @@
 PLANE,CATEGORY,HTTP VERB,ENDPOINT,AUTH,AZ SCOPE,AZ TARGET
-data,decisions,POST,/access/v1/evaluation,access token,decision.evaluate,plane/data/zone/<zone_id>/ledger/<ledger_id>
-data,decisions,POST,/access/v1/evaluations,access token,decision.evaluate,plane/data/zone/<zone_id>/ledger/<ledger_id>
+data,decisions,POST,/access/v1/evaluation,access token,decision.evaluate,plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+data,decisions,POST,/access/v1/evaluations,access token,decision.evaluate,plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
 data,discovery,GET,/.well-known/permguard-pdp-temporal-v1alpha1-configuration,no,,
 data,discovery,GET,/.well-known/permguard-pdp-v1-configuration,no,,
 data,public keys,GET,/data-plane/v1/keys,no,,
-data,temporal events,POST,/temporal/v1alpha1/events,access token,event.submit,plane/data/zone/<zone_id>/ledger/<ledger_id>
+data,temporal events,POST,/temporal/v1alpha1/events,access token,event.submit,plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
 data,temporal events,GET,/temporal/v1alpha1/zones/{zone}/ledgers/{ledger}/signers,no,,
 control,catalog,GET,/catalog/v1/zones,access token,catalog.read,plane/control
 control,catalog,POST,/catalog/v1/zones,access token,catalog.write,plane/control
-control,catalog,GET,/catalog/v1/zones/{zone},access token,catalog.read,plane/control/zone/<zone_id>
-control,catalog,PATCH,/catalog/v1/zones/{zone},access token,catalog.write,plane/control/zone/<zone_id>
-control,catalog,DELETE,/catalog/v1/zones/{zone},access token,catalog.write,plane/control/zone/<zone_id>
-control,catalog,POST,/catalog/v1/zones/{zone}/export,access token,catalog.read,plane/control/zone/<zone_id>
-control,catalog,POST,/catalog/v1/zones/{zone}/import,access token,catalog.write + policy.push,plane/control/zone/<zone_id>
-control,catalog,GET,/catalog/v1/zones/{zone}/ledgers,access token,catalog.read,plane/control/zone/<zone_id>
-control,catalog,POST,/catalog/v1/zones/{zone}/ledgers,access token,catalog.write,plane/control/zone/<zone_id>
-control,catalog,GET,/catalog/v1/zones/{zone}/ledgers/{ledger},access token,catalog.read,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,catalog,PATCH,/catalog/v1/zones/{zone}/ledgers/{ledger},access token,catalog.write,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,catalog,DELETE,/catalog/v1/zones/{zone}/ledgers/{ledger},access token,catalog.write,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,catalog,POST,/catalog/v1/zones/{zone}/ledgers/{ledger}/archive,access token,catalog.write,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,catalog,POST,/catalog/v1/zones/{zone}/ledgers/{ledger}/export,access token,catalog.read,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,catalog,POST,/catalog/v1/zones/{zone}/ledgers/{ledger}/restore,access token,catalog.write,plane/control/zone/<zone_id>/ledger/<ledger_id>
+control,catalog,GET,/catalog/v1/zones/{zone},access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,PATCH,/catalog/v1/zones/{zone},access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,DELETE,/catalog/v1/zones/{zone},access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,POST,/catalog/v1/zones/{zone}/export,access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,POST,/catalog/v1/zones/{zone}/import,access token,catalog.write + policy.push,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,GET,/catalog/v1/zones/{zone}/ledgers,access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,POST,/catalog/v1/zones/{zone}/ledgers,access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,GET,/catalog/v1/zones/{zone}/ledgers/{ledger},access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,catalog,PATCH,/catalog/v1/zones/{zone}/ledgers/{ledger},access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,catalog,DELETE,/catalog/v1/zones/{zone}/ledgers/{ledger},access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,catalog,POST,/catalog/v1/zones/{zone}/ledgers/{ledger}/archive,access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,catalog,POST,/catalog/v1/zones/{zone}/ledgers/{ledger}/export,access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,catalog,POST,/catalog/v1/zones/{zone}/ledgers/{ledger}/restore,access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
 control,discovery,GET,/.well-known/permguard-decisions-native-v1-configuration,no,,
 control,discovery,GET,/.well-known/permguard-events-native-v1alpha1-configuration,no,,
-control,evidence,GET,/decisions/v1/zones/{zone}/ledgers/{ledger}/records,access token,evidence.read,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,evidence,GET,/events/v1alpha1/zones/{zone}/ledgers/{ledger}/records,access token,evidence.read,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,evidence,GET,/events/v1alpha1/zones/{zone}/ledgers/{ledger}/records/{event_id},access token,evidence.read,plane/control/zone/<zone_id>/ledger/<ledger_id>
+control,evidence,GET,/decisions/v1/zones/{zone}/ledgers/{ledger}/records,access token,evidence.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,evidence,GET,/events/v1alpha1/zones/{zone}/ledgers/{ledger}/records,access token,evidence.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,evidence,GET,/events/v1alpha1/zones/{zone}/ledgers/{ledger}/records/{event_id},access token,evidence.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
 control,evidence,GET,/events/v1alpha1/zones/{zone}/ledgers/{ledger}/signers,no,,
-control,evidence (producer stream),GET,/decisions/v1/streams/{pdp}/{instance}/records,access token,evidence.read,plane/control/zone/<zone_id>/ledger/<ledger_id> | plane/control (a legacy stream mixing tenants)
+control,evidence (producer stream),GET,/decisions/v1/streams/{pdp}/{instance}/records,access token,evidence.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id> | plane/control (a legacy stream mixing tenants)
 control,evidence (producer stream),GET,/decisions/v1/streams/{pdp}/{instance}/signers,no,,
-control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/objects,access token,policy.push,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/objects/fetch,access token,catalog.read,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/pull/negotiate,access token,catalog.read,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/push/commit,access token,policy.push,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/push/negotiate,access token,policy.push,plane/control/zone/<zone_id>/ledger/<ledger_id>
-control,policy (notp),GET,/notp/v1/zones/{zone}/ledgers/{ledger}/refs/{name},access token,catalog.read,plane/control/zone/<zone_id>/ledger/<ledger_id>
+control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/objects,access token,policy.push,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/objects/fetch,access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/pull/negotiate,access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/push/commit,access token,policy.push,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/push/negotiate,access token,policy.push,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
+control,policy (notp),GET,/notp/v1/zones/{zone}/ledgers/{ledger}/refs/{name},access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
 control,public keys,GET,/control-plane/v1/keys,no,,
 control,public keys,GET,/control-plane/v1/ring-statement,no,,
 authority,access keys,GET,/authority/v1/service-accounts/{name}/keys,access token,accounts.read,plane/authority
@@ -56,17 +56,28 @@ authority,tokens,GET,/authority/v1/status-lists/{id},no,,
 authority,tokens,POST,/authority/v1/token,access key and secret key,,
 authority,tokens,GET,/authority/v1/tokens,access token,tokens.read,plane/authority
 authority,tokens,POST,/authority/v1/tokens/{jti}/revoke,access token,tokens.revoke,plane/authority
-host,audit,GET,/host/v1/audit/{class}/checkpoints,access token,audit.read,host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,audit,POST,/host/v1/audit/{class}/checkpoints,access token,audit.checkpoint,host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,audit,GET,/host/v1/audit/{class}/export,access token,audit.read,host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,audit,GET,/host/v1/audit/{class}/records,access token,audit.read,host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]
+audit,hosts,GET,/audit/v1/hosts,access token,audit.read,plane/audit/*
+audit,hosts,GET,/audit/v1/hosts/{host_id},access token,audit.read,plane/audit/*
+audit,records,GET,/audit/v1/tenants/{tenant}/records,access token,audit.read,plane/audit/tenant/<tenant>/*
+audit,trails,GET,/audit/v1/tenants/{tenant}/trails,access token,audit.read,plane/audit/tenant/<tenant>/*
+audit,trails,GET,/audit/v1/tenants/{tenant}/trails/{trail}/export,access token,audit.read,plane/audit/tenant/<tenant>/*
+audit,trails,GET,/audit/v1/tenants/{tenant}/trails/{trail}/records,access token,audit.read,plane/audit/tenant/<tenant>/*
+inventory,hosts,GET,/inventory/v1/hosts/{host_id},access token,inventory.read,plane/inventory/*
+inventory,partition,GET,/inventory/v1/partition,access token,inventory.read,plane/inventory/*
+inventory,tenants,GET,/inventory/v1/tenants/{tenant},access token,inventory.read,plane/inventory/* | plane/inventory/tenant/<tenant>/*
+platform,discovery,GET,/.well-known/permguard-platform,no,,
+platform,discovery,GET,/platform/v1,no,,
+host,audit,GET,/host/v1/audit/{class}/checkpoints,access token,audit.read,host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]
+host,audit,POST,/host/v1/audit/{class}/checkpoints,access token,audit.checkpoint,host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]
+host,audit,GET,/host/v1/audit/{class}/export,access token,audit.read,host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]
+host,audit,GET,/host/v1/audit/{class}/records,access token,audit.read,host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]
 host,backup,POST,/host/v1/backup/abort,access token,backup.manage,host
 host,backup,POST,/host/v1/backup/finalize,access token,backup.manage,host
 host,backup,POST,/host/v1/backup/prepare,access token,backup.manage,host
 host,backup,GET,/host/v1/backups,access token,backup.read,host
 host,configuration,GET,/host/v1/config/effective,access token,config.read,host
-host,garbage collection,POST,/host/v1/gc/{job}/plan,access token,gc.manage,plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,garbage collection,POST,/host/v1/gc/{job}/run,access token,gc.manage,plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]
+host,garbage collection,POST,/host/v1/gc/{job}/plan,access token,gc.manage,plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
+host,garbage collection,POST,/host/v1/gc/{job}/run,access token,gc.manage,plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
 host,identity,GET,/host/v1/identity,access token,identity.read,host
 host,identity,POST,/host/v1/identity/reset/plan,access token,identity.admin,host
 host,identity,POST,/host/v1/identity/reset/run,access token,identity.admin,host
@@ -74,7 +85,7 @@ host,identity,POST,/host/v1/identity/rotate,access token,identity.admin,host
 host,identity,POST,/host/v1/identity/verify,access token,identity.read,host
 host,identity,GET,/host/v1/ring-bindings,access token,identity.read,host
 host,keys,GET,/host/v1/keys,access token,keys.read,host
-host,keys,GET,/host/v1/keys/bundle,access token,keys.read,host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]
+host,keys,GET,/host/v1/keys/bundle,access token,keys.read,host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]
 host,keys,GET,/host/v1/keys/{ring},no,,
 host,keys,POST,/host/v1/keys/{ring}/revoke/plan,access token,keys.admin,host
 host,keys,POST,/host/v1/keys/{ring}/revoke/run,access token,keys.admin,host
@@ -108,13 +119,13 @@ host,peer,POST,/host/v1/sessions/prove,peer session,peer session only,host
 host,peer,POST,/host/v1/tasks/{task}/session,peer session,peer session only,host
 host,plans,GET,/host/v1/plans,access token,gc.manage | identity.admin | keys.admin | membership.admin,host
 host,plans,POST,/host/v1/plans/{id}/approve,access token,gc.manage | identity.admin | keys.admin | membership.admin,host
-host,streams,GET,/host/v1/streams,access token,streams.read,host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,streams,GET,/host/v1/streams/{plane}/{stream_type}/anchors,access token,streams.read,host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,streams,GET,/host/v1/streams/{plane}/{stream_type}/frontier,access token,streams.read,host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,streams,GET,/host/v1/streams/{plane}/{stream_type}/gaps,access token,streams.read,host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,streams,GET,/host/v1/streams/{plane}/{stream_type}/records,access token,streams.read,host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,streams,GET,/host/v1/streams/{plane}/{stream_type}/signers,access token,streams.read,host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]
-host,streams,GET,/host/v1/streams/{plane}/{stream_type}/subscriptions,access token,streams.read,host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]
+host,streams,GET,/host/v1/streams,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
+host,streams,GET,/host/v1/streams/{plane}/{stream_type}/anchors,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
+host,streams,GET,/host/v1/streams/{plane}/{stream_type}/frontier,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
+host,streams,GET,/host/v1/streams/{plane}/{stream_type}/gaps,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
+host,streams,GET,/host/v1/streams/{plane}/{stream_type}/records,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
+host,streams,GET,/host/v1/streams/{plane}/{stream_type}/signers,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
+host,streams,GET,/host/v1/streams/{plane}/{stream_type}/subscriptions,access token,streams.read,host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
 every surface,discovery,GET,/.well-known/server-configuration,no,,
 every surface,discovery,GET,/streams/v1,no,,
 every surface,health and metrics,GET,/,no,,

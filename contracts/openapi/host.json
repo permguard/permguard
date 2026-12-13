@@ -1174,7 +1174,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The resource the bundle covers, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/zone/<z>`, `plane/<p>/zone/<z>/ledger/<l>`.",
+            "description": "The resource the bundle covers, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`.",
             "x-grpc-field": "resource"
           },
           {
@@ -1285,7 +1285,7 @@
           "category": "keys",
           "credential": "access token",
           "operation": "keys.read",
-          "target": "host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]"
         }
       }
     },
@@ -4094,7 +4094,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/zone/<z>`, `plane/<p>/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
+            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
             "x-grpc-field": "resource"
           },
           {
@@ -4207,7 +4207,7 @@
           "category": "audit",
           "credential": "access token",
           "operation": "audit.read",
-          "target": "host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]"
         }
       }
     },
@@ -4234,7 +4234,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/zone/<z>`, `plane/<p>/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
+            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
             "x-grpc-field": "resource"
           },
           {
@@ -4323,7 +4323,7 @@
           "category": "audit",
           "credential": "access token",
           "operation": "audit.read",
-          "target": "host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]"
         }
       },
       "post": {
@@ -4418,7 +4418,7 @@
           "category": "audit",
           "credential": "access token",
           "operation": "audit.checkpoint",
-          "target": "host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]"
         }
       }
     },
@@ -4445,7 +4445,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/zone/<z>`, `plane/<p>/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
+            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.read` before the class or any filter is read.",
             "x-grpc-field": "resource"
           },
           {
@@ -4547,7 +4547,7 @@
           "category": "audit",
           "credential": "access token",
           "operation": "audit.read",
-          "target": "host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control|authority>[/tenant/<tenant>] | plane/<data|control>/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]"
         }
       }
     },
@@ -4611,7 +4611,7 @@
           "category": "streams",
           "credential": "access token",
           "operation": "streams.read",
-          "target": "host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -4727,7 +4727,7 @@
           "category": "streams",
           "credential": "access token",
           "operation": "streams.read",
-          "target": "host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -4886,7 +4886,7 @@
           "category": "streams",
           "credential": "access token",
           "operation": "streams.read",
-          "target": "host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -5002,7 +5002,7 @@
           "category": "streams",
           "credential": "access token",
           "operation": "streams.read",
-          "target": "host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -5118,7 +5118,7 @@
           "category": "streams",
           "credential": "access token",
           "operation": "streams.read",
-          "target": "host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -5234,7 +5234,7 @@
           "category": "streams",
           "credential": "access token",
           "operation": "streams.read",
-          "target": "host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -5350,7 +5350,7 @@
           "category": "streams",
           "credential": "access token",
           "operation": "streams.read",
-          "target": "host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -5689,7 +5689,7 @@
           "category": "garbage collection",
           "credential": "access token",
           "operation": "gc.manage",
-          "target": "plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -5819,7 +5819,7 @@
           "category": "garbage collection",
           "credential": "access token",
           "operation": "gc.manage",
-          "target": "plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"
+          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -11802,7 +11802,7 @@
               "string",
               "null"
             ],
-            "description": "The Plane's zone, `plane/<p>/zone/<id>`, or ledger, `plane/<p>/zone/<id>/ledger/<id>`, as a grant names it; the whole Plane when absent or `null`.",
+            "description": "The Plane's zone, `plane/<p>/tenant/<t>/profile/native/zone/<id>`, or ledger, `plane/<p>/tenant/<t>/profile/native/zone/<id>/ledger/<id>`, as a grant names it; the whole Plane when absent or `null`.",
             "x-grpc-field": "resource"
           }
         },
@@ -12077,7 +12077,7 @@
         "properties": {
           "resource": {
             "type": "string",
-            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/zone/<z>`, `plane/<p>/zone/<z>/ledger/<l>`. Authorized under `audit.checkpoint` before the class is read.",
+            "description": "The trail's resource, in the Host API's grammar: `host`, `plane/<p>`, `plane/<p>/tenant/<t>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>`, `plane/<p>/tenant/<t>/profile/native/zone/<z>/ledger/<l>`. Authorized under `audit.checkpoint` before the class is read.",
             "x-grpc-field": "resource"
           }
         },
@@ -12146,7 +12146,7 @@
           },
           "resource": {
             "type": "string",
-            "description": "The ledger: `plane/data/zone/<zone id>/ledger/<ledger id>`.",
+            "description": "The ledger: `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.",
             "x-grpc-field": "resource"
           },
           "origin": {

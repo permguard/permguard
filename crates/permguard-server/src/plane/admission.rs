@@ -20,6 +20,10 @@ use permguard_transport::{AdmissionLayer, AdmittedRoute, Requirement};
 /// holds the list to the directory.
 pub const CONTRACTS: &[(&str, &str)] = &[
     (
+        "audit.json",
+        include_str!("../../../../contracts/openapi/audit.json"),
+    ),
+    (
         "authority.json",
         include_str!("../../../../contracts/openapi/authority.json"),
     ),
@@ -48,6 +52,10 @@ pub const CONTRACTS: &[(&str, &str)] = &[
         include_str!("../../../../contracts/openapi/host.json"),
     ),
     (
+        "inventory.json",
+        include_str!("../../../../contracts/openapi/inventory.json"),
+    ),
+    (
         "notp.json",
         include_str!("../../../../contracts/openapi/notp.json"),
     ),
@@ -58,6 +66,10 @@ pub const CONTRACTS: &[(&str, &str)] = &[
     (
         "pdp-temporal-v1alpha1.json",
         include_str!("../../../../contracts/openapi/pdp-temporal-v1alpha1.json"),
+    ),
+    (
+        "platform.json",
+        include_str!("../../../../contracts/openapi/platform.json"),
     ),
 ];
 

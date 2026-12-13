@@ -1,3 +1,6 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
 syntax = "proto3";
 
 package permguard.control.v1;
@@ -333,3 +336,128 @@ message ImportResponse {
 
 message LedgerResponse { Ledger ledger = 1; }
 message ListLedgersResponse { repeated Ledger ledgers = 1; }
+
+
+// ---------------------------------------------------------------------------------------------
+// Tenant fences (`req1-iam-community.md`, Tenants): what the Control Plane and its Data Planes
+// serve of one tenant, `open`, `suspended` or `deleting`, under `tenants.fence` on
+// `plane/control/tenant/<tenant>/*`, always served whatever the state. A fence has a generation
+// that only rises, mirrored to the Data Planes with `policy.mirror` and acknowledged by replica,
+// (`host_id`, `plane_id`), never by Data Plane. The service keeps the contract of every management
+// API: a change takes `expected_revision`, the fence's generation, and an optional
+// `idempotency_key`, `Idempotency-Key` over REST, and answers a `ManagementAnswer` whose
+// `propagation` is `complete` once every participant replica has acknowledged the generation.
+// ---------------------------------------------------------------------------------------------
+
+service TenantFenceService {
+  // `PUT /catalog/v1/tenants/{tenant}/fence`, body `state`, `expected_revision`: `open` and
+  // `suspended` to each other, either to `deleting`, which is final (`fence_transition`); a
+  // generation that is no longer the live one is refused (`revision_conflict`).
+  rpc SetFence(SetFenceRequest) returns (FenceResponse);
+  // `GET /catalog/v1/tenants/{tenant}/fence`: the state, the generation and each participant.
+  rpc GetFence(GetFenceRequest) returns (GetFenceResponse);
+  // `POST /catalog/v1/tenants/{tenant}/fence/exclusions`, body `data_plane`, `host_id`, `barrier`:
+  // under `deleting`, a replica that has not acknowledged its cleanup excluded on its own barrier,
+  // revoking no membership (`barrier_unmet` without one that holds).
+  rpc ExcludeDataPlane(ExcludeDataPlaneRequest) returns (FenceResponse);
+}
+
+// What every change of a management API answers (Management APIs): how far it went.
+message ManagementAnswer {
+  // A UUID that correlates the answer with the audit and the logs.
+  string operation_id = 1;
+  // `committed` once the change is durable, `dry_run` when nothing was applied.
+  string state = 2;
+  // The revision the change raised: the fence's generation.
+  uint64 revision = 3;
+  // The tokens the change revoked.
+  uint64 tokens_revoked = 4;
+  // What is proved of the change's reach, never inferred from time passed: `complete` once every
+  // enforcement point it reaches has acknowledged it, or at commit for what takes effect where it
+  // is committed; `pending` until then; `bounded` for what no Plane acknowledges, with
+  // `bounded_at`.
+  string propagation = 5;
+  // RFC 3339, with `bounded` only.
+  optional string bounded_at = 6;
+  // Whether the Audit Plane acknowledged the change, on another Host than the Plane's.
+  bool witnessed = 7;
+}
+
+// A tenant's fence on this Control Plane.
+message Fence {
+  // `administration`, `application` or a UUID in lower case.
+  string tenant = 1;
+  // `open`, `suspended` or `deleting`.
+  string state = 2;
+  // Rises with every change; a Data Plane acknowledges a generation, never a state.
+  uint64 generation = 3;
+  // Whether every participant replica has acknowledged this generation in a mirror round of its
+  // own session, or under `deleting` is excluded.
+  bool in_force = 4;
+  // Under `deleting`: `pending` until every participant replica is cleaned or excluded,
+  // `out_of_service` from then, `deleted` once `gc tenant run` left the tenant's tombstone.
+  optional string deletion = 5;
+  // Every replica that has mirrored a zone of the tenant, or held a session of a membership whose
+  // selector covers it: listed until cleaned or excluded, whatever happens to its memberships
+  // and sessions.
+  repeated FenceParticipant participants = 6;
+}
+
+// One replica of a Data Plane: one Host's space of it.
+message FenceParticipant {
+  // The Data Plane's identifier, `permguard://{org}/{partition}/{region}/data-plane/{name}`.
+  string data_plane = 1;
+  string host_id = 2;
+  string plane_id = 3;
+  // The highest generation it acknowledged; zero when none.
+  uint64 acknowledged_generation = 4;
+  // Under `deleting`: `cleaned` once its mirror round acknowledged the cleanup of every
+  // `tenants/<tenant>/` directory of its space, `excluded`, or `pending`.
+  optional string cleanup = 5;
+  // When it is excluded: its barrier, who stated it and when.
+  FenceExclusion exclusion = 6;
+}
+
+message FenceExclusion {
+  // `stopped`, the replica stopped as the caller states, or `expired`, its last mirror round
+  // older, on the Control Plane's clock, than the `expire_after` it reported in that round plus
+  // `time.max_clock_skew`.
+  string barrier = 1;
+  // The identifier of the caller that stated it.
+  string stated_by = 2;
+  // RFC 3339.
+  string at = 3;
+}
+
+message SetFenceRequest {
+  string tenant = 1;
+  // `open`, `suspended` or `deleting`.
+  string state = 2;
+  // The generation the caller read.
+  optional uint64 expected_revision = 3;
+  string idempotency_key = 4;
+}
+
+message GetFenceRequest {
+  string tenant = 1;
+}
+
+message GetFenceResponse {
+  Fence fence = 1;
+}
+
+message ExcludeDataPlaneRequest {
+  string tenant = 1;
+  // The Data Plane's identifier.
+  string data_plane = 2;
+  // One replica's Host; every pending replica of the Data Plane when absent.
+  optional string host_id = 3;
+  // `stopped` or `expired`.
+  string barrier = 4;
+  string idempotency_key = 5;
+}
+
+message FenceResponse {
+  ManagementAnswer answer = 1;
+  Fence fence = 2;
+}

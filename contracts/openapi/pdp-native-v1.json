@@ -131,7 +131,7 @@
           "category": "decisions",
           "credential": "access token",
           "operation": "decision.evaluate",
-          "target": "plane/data/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -259,7 +259,7 @@
           "category": "decisions",
           "credential": "access token",
           "operation": "decision.evaluate",
-          "target": "plane/data/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },

@@ -18,6 +18,9 @@ const ENTRY_POINTS: &[&str] = &[
     "/.well-known/server-configuration",
     // RFC 8414 fixes it: an OAuth client finds the Authority Plane's token endpoint there (WP-11.4).
     "/.well-known/oauth-authorization-server",
+    // Where every Host and client starts, before it holds a token: the Platform Plane's document,
+    // served at `/platform/v1` too (`req1-iam-community.md`, Platform Plane).
+    "/.well-known/permguard-platform",
     "/health",
     "/healthz",
     "/readyz",

@@ -37,7 +37,8 @@ use permguard_conformance::schema::Document;
 use serde_json::{Map, Value};
 
 /// The documents of the surfaces served on both bindings, and the ones described for REST only.
-const MAPPED: [&str; 12] = [
+const MAPPED: [&str; 15] = [
+    "audit.json",
     "authority.json",
     "catalog.json",
     "common.json",
@@ -46,9 +47,11 @@ const MAPPED: [&str; 12] = [
     "evidence-events-v1alpha1.json",
     "health.json",
     "host.json",
+    "inventory.json",
     "notp.json",
     "pdp-native-v1.json",
     "pdp-temporal-v1alpha1.json",
+    "platform.json",
     "stream-common.json",
 ];
 
@@ -474,7 +477,9 @@ fn test_every_mapped_member_and_operation_resolves_against_the_protos_both_ways(
     for rpc in rpcs.keys() {
         let served = rpc.starts_with("permguard.control.v1.")
             || rpc.starts_with("permguard.data.v1.")
-            || rpc.starts_with("permguard.authority.v1.");
+            || rpc.starts_with("permguard.authority.v1.")
+            || rpc.starts_with("permguard.audit.v1.")
+            || rpc.starts_with("permguard.inventory.v1.");
         if served && !used.contains(rpc) && !unmapped_rpcs.contains(rpc) {
             offences.push(format!(
                 "`{rpc}` is named by no operation and not listed in `x-grpc-unmapped-rpcs`"
@@ -595,6 +600,9 @@ fn test_the_descriptor_set_holds_every_package() {
         "permguard.control.v1",
         "permguard.data.v1",
         "permguard.host.v1",
+        "permguard.authority.v1",
+        "permguard.audit.v1",
+        "permguard.inventory.v1",
     ] {
         assert!(packages.contains(package), "{package}");
     }

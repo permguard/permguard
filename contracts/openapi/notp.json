@@ -113,7 +113,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -226,7 +226,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "policy.push",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -339,7 +339,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "policy.push",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -452,7 +452,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "policy.push",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -565,7 +565,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -678,7 +678,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
