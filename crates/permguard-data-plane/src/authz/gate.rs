@@ -8,22 +8,28 @@
 //! The request names its store by zone and ledger, by name or by id (the native contract); the
 //! grant names the ledger by id. So the check runs in two stages (owner decision, 2026-10-06):
 //! a caller with nothing for `decision.evaluate` under this plane is refused before any mirror
-//! is looked for; the mirror the names resolve to is then authorized exactly; and names that
-//! resolve to no mirror are answered as out of scope unless the caller's grants cover the whole
-//! plane, in which case the decision path answers its own not-found as before.
+//! is looked for. Then the call's resource is built in the native form ([`ledger_resource`]) and
+//! checked before the mirror is read (`req1-iam-community.md` Resource profile, Routes
+//! unchanged): from the ids the request names, or from the ids its names resolve to, a name being
+//! resolved first (Partitions and tenants, Zones by id in scopes); names that resolve to no mirror
+//! are answered as out of scope unless the caller's grants cover the whole plane, in which case
+//! the decision path answers its own not-found as before.
 
 use std::path::Path;
 
 use permguard_core::AccessDenial;
 use permguard_core::authz::{Actor, Resource, operations};
+use permguard_core::catalog::Selector;
+use permguard_core::identifier::Tenant;
 use permguard_host::composition::Authorization;
 
 use super::store;
 use crate::PLANE;
 
 /// Whether `actor` may ask for a decision against the store `zone`/`ledger` names. `Ok` carries
-/// the ids that were authorized, when the names resolved: the decision path checks the mirror it
-/// evaluates is that one, so a mirror replaced between the two never widens the grant.
+/// the ids that were authorized, the ones named or the ones the names resolved to: the decision
+/// path checks the mirror it evaluates is that one, so a mirror replaced between the two never
+/// widens the grant.
 pub(crate) fn evaluation(
     authorization: &Authorization,
     actor: &Actor,
@@ -61,8 +67,18 @@ pub(crate) fn submission(
     )
 }
 
-/// The two stages under `operation`: anything under the plane, then the exact ledger the names
-/// resolve to.
+/// The tenant every zone this Data Plane serves is under: `application`, as every zone of today
+/// moves under it, until zones carry the tenant they are created under (WP-39, D-037).
+pub const ZONE_TENANT: Tenant = Tenant::Application;
+
+/// A ledger of a zone of `tenant` on this Plane, in the native form: the one resource a call, a
+/// decision record and a stream run of this Plane name a ledger by.
+pub fn ledger_resource(tenant: Tenant, zone_id: &str, ledger_id: &str) -> Resource {
+    Resource::ledger(PLANE, tenant, zone_id, ledger_id)
+}
+
+/// The two stages under `operation`: anything under the plane, then the exact ledger the call
+/// names, by its ids or by the ids its names resolve to, checked before the mirror is read.
 fn gated(
     authorization: &Authorization,
     operation: &str,
@@ -78,24 +94,25 @@ fn gated(
         // which is not a lookup and discloses nothing.
         return Ok(None);
     };
-    match located(root, zone, ledger) {
-        Some((zone_id, ledger_id)) => {
-            authorization.authorize(
-                actor,
-                operation,
-                &Resource::ledger(
-                    PLANE,
-                    permguard_core::identifier::Tenant::Application,
-                    &zone_id,
-                    &ledger_id,
-                ),
-            )?;
-            Ok(Some((zone_id, ledger_id)))
-        }
-        None => authorization
-            .not_found_or_forbidden(actor, operation, &plane)
-            .map(|()| None),
-    }
+    let ids = match (Selector::parse(zone), Selector::parse(ledger)) {
+        // Ids are the resource as named: nothing is read before they are authorized, and the
+        // decision path then serves only the mirror of those ids.
+        (Selector::Id(zone_id), Selector::Id(ledger_id)) => (zone_id, ledger_id),
+        _ => match located(root, zone, ledger) {
+            Some(ids) => ids,
+            None => {
+                return authorization
+                    .not_found_or_forbidden(actor, operation, &plane)
+                    .map(|()| None);
+            }
+        },
+    };
+    authorization.authorize(
+        actor,
+        operation,
+        &ledger_resource(ZONE_TENANT, &ids.0, &ids.1),
+    )?;
+    Ok(Some(ids))
 }
 
 /// How long a resolved name is remembered before the volume is asked again.
@@ -300,6 +317,51 @@ mod tests {
             ask(&held("alias-a", Some("a"))).is_err(),
             "the grant on the other authority's ledger admits nothing"
         );
+    }
+
+    /// Routes unchanged: a zone and a ledger named by id are the call's resource as named, in the
+    /// native form, authorized before any mirror is read: on a volume holding no mirror at all, the
+    /// grant on those ids admits them and hands them to the decision path, and a grant on another
+    /// ledger or of another tenant refuses them.
+    #[test]
+    fn sec_048_ids_are_authorized_as_the_call_names_them_before_any_mirror_is_read() {
+        const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
+        const LEDGER: &str = "0198f2aa-0000-7000-8000-000000000020";
+        let root = scratch("ids").join("no-mirror-here");
+        let closed = Authorization::closed();
+        let ask = |selector: &str| {
+            evaluation(
+                &closed,
+                &token("billing", operations::DECISION_EVALUATE, selector),
+                &root,
+                Some(ZONE),
+                Some(LEDGER),
+            )
+        };
+        assert_eq!(
+            ledger_resource(ZONE_TENANT, ZONE, LEDGER).to_string(),
+            format!("plane/data/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}")
+        );
+        assert_eq!(
+            ask(&format!(
+                "plane/data/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"
+            ))
+            .expect("the ledger named"),
+            Some((ZONE.to_owned(), LEDGER.to_owned()))
+        );
+        for elsewhere in [
+            format!(
+                "plane/data/tenant/application/profile/native/zone/{ZONE}/ledger/0198f2aa-0000-7000-8000-000000000021"
+            ),
+            "plane/data/tenant/0198f2aa-0000-7000-8000-0000000000aa/profile/native/*".to_owned(),
+        ] {
+            assert_eq!(
+                ask(&elsewhere).expect_err(&elsewhere).http_status(),
+                403,
+                "{elsewhere}"
+            );
+        }
+        assert!(!root.exists(), "nothing was read or made");
     }
 
     #[test]

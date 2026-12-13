@@ -101,7 +101,7 @@ service ZoneCatalog {
   // (WP-7.10): one message, refused `unavailable` past the transport's ceiling.
   rpc ExportLedger(ExportLedgerRequest) returns (ExportResponse);
   rpc ExportZone(ExportZoneRequest) returns (ExportResponse);
-  // An archive another Host exported, into an existing zone, under `catalog.write` and
+  // An archive another Host exported, into an existing zone, under `zones.write` and
   // `policy.push` (WP-7.10): `archive` keeps it as foreign evidence, never served; `re-home`
   // creates new ledgers with their provenance, serving once an operator pushes a head.
   rpc Import(ImportRequest) returns (ImportResponse);

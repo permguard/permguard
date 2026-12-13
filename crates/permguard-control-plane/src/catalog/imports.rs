@@ -170,7 +170,8 @@ fn internal(detail: impl std::fmt::Display) -> ApiError {
 /// source Host's keys bundle and pin, or a test's own key.
 pub type Check<'a> = &'a (dyn Fn(&[u8]) -> Result<exports::Verified, String> + Sync);
 
-/// Imports an archive into `zone` under `catalog.write` and `policy.push` on it (WP-7.10).
+/// Imports an archive into `zone` under `zones.write` and `policy.push` on it (WP-7.10): a zone
+/// operation of the platform, which writes policy heads too, so `policy.push` is kept beside it.
 #[tracing::instrument(name = "zone.import", skip_all)]
 pub async fn import(
     facade: &CatalogFacade,
@@ -197,8 +198,12 @@ pub(crate) async fn import_with(
     request: &Request<'_>,
     check: Check<'_>,
 ) -> Result<Imported, Refusal> {
-    let zone = facade.resolve_zone(actor, operations::CATALOG_WRITE, zone)?;
-    facade.authorize(actor, operations::POLICY_PUSH, &zone_resource(&zone.id))?;
+    let zone = facade.resolve_zone(actor, operations::ZONES_WRITE, zone)?;
+    facade.authorize(
+        actor,
+        operations::POLICY_PUSH,
+        &zone_resource(super::ZONE_TENANT, &zone.id),
+    )?;
     // Refused under a backup barrier like every catalog change, archive or re-home, before
     // anything is written (BUG-0208).
     if facade
@@ -499,7 +504,7 @@ async fn refuse_if_rehomed(
         part: Some(0),
     };
     match facade
-        .replayed::<Ledger>(actor, super::LEDGER_CREATE, &probe)
+        .replayed::<Ledger>(actor, super::REHOME_LEDGER, &probe)
         .await
     {
         Ok(None) => Ok(()),
@@ -663,7 +668,7 @@ async fn rehome(
     for index in 0..names.len() {
         replayed.push(
             facade
-                .replayed(actor, super::LEDGER_CREATE, &change(index))
+                .replayed(actor, super::REHOME_LEDGER, &change(index))
                 .await?,
         );
     }
@@ -1630,22 +1635,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// WP-7.10: an import needs `catalog.write` and `policy.push` on the zone; either alone is
-    /// refused before the archive is read.
+    /// WP-7.10: an import needs `zones.write` and `policy.push` on the zone; either alone, and
+    /// today's `catalog.write` in place of `zones.write`, is refused before the archive is read.
     #[tokio::test]
-    async fn an_import_needs_catalog_write_and_policy_push() {
+    async fn an_import_needs_zones_write_and_policy_push() {
         use permguard_core::authz::Selector as Granted;
         use permguard_host::authz::PublicGrant;
 
         let mut fixture = fixture("authz");
         let check = under(&fixture.ring);
-        for operation in [operations::CATALOG_WRITE, operations::POLICY_PUSH] {
+        for held in [
+            &[operations::ZONES_WRITE][..],
+            &[operations::POLICY_PUSH],
+            &[operations::CATALOG_WRITE, operations::POLICY_PUSH],
+        ] {
             fixture.target.authorization =
                 Arc::new(permguard_host::composition::Authorization::public_only(&[
-                    PublicGrant::new(
-                        &[operation],
-                        Granted::parse("plane/control/*").expect("a selector"),
-                    ),
+                    PublicGrant::new(held, Granted::parse("plane/control/*").expect("a selector")),
                 ]));
             let refused = import_with(
                 &fixture.target,
@@ -1656,7 +1662,7 @@ mod tests {
             )
             .await
             .expect_err("one grant alone");
-            assert_eq!(status(refused), 403, "{operation}");
+            assert_eq!(status(refused), 403, "{held:?}");
         }
     }
 

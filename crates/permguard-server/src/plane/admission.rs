@@ -304,8 +304,24 @@ mod tests {
             .expect("the import route");
         assert_eq!(
             import.requires,
-            Requirement::All(vec!["catalog.write".to_owned(), "policy.push".to_owned()])
+            Requirement::All(vec!["zones.write".to_owned(), "policy.push".to_owned()])
         );
+        // A zone is the platform's to create, rename, delete and import into (`zone-manager`).
+        let zones = routes_of("control");
+        for (method, path) in [
+            (Some(Method::POST), "/catalog/v1/zones"),
+            (Some(Method::PATCH), "/catalog/v1/zones/{zone}"),
+            (Some(Method::DELETE), "/catalog/v1/zones/{zone}"),
+            (None, "/permguard.control.v1.ZoneCatalog/CreateZone"),
+            (None, "/permguard.control.v1.ZoneCatalog/RenameZone"),
+            (None, "/permguard.control.v1.ZoneCatalog/DeleteZone"),
+        ] {
+            let route = zones
+                .iter()
+                .find(|route| route.method == method && route.path == path)
+                .unwrap_or_else(|| panic!("{path}"));
+            assert_eq!(route.requires, Requirement::of("zones.write"), "{path}");
+        }
         assert!(
             routes_of("every surface").is_empty(),
             "open routes are not admitted here"

@@ -378,9 +378,8 @@ impl HostLog {
         let Some(keys) = decided.keys.clone().or_else(|| self.keys()) else {
             return Ok((Written::Refused(NO_ZONE_KEYS.to_owned()), None));
         };
-        let resource = Resource::ledger(
-            crate::PLANE,
-            permguard_core::identifier::Tenant::Application,
+        let resource = crate::authz::gate::ledger_resource(
+            crate::authz::gate::ZONE_TENANT,
             decided.zone_id,
             decided.ledger_id,
         );
@@ -846,18 +845,10 @@ mod pressure_tests {
             },
             Metrics::none(),
         );
-        let one = Resource::ledger(
-            crate::PLANE,
-            permguard_core::identifier::Tenant::Application,
-            "zone",
-            "one",
-        );
-        let two = Resource::ledger(
-            crate::PLANE,
-            permguard_core::identifier::Tenant::Application,
-            "zone",
-            "two",
-        );
+        let one =
+            crate::authz::gate::ledger_resource(crate::authz::gate::ZONE_TENANT, "zone", "one");
+        let two =
+            crate::authz::gate::ledger_resource(crate::authz::gate::ZONE_TENANT, "zone", "two");
         assert_eq!(log.unrecordable(), None, "nothing recorded yet");
 
         let full = permguard_core::codes::stream::SPOOL_FULL;
@@ -910,12 +901,8 @@ mod pressure_tests {
             },
             Metrics::none(),
         );
-        let one = Resource::ledger(
-            crate::PLANE,
-            permguard_core::identifier::Tenant::Application,
-            "zone",
-            "one",
-        );
+        let one =
+            crate::authz::gate::ledger_resource(crate::authz::gate::ZONE_TENANT, "zone", "one");
         assert_eq!(log.pressure_of(&one, &one.to_string()), None);
         let appended = |log: &HostLog| lock(&log.pressure)[&one.to_string()].appended;
         // Two appends charged; the first ended, the second is still under way.

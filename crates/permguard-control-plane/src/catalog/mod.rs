@@ -112,6 +112,7 @@ mod window_tests {
 
 pub mod archives;
 pub mod exports;
+pub mod gate;
 pub mod imports;
 pub mod ledgers;
 pub mod serving;
@@ -171,54 +172,70 @@ pub struct CatalogFacade {
 /// The domain of the catalog's mutations (WP-7.3a): what recovery asks of zones and ledgers.
 pub const CATALOG_DOMAIN: &str = "catalog";
 
-/// One catalog mutation: its operation, the phased audit action the transaction writes, and the
-/// plain action its refusal is recorded under.
+/// One catalog mutation: its operation, the phased audit action the transaction writes, the
+/// plain action its refusal is recorded under, and the operation the change, and so a repeat of
+/// it, is authorized under.
 #[derive(Debug, Clone, Copy)]
 pub struct Mutation {
     pub operation: &'static str,
     pub action: &'static str,
     pub refused: &'static str,
+    pub authorized: &'static str,
 }
 
 pub(crate) const ZONE_CREATE: Mutation = Mutation {
     operation: "catalog.zone.create",
     action: "catalog.zone.created",
     refused: "zone.create.refused",
+    authorized: permguard_core::authz::operations::ZONES_WRITE,
 };
 pub(crate) const ZONE_RENAME: Mutation = Mutation {
     operation: "catalog.zone.rename",
     action: "catalog.zone.renamed",
     refused: "zone.rename.refused",
+    authorized: permguard_core::authz::operations::ZONES_WRITE,
 };
 pub(crate) const ZONE_DELETE: Mutation = Mutation {
     operation: "catalog.zone.delete",
     action: "catalog.zone.deleted",
     refused: "zone.delete.refused",
+    authorized: permguard_core::authz::operations::ZONES_WRITE,
+};
+/// A ledger a re-home creates: journalled as a ledger's creation, authorized as the import that
+/// makes it, under `zones.write` on its zone (with `policy.push`, checked by the import first).
+pub(crate) const REHOME_LEDGER: Mutation = Mutation {
+    authorized: permguard_core::authz::operations::ZONES_WRITE,
+    ..LEDGER_CREATE
 };
 pub(crate) const LEDGER_CREATE: Mutation = Mutation {
     operation: "catalog.ledger.create",
     action: "catalog.ledger.created",
     refused: "ledger.create.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
 };
 pub(crate) const LEDGER_RENAME: Mutation = Mutation {
     operation: "catalog.ledger.rename",
     action: "catalog.ledger.renamed",
     refused: "ledger.rename.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
 };
 pub(crate) const LEDGER_DELETE: Mutation = Mutation {
     operation: "catalog.ledger.delete",
     action: "catalog.ledger.deleted",
     refused: "ledger.delete.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
 };
 pub(crate) const LEDGER_ARCHIVE: Mutation = Mutation {
     operation: "catalog.ledger.archive",
     action: "catalog.ledger.archived",
     refused: "ledger.archive.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
 };
 pub(crate) const LEDGER_RESTORE: Mutation = Mutation {
     operation: "catalog.ledger.restore",
     action: "catalog.ledger.restored",
     refused: "ledger.restore.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
 };
 
 /// What a caller asks of one catalog mutation (WP-7.3a): its idempotency key, and the request as
@@ -428,36 +445,16 @@ pub fn recovered(
     }
 }
 
-/// The resource of this plane, and of its zones and ledgers, in the Host's tree.
-pub(crate) fn plane_resource() -> permguard_core::authz::Resource {
-    permguard_core::authz::Resource::plane(crate::PLANE)
-}
-
-pub fn zone_resource(zone_id: &str) -> permguard_core::authz::Resource {
-    permguard_core::authz::Resource::zone(
-        crate::PLANE,
-        permguard_core::identifier::Tenant::Application,
-        zone_id,
-    )
-}
+pub use gate::{ZONE_TENANT, ledger_resource, plane_resource, zone_resource};
 
 /// The resource of a record a change named by its target ([`target`]): a zone, or a ledger in
 /// one; anything else, the Plane.
 fn target_resource(target: &str) -> permguard_core::authz::Resource {
     match target.split('/').collect::<Vec<_>>().as_slice() {
-        ["zone", zone] => zone_resource(zone),
-        ["ledger", zone, ledger] => ledger_resource(zone, ledger),
+        ["zone", zone] => zone_resource(ZONE_TENANT, zone),
+        ["ledger", zone, ledger] => ledger_resource(ZONE_TENANT, zone, ledger),
         _ => plane_resource(),
     }
-}
-
-pub fn ledger_resource(zone_id: &str, ledger_id: &str) -> permguard_core::authz::Resource {
-    permguard_core::authz::Resource::ledger(
-        crate::PLANE,
-        permguard_core::identifier::Tenant::Application,
-        zone_id,
-        ledger_id,
-    )
 }
 
 impl CatalogFacade {
@@ -551,7 +548,7 @@ impl CatalogFacade {
         // Retry): on the record that answer names, as the change itself was.
         self.authorize(
             actor,
-            permguard_core::authz::operations::CATALOG_WRITE,
+            mutation.authorized,
             &target_resource(&answered.target()),
         )?;
         Ok(Some(answered))
@@ -683,60 +680,39 @@ impl CatalogFacade {
             .map_err(Into::into)
     }
 
-    /// Resolves a zone named by id or name, authorization first (owner decision, 2026-10-06):
-    /// a caller with nothing for `operation` under this plane is refused before any lookup; the
-    /// resolved zone is then authorized exactly, and a name that resolves to nothing is answered
-    /// as out of scope unless the caller's grants cover the whole plane.
+    /// The gate every call of this catalog passes: the call's resource checked before the zone is
+    /// read ([`gate`]).
+    fn gate(&self) -> gate::Gate<'_> {
+        gate::Gate {
+            authorization: &self.authorization,
+            catalog: self.catalog.as_ref(),
+        }
+    }
+
+    /// The zone `zone` names, by id or by name, once `actor` is authorized for `operation` on it.
     pub(crate) fn resolve_zone(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: &str,
     ) -> Result<Zone, crate::refusal::Refusal> {
-        let plane = plane_resource();
-        self.authorization.may_act_under(actor, operation, &plane)?;
-        match self.catalog.get_zone(&Selector::parse(zone)) {
-            Ok(found) => {
-                self.authorize(actor, operation, &zone_resource(&found.id))?;
-                Ok(found)
-            }
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &plane)?;
-                Err(api_error(error).into())
-            }
-            Err(error) => Err(api_error(error).into()),
-        }
+        self.gate().zone(actor, operation, zone, gate::Reach::Zone)
     }
 
-    /// Resolves a zone whose children `actor` may reach for `operation`: the zone itself need
-    /// not be granted, a grant on one of its ledgers is enough to name it.
+    /// The zone `zone` names, once `actor` is authorized for `operation` on something in it: the
+    /// zone itself need not be granted, a grant on one of its ledgers is enough to name it.
     pub(crate) fn resolve_zone_for_children(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: &str,
     ) -> Result<Zone, crate::refusal::Refusal> {
-        let plane = plane_resource();
-        self.authorization.may_act_under(actor, operation, &plane)?;
-        match self.catalog.get_zone(&Selector::parse(zone)) {
-            Ok(found) => {
-                self.authorization
-                    .may_act_under(actor, operation, &zone_resource(&found.id))?;
-                Ok(found)
-            }
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &plane)?;
-                Err(api_error(error).into())
-            }
-            Err(error) => Err(api_error(error).into()),
-        }
+        self.gate()
+            .zone(actor, operation, zone, gate::Reach::Within)
     }
 
-    /// Resolves a ledger of a zone, both by id or name, the same way: the exact ledger is
-    /// authorized, and a ledger name that resolves to nothing is out of scope unless the caller
-    /// covers the whole zone.
+    /// The zone and the ledger they name, by id or by name, once `actor` is authorized for
+    /// `operation` on that ledger exactly.
     pub(crate) fn resolve_ledger(
         &self,
         actor: &permguard_core::authz::Actor,
@@ -744,23 +720,7 @@ impl CatalogFacade {
         zone: &str,
         ledger: &str,
     ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
-        let zone = self.resolve_zone_for_children(actor, operation, zone)?;
-        let scope = zone_resource(&zone.id);
-        match self
-            .catalog
-            .get_ledger(&Selector::Id(zone.id.clone()), &Selector::parse(ledger))
-        {
-            Ok(found) => {
-                self.authorize(actor, operation, &ledger_resource(&zone.id, &found.id))?;
-                Ok((zone, found))
-            }
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &scope)?;
-                Err(api_error(error).into())
-            }
-            Err(error) => Err(api_error(error).into()),
-        }
+        self.gate().ledger(actor, operation, zone, ledger)
     }
 }
 

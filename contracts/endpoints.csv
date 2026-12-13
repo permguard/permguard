@@ -7,12 +7,12 @@ data,public keys,GET,/data-plane/v1/keys,no,,
 data,temporal events,POST,/temporal/v1alpha1/events,access token,event.submit,plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
 data,temporal events,GET,/temporal/v1alpha1/zones/{zone}/ledgers/{ledger}/signers,no,,
 control,catalog,GET,/catalog/v1/zones,access token,catalog.read,plane/control
-control,catalog,POST,/catalog/v1/zones,access token,catalog.write,plane/control
+control,catalog,POST,/catalog/v1/zones,access token,zones.write,plane/control
 control,catalog,GET,/catalog/v1/zones/{zone},access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
-control,catalog,PATCH,/catalog/v1/zones/{zone},access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
-control,catalog,DELETE,/catalog/v1/zones/{zone},access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,PATCH,/catalog/v1/zones/{zone},access token,zones.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,DELETE,/catalog/v1/zones/{zone},access token,zones.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
 control,catalog,POST,/catalog/v1/zones/{zone}/export,access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
-control,catalog,POST,/catalog/v1/zones/{zone}/import,access token,catalog.write + policy.push,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
+control,catalog,POST,/catalog/v1/zones/{zone}/import,access token,zones.write + policy.push,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
 control,catalog,GET,/catalog/v1/zones/{zone}/ledgers,access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
 control,catalog,POST,/catalog/v1/zones/{zone}/ledgers,access token,catalog.write,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>
 control,catalog,GET,/catalog/v1/zones/{zone}/ledgers/{ledger},access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>

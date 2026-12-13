@@ -189,9 +189,8 @@ impl Imported {
                     Arc::new(Mutex::new(Ledger {
                         zone: zone.to_owned(),
                         ledger: ledger.to_owned(),
-                        resource: Resource::ledger(
-                            "data",
-                            permguard_core::identifier::Tenant::Application,
+                        resource: crate::authz::gate::ledger_resource(
+                            crate::authz::gate::ZONE_TENANT,
                             zone,
                             ledger,
                         ),

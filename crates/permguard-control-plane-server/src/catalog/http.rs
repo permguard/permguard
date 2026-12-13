@@ -2543,6 +2543,7 @@ mod tests {
         assert_eq!(
             named.0.lock().expect("lock").clone(),
             Some(super::super::ledger_resource(
+                super::super::ZONE_TENANT,
                 zone["id"].as_str().expect("an id"),
                 ledger["id"].as_str().expect("an id")
             )),

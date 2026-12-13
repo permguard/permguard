@@ -15,7 +15,7 @@ pub mod mirror;
 use permguard_core::keys::PublicSet as _;
 use std::sync::Arc;
 
-use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_core::catalog::{Catalog, Selector};
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics, SECONDS};
 use permguard_core::{ApiError, Disclosure, ErrorClass, Subject};
@@ -180,6 +180,8 @@ impl NotpFacade {
         )
     }
 
+    /// The two stages under `operation`, through the catalog's gate: the call's ledger resource
+    /// checked before the zone is read ([`crate::catalog::gate`]).
     fn authorize_as(
         &self,
         actor: &permguard_core::authz::Actor,
@@ -187,49 +189,12 @@ impl NotpFacade {
         zone: &str,
         ledger: &str,
     ) -> Result<(), crate::refusal::Refusal> {
-        use permguard_core::authz::Resource;
-
-        let plane = Resource::plane(crate::PLANE);
-        self.authorization.may_act_under(actor, operation, &plane)?;
-        let zone = match self.catalog.get_zone(&Selector::parse(zone)) {
-            Ok(zone) => zone,
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &plane)?;
-                return Err(crate::catalog::api_error(error).into());
-            }
-            Err(error) => return Err(crate::catalog::api_error(error).into()),
-        };
-        let scope = Resource::zone(
-            crate::PLANE,
-            permguard_core::identifier::Tenant::Application,
-            &zone.id,
-        );
-        self.authorization.may_act_under(actor, operation, &scope)?;
-        match self
-            .catalog
-            .get_ledger(&Selector::Id(zone.id.clone()), &Selector::parse(ledger))
-        {
-            Ok(found) => self
-                .authorization
-                .authorize(
-                    actor,
-                    operation,
-                    &Resource::ledger(
-                        crate::PLANE,
-                        permguard_core::identifier::Tenant::Application,
-                        &zone.id,
-                        &found.id,
-                    ),
-                )
-                .map_err(Into::into),
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &scope)?;
-                Err(crate::catalog::api_error(error).into())
-            }
-            Err(error) => Err(crate::catalog::api_error(error).into()),
+        crate::catalog::gate::Gate {
+            authorization: &self.authorization,
+            catalog: self.catalog.as_ref(),
         }
+        .ledger(actor, operation, zone, ledger)
+        .map(|_| ())
     }
 
     /// Counts one finished operation and observes how long it took. The
@@ -899,6 +864,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use permguard_core::catalog::CatalogError;
     use permguard_core::keys::{Jwk, KeyId, KeyManager, Maintenance, PublicSet, Sign, Signature};
     use permguard_core::time::Clock as _;
     use permguard_host::composition::{CONTROL_ATTEST, Declaration, HeadStatementV1, Host};

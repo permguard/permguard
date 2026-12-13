@@ -7,9 +7,12 @@
 //! drift apart on semantics, auditing or errors. Anything a transport needs beyond `Result` — a
 //! status code, a metadata key — is the server package's `wire`'s business.
 //!
-//! Authorization comes first (WP-2.4): `catalog.read` or `catalog.write` on the plane for what
-//! creates or lists, on the exact zone for what names one; the facade resolves a name only after
-//! the caller is known to hold something here, and never discloses what lies outside its grants.
+//! Authorization comes first (WP-2.4): a zone is the platform's to create, rename and delete,
+//! under `zones.write` (`req1-iam-community.md` Roles, `zone-manager`): on every native resource
+//! of the tenant it is created under for a creation, whose id the catalog makes only then, and on
+//! the exact zone for what names one; `catalog.read` lists and reads. The facade resolves a name
+//! only after the caller is known to hold something here, and never discloses what lies outside
+//! its grants ([`super::gate`]).
 
 use permguard_core::Zone;
 use permguard_core::authz::{Actor, operations};
@@ -26,7 +29,12 @@ pub async fn create(
     name: &str,
     idempotency: &Idempotency,
 ) -> Result<Zone, Refusal> {
-    facade.authorize(actor, operations::CATALOG_WRITE, &plane_resource())?;
+    facade.authorization.authorize_native(
+        actor,
+        operations::ZONES_WRITE,
+        crate::PLANE,
+        super::ZONE_TENANT,
+    )?;
     let change = super::Change {
         idempotency,
         request: serde_json::json!({ "name": name }),
@@ -62,7 +70,11 @@ pub fn list(
         .into_iter()
         .filter(|zone| {
             facade
-                .authorize(actor, operations::CATALOG_READ, &zone_resource(&zone.id))
+                .authorize(
+                    actor,
+                    operations::CATALOG_READ,
+                    &zone_resource(super::ZONE_TENANT, &zone.id),
+                )
                 .is_ok()
         })
         .map(Zone::public)
@@ -100,11 +112,11 @@ pub async fn rename(
     // renamed (after the review); the admission check comes first, as it does for a lookup.
     facade
         .authorization
-        .may_act_under(actor, operations::CATALOG_WRITE, &plane_resource())?;
+        .may_act_under(actor, operations::ZONES_WRITE, &plane_resource())?;
     if let Some(done) = facade.replayed(actor, super::ZONE_RENAME, &change).await? {
         return Ok(Zone::public(done));
     }
-    let resolved = facade.resolve_zone(actor, operations::CATALOG_WRITE, zone)?;
+    let resolved = facade.resolve_zone(actor, operations::ZONES_WRITE, zone)?;
     // A rename to the name it has, at the revision expected, changes nothing: the zone is answered
     // as it is, its revision unmoved and nothing recorded as applied (BUG-0147). At another
     // revision the store refuses it, as it refuses any change.
@@ -150,11 +162,11 @@ pub async fn delete(
     // A retry learns the first answer before the zone, which that answer deleted, is resolved.
     facade
         .authorization
-        .may_act_under(actor, operations::CATALOG_WRITE, &plane_resource())?;
+        .may_act_under(actor, operations::ZONES_WRITE, &plane_resource())?;
     if let Some(done) = facade.replayed(actor, super::ZONE_DELETE, &change).await? {
         return Ok(Zone::public(done));
     }
-    let resolved = facade.resolve_zone(actor, operations::CATALOG_WRITE, zone)?;
+    let resolved = facade.resolve_zone(actor, operations::ZONES_WRITE, zone)?;
     let id = Selector::Id(resolved.id.clone());
     facade
         .mutate(

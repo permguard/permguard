@@ -112,7 +112,7 @@ pub fn list(
                 .authorize(
                     actor,
                     operations::CATALOG_READ,
-                    &ledger_resource(&resolved.id, &ledger.id),
+                    &ledger_resource(super::ZONE_TENANT, &resolved.id, &ledger.id),
                 )
                 .is_ok()
         })
@@ -138,10 +138,14 @@ pub fn get_served(
         .host
         .as_ref()
         .map(|host| {
-            host.serving_members(&super::ledger_resource(&zone.id, &ledger.id))
-                .into_iter()
-                .map(super::serving::ServingMember::from)
-                .collect()
+            host.serving_members(&super::ledger_resource(
+                super::ZONE_TENANT,
+                &zone.id,
+                &ledger.id,
+            ))
+            .into_iter()
+            .map(super::serving::ServingMember::from)
+            .collect()
         })
         .unwrap_or_default();
     Ok(super::serving::LedgerServed {

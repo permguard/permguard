@@ -192,7 +192,7 @@ pub async fn zone(facade: &CatalogFacade, actor: &Actor, zone: &str) -> Result<E
         facade.authorize(
             actor,
             operations::CATALOG_READ,
-            &super::ledger_resource(&zone.id, &ledger.id),
+            &super::ledger_resource(super::ZONE_TENANT, &zone.id, &ledger.id),
         )?;
     }
     let exported = facade.exports()?.archive(&zone, &ledgers)?;

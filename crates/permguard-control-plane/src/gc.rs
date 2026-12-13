@@ -893,13 +893,7 @@ fn report_of(pass: &Pass) -> permguard_host::gc::Report {
             .collect()
     };
     let resource = |zone: &str, ledger: &str| {
-        permguard_core::authz::Resource::ledger(
-            crate::PLANE,
-            permguard_core::identifier::Tenant::Application,
-            zone,
-            ledger,
-        )
-        .to_string()
+        crate::catalog::ledger_resource(crate::catalog::ZONE_TENANT, zone, ledger).to_string()
     };
     let mut report = Report {
         resumes_at: pass.outcome.resumes_at.as_ref().map(|at| {

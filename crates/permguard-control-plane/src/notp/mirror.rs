@@ -91,9 +91,8 @@ impl TaskHandler for Mirror {
                 request.zone, request.ledger, context.resource
             ),
         };
-        if !reading.contains(&Resource::ledger(
-            crate::PLANE,
-            permguard_core::identifier::Tenant::Application,
+        if !reading.contains(&crate::catalog::ledger_resource(
+            crate::catalog::ZONE_TENANT,
             &request.zone,
             &request.ledger,
         )) {
@@ -184,9 +183,8 @@ impl Mirror {
                         > (after.zone_id.as_str(), after.ledger_id.as_str())
                 });
                 if past
-                    && under.contains(&Resource::ledger(
-                        crate::PLANE,
-                        permguard_core::identifier::Tenant::Application,
+                    && under.contains(&crate::catalog::ledger_resource(
+                        crate::catalog::ZONE_TENANT,
                         &zone.id,
                         &ledger.id,
                     ))
@@ -204,9 +202,8 @@ impl Mirror {
         if let Some(held) = held {
             let mut gone_ledgers = Vec::new();
             for ids in held {
-                if !under.contains(&Resource::ledger(
-                    crate::PLANE,
-                    permguard_core::identifier::Tenant::Application,
+                if !under.contains(&crate::catalog::ledger_resource(
+                    crate::catalog::ZONE_TENANT,
                     &ids.zone_id,
                     &ids.ledger_id,
                 )) {

@@ -300,9 +300,8 @@ impl HostLedger {
         let runs = read_runs(&directory)?;
         let (index, loaded) = Index::detached(directory.join(INDEXES_DIR))?;
         let mut held = Self {
-            resource: Resource::ledger(
-                crate::PLANE,
-                permguard_core::identifier::Tenant::Application,
+            resource: crate::authz::gate::ledger_resource(
+                crate::authz::gate::ZONE_TENANT,
                 zone,
                 ledger,
             ),

@@ -45,11 +45,11 @@ The **State** cell is one of:
 
 | Command              | Grant           | State   | Why                                                                                                  |
 | -------------------- | --------------- | ------- | ---------------------------------------------------------------------------------------------------- |
-| `zones create`       | `catalog.write` | present |                                                                                                      |
+| `zones create`       | `zones.write`   | present |                                                                                                      |
 | `zones list`         | `catalog.read`  | present |                                                                                                      |
 | `zones get`          | `catalog.read`  | present |                                                                                                      |
-| `zones update`       | `catalog.write` | present |                                                                                                      |
-| `zones delete`       | `catalog.write` | present |                                                                                                      |
+| `zones update`       | `zones.write`   | present |                                                                                                      |
+| `zones delete`       | `zones.write`   | present |                                                                                                      |
 | `ledgers create`     | `catalog.write` | present |                                                                                                      |
 | `ledgers list`       | `catalog.read`  | present |                                                                                                      |
 | `ledgers get`        | `catalog.read`  | present |                                                                                                      |

@@ -71,7 +71,7 @@ pub(crate) fn on_ledger(
     authorization.authorize(
         actor,
         operations::EVIDENCE_READ,
-        &crate::catalog::ledger_resource(zone_id, ledger_id),
+        &crate::catalog::ledger_resource(crate::catalog::ZONE_TENANT, zone_id, ledger_id),
     )
 }
 

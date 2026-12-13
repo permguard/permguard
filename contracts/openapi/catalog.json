@@ -206,7 +206,7 @@
           "plane": "control",
           "category": "catalog",
           "credential": "access token",
-          "operation": "catalog.write",
+          "operation": "zones.write",
           "target": "plane/control"
         },
         "parameters": [
@@ -420,7 +420,7 @@
           "plane": "control",
           "category": "catalog",
           "credential": "access token",
-          "operation": "catalog.write",
+          "operation": "zones.write",
           "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         },
         "parameters": [
@@ -560,7 +560,7 @@
           "plane": "control",
           "category": "catalog",
           "credential": "access token",
-          "operation": "catalog.write",
+          "operation": "zones.write",
           "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       }
@@ -1729,7 +1729,7 @@
       "post": {
         "operationId": "importArchive",
         "summary": "Import an archive",
-        "description": "Under `catalog.write` and `policy.push` on the zone (WP-7.10): an archive another Host exported, verified whole from that Host's keys bundle and identity pin before anything is written. `archive` keeps it verbatim as foreign evidence under a name, never served; `re-home` creates a new ledger per source ledger, its provenance in its record, its objects landed and no ref: it serves once an operator pushes a head. Nothing an import writes replaces anything.",
+        "description": "Under `zones.write` and `policy.push` on the zone (WP-7.10): an archive another Host exported, verified whole from that Host's keys bundle and identity pin before anything is written. `archive` keeps it verbatim as foreign evidence under a name, never served; `re-home` creates a new ledger per source ledger, its provenance in its record, its objects landed and no ref: it serves once an operator pushes a head. Nothing an import writes replaces anything.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1842,7 +1842,7 @@
           "plane": "control",
           "category": "catalog",
           "credential": "access token",
-          "operation": "catalog.write + policy.push",
+          "operation": "zones.write + policy.push",
           "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         },
         "parameters": [

@@ -459,4 +459,85 @@ mod tests {
             }
         }
     }
+
+    /// The idempotency key of a change is passed through the same way on both transports, the
+    /// `Idempotency-Key` header over REST and `idempotency_key` over gRPC: the same key with the
+    /// same request learns the first answer, the same key with another request is refused
+    /// `idempotency_conflict` with the same class, whichever transport carried it.
+    #[tokio::test]
+    async fn test_a_retry_key_is_passed_through_the_same_way_on_both_transports() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use http_body_util::BodyExt as _;
+        use tower::ServiceExt as _;
+
+        use crate::v1;
+        use crate::v1::zone_catalog_server::ZoneCatalog as _;
+
+        let facade = facade("retry-key");
+        let rest = |name: &str, key: &str| {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/catalog/v1/zones")
+                .header("content-type", "application/json")
+                .header("idempotency-key", key)
+                .body(Body::from(serde_json::json!({ "name": name }).to_string()))
+                .expect("the request builds");
+            let routed = routed(facade.clone());
+            async move {
+                let answer = routed.oneshot(request).await.expect("the router answers");
+                let status = answer.status().as_u16();
+                let bytes = answer
+                    .into_body()
+                    .collect()
+                    .await
+                    .expect("the body reads")
+                    .to_bytes();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+                (status, body)
+            }
+        };
+        let grpc = |name: &str, key: &str| {
+            let request = anonymous_request(v1::CreateZoneRequest {
+                name: name.to_owned(),
+                idempotency_key: key.to_owned(),
+            });
+            let served = crate::served::Served(facade.clone());
+            async move { served.create_zone(request).await }
+        };
+
+        let (status, first) = rest("billing", "retry-rest").await;
+        assert!((200..300).contains(&status), "{first}");
+        let (status, again) = rest("billing", "retry-rest").await;
+        assert!((200..300).contains(&status), "{again}");
+        assert_eq!(again["id"], first["id"], "the first answer, once applied");
+
+        let first = grpc("payments", "retry-grpc")
+            .await
+            .expect("created")
+            .into_inner();
+        let again = grpc("payments", "retry-grpc")
+            .await
+            .expect("the first answer")
+            .into_inner();
+        assert_eq!(
+            again.zone.as_ref().map(|zone| &zone.id),
+            first.zone.as_ref().map(|zone| &zone.id),
+            "the first answer, once applied"
+        );
+
+        let (status, body) = rest("other", "retry-rest").await;
+        let http = (
+            status,
+            body["class"].as_str().unwrap_or_default().to_owned(),
+            body["code"].as_str().unwrap_or_default().to_owned(),
+        );
+        let refused = grpc("other", "retry-grpc")
+            .await
+            .expect_err("another request under the key");
+        let (grpc_code, grpc_class, grpc_code_name) = raw::grpc(refused);
+        assert_eq!(http.2, "idempotency_conflict", "{body}");
+        assert_eq!((&http.1, &http.2), (&grpc_class, &grpc_code_name));
+        assert_statuses("a key reused", &http.1, &http.2, http.0, grpc_code);
+    }
 }

@@ -255,6 +255,51 @@ impl Authorization {
         Err(actor.without_grant_for(operation))
     }
 
+    /// Whether `actor` may do `operation` on every native resource of `tenant` on `plane`, whole:
+    /// one element of its token, or one public grant, whose selector covers
+    /// `plane/<plane>/tenant/<tenant>/profile/native/*`. What creating a zone asks, whose id the
+    /// Control Plane makes only then: `plane/control/*` covers it, and so does the management
+    /// entry's `…/tenant/<tenant>/profile/native/*` (Extension points for Enterprise, Zone
+    /// creation), while a grant on one zone of the tenant does not.
+    pub fn authorize_native(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        plane: &str,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<(), AccessDenial> {
+        actor.principal()?;
+        let native = Selector::Native {
+            plane: plane.to_owned(),
+            tenant,
+        };
+        let root = Resource::plane_tenant(plane, tenant);
+        if Self::token_decides(actor, operation, |grant| {
+            // The Plane serving it and the tenant containing it, then one element covering it.
+            grant.check_anywhere_under(operation, &root)?;
+            grant
+                .details
+                .iter()
+                .any(|detail| detail.actions.contains(operation) && detail.selector.covers(&native))
+                .then_some(())
+                .ok_or(TokenRefusal::NotGranted)
+        })?
+        .is_some()
+            || self
+                .bootstrap_reaches(actor, || per_host_reach(operation, &root))
+                .is_some()
+            || self.public.allows().iter().any(|allow| {
+                allow.principal == Principal::Anonymous
+                    && allow.operation == operation
+                    && allow.resource_type == permguard_core::authz::resource_types::ANY
+                    && allow.selector.covers(&native)
+            })
+        {
+            return Ok(());
+        }
+        Err(actor.without_grant_for(operation))
+    }
+
     /// The first stage of a lookup by name: whether `actor` holds anything for `operation` at or
     /// under `scope`. A caller with nothing there is refused before any resource is resolved.
     pub fn may_act_under(
@@ -372,6 +417,74 @@ mod tests {
 
     /// `2-security/8` Authorization: a token decides alone, within its scopes, and a public grant
     /// never widens it.
+    /// Every native resource of a tenant is held whole or not at all: `plane/control/*` and the
+    /// tenant's `…/profile/native/*` hold it, one zone of the tenant, another tenant, another
+    /// Plane and another operation do not, and a public grant decides the same way.
+    #[test]
+    fn a_tenants_native_resources_are_held_whole_or_not_at_all() {
+        use permguard_core::identifier::Tenant;
+
+        let closed = Authorization::closed();
+        let application = Tenant::Application;
+        let creates = |selector: &str| {
+            closed.authorize_native(
+                &token(&[operations::ZONES_WRITE], selector),
+                operations::ZONES_WRITE,
+                "control",
+                application,
+            )
+        };
+        for holds in [
+            "plane/control/*",
+            "plane/control/tenant/application/*",
+            "plane/control/tenant/application/profile/native/*",
+        ] {
+            assert!(creates(holds).is_ok(), "{holds}");
+        }
+        for short in [
+            "plane/control/tenant/application/profile/native/zone/z1/*",
+            "plane/control/tenant/0198f2aa-0000-7000-8000-000000000099/profile/native/*",
+            "plane/data/*",
+            "plane/control/tenant/application",
+        ] {
+            assert_eq!(
+                creates(short).expect_err(short).http_status(),
+                403,
+                "{short}"
+            );
+        }
+        assert!(
+            closed
+                .authorize_native(
+                    &token(&[operations::CATALOG_WRITE], "plane/control/*"),
+                    operations::ZONES_WRITE,
+                    "control",
+                    application,
+                )
+                .is_err(),
+            "another operation"
+        );
+        let public = |selector: &str| {
+            Authorization::public_only(&[PublicGrant::new(
+                &[operations::ZONES_WRITE],
+                Selector::parse(selector).expect("a selector"),
+            )])
+            .authorize_native(
+                &Actor::Anonymous,
+                operations::ZONES_WRITE,
+                "control",
+                application,
+            )
+        };
+        assert!(public("plane/control/tenant/application/profile/native/*").is_ok());
+        assert_eq!(
+            public("plane/control/tenant/application/profile/native/zone/z1/*")
+                .expect_err("one zone")
+                .http_status(),
+            401
+        );
+    }
+
     #[test]
     fn a_token_decides_alone_and_a_public_grant_never_widens_it() {
         let public = Authorization::public_only(&[PublicGrant::new(

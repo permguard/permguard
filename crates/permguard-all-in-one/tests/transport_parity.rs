@@ -358,12 +358,18 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     let catalog =
         permguard_client::catalog::client(&endpoints["control-plane"], &tls, Box::new(Silent))
             .expect("the catalog's client");
-    // The built-in `admin` entry gives `platform-admin`, which reads the catalog and writes no
-    // ledger: the zones it reads are the volume's, none made yet.
+    // The built-in `admin` entry gives `platform-admin`, `zone-manager`'s operations among them:
+    // it creates a zone, `zones.write` on the Control Plane, and reads it back.
+    let zone = catalog
+        .create_zone("billing")
+        .unwrap_or_else(|failure| panic!("a zone over gRPC: {}", failure.detail));
     let zones = catalog
         .list_zones(None, None)
         .unwrap_or_else(|failure| panic!("the zones over gRPC: {}", failure.detail));
-    assert!(zones.is_empty(), "{zones:?}");
+    assert_eq!(
+        zones.iter().map(|found| &found.id).collect::<Vec<_>>(),
+        vec![&zone.id]
+    );
 }
 
 #[test]
