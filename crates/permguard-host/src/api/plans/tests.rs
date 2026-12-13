@@ -11,8 +11,8 @@ use crate::api::status::Assurance;
 use crate::api::testing::{actor, admin, facade, facade_with, grant_to};
 use crate::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS};
 
-const SECOND: &str = "sa:second";
-const THIRD: &str = "sa:third";
+const SECOND: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/second";
+const THIRD: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/third";
 
 fn code(refusal: &Refusal) -> &str {
     refusal.error().expect("a domain refusal").code()
@@ -480,7 +480,11 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
     assert_eq!(offline_planner.to_string(), plan::OFFLINE_PLANNER);
     let offline = issue(&offline_planner, true);
     assert_eq!(offline.approvals_required, 2);
-    let alice = Principal::service_account("https://authority.test", ALICE).expect("a principal");
+    let alice = Principal::of_subject(
+        "https://authority.test",
+        &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{ALICE}"),
+    )
+    .expect("a principal");
     assert_eq!(
         issue(&alice, true).approvals_required,
         1,
@@ -541,7 +545,11 @@ async fn a_receipt_of_another_host_identity_runs_nothing() {
         .expect("the operations ring");
     let now = api.time.now_secs();
     let planner =
-        Principal::service_account("https://authority.test", "planner").expect("a principal");
+        Principal::of_subject(
+            "https://authority.test",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/planner",
+        )
+        .expect("a principal");
     let this = api.identity.as_ref().expect("an identity").host_id();
     let retired = {
         let mut other = this;

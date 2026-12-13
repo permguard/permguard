@@ -911,18 +911,42 @@ pub(crate) mod testing {
         dir
     }
 
+    /// The service account of the tenant `administration` the test caller `name` stands for: its
+    /// name in the characters an identifier takes.
+    pub(crate) fn principal(name: &str) -> Principal {
+        if let Ok(principal) = Principal::of_subject("https://authority.test", name) {
+            return principal;
+        }
+        let segment: String = name
+            .strip_prefix("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/")
+            .unwrap_or(name)
+            .chars()
+            .map(|c| match c {
+                'a'..='z' | '0'..='9' => c,
+                'A'..='Z' => c.to_ascii_lowercase(),
+                _ => '-',
+            })
+            .collect();
+        Principal::of_subject(
+            "https://authority.test",
+            &format!(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/x{segment}"
+            ),
+        )
+        .expect("a principal")
+    }
+
     /// The bearer of a token of the Authority Plane holding `scopes`.
     pub(crate) fn bearer(
         name: &str,
         scopes: Vec<permguard_core::authz::AuthorizationDetail>,
     ) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::service_account(
-                "https://authority.test",
-                name.strip_prefix("sa:").unwrap_or(name),
-            )
-            .expect("a principal"),
+            principal(name),
             permguard_core::authz::TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 details: scopes,
                 audience: "permguard".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
@@ -964,7 +988,7 @@ pub(crate) mod testing {
         bearer(name, scopes)
     }
 
-    pub(crate) const ADMIN: &str = "sa:admin";
+    pub(crate) const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
 
     /// A facade whose administrator's token holds every Host operation, on a volume that
     /// outlives the test (the claim is leaked on purpose: the store keeps the directory open).

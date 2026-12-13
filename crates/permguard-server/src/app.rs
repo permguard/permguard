@@ -175,6 +175,7 @@ impl App {
                         url: source.url,
                         ca: source.ca,
                         allow_http: source.allow_http,
+                        refresh: source.refresh,
                     },
                     crate::authority_refresh::Observing {
                         health: observing.health,

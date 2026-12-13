@@ -964,9 +964,9 @@ mod gate {
     fn auditor() -> Arc<permguard_core::authz::Actor> {
         Arc::new(permguard_core::authz::Actor::Authenticated(
             permguard_core::authz::ActorContext::new(
-                permguard_core::authz::Principal::service_account(
+                permguard_core::authz::Principal::of_subject(
                     "https://authority.test",
-                    "auditor",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/auditor",
                 )
                 .expect("a principal"),
                 permguard_core::authz::Credential::Certificate,

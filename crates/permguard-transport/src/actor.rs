@@ -22,7 +22,8 @@ use http::{Request, Response};
 use tower_service::Service;
 
 use permguard_core::PeerIdentity;
-use permguard_core::authz::{Actor, Authenticator};
+use permguard_core::authz::{Actor, Authenticator, ListenerProfile, Presented};
+use permguard_core::identifier::Identifier;
 
 /// Attaches the actor to every request, or refuses the request when its credential fails.
 #[derive(Clone)]
@@ -31,6 +32,7 @@ pub struct ActorLayer {
     clear_bearer_refused: bool,
     client_authentication: Arc<[String]>,
     anonymous_refused: Option<Arc<[String]>>,
+    serving: Arc<[Identifier]>,
 }
 
 impl ActorLayer {
@@ -41,7 +43,14 @@ impl ActorLayer {
             clear_bearer_refused: false,
             client_authentication: Arc::from(Vec::new()),
             anonymous_refused: None,
+            serving: Arc::from(Vec::new()),
         }
+    }
+
+    /// The identifiers the listener answers as: a token's `aud` must be one of them.
+    pub fn serving(mut self, identifiers: impl IntoIterator<Item = Identifier>) -> Self {
+        self.serving = identifiers.into_iter().collect::<Vec<_>>().into();
+        self
     }
 
     /// Refuses a request that presents neither a certificate nor a bearer token, `401` with the
@@ -83,6 +92,7 @@ impl<S> tower_layer::Layer<S> for ActorLayer {
             clear_bearer_refused: self.clear_bearer_refused,
             client_authentication: Arc::clone(&self.client_authentication),
             anonymous_refused: self.anonymous_refused.clone(),
+            serving: Arc::clone(&self.serving),
         }
     }
 }
@@ -95,6 +105,7 @@ pub struct Actored<S> {
     clear_bearer_refused: bool,
     client_authentication: Arc<[String]>,
     anonymous_refused: Option<Arc<[String]>>,
+    serving: Arc<[Identifier]>,
 }
 
 /// How long a request whose credential names something being fetched waits for it, at most, and
@@ -144,9 +155,17 @@ where
                 });
             }
         };
+        // How the listener proves a caller's key, attached by the transport outside this layer;
+        // a request that carries none is on TLS, the default `client_auth: none`.
+        let profile = request
+            .extensions()
+            .get::<ListenerProfile>()
+            .copied()
+            .unwrap_or_default();
+        let serving = Arc::clone(&self.serving);
         match self
             .authenticator
-            .authenticate(peer.as_deref(), bearer.as_deref())
+            .authenticate(&Presented::new(peer.as_deref(), bearer.as_deref()).on(profile, &serving))
         {
             Ok(Actor::Anonymous)
                 if !client_authenticates
@@ -215,7 +234,10 @@ where
                     {
                         tokio::time::sleep(PENDING_POLL).await;
                         waited += PENDING_POLL;
-                        settled = authenticator.authenticate(peer.as_deref(), bearer.as_deref());
+                        settled = authenticator.authenticate(
+                            &Presented::new(peer.as_deref(), bearer.as_deref())
+                                .on(profile, &serving),
+                        );
                     }
                     match settled {
                         Ok(actor) => {
@@ -374,9 +396,10 @@ mod tests {
     impl Authenticator for Rules {
         fn authenticate(
             &self,
-            peer: Option<&PeerIdentity>,
-            bearer: Option<&str>,
+            presented: &permguard_core::authz::Presented<'_>,
         ) -> Result<Actor, AccessDenial> {
+            let peer = presented.peer;
+            let bearer = presented.bearer;
             match (peer, bearer) {
                 (Some(peer), _) if peer.fingerprint() == "aa" => {
                     Ok(Actor::Authenticated(ActorContext::new(
@@ -395,8 +418,15 @@ mod tests {
                     None,
                 ))),
                 (None, Some("scoped")) => Ok(Actor::Authenticated(ActorContext::of_token(
-                    Principal::service_account("https://authority.test", "billing").expect("p"),
+                    Principal::of_subject(
+                        "https://authority.test",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                    )
+                    .expect("p"),
                     permguard_core::authz::TokenGrant {
+                        tenant: None,
+                        expires_at: u64::MAX,
+                        degraded: false,
                         audience: "permguard".to_owned(),
                         confirmation: permguard_core::authz::Confirmation::Bearer,
                         details: Vec::new(),
@@ -572,15 +602,18 @@ mod tests {
         impl Authenticator for Settling {
             fn authenticate(
                 &self,
-                _peer: Option<&PeerIdentity>,
-                _bearer: Option<&str>,
+                _presented: &permguard_core::authz::Presented<'_>,
             ) -> Result<Actor, AccessDenial> {
                 let asked = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if asked < self.1 {
                     return Err(AccessDenial::pending("a list is being fetched"));
                 }
                 Ok(Actor::Authenticated(ActorContext::new(
-                    Principal::service_account("https://authority.test", "billing").expect("p"),
+                    Principal::of_subject(
+                        "https://authority.test",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                    )
+                    .expect("p"),
                     Credential::Certificate,
                     None,
                 )))

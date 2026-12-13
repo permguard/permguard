@@ -506,6 +506,9 @@ fn bearer(subject: &str, details: &[(&[&str], &str)]) -> Actor {
     Actor::Authenticated(ActorContext::of_token(
         Principal::of_subject("https://authority.example:8443", subject).expect("a principal"),
         TokenGrant {
+            tenant: None,
+            expires_at: u64::MAX,
+            degraded: false,
             audience: AP.to_owned(),
             confirmation: Confirmation::Bearer,
             details: details

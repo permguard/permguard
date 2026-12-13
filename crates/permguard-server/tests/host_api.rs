@@ -23,7 +23,7 @@ use permguard_core::config::{
     SETTING_AUTOGENERATE, SETTING_DEVELOPMENT_MODE, SETTING_WORKING_DIR,
 };
 use permguard_core::{
-    AccessDenial, BuildSettings, Config, Disclosure, Health, Layers, PeerIdentity, ProductIdentity,
+    AccessDenial, BuildSettings, Config, Disclosure, Health, Layers, ProductIdentity,
     ServerContext, Service as _,
 };
 use permguard_host::api::{Assurance, Composition, Effective, HostApi};
@@ -110,6 +110,9 @@ struct Bearers;
 /// The scopes the administrator's token holds: every operation, on the Host.
 fn admin_grant() -> permguard_core::authz::TokenGrant {
     permguard_core::authz::TokenGrant {
+        tenant: None,
+        expires_at: u64::MAX,
+        degraded: false,
         audience: "permguard".to_owned(),
         confirmation: permguard_core::authz::Confirmation::Bearer,
         details: [
@@ -137,20 +140,26 @@ fn admin_grant() -> permguard_core::authz::TokenGrant {
 impl Authenticator for Bearers {
     fn authenticate(
         &self,
-        _peer: Option<&PeerIdentity>,
-        bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<Actor, AccessDenial> {
+        let bearer = presented.bearer;
         match bearer {
             Some(name) => Ok(Actor::Authenticated(ActorContext::of_token(
-                Principal::service_account(
+                Principal::of_subject(
                     "https://authority.test",
-                    name.strip_prefix("sa:").unwrap_or(name),
+                    &format!(
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        name.strip_prefix("sa:").unwrap_or(name)
+                    ),
                 )
                 .expect("a principal"),
                 if name == ADMIN {
                     admin_grant()
                 } else {
                     permguard_core::authz::TokenGrant {
+                        tenant: None,
+                        expires_at: u64::MAX,
+                        degraded: false,
                         audience: "permguard".to_owned(),
                         confirmation: permguard_core::authz::Confirmation::Bearer,
                         details: Vec::new(),
@@ -174,7 +183,10 @@ fn bearer_interceptor(
         .and_then(|value| value.strip_prefix("Bearer "))
         .map(str::to_owned);
     let actor = Bearers
-        .authenticate(None, bearer.as_deref())
+        .authenticate(&permguard_core::authz::Presented::new(
+            None,
+            bearer.as_deref(),
+        ))
         .expect("the test mapper never refuses");
     request.extensions_mut().insert(Arc::new(actor));
     Ok(request)
@@ -3597,9 +3609,9 @@ struct TokenBearers;
 impl Authenticator for TokenBearers {
     fn authenticate(
         &self,
-        peer: Option<&PeerIdentity>,
-        bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<Actor, AccessDenial> {
+        let bearer = presented.bearer;
         // `token:<principal>|<the token's own bytes>`: what follows the bar stands for the token,
         // which no record may carry.
         match bearer
@@ -3607,12 +3619,18 @@ impl Authenticator for TokenBearers {
             .and_then(|rest| rest.split_once('|'))
         {
             Some((name, _token)) => Ok(Actor::Authenticated(ActorContext::of_token(
-                Principal::service_account(
+                Principal::of_subject(
                     "https://authority.test",
-                    name.strip_prefix("sa:").unwrap_or(name),
+                    &format!(
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        name.strip_prefix("sa:").unwrap_or(name)
+                    ),
                 )
                 .expect("a principal"),
                 permguard_core::authz::TokenGrant {
+                    tenant: None,
+                    expires_at: u64::MAX,
+                    degraded: false,
                     audience: "permguard".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Bearer,
                     details: vec![permguard_core::authz::AuthorizationDetail {
@@ -3626,7 +3644,7 @@ impl Authenticator for TokenBearers {
                     list_index: 0,
                 },
             ))),
-            None => Bearers.authenticate(peer, bearer),
+            None => Bearers.authenticate(presented),
         }
     }
 }

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::{Actor, Authenticator as _, Resource};
+use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented, Resource};
 use permguard_core::config::SETTING_WORKING_DIR;
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext, TlsSettings};
 use permguard_host::authz::access_tokens::{TokenAuthenticator, Trust};
@@ -286,6 +286,11 @@ fn serve(
                 permguard_transport::Surface::listener("authority-plane", "127.0.0.1:0", router)
                     .tls(Some(&settings))
                     .authenticator(Some(authenticator))
+                    // Tokens for the Authority Plane: its identifier, from its attestation.
+                    .serving(vec![
+                        permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE)
+                            .expect("an identifier"),
+                    ])
                     .client_authentication(token_paths)
                     .readable_by_anyone(open_paths)
                     .start()
@@ -357,6 +362,7 @@ fn a_verifier_elsewhere_holds_the_key_set_of_a_listener_with_a_client_ca() {
                     url: format!("{scheme}://localhost:{}", address.port()),
                     ca: Some(ca.clone()),
                     allow_http: false,
+                    refresh: Duration::from_secs(30),
                 },
                 permguard_client::authority_refresh::Observing {
                     health: permguard_core::server::Health::default(),
@@ -460,6 +466,15 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         })
         .expect("its access key");
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    // The Data Plane the tokens are asked for: the audience its listener answers as.
+    let audiences =
+        [permguard_core::identifier::Identifier::parse(DATA_PLANE).expect("an identifier")];
+    fn on<'a>(
+        token: Option<&'a str>,
+        audiences: &'a [permguard_core::identifier::Identifier],
+    ) -> Presented<'a> {
+        Presented::new(None, token).on(ListenerProfile::Tls, audiences)
+    }
     let verifier = TokenAuthenticator {
         trust: Arc::clone(&trust) as Arc<dyn Trust>,
         inner: Arc::new(PrincipalMapper::empty()),
@@ -563,7 +578,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         assert!(issued.status.success(), "{scheme}: {issued:?}");
         let token = std::fs::read_to_string(&token_file).expect("the token is written");
         let Actor::Authenticated(context) = verifier
-            .authenticate(None, Some(token.trim()))
+            .authenticate(&on(Some(token.trim()), &audiences))
             .expect("the Host verifies the token")
         else {
             panic!("{scheme}: authenticated");
@@ -772,7 +787,9 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         );
         as_admin(&["authority", "tokens", "revoke", &jti]);
         assert!(
-            verifier.authenticate(None, Some(token.trim())).is_err(),
+            verifier
+                .authenticate(&on(Some(token.trim()), &audiences))
+                .is_err(),
             "{scheme}: a revoked token is refused at once on this Host"
         );
         let invalid = as_admin(&["authority", "tokens", "list", "--status", "invalid"]);
@@ -798,7 +815,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
                 .trim()
                 .to_owned()
         };
-        let verifies = |token: &str| verifier.authenticate(None, Some(token)).is_ok();
+        let verifies = |token: &str| verifier.authenticate(&on(Some(token), &audiences)).is_ok();
 
         // A suspension's tokens end for good: resuming obtains new ones and never brings the
         // old back (BUG-0340).

@@ -34,8 +34,9 @@
 //! ├── tls/ca.crl                            its revocation list, revoking nothing yet
 //! ├── tls/server.{pem,key}                  for localhost, signed by it
 //! ├── tls/client.{pem,key}                  what an operator presents to the administrative surface
-//! └── tls/authority-plane.{pem,key}         the Authority Plane's own attestation, when it runs here
-//!                                           and none is configured: URI SAN [`DEVELOPMENT_AUTHORITY_PLANE`]
+//! └── tls/<space>.{pem,key}                 the attestation of the Host and of each Plane it runs, when
+//!                                           none is configured: its one URI SAN its development
+//!                                           identifier (`permguard_host::attestation`)
 //! ```
 //!
 //! A realm hosts the same `operations/` subsystem under `realms/<name>/operations/`, and — when it
@@ -57,6 +58,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tracing::{info, warn};
 
 use permguard_core::{AuditDestination, Config, SecretProvider};
+use permguard_host::attestation;
 
 /// The `component` every record of provisioning carries.
 const COMPONENT: &str = "provision";
@@ -69,14 +71,6 @@ const SECRET_BYTES: usize = 32;
 /// A year: long enough not to interrupt development, short enough that one which escaped into
 /// something real expires rather than lingering.
 const CERTIFICATE_DAYS: i64 = 365;
-
-/// The identifier the Authority Plane's attestation names when provisioning makes it: the trust
-/// domain `localhost`, the partition `global`, the region `local`.
-pub const DEVELOPMENT_AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
-
-/// Where provisioning writes the Authority Plane's own attestation, below the volume's `tls/`.
-pub const AUTHORITY_PLANE_ATTESTATION: (&str, &str) =
-    ("authority-plane.pem", "authority-plane.key");
 
 /// What a run needs, and where it lives.
 #[derive(Debug, Clone)]
@@ -183,32 +177,71 @@ pub fn prepare(config: &Config) -> Result<()> {
     }
 
     prepare_secrets(config, &volume)?;
-    let attestation = authority_attestation_wanted(config)?;
-    prepare_certificates(config, &volume, attestation)?;
-    if attestation {
-        prepare_authority_attestation(&volume)?;
+    // Beside certificates the volume holds and provisioning did not make, no attestation is
+    // made: the start then names the attestation each Plane lacks.
+    let attestations = if signs_its_own(&volume) {
+        attestations_wanted(config)?
+    } else {
+        Vec::new()
+    };
+    prepare_certificates(config, &volume, !attestations.is_empty())?;
+    for space in attestations {
+        let identifier = space
+            .development_identifier
+            .context("a Plane's development identifier")?;
+        prepare_attestation(&volume, &space, identifier)?;
     }
 
     Ok(())
 }
 
-/// Whether the Authority Plane runs in this process with no attestation of its own configured:
-/// provisioning then makes it one, so it knows its identifier.
-fn authority_attestation_wanted(config: &Config) -> Result<bool> {
-    let hosted = config
-        .setting(permguard_core::config::SETTING_RUNTIME_PLANES)
-        .is_none_or(|planes| {
-            planes
-                .split(',')
-                .map(str::trim)
-                .any(|plane| plane == "authority")
-        });
-    Ok(hosted
-        && permguard_core::planes::settings::plane_attestation(
-            config,
-            permguard_core::planes::settings::PlaneSettingKeys::AUTHORITY,
-        )?
-        .is_none())
+/// The Planes that run in this process with no attestation of their own configured: provisioning
+/// makes each one, so it knows its identifier.
+fn attestations_wanted(config: &Config) -> Result<Vec<attestation::Space>> {
+    let hosted = |plane: &str| {
+        config
+            .setting(permguard_core::config::SETTING_RUNTIME_PLANES)
+            .is_none_or(|planes| planes.split(',').map(str::trim).any(|named| named == plane))
+    };
+    let mut wanted = Vec::new();
+    for plane in ["authority", "control", "data"] {
+        let Some(space) = attestation::Space::of_plane(plane) else {
+            continue;
+        };
+        if hosted(plane)
+            && permguard_core::attestation::Attestation::stated(space.keys, |key| {
+                config.setting(key)
+            })?
+            .is_none()
+        {
+            wanted.push(space);
+        }
+    }
+    Ok(wanted)
+}
+
+/// Writes the Host's own attestation, signed by the local authority, when `autogenerate` allows it
+/// and none is configured: its one URI SAN `…/host/<host_id>`, the Host's identifier in
+/// development. Called once the Host's identity is open, since its name is its `host_id`. Nothing
+/// is made beside certificates the volume holds and provisioning did not make: it never signs
+/// with an authority whose key it does not hold.
+pub fn prepare_host_attestation(config: &Config, host_id: &str) -> Result<()> {
+    if !config.autogenerate()
+        || permguard_core::attestation::Attestation::stated(attestation::HOST.keys, |key| {
+            config.setting(key)
+        })?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let volume = Volume::of(config);
+    if !signs_its_own(&volume) {
+        return Ok(());
+    }
+    create_directory(&volume.tls())?;
+    prepare_certificates(config, &volume, true)?;
+    let identifier = format!("{}/host/{host_id}", attestation::DEVELOPMENT_PREFIX);
+    prepare_attestation(&volume, &attestation::HOST, &identifier)
 }
 
 /// Writes the secrets the configuration names and the store does not have.
@@ -378,17 +411,28 @@ fn authority_params() -> Result<rcgen::CertificateParams> {
     Ok(params)
 }
 
-/// Writes the Authority Plane's own attestation, signed by the local authority, when the volume
-/// holds none: its one URI SAN [`DEVELOPMENT_AUTHORITY_PLANE`], for client and server use.
-fn prepare_authority_attestation(volume: &Volume) -> Result<()> {
+/// Whether provisioning signs with the volume's local authority: it holds its key, or the volume
+/// holds none of the certificates it makes, so it may make them all.
+fn signs_its_own(volume: &Volume) -> bool {
     let tls = volume.tls();
-    let (certificate_path, key_path) = (
-        tls.join(AUTHORITY_PLANE_ATTESTATION.0),
-        tls.join(AUTHORITY_PLANE_ATTESTATION.1),
-    );
+    tls.join("ca.key").exists()
+        || !["ca.pem", "server.pem", "client.pem"]
+            .iter()
+            .any(|file| tls.join(file).exists())
+}
+
+/// Writes `space`'s attestation for `identifier`, signed by the local authority, when the volume
+/// holds none: its one URI SAN the identifier, for client and server use.
+fn prepare_attestation(
+    volume: &Volume,
+    space: &attestation::Space,
+    identifier: &str,
+) -> Result<()> {
+    let (certificate_path, key_path) = attestation::development_files(volume.root(), space);
     if certificate_path.exists() && key_path.exists() {
         return Ok(());
     }
+    let tls = volume.tls();
     let authority_key = rcgen::KeyPair::from_pem(
         &fs::read_to_string(tls.join("ca.key"))
             .with_context(|| format!("reading {}", tls.join("ca.key").display()))?,
@@ -400,10 +444,9 @@ fn prepare_authority_attestation(volume: &Volume) -> Result<()> {
         rcgen::CertificateParams::new(Vec::new()).context("describing the attestation")?;
     params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, "authority-plane");
+        .push(rcgen::DnType::CommonName, space.kind.as_str());
     params.subject_alt_names = vec![rcgen::SanType::URI(
-        rcgen::string::Ia5String::try_from(DEVELOPMENT_AUTHORITY_PLANE)
-            .context("the development identifier")?,
+        rcgen::string::Ia5String::try_from(identifier).context("the development identifier")?,
     )];
     params.extended_key_usages = vec![
         rcgen::ExtendedKeyUsagePurpose::ClientAuth,
@@ -416,11 +459,11 @@ fn prepare_authority_attestation(volume: &Volume) -> Result<()> {
     write_public(&certificate_path, certificate.pem().as_bytes())?;
     write_private(&key_path, key.serialize_pem().as_bytes())?;
     info!(
-        event.name = "provision.authority_attestation",
+        event.name = "provision.attestation",
         component = COMPONENT,
         path = %certificate_path.display(),
-        identifier = DEVELOPMENT_AUTHORITY_PLANE,
-        "generated the Authority Plane's own attestation, signed by the local authority"
+        identifier,
+        "generated an attestation, signed by the local authority"
     );
     Ok(())
 }

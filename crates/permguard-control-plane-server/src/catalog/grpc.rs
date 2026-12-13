@@ -459,9 +459,12 @@ mod tests {
 
     fn actor(principal: &str) -> Arc<Actor> {
         Arc::new(Actor::Authenticated(ActorContext::new(
-            Principal::service_account(
+            Principal::of_subject(
                 "https://authority.test",
-                principal.strip_prefix("sa:").unwrap_or(principal),
+                &format!(
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                    principal.strip_prefix("sa:").unwrap_or(principal)
+                ),
             )
             .expect("a principal"),
             Credential::Certificate,
@@ -472,12 +475,18 @@ mod tests {
     /// The bearer of a token holding `operations` on `selector`.
     fn bearer(principal: &str, operations: &[&str], selector: &str) -> Arc<Actor> {
         Arc::new(Actor::Authenticated(ActorContext::of_token(
-            Principal::service_account(
+            Principal::of_subject(
                 "https://authority.test",
-                principal.strip_prefix("sa:").unwrap_or(principal),
+                &format!(
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                    principal.strip_prefix("sa:").unwrap_or(principal)
+                ),
             )
             .expect("a principal"),
             TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 audience: "permguard".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 details: vec![AuthorizationDetail {
@@ -615,9 +624,7 @@ mod tests {
                     bundle_items: Vec::new(),
                     pin: "p".to_owned(),
                 });
-                request
-                    .extensions_mut()
-                    .insert(actor("spiffe://acme/operator"));
+                request.extensions_mut().insert(actor("operator"));
                 let refused = crate::served::Served(facade.clone())
                     .import(request)
                     .await
@@ -722,14 +729,14 @@ mod tests {
         };
 
         let billing = crate::served::Served(facade.clone())
-            .create_zone(create("spiffe://acme/billing", "billing"))
+            .create_zone(create("billing", "billing"))
             .await
             .expect("billing's change")
             .into_inner()
             .zone
             .expect("a zone");
         let people = crate::served::Served(facade.clone())
-            .create_zone(create("spiffe://acme/people", "people"))
+            .create_zone(create("people", "people"))
             .await
             .expect("people's change, not a reused id")
             .into_inner()
@@ -738,7 +745,7 @@ mod tests {
         assert_ne!(billing.id, people.id);
         assert_eq!(people.name, "people");
         let again = crate::served::Served(facade.clone())
-            .create_zone(create("spiffe://acme/billing", "billing"))
+            .create_zone(create("billing", "billing"))
             .await
             .expect("billing's retry")
             .into_inner()

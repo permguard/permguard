@@ -216,7 +216,7 @@ mod tests {
         let api = facade("config");
         assert!(api.effective_config(&admin()).is_ok());
         assert!(matches!(
-            api.effective_config(&actor("sa:other")),
+            api.effective_config(&actor("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/other")),
             Err(Refusal::Denied(_))
         ));
     }

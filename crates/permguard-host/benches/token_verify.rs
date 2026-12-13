@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::{Resource, operations};
-use permguard_host::authz::access_tokens::{Anchor, verify};
+use permguard_host::authz::access_tokens::{Anchor, Listener, verify};
 use permguard_host::authz::status_lists::{HeldList, HeldLists, PinnedKey};
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
@@ -52,7 +52,8 @@ fn main() {
             algorithm: "EdDSA",
             public_key: pair.public_key().as_ref().to_vec(),
         }],
-        bound_only: false,
+        regulated: false,
+        max_staleness: 300,
     };
     // A list as large as the Authority Plane opens one, the token's entry in its middle.
     let lists = HeldLists::in_memory();
@@ -75,7 +76,7 @@ fn main() {
         "client_id": "pgak_BILLINGBILLINGBILLI",
         "aud": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
         "scope": "decision.evaluate event.submit",
-        "permguard_tenant": "application",
+        "permguard_tenant": {"id": "application", "type": "application"},
         "authorization_details": [{
             "type": permguard_core::authz::SCOPE_TYPE,
             "actions": ["decision.evaluate", "event.submit"],
@@ -101,8 +102,18 @@ fn main() {
         "0198f2aa-0000-7000-8000-000000000011",
     );
 
+    let audiences = [permguard_core::identifier::Identifier::parse(
+        "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    )
+    .expect("the Data Plane")];
+    let listener = Listener {
+        profile: permguard_core::authz::ListenerProfile::Tls,
+        certificate: None,
+        audiences: &audiences,
+    };
     let once = || {
-        let verified = verify(black_box(&token), &anchor, &lists, now).expect("verified");
+        let verified =
+            verify(black_box(&token), &anchor, &lists, now, &listener).expect("verified");
         assert!(
             verified
                 .grant

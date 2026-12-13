@@ -217,6 +217,11 @@ pub struct ServerContext<'a> {
     /// The Host's credential mapper, which every Plane surface decides its actor with (WP-2.4).
     /// The composition sets it; a Plane never reaches it, its context having no accessor.
     authenticator: Option<Arc<dyn crate::authz::Authenticator>>,
+    /// The identifiers this Host answers as, each read from its attestation: the Host's own, under
+    /// [`HOST_IDENTIFIER`], and each Plane's, under its Plane id. A listener admits only tokens
+    /// whose `aud` is the identifier of what it serves (`req1-iam-community.md` One audience a
+    /// Plane).
+    identifiers: std::collections::BTreeMap<&'static str, crate::identifier::Identifier>,
     services: &'a [Box<dyn Service>],
     health: Health,
     /// Shared rather than borrowed, for the same reason the key ring is: what records a number is
@@ -228,6 +233,9 @@ pub struct ServerContext<'a> {
     /// through here.
     realms: Realms,
 }
+
+/// The key the Host's own identifier, `…/host/<host_id>`, is recorded under among the Planes'.
+pub const HOST_IDENTIFIER: &str = "host";
 
 /// The empty service list a context starts from.
 const NO_SERVICES: &[Box<dyn Service>] = &[];
@@ -256,6 +264,7 @@ impl<'a> ServerContext<'a> {
             host_handles: None,
             extensions: Vec::new(),
             authenticator: None,
+            identifiers: std::collections::BTreeMap::new(),
             services: NO_SERVICES,
             health: Health::new(),
             metrics: Metrics::none(),
@@ -349,6 +358,29 @@ impl<'a> ServerContext<'a> {
     /// The credential mapper, when the composition built one; for the surfaces, never a Plane.
     pub fn authenticator(&self) -> Option<Arc<dyn crate::authz::Authenticator>> {
         self.authenticator.clone()
+    }
+
+    /// Records `identifier` as what `plane`, a Plane id or [`HOST_IDENTIFIER`], answers as.
+    pub fn with_identifier(
+        mut self,
+        plane: &'static str,
+        identifier: crate::identifier::Identifier,
+    ) -> Self {
+        self.identifiers.insert(plane, identifier);
+
+        self
+    }
+
+    /// What `plane`, a Plane id or [`HOST_IDENTIFIER`], answers as: the audience its listener
+    /// admits; `None` when the composition read no attestation for it.
+    pub fn identifier(&self, plane: &str) -> Option<&crate::identifier::Identifier> {
+        self.identifiers.get(plane)
+    }
+
+    /// Every identifier this Host answers as: what its Operations API admits as an audience, the
+    /// Host's own for its own resources and each space's for its memberships and grants.
+    pub fn identifiers(&self) -> Vec<crate::identifier::Identifier> {
+        self.identifiers.values().cloned().collect()
     }
 
     /// Adds the services the host is expected to start.

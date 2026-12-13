@@ -268,8 +268,15 @@ mod tests {
 
     fn bearer(operation: &str, selector: &str) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::service_account("https://authority.test", "billing").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+            )
+            .expect("a principal"),
             TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 audience: "permguard".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 details: vec![permguard_core::authz::AuthorizationDetail {
@@ -481,8 +488,15 @@ mod tests {
     async fn a_requirement_is_all_of_or_any_of_its_operations() {
         let router = router(routes());
         let both = Actor::Authenticated(ActorContext::of_token(
-            Principal::service_account("https://authority.test", "ops").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/ops",
+            )
+            .expect("a principal"),
             TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 audience: "permguard".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 details: vec![permguard_core::authz::AuthorizationDetail {

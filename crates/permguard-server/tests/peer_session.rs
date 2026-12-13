@@ -616,7 +616,7 @@ impl permguard_host::membership::task::TaskHandler for Echo {
     }
 }
 
-const ADMIN: &str = "sa:admin";
+const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
 
 /// The administrator: an access token holding every operation on the Host.
 fn admin() -> permguard_core::authz::Actor {
@@ -626,6 +626,9 @@ fn admin() -> permguard_core::authz::Actor {
         permguard_core::authz::Principal::of_subject("https://authority.test", ADMIN)
             .expect("a principal"),
         TokenGrant {
+            tenant: None,
+            expires_at: u64::MAX,
+            degraded: false,
             audience: "permguard".to_owned(),
             confirmation: permguard_core::authz::Confirmation::Bearer,
             details: vec![AuthorizationDetail {

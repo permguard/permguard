@@ -541,8 +541,7 @@ async fn test_a_tls_listener_with_a_token_authenticator_can_authenticate_a_calle
     impl Authenticator for Tokens {
         fn authenticate(
             &self,
-            _peer: Option<&permguard_core::PeerIdentity>,
-            _bearer: Option<&str>,
+            _presented: &permguard_core::authz::Presented<'_>,
         ) -> Result<Actor, AccessDenial> {
             Ok(Actor::Anonymous)
         }

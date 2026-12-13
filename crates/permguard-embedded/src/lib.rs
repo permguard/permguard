@@ -219,6 +219,7 @@ impl Embedded {
                         url: source.url,
                         ca: source.ca,
                         allow_http: source.allow_http,
+                        refresh: source.refresh,
                     },
                     authority_refresh::Observing {
                         health: observing.health,

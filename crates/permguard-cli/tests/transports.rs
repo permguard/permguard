@@ -1537,21 +1537,27 @@ struct Bearers;
 impl permguard_core::authz::Authenticator for Bearers {
     fn authenticate(
         &self,
-        _peer: Option<&permguard_core::PeerIdentity>,
-        bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<permguard_core::authz::Actor, permguard_core::AccessDenial> {
+        let bearer = presented.bearer;
         use permguard_core::authz::{
             Actor, ActorContext, AuthorizationDetail, Principal, Resource, Selector, TokenGrant,
             operations,
         };
         Ok(match bearer {
             Some(name) => Actor::Authenticated(ActorContext::of_token(
-                Principal::service_account(
+                Principal::of_subject(
                     "https://authority.test",
-                    name.strip_prefix("sa:").unwrap_or(name),
+                    &format!(
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        name.strip_prefix("sa:").unwrap_or(name)
+                    ),
                 )
                 .expect("a principal"),
                 TokenGrant {
+                    tenant: None,
+                    expires_at: u64::MAX,
+                    degraded: false,
                     audience: "permguard".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Bearer,
                     details: if name == ADMIN {
@@ -1886,15 +1892,15 @@ struct Refusing;
 impl permguard_core::authz::Authenticator for Refusing {
     fn authenticate(
         &self,
-        peer: Option<&permguard_core::PeerIdentity>,
-        bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<permguard_core::authz::Actor, permguard_core::AccessDenial> {
+        let bearer = presented.bearer;
         if bearer == Some("denied-token") {
             return Err(permguard_core::AccessDenial::unauthenticated(
                 "this credential maps to nobody",
             ));
         }
-        Bearers.authenticate(peer, bearer)
+        Bearers.authenticate(presented)
     }
 }
 

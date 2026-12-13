@@ -21,6 +21,8 @@ use super::status_lists::{HeldLists, ListRefusal, PinnedKey, Standing, keys_of, 
 pub use super::held::DIRECTORY;
 /// The audience every token names unless `authority.audience` says otherwise.
 pub const DEFAULT_AUDIENCE: &str = "permguard";
+/// `revocation.max_staleness` of a trust no configuration sets it for: its default, 5 minutes.
+pub const DEFAULT_MAX_STALENESS: u64 = 300;
 /// The most keys a held set takes: a rotation's current and retiring keys, with room to spare.
 pub const MAX_KEYS: usize = 16;
 /// The capability a Host reports degraded while a held list has expired.
@@ -32,8 +34,11 @@ pub struct AuthorityTrust {
     /// in this process announces.
     issuer: RwLock<Option<String>>,
     audience: String,
-    /// Whether only tokens bound to a certificate are admitted: `regulated` (D17).
-    bound_only: bool,
+    /// The `regulated` profile: only tokens bound to a key are admitted (D17), and a list older
+    /// than `max_staleness` refuses decisions too.
+    regulated: bool,
+    /// `revocation.max_staleness`, in seconds.
+    max_staleness: u64,
     keys: RwLock<Vec<PinnedKey>>,
     lists: HeldLists,
     store: Option<Arc<dyn HeldStore>>,
@@ -92,7 +97,8 @@ impl AuthorityTrust {
         Self {
             issuer: RwLock::new(issuer.map(normalized)),
             audience: audience.to_owned(),
-            bound_only: false,
+            regulated: false,
+            max_staleness: DEFAULT_MAX_STALENESS,
             keys: RwLock::default(),
             lists: HeldLists::in_memory(),
             store: None,
@@ -103,11 +109,20 @@ impl AuthorityTrust {
         }
     }
 
-    /// The same trust, admitting only tokens bound to a certificate when `bound_only`: what the
-    /// `regulated` profile requires (iteration 06, D17).
+    /// The same trust under the `regulated` profile when `regulated`: only tokens bound to a key
+    /// are admitted (iteration 06, D17), and a Plane whose lists are older than `max_staleness`
+    /// refuses decisions too.
     #[must_use]
-    pub fn bound_only(mut self, bound_only: bool) -> Self {
-        self.bound_only = bound_only;
+    pub fn regulated(mut self, regulated: bool) -> Self {
+        self.regulated = regulated;
+        self
+    }
+
+    /// The same trust, running degraded once a held list is older than `max_staleness`
+    /// (`revocation.max_staleness`).
+    #[must_use]
+    pub fn max_staleness(mut self, max_staleness: std::time::Duration) -> Self {
+        self.max_staleness = max_staleness.as_secs();
         self
     }
 
@@ -123,7 +138,8 @@ impl AuthorityTrust {
         let trust = Self {
             issuer: RwLock::new(issuer.map(normalized)),
             audience: audience.to_owned(),
-            bound_only: false,
+            regulated: false,
+            max_staleness: DEFAULT_MAX_STALENESS,
             keys: RwLock::default(),
             lists: HeldLists::kept_in(Arc::clone(&store)),
             store: Some(Arc::clone(&store)),
@@ -280,16 +296,6 @@ impl AuthorityTrust {
         self.lists.standing(now)
     }
 
-    /// The shortest `ttl` a held list states: how often the lists are fetched again.
-    pub fn shortest_ttl(&self) -> Option<u64> {
-        self.lists
-            .all()
-            .iter()
-            .map(|list| list.ttl)
-            .filter(|ttl| *ttl > 0)
-            .min()
-    }
-
     /// The lists refused since the last call, by reason.
     pub fn take_refused(&self) -> Vec<(&'static str, u64)> {
         self.lists.take_refused()
@@ -318,6 +324,12 @@ impl super::access_tokens::TokenStanding for AuthorityTrust {
         let list = self.lists.get(&issuer, uri);
         super::access_tokens::standing_in(list.as_deref(), index, now)
     }
+
+    fn degraded(&self, uri: &str, now: u64) -> bool {
+        self.issuer()
+            .and_then(|issuer| self.lists.get(&issuer, uri))
+            .is_some_and(|list| now.saturating_sub(list.iat) > self.max_staleness)
+    }
 }
 
 impl Trust for AuthorityTrust {
@@ -327,7 +339,8 @@ impl Trust for AuthorityTrust {
         (!keys.is_empty()).then_some(Anchor {
             issuer,
             keys,
-            bound_only: self.bound_only,
+            regulated: self.regulated,
+            max_staleness: self.max_staleness,
         })
     }
 

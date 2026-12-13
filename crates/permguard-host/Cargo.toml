@@ -38,6 +38,8 @@ tracing.workspace = true
 # signatures (`authz`).
 ring.workspace = true
 sha2.workspace = true
+# The one URI SAN of the Host's and each Plane's attestation, its identifier (`attestation`).
+x509-parser.workspace = true
 # The secret handle's HMAC, computed inside the Host, and the key wiped when it is dropped
 # (`composition`).
 hmac.workspace = true
@@ -52,6 +54,8 @@ name = "crash_points"
 required-features = ["crash-points"]
 
 [dev-dependencies]
+# Attestations of the tests (`attestation`).
+rcgen.workspace = true
 # The audit handle and the Host API mutations are async (`composition` and `api` tests).
 tokio = { workspace = true, features = ["macros", "rt"] }
 

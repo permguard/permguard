@@ -85,9 +85,20 @@ pub struct Listener<'a> {
     upstream_tls: bool,
     /// The proxies whose forwarding header names the client (Iteration 06, D12).
     trusted_proxies: permguard_core::proxies::TrustedProxies,
+    /// The identifiers this listener answers as: a token's `aud` must be one of them.
+    serving: Vec<permguard_core::identifier::Identifier>,
 }
 
 impl<'a> Listener<'a> {
+    /// The identifiers this listener answers as, each from its attestation: the Plane it serves,
+    /// or on the Host's Operations API the Host and its spaces. A token whose `aud` is none of
+    /// them is refused (`req1-iam-community.md` One audience a Plane); none, every token.
+    pub fn serving(mut self, identifiers: Vec<permguard_core::identifier::Identifier>) -> Self {
+        self.serving = identifiers;
+
+        self
+    }
+
     /// Paths whose request body is a long-lived stream of bounded messages, the peer channel
     /// (WP-2.3): exempt from the cumulative body limit, which would end the stream after
     /// `limits.body_bytes()` in total. The service behind each bounds every message itself.
@@ -181,6 +192,7 @@ impl<'a> Listener<'a> {
             readable_by_anyone,
             upstream_tls,
             trusted_proxies,
+            serving: audiences,
         } = self;
 
         let parsed: SocketAddr = address
@@ -272,7 +284,8 @@ impl<'a> Listener<'a> {
             ));
             let layer = crate::actor::ActorLayer::new(authenticator)
                 .refusing_clear_bearer(clear_bearer_refused)
-                .client_authentication(client_authentication);
+                .client_authentication(client_authentication)
+                .serving(audiences);
             // The probes and the discovery documents answer nobody in particular.
             let layer = if anonymous_refused {
                 layer.refusing_anonymous(
@@ -286,6 +299,25 @@ impl<'a> Listener<'a> {
                 layer
             };
             let router = router.layer(layer);
+            // How this listener proves a caller's key, attached outside the actor layer, which
+            // reads it (Accept or refuse): a connection that presented a certificate the listener
+            // verified proves its key by it, mTLS; any other request is on TLS.
+            let router = router.layer(axum::middleware::map_request(
+                move |mut request: axum::extract::Request| async move {
+                    let profile = if listener_authenticates
+                        && request
+                            .extensions()
+                            .get::<Arc<permguard_core::PeerIdentity>>()
+                            .is_some()
+                    {
+                        permguard_core::authz::ListenerProfile::Attestation
+                    } else {
+                        permguard_core::authz::ListenerProfile::Tls
+                    };
+                    request.extensions_mut().insert(profile);
+                    request
+                },
+            ));
             // Between the handlers and everything else: nothing below this line runs for a peer the
             // list does not name. Applied conditionally because an empty list means the handshake is
             // the whole decision — configurations where that is dangerous are refused by validation,
@@ -493,6 +525,7 @@ impl Surface {
             readable_by_anyone: Vec::new(),
             upstream_tls: false,
             trusted_proxies: permguard_core::proxies::TrustedProxies::default(),
+            serving: Vec::new(),
         }
     }
 

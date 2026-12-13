@@ -124,7 +124,8 @@ fn test_what_is_already_there_is_never_overwritten() {
 
 #[test]
 fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
-    // No listener asks for TLS, and no Authority Plane runs here to need an attestation.
+    use permguard_core::planes::settings::{CONTROL_ATTESTATION, DATA_ATTESTATION};
+    // No listener asks for TLS, and the Planes that run here have attestations of their own.
     let without = volume("no-tls");
     let pairs = [
         (
@@ -139,10 +140,34 @@ fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
             permguard_core::config::SETTING_RUNTIME_PLANES,
             "control,data",
         ),
+        (
+            CONTROL_ATTESTATION.cert,
+            "/etc/permguard/attestation/control-plane.pem",
+        ),
+        (
+            CONTROL_ATTESTATION.key,
+            "/etc/permguard/attestation/control-plane.key",
+        ),
+        (
+            DATA_ATTESTATION.cert,
+            "/etc/permguard/attestation/data-plane.pem",
+        ),
+        (
+            DATA_ATTESTATION.key,
+            "/etc/permguard/attestation/data-plane.key",
+        ),
     ];
+    let mut declared = vec![permguard_core::config::SETTING_RUNTIME_PLANES.to_owned()];
+    declared.extend(
+        CONTROL_ATTESTATION
+            .settings()
+            .into_iter()
+            .chain(DATA_ATTESTATION.settings())
+            .map(str::to_owned),
+    );
     let planes = Config::from_layers(
         BuildSettings::new("9.9.9", "2026", "Test Holder"),
-        vec![permguard_core::config::SETTING_RUNTIME_PLANES.to_owned()],
+        declared,
         Layers::new().with_file(
             pairs
                 .iter()
@@ -179,17 +204,52 @@ fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
 
 #[test]
 fn test_the_authority_plane_run_here_is_given_an_attestation_by_the_local_authority() {
-    // No listener asks for TLS, but the Authority Plane runs here with no attestation configured:
-    // the local authority is made, and signs one naming the development identifier.
+    // No listener asks for TLS, but the Planes run here with no attestation configured: the local
+    // authority is made, and signs each one naming its development identifier.
     let root = volume("attestation");
     prepare(&generating(&root, &[])).expect("the volume is prepared");
     for file in [
         "tls/ca.pem",
         "tls/authority-plane.pem",
         "tls/authority-plane.key",
+        "tls/control-plane.pem",
+        "tls/control-plane.key",
+        "tls/data-plane.pem",
+        "tls/data-plane.key",
     ] {
         assert!(root.join(file).is_file(), "{file} was not generated");
     }
+    for (file, identifier) in [
+        (
+            "tls/authority-plane.pem",
+            "permguard://localhost/global/local/authority-plane",
+        ),
+        (
+            "tls/control-plane.pem",
+            "permguard://localhost/global/local/control-plane/local",
+        ),
+        (
+            "tls/data-plane.pem",
+            "permguard://localhost/global/local/data-plane/local",
+        ),
+    ] {
+        assert_eq!(
+            permguard_host::attestation::identifier_of(&root.join(file))
+                .expect("one identifier")
+                .to_string(),
+            identifier
+        );
+    }
+    // The Host's, once its identity names it.
+    let host_id = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    permguard_std::provision::prepare_host_attestation(&generating(&root, &[]), host_id)
+        .expect("the Host's attestation");
+    assert_eq!(
+        permguard_host::attestation::identifier_of(&root.join("tls/host.pem"))
+            .expect("one identifier")
+            .to_string(),
+        format!("permguard://localhost/global/local/host/{host_id}")
+    );
     let made = fs::read(root.join("tls/authority-plane.pem")).expect("the attestation reads");
     prepare(&generating(&root, &[])).expect("prepared again");
     assert_eq!(

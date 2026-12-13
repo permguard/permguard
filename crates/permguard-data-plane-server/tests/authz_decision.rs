@@ -1787,8 +1787,11 @@ mod surface {
     }
 }
 
+/// SEC-012: no decision is made on a mirror older than its `expire_after`: past it a decision is
+/// refused `ledger_expired`, never decided from the old state (`req1-iam-community.md`
+/// Revocation). Every other call on the zone past the bound is WP-39's.
 #[tokio::test]
-async fn an_expired_mirror_is_refused_and_a_fresh_one_is_served() {
+async fn sec_012_no_decision_is_made_on_a_mirror_older_than_its_expire_after() {
     let root = scratch("expiry").join("mirrors");
     let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
     let mirror = provision(
@@ -4808,14 +4811,23 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
     asked["request_nonce"] = json!("AAECAwQFBgcICQoLDA0ODw");
     let nonced: wire::CheckRequest = serde_json::from_value(asked).expect("a request");
     let authenticated = Actor::Authenticated(ActorContext::new(
-        Principal::service_account("https://authority.test", "pep").expect("a principal"),
+        Principal::of_subject(
+            "https://authority.test",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/pep",
+        )
+        .expect("a principal"),
         Credential::Certificate,
         Some("the PEP".to_owned()),
     ));
 
     for request in [&plain, &nonced] {
         let handed = asker(&authenticated, request, None).expect("handed on");
-        assert_eq!(handed.actor.as_deref(), Some("sa:pep"));
+        assert_eq!(
+            handed.actor.as_deref(),
+            Some(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/pep"
+            )
+        );
         let handed = asker(&Actor::Anonymous, request, None).expect("handed on");
         assert_eq!(
             handed.actor.as_deref(),
@@ -4834,8 +4846,15 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
         // WP-12.5: an access token's bearer is handed on with the list version it was checked
         // against; any other caller with none.
         let tokened = Actor::Authenticated(ActorContext::of_token(
-            Principal::service_account("https://authority.test", "billing").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+            )
+            .expect("a principal"),
             permguard_core::authz::TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 audience: "permguard".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 details: Vec::new(),
@@ -4847,7 +4866,12 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
             },
         ));
         let handed = asker(&tokened, request, None).expect("handed on");
-        assert_eq!(handed.actor.as_deref(), Some("sa:billing"));
+        assert_eq!(
+            handed.actor.as_deref(),
+            Some(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing"
+            )
+        );
         let status = handed.token_status.expect("the list version");
         assert_eq!(
             (status.uri.as_str(), status.iat, status.digest.as_str()),
@@ -5357,7 +5381,7 @@ mod signed_response {
     use permguard_data_plane::authz::signing::{ResponseSigner, ResponseSigning};
     use permguard_languages::attestation::{Attestation, Payload};
 
-    pub(super) const AUDIENCE: &str = "sa:pep";
+    pub(super) const AUDIENCE: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/pep";
     pub(super) const NONCE: &str = "AAECAwQFBgcICQoLDA0ODw";
     pub(super) const NOW: i64 = 1_790_000_000;
 
@@ -6685,8 +6709,15 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
     let decider = decider(&root);
     let actor = |scope: &str, target: &str| {
         Arc::new(Actor::Authenticated(ActorContext::of_token(
-            Principal::service_account("https://authority.test", "billing").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+            )
+            .expect("a principal"),
             TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 audience: "permguard".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 details: vec![AuthorizationDetail {

@@ -166,6 +166,8 @@ impl Service for TelemetryService {
             // The Authority Plane's tokens, as every Plane verifies them: a client that sends its
             // token to discovery is read as itself, never refused for carrying one.
             .authenticator(context.authenticator())
+            // The Host's own documents: a token for the Host or one of its spaces.
+            .serving(context.identifiers())
             .start()
             .await
             .context("starting the telemetry surface")?;

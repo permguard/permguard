@@ -160,9 +160,12 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     ));
     let router = module
         .http_routes(&PlaneContext::new(server, "control"))
-        .layer(ActorLayer::new(Arc::new(
-            authority.authenticator(Arc::new(PrincipalMapper::empty())),
-        )));
+        .layer(
+            ActorLayer::new(Arc::new(
+                authority.authenticator(Arc::new(PrincipalMapper::empty())),
+            ))
+            .serving([permguard_host::authz::testing::audience()]),
+        );
     Deployment {
         router,
         billing_zone: billing_zone.id,

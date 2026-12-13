@@ -314,7 +314,7 @@ fn a_key_made_offline_is_recorded_with_its_access_key() {
     engine
         .append(
             &AuditEvent::new(AUDIT_ADMIN_KEY_OFFLINE, Subject::System("offline"))
-                .on("sa:admin")
+                .on("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin")
                 .with_facts(&[("access_key_id", Fact::Text("pgak_ABCDEFGHIJKLMNOPQRST"))]),
             None,
         )

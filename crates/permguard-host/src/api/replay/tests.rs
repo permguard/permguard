@@ -21,7 +21,11 @@ fn opened(volume: &Volume, now: u64) -> (Replay, Arc<FileReplay>) {
 }
 
 fn principal(name: &str) -> Principal {
-    Principal::service_account("https://authority.test", name).expect("a principal")
+    Principal::of_subject(
+        "https://authority.test",
+        &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{name}"),
+    )
+    .expect("a principal")
 }
 
 #[test]
@@ -124,7 +128,7 @@ fn the_per_principal_cap_drops_the_oldest() {
         remember(
             &mut state,
             StoredResult {
-                principal: "sa:alice".to_owned(),
+                principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
                 request_id: format!("r{index}"),
                 operation: "op".to_owned(),
                 digest: "d".to_owned(),
@@ -137,13 +141,13 @@ fn the_per_principal_cap_drops_the_oldest() {
     assert!(
         !state
             .results
-            .contains_key(&("sa:alice".to_owned(), "r0".to_owned())),
+            .contains_key(&("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(), "r0".to_owned())),
         "the oldest went"
     );
     assert!(
         state
             .results
-            .contains_key(&("sa:alice".to_owned(), format!("r{PER_PRINCIPAL}")))
+            .contains_key(&("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(), format!("r{PER_PRINCIPAL}")))
     );
 }
 
@@ -160,7 +164,7 @@ fn a_plan_is_consumed_once_and_expires() {
         revision: 3,
         digest: "abc".to_owned(),
         expires: 2_000,
-        principal: "sa:alice".to_owned(),
+        principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
         ..Plan::default()
     };
     replay
@@ -214,7 +218,7 @@ fn an_approval_survives_a_restart_and_recovery_finds_it_by_its_operation() {
         revision: 3,
         digest: "abc".to_owned(),
         expires: 2_000,
-        principal: "sa:alice".to_owned(),
+        principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
         kind: "identity.reset".to_owned(),
         approvals_required: 1,
         ..Plan::default()
@@ -224,7 +228,7 @@ fn an_approval_survives_a_restart_and_recovery_finds_it_by_its_operation() {
         .expect("planned");
     let approving = Applying::for_tests(2);
     let approval = PlanApproval {
-        principal: "sa:bob".to_owned(),
+        principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/bob".to_owned(),
         approved_at: 1_100,
         envelope: "e".to_owned(),
         operation_id: approving.operation_id().to_string(),
@@ -288,7 +292,7 @@ fn an_expired_plan_is_listed_for_one_window_then_dropped() {
         operation: "grants.revoke".to_owned(),
         target: "g1".to_owned(),
         expires: 2_000,
-        principal: "sa:alice".to_owned(),
+        principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
         kind: "grant.revoke".to_owned(),
         ..Plan::default()
     };
@@ -318,7 +322,7 @@ fn a_consumed_plan_stays_consumed_across_a_compaction() {
         revision: 1,
         digest: "d".to_owned(),
         expires: permguard_core::time::unix_now() + 3_600,
-        principal: "sa:alice".to_owned(),
+        principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
         ..Plan::default()
     };
     {

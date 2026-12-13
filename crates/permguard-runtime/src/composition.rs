@@ -67,6 +67,8 @@ pub struct AuthoritySource {
     pub ca: Option<std::path::PathBuf>,
     /// Whether a clear transport is accepted: under `development` alone.
     pub allow_http: bool,
+    /// `revocation.refresh`: how often the key set and the status lists are read.
+    pub refresh: std::time::Duration,
 }
 
 /// Where the standing of what was fetched is reported.
@@ -1540,10 +1542,12 @@ impl Composition {
             .filter(|audience| !audience.is_empty())
             .unwrap_or(permguard_host::authz::authority::DEFAULT_AUDIENCE);
         let trust = Arc::new(
-            AuthorityTrust::kept_in(kept, issuer, audience, time.now_secs()).bound_only(
-                config.assurance().profile()
-                    == permguard_core::assurance::AssuranceProfile::Regulated,
-            ),
+            AuthorityTrust::kept_in(kept, issuer, audience, time.now_secs())
+                .regulated(
+                    config.assurance().profile()
+                        == permguard_core::assurance::AssuranceProfile::Regulated,
+                )
+                .max_staleness(config.revocation_max_staleness()),
         );
         tracing::info!(
             event.name = "authz.opened",
@@ -1575,6 +1579,56 @@ impl Composition {
             trust,
             bootstrap,
         })
+    }
+
+    /// Records on `context` the identifier of the Host, `…/host/<host_id>`, and of each Plane this
+    /// Host serves, each the one URI SAN of its attestation; in development, under `autogenerate`,
+    /// the one provisioning wrote when none is configured. Refused when one says something else: a
+    /// Host whose attestation names another `host_id` is not this Host. A space without an
+    /// attestation answers as no identifier, so its listener admits no token for it.
+    fn identified<'c>(
+        &self,
+        mut context: ServerContext<'c>,
+        config: &Config,
+        host_id: &str,
+    ) -> Result<ServerContext<'c>> {
+        use permguard_host::attestation::{HOST, Space, attested_identifier};
+
+        permguard_std::provision::prepare_host_attestation(config, host_id)
+            .context("preparing the Host's development attestation")?;
+        let mut spaces = vec![(permguard_core::server::HOST_IDENTIFIER, HOST)];
+        for plane in ["authority", "control", "data"] {
+            if let Some(space) = Space::of_plane(plane)
+                && self.runs_plane(config, plane)
+                && permguard_core::planes::discovery::plane_enabled(config, plane)
+            {
+                spaces.push((plane, space));
+            }
+        }
+        for (key, space) in spaces {
+            match attested_identifier(config, &space).map_err(anyhow::Error::msg)? {
+                Some(identifier) => {
+                    if space.kind == permguard_core::identifier::Kind::Host
+                        && identifier.name().map(|name| name.as_str()) != Some(host_id)
+                    {
+                        bail!(
+                            "the Host's attestation names `{identifier}`, not this Host, whose \
+                             `host_id` is {host_id}: give it an attestation of its own \
+                             (attestation.cert and .key)"
+                        );
+                    }
+                    context = context.with_identifier(key, identifier);
+                }
+                None => tracing::warn!(
+                    event.name = "host.unattested",
+                    component = "server",
+                    space = space.what,
+                    setting = space.section,
+                    "no attestation: its listeners admit no token for it"
+                ),
+            }
+        }
+        Ok(context)
     }
 
     /// Reads and parses the configuration file, rejecting sections nothing in this build accounts for.
@@ -2531,6 +2585,9 @@ impl Composition {
             &mutations,
         )?;
         context = context.with_authenticator(authenticator);
+        // Who this Host and each Plane it runs are, from their attestations: what a token's `aud`
+        // must name for their listeners to admit it (One audience a Plane).
+        context = self.identified(context, config, &host_identity.host_id_text())?;
         let bootstrap_principal = bootstrap
             .bootstrap()
             .context("reading the bootstrap commitment")?
@@ -3102,6 +3159,7 @@ impl Composition {
                             .map(|path| config.resolve(path)),
                         allow_http: config.assurance().profile()
                             == permguard_core::assurance::AssuranceProfile::Development,
+                        refresh: config.revocation_refresh(),
                     },
                     AuthorityObserving {
                         health: context.health().clone(),

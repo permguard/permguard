@@ -36,7 +36,7 @@ use permguard_host::time::TimeGuard;
 use permguard_transport::Surface;
 use serde_json::Value;
 
-const ADMIN: &str = "sa:admin";
+const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
 const SERVED: PeerSessionsReport = PeerSessionsReport {
     served: true,
     reason: None,
@@ -106,9 +106,9 @@ struct MutualTlsAdmin;
 impl permguard_core::authz::Authenticator for MutualTlsAdmin {
     fn authenticate(
         &self,
-        peer: Option<&permguard_core::PeerIdentity>,
-        _bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<permguard_core::authz::Actor, permguard_core::AccessDenial> {
+        let peer = presented.peer;
         use permguard_core::authz::{Actor, ActorContext, AuthorizationDetail, TokenGrant};
         let scope = |operations: &[&str], resource: &str| AuthorizationDetail {
             actions: operations.iter().map(|op| (*op).to_owned()).collect(),
@@ -119,6 +119,9 @@ impl permguard_core::authz::Authenticator for MutualTlsAdmin {
                 Principal::of_subject("https://authority.test", ADMIN)
                     .expect("the administrator principal"),
                 TokenGrant {
+                    tenant: None,
+                    expires_at: u64::MAX,
+                    degraded: false,
                     audience: "permguard".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Bearer,
                     details: vec![

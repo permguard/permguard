@@ -144,7 +144,11 @@ mod tests {
     use super::*;
 
     fn alice() -> Principal {
-        Principal::service_account("https://authority.test", "alice").expect("a principal")
+        Principal::of_subject(
+            "https://authority.test",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice",
+        )
+        .expect("a principal")
     }
 
     #[test]
@@ -164,7 +168,11 @@ mod tests {
         // Another principal has its own slots.
         let _bob = bounds
             .admit_at(
-                &Principal::service_account("https://authority.test", "bob").expect("p"),
+                &Principal::of_subject(
+                    "https://authority.test",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/bob",
+                )
+                .expect("p"),
                 now,
             )
             .expect("bob is admitted");
@@ -177,8 +185,11 @@ mod tests {
         let bounds = Bounds::new(1, 10.0, 10.0);
         let start = Instant::now();
         for index in 0..REMEMBERED {
-            let name = Principal::service_account("https://authority.test", format!("p{index}"))
-                .expect("a principal");
+            let name = Principal::of_subject(
+                "https://authority.test",
+                &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/p{index}"),
+            )
+            .expect("a principal");
             drop(bounds.admit_at(&name, start).expect("admitted"));
         }
         assert_eq!(bounds.slots.lock().expect("lock").len(), REMEMBERED);
@@ -187,7 +198,11 @@ mod tests {
         drop(
             bounds
                 .admit_at(
-                    &Principal::service_account("https://authority.test", "newcomer").expect("p"),
+                    &Principal::of_subject(
+                        "https://authority.test",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/newcomer",
+                    )
+                    .expect("p"),
                     later,
                 )
                 .expect("admitted"),

@@ -202,7 +202,11 @@ mod tests {
 
     fn actor() -> Actor {
         Actor::Authenticated(ActorContext::new(
-            Principal::service_account("https://authority.test", "auditor").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/auditor",
+            )
+            .expect("a principal"),
             Credential::Certificate,
             None,
         ))

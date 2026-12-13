@@ -37,6 +37,9 @@ fn scope(text: &str) -> Scope {
 
 fn grant(details: Vec<AuthorizationDetail>) -> TokenGrant {
     TokenGrant {
+        tenant: None,
+        expires_at: u64::MAX,
+        degraded: false,
         details,
         audience: "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
         confirmation: Confirmation::Bearer,
@@ -220,7 +223,11 @@ fn sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer() {
                 "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
             ),
         ),
-        Principal::service_account(ISSUER, "billing").expect("a principal"),
+        Principal::of_subject(
+            ISSUER,
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+        )
+        .expect("a principal"),
         Principal::identified(
             ISSUER,
             id("permguard://acme.com/global/eu-west-1/application/orders"),

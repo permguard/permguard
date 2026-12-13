@@ -287,6 +287,10 @@
       "reason": "writes the administrator's first key, once, to `planes/authority/admin.key` below the working directory the configuration names, on any backend: the key is handed over as a file (`2-security/8`, decision X159); `authority admin-key` writes where `--secret-out` names"
     },
     {
+      "source": "crates/permguard-host/src/attestation.rs",
+      "reason": "reads the certificate of the attestation the configuration names for the Host and each Plane, or the one provisioning wrote below the working directory in development, for its identifier"
+    },
+    {
       "source": "crates/permguard-offline/src/custody/transit.rs",
       "reason": "reads the certificate authority file the configuration names for the KMS (`PERMGUARD_KEYS_KMS_CA`), to verify the KMS it calls"
     },

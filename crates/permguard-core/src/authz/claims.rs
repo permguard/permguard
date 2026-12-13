@@ -71,10 +71,10 @@ impl<'de> Deserialize<'de> for TenantClaim {
 /// The claim that names the claims a Plane must enforce.
 pub const CRIT: &str = "permguard_crit";
 
-/// The claims a Community Plane verifies and enforces today, and so the only ones `permguard_crit`
-/// may name: the issuer, the subject and the audience, the times, the status, the confirmation,
-/// and the elements of `authorization_details`. An informational claim, `scope`, `jti`,
-/// `client_id`, `permguard_attestation`, is never named there.
+/// The claims a Community Plane verifies and enforces, and so the only ones `permguard_crit` may
+/// name: the issuer, the subject and the audience, the times, the status, the confirmation, the
+/// elements of `authorization_details` and the tenant of `permguard_tenant`. An informational
+/// claim, `scope`, `jti`, `client_id`, `permguard_attestation`, is never named there.
 pub const ENFORCED_CLAIMS: &[&str] = &[
     "iss",
     "sub",
@@ -85,6 +85,7 @@ pub const ENFORCED_CLAIMS: &[&str] = &[
     "status",
     "cnf",
     AUTHORIZATION_DETAILS,
+    TENANT,
 ];
 
 /// Why a token's `permguard_crit` refuses it: always `invalid_token`.

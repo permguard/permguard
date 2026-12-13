@@ -15,7 +15,7 @@ use crate::gc::{Entry, Kept};
 const PLANE: &str = "control";
 const OPERATOR: &str = "spiffe://acme/operators/gc";
 /// Holds `gc.manage` on the whole Control Plane.
-const SWEEPER: &str = "sa:sweeper";
+const SWEEPER: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/sweeper";
 
 /// A job that answers fixed reports and remembers what it was asked.
 #[derive(Default)]
@@ -127,7 +127,10 @@ async fn a_plan_changes_nothing_and_its_run_spends_it_once() {
     .expect("a receipt");
     assert_eq!(receipt.operation, crate::operations::plan::GC_OBJECTS);
     assert_eq!(receipt.target, "plane/control");
-    assert_eq!(receipt.principal, SWEEPER);
+    assert_eq!(
+        receipt.principal,
+        crate::api::testing::principal(SWEEPER).to_string()
+    );
 
     let ran = api
         .run_gc(&sweeper(), gc::OBJECTS, run("r1", &planned.receipt))

@@ -97,6 +97,9 @@ impl Service for HostApiService {
             .limits(context.config().limits())
             .metrics(context.metrics().clone())
             .authenticator(context.authenticator())
+            // A token for what a call is about: the Host, `…/host/<host_id>`, for its own
+            // resources, or one of its spaces for that space's memberships and grants.
+            .serving(context.identifiers())
             // The peer channel is one long-lived stream: bounded per frame, not in total.
             .streaming([super::peer::channel_path()])
             .start()

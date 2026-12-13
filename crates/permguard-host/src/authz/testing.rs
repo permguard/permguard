@@ -21,6 +21,18 @@ use super::authority::{AuthorityTrust, DEFAULT_AUDIENCE};
 /// The destination the test tokens are for: one identifier, as the Authority Plane writes `aud`.
 pub const AUDIENCE: &str = "permguard://acme.com/global/eu-west-1/data-plane/test";
 
+/// [`AUDIENCE`], as a listener that admits the test tokens answers as.
+pub fn audience() -> permguard_core::identifier::Identifier {
+    permguard_core::identifier::Identifier::parse(AUDIENCE).expect("the test audience")
+}
+
+/// The subject of the test tokens of `account`: a service account of the tenant `administration`.
+pub fn subject(account: &str) -> String {
+    format!(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/{account}"
+    )
+}
+
 /// The issuer every test token names.
 pub const ISSUER: &str = "https://authority.test:8443";
 /// The one status list's id, as the index names it.
@@ -175,8 +187,9 @@ impl TestAuthority {
         }
     }
 
-    /// A token for `sa:<account>` holding `scopes`, each operations on a selector, as one
-    /// element each; its list index beside it, for [`Self::revoke`].
+    /// A token for the service account `account` of the tenant `administration` ([`subject`]),
+    /// for [`AUDIENCE`], a bearer, holding `scopes`, each operations on a selector, as one element
+    /// each; its list index beside it, for [`Self::revoke`].
     pub fn token_with_index(&self, account: &str, scopes: &[(&[&str], &str)]) -> (String, u64) {
         let index = self.next.fetch_add(1, Ordering::SeqCst);
         let issued = permguard_core::time::unix_now();
@@ -193,8 +206,9 @@ impl TestAuthority {
         let token = self.sign(
             permguard_core::domains::jwt::ACCESS_TOKEN,
             &serde_json::json!({
-                "iss": ISSUER, "sub": format!("sa:{account}"), "client_id": "pgak_TESTTESTTESTTESTTEST",
+                "iss": ISSUER, "sub": subject(account), "client_id": "pgak_TESTTESTTESTTESTTEST",
                 "aud": AUDIENCE, "scope": "", "authorization_details": details,
+                "permguard_tenant": {"id": "administration", "type": "administration"},
                 "iat": issued, "nbf": issued, "exp": issued + 3_600,
                 "jti": format!("test-{index}"),
                 "status": {"status_list": {"idx": index, "uri": Self::uri()}},
@@ -203,7 +217,7 @@ impl TestAuthority {
         (token, index)
     }
 
-    /// A token for `sa:<account>` holding `scopes`.
+    /// A token for the service account `account` holding `scopes`.
     pub fn token(&self, account: &str, scopes: &[(&[&str], &str)]) -> String {
         self.token_with_index(account, scopes).0
     }
@@ -222,7 +236,7 @@ impl TestAuthority {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use permguard_core::authz::{Actor, Authenticator as _, Resource};
+    use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented, Resource};
 
     #[test]
     fn a_minted_token_verifies_until_it_is_revoked() {
@@ -231,9 +245,10 @@ mod tests {
             authority.authenticator(Arc::new(super::super::PrincipalMapper::empty()));
         let (token, index) =
             authority.token_with_index("billing", &[(&["decision.evaluate"], "plane/data/*")]);
-        let Actor::Authenticated(context) = authenticator
-            .authenticate(None, Some(&token))
-            .expect("verified")
+        let audiences = [audience()];
+        let presented = Presented::new(None, Some(&token)).on(ListenerProfile::Tls, &audiences);
+        let Actor::Authenticated(context) =
+            authenticator.authenticate(&presented).expect("verified")
         else {
             panic!("authenticated");
         };
@@ -247,6 +262,6 @@ mod tests {
             )
         ));
         authority.revoke(index);
-        assert!(authenticator.authenticate(None, Some(&token)).is_err());
+        assert!(authenticator.authenticate(&presented).is_err());
     }
 }

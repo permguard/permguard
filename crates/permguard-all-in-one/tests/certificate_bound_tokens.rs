@@ -122,6 +122,13 @@ fn pki(dir: &Path) -> Pki {
         Vec::new(),
         Some(AUTHORITY_PLANE.to_owned()),
     );
+    // The Control Plane's and the Data Plane's, the identifiers their listeners answer as.
+    let _ = issue("control-plane", Vec::new(), Some(CONTROL_PLANE.to_owned()));
+    let _ = issue(
+        "data-plane",
+        Vec::new(),
+        Some("permguard://localhost/global/local/data-plane/local".to_owned()),
+    );
     Pki {
         ca,
         one: issue(
@@ -177,7 +184,9 @@ fn configure(dir: &Path) -> Ports {
              \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
-             dataPlane:\n  public:\n    {}\n",
+             \x20 attestation: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
+             dataPlane:\n  public:\n    {}\n\
+             \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
             ports.host,
             ports.authority,
             public(ports.authority),
@@ -344,6 +353,11 @@ fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
         assert!(claims.get("cnf").is_none(), "{secure}: {claims}");
         zones(&control, &none, &unbound)
             .unwrap_or_else(|refused| panic!("{secure}: unbound, under development: {refused}"));
+        // SEC-004: on a connection whose certificate proves a key, a token bound to none is
+        // refused.
+        let refused = zones(&control, &one, &unbound)
+            .expect_err("a bearer where the listener proves keys by certificate");
+        assert!(refused.contains("unauthenticated"), "{secure}: {refused}");
     }
 }
 

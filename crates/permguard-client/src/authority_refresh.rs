@@ -6,13 +6,13 @@
 //!
 //! | Rule        | Here                                                                                       |
 //! | ----------- | ------------------------------------------------------------------------------------------ |
-//! | key set     | `<url>/authority/v1/keys` every 5 minutes, and when a token or a list names an unknown `kid`, at most once a minute; a change of its keys logged |
-//! | lists       | `<url>/authority/v1/status-lists`, then each list, every half of the shortest `ttl`, between 15 and 30 seconds |
+//! | key set     | `<url>/authority/v1/keys` every `revocation.refresh`, and when a token or a list names an unknown `kid`, at most once a minute; a change of its keys logged |
+//! | lists       | `<url>/authority/v1/status-lists`, then each list, every `revocation.refresh` (`req1-iam-community.md` Revocation) |
 //! | verified    | every list a signed `statuslist+jwt`, checked under the held key set and the issuer before it is held |
 //! | source      | `authority.endpoint`, else `authority.url`: REST at `https://`, `TokenService` over gRPC at `grpcs://` (owner decision of 2026-11-15), the same bounds on either |
 //! | transport   | TLS with the system's authorities and `authority.tls.ca`; in the clear only under `development`; no redirect; 5 s to connect, 15 s in all |
 //! | size        | a key set over 256 KiB, a list over 1 MiB, refused                                         |
-//! | failure     | counted, retried from 5 s, doubling up to the cadence; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
+//! | failure     | counted, retried from 5 s, doubling up to `revocation.refresh`; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
 //! | reported    | every 15 s: `degraded: token-status` on the Host while a held list has expired, and the metrics below |
 
 use std::sync::Arc;
@@ -22,11 +22,6 @@ use permguard_core::metrics::labels;
 use permguard_host::authz::AuthorityTrust;
 use permguard_host::authz::access_tokens::Trust as _;
 
-/// How often the key set is fetched.
-pub const KEYS_EVERY: Duration = Duration::from_secs(300);
-/// The bounds the lists' cadence is held within.
-pub const LISTS_AT_LEAST: Duration = Duration::from_secs(15);
-pub const LISTS_AT_MOST: Duration = Duration::from_secs(30);
 /// The first retry after a failed fetch.
 pub const FIRST_RETRY: Duration = Duration::from_secs(5);
 /// How long a connection may take.
@@ -75,6 +70,8 @@ pub struct Source {
     /// `authority.tls.ca`, beside the system's authorities.
     pub ca: Option<std::path::PathBuf>,
     pub allow_http: bool,
+    /// `revocation.refresh`: how often the key set and the status lists are read.
+    pub refresh: Duration,
 }
 
 /// Where the standing is reported.
@@ -172,7 +169,7 @@ async fn run(
             {
                 let fetched = fetch_keys(&trust, &source, &tls).await;
                 if fetched.is_ok() {
-                    keys_due = std::time::Instant::now() + KEYS_EVERY;
+                    keys_due = std::time::Instant::now() + source.refresh;
                 }
                 fetched
             } else {
@@ -184,7 +181,7 @@ async fn run(
                 return keys.and(Err("no key set is held to verify the lists with".to_owned()));
             }
             let lists = fetch_lists(&trust, &source, &tls, time.now_secs()).await;
-            keys.and(lists)
+            keys.and(lists).map(|()| source.refresh)
         }
         .await;
         let pause = match outcome {
@@ -210,7 +207,7 @@ async fn run(
                 );
                 metrics.count(&REFRESH_FAILURES, &[]);
                 let pause = retry;
-                retry = (retry * 2).min(LISTS_AT_MOST);
+                retry = (retry * 2).min(source.refresh);
                 pause
             }
         };
@@ -497,7 +494,7 @@ async fn fetch_lists(
     source: &Source,
     tls: &Fetcher,
     now: u64,
-) -> Result<Duration, String> {
+) -> Result<(), String> {
     let url = tls.at(source, LISTS_PATH, "ListStatusLists");
     let document = tls.index(source).await?;
     let index: serde_json::Value = serde_json::from_slice(&document)
@@ -511,7 +508,6 @@ async fn fetch_lists(
         .filter(|id| is_list_id(id))
         .take(permguard_host::authz::status_lists::MAX_LISTS)
         .collect();
-    let mut shortest = LISTS_AT_MOST;
     // Each list on its own: one that cannot be fetched leaves the others fetched, and is said.
     let mut unfetched: Vec<String> = Vec::new();
     for id in &ids {
@@ -569,11 +565,7 @@ async fn fetch_lists(
             "a status list is past half its lifetime"
         );
     }
-    // Half the shortest `ttl` the Authority Plane states, held within the bounds.
-    if let Some(ttl) = trust.shortest_ttl() {
-        shortest = shortest.min(Duration::from_secs(ttl / 2));
-    }
-    Ok(shortest.clamp(LISTS_AT_LEAST, LISTS_AT_MOST))
+    Ok(())
 }
 
 /// A list id as the Authority Plane names one: a UUID's text, no path in it.
@@ -733,10 +725,16 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use permguard_core::authz::{Actor, Authenticator as _};
+    use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented};
+    use permguard_core::identifier::Identifier;
     use permguard_host::authz::access_tokens::{TokenAuthenticator, Trust};
     use permguard_host::authz::authority::DEFAULT_AUDIENCE;
     use permguard_host::authz::testing::{ISSUER, LIST_ID, TestAuthority};
+
+    /// `token`, on a TLS listener answering as `audiences`.
+    fn presented<'a>(token: &'a str, audiences: &'a [Identifier]) -> Presented<'a> {
+        Presented::new(None, Some(token)).on(ListenerProfile::Tls, audiences)
+    }
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     /// A private authority and a server certificate it issued for `localhost`: the authority's
@@ -849,6 +847,7 @@ mod tests {
             url: format!("https://localhost:{port}"),
             ca: Some(ca.clone()),
             allow_http: false,
+            refresh: Duration::from_secs(30),
         };
         let tls = Fetcher::of(&source).expect("the fetcher");
 
@@ -858,11 +857,9 @@ mod tests {
             .await
             .expect("the key set");
         assert!(trust.anchor().is_some(), "the key set is held");
-        let cadence = fetch_lists(&trust, &source, &tls, permguard_core::time::unix_now())
+        fetch_lists(&trust, &source, &tls, permguard_core::time::unix_now())
             .await
             .expect("the lists");
-        // The list's ttl is 30 seconds: fetched again in half of it, within the bounds.
-        assert_eq!(cadence, LISTS_AT_LEAST);
         assert!(
             trust
                 .standing(permguard_core::time::unix_now())
@@ -870,6 +867,7 @@ mod tests {
                 .is_empty()
         );
 
+        let audiences = [permguard_host::authz::testing::audience()];
         let authenticator = TokenAuthenticator {
             trust: Arc::clone(&trust) as Arc<dyn Trust>,
             inner: Arc::new(permguard_host::authz::PrincipalMapper::empty()),
@@ -880,7 +878,7 @@ mod tests {
         let (token, index) =
             authority.token_with_index("billing", &[(&["decision.evaluate"], "plane/data/*")]);
         assert!(matches!(
-            authenticator.authenticate(None, Some(&token)),
+            authenticator.authenticate(&presented(&token, &audiences)),
             Ok(Actor::Authenticated(_))
         ));
         authority.revoke(index);
@@ -888,7 +886,9 @@ mod tests {
             .await
             .expect("the lists again");
         assert!(
-            authenticator.authenticate(None, Some(&token)).is_err(),
+            authenticator
+                .authenticate(&presented(&token, &audiences))
+                .is_err(),
             "the revoked token is refused once the new list is held"
         );
         let _ = std::fs::remove_dir_all(&directory);
@@ -908,6 +908,7 @@ mod tests {
             url: format!("https://localhost:{port}"),
             ca: Some(ca),
             allow_http: false,
+            refresh: Duration::from_secs(30),
         };
         let tls = Fetcher::of(&source).expect("the fetcher");
         let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
@@ -920,6 +921,7 @@ mod tests {
                 permguard_core::config::DEFAULT_TIME_MAX_CLOCK_SKEW,
             )),
         ));
+        let audiences = [permguard_host::authz::testing::audience()];
         let authenticator = TokenAuthenticator {
             trust: Arc::clone(&trust) as Arc<dyn Trust>,
             inner: Arc::new(permguard_host::authz::PrincipalMapper::empty()),
@@ -930,14 +932,15 @@ mod tests {
         // What the boundary does with a token not judged yet: asks again for two seconds.
         let settle = |token: String| {
             let authenticator = &authenticator;
+            let audiences = &audiences;
             async move {
-                let mut answer = authenticator.authenticate(None, Some(&token));
+                let mut answer = authenticator.authenticate(&presented(&token, audiences));
                 for _ in 0..20 {
                     if !answer.as_ref().is_err_and(|denial| denial.is_pending()) {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    answer = authenticator.authenticate(None, Some(&token));
+                    answer = authenticator.authenticate(&presented(&token, audiences));
                 }
                 answer
             }
@@ -958,7 +961,7 @@ mod tests {
         authority.rotate();
         let token = authority.token("billing", scopes);
         let first = authenticator
-            .authenticate(None, Some(&token))
+            .authenticate(&presented(&token, &audiences))
             .expect_err("the new key is not held yet");
         assert!(first.is_pending(), "never `401`: {first}");
         assert!(
@@ -982,6 +985,7 @@ mod tests {
             url: format!("https://localhost:{port}{path}"),
             ca: Some(ca.clone()),
             allow_http: false,
+            refresh: Duration::from_secs(30),
         };
 
         // Another authority: the handshake fails, whatever the server answers.
@@ -1005,6 +1009,7 @@ mod tests {
             url: format!("http://localhost:{port}"),
             ca: None,
             allow_http: false,
+            refresh: Duration::from_secs(30),
         };
         assert!(fetch_keys(&trust, &clear, &tls).await.is_err());
         assert!(trust.anchor().is_none(), "nothing refused is held");
@@ -1114,6 +1119,7 @@ mod tests {
             url: format!("grpcs://localhost:{port}"),
             ca: Some(ca.clone()),
             allow_http: false,
+            refresh: Duration::from_secs(30),
         };
         let tls = Fetcher::of(&source).expect("the fetcher");
         assert!(matches!(tls, Fetcher::Grpc(_)));
@@ -1123,11 +1129,11 @@ mod tests {
             .await
             .expect("the key set over gRPC");
         assert!(trust.anchor().is_some(), "the key set is held");
-        let cadence = fetch_lists(&trust, &source, &tls, permguard_core::time::unix_now())
+        fetch_lists(&trust, &source, &tls, permguard_core::time::unix_now())
             .await
             .expect("the lists over gRPC");
-        assert_eq!(cadence, LISTS_AT_LEAST);
 
+        let audiences = [permguard_host::authz::testing::audience()];
         let authenticator = TokenAuthenticator {
             trust: Arc::clone(&trust) as Arc<dyn Trust>,
             inner: Arc::new(permguard_host::authz::PrincipalMapper::empty()),
@@ -1138,7 +1144,7 @@ mod tests {
         let (token, index) =
             authority.token_with_index("billing", &[(&["decision.evaluate"], "plane/data/*")]);
         assert!(matches!(
-            authenticator.authenticate(None, Some(&token)),
+            authenticator.authenticate(&presented(&token, &audiences)),
             Ok(Actor::Authenticated(_))
         ));
         authority.revoke(index);
@@ -1146,7 +1152,9 @@ mod tests {
             .await
             .expect("the lists again");
         assert!(
-            authenticator.authenticate(None, Some(&token)).is_err(),
+            authenticator
+                .authenticate(&presented(&token, &audiences))
+                .is_err(),
             "the revoked token is refused once the new list is held"
         );
 
@@ -1172,6 +1180,7 @@ mod tests {
             url: format!("grpc://localhost:{port}"),
             ca: None,
             allow_http: false,
+            refresh: Duration::from_secs(30),
         };
         let refused = fetch_keys(&fresh, &clear, &Fetcher::of(&clear).expect("a fetcher"))
             .await

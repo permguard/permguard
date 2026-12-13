@@ -184,8 +184,15 @@ mod tests {
     /// An access token's bearer `sa:<account>`, holding `operation` on `selector`.
     fn token(account: &str, operation: &str, selector: &str) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::service_account("https://authority.test", account).expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{account}"),
+            )
+            .expect("a principal"),
             TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 audience: "permguard".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 details: vec![AuthorizationDetail {
@@ -421,7 +428,8 @@ mod tests {
         let (source, _) =
             crate::temporal::gate(&permissive, &sensor, &root, &request).expect("admitted");
         assert_eq!(
-            source, "sa:sensor",
+            source,
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/sensor",
             "the principal, never the caller's word"
         );
         assert!(

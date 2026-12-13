@@ -299,7 +299,9 @@ async fn a_prepared_backup_holds_mutations_until_it_is_finalized() {
                 records
                     .iter()
                     .any(|(held, subject, held_phase)| held == action
-                        && subject.ends_with(crate::api::testing::ADMIN)
+                        && subject.ends_with(
+                            &crate::api::testing::principal(crate::api::testing::ADMIN).to_string()
+                        )
                         && *held_phase == Some(phase)),
                 "{action} {phase}: {records:?}"
             );

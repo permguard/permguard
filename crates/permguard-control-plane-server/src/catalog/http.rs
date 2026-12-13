@@ -1466,7 +1466,11 @@ mod tests {
         let (zone, ledger) = (fixture.zone.id.clone(), fixture.ledger.id.clone());
         let shared = Arc::new(fixture.exports);
         let actor = Actor::Authenticated(ActorContext::new(
-            Principal::service_account("https://authority.test", "operator").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/operator",
+            )
+            .expect("a principal"),
             Credential::Certificate,
             None,
         ));

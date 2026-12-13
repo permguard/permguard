@@ -390,7 +390,11 @@ mod tests {
         request
             .extensions_mut()
             .insert(Arc::new(Actor::Authenticated(ActorContext::new(
-                Principal::service_account("https://authority.test", "billing").expect("p"),
+                Principal::of_subject(
+                    "https://authority.test",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                )
+                .expect("p"),
                 Credential::Certificate,
                 None,
             ))));

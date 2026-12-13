@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use permguard_core::AccessDenial;
 use permguard_core::authz::{
-    Actor, Allow, AllowSet, Principal, Resource, Selector, TokenGrant, per_host_reach,
+    Actor, Allow, AllowSet, Principal, Resource, Selector, TokenGrant, TokenRefusal, per_host_reach,
 };
 
 pub use authority::AuthorityTrust;
@@ -155,10 +155,11 @@ impl Authorization {
         self
     }
 
-    /// Refuses `actor` when its token was revoked, or its account suspended, since the token was
-    /// verified: what a read that waits asks before each reading, which a token ended meanwhile
-    /// must not get (BUG-0396). A list not held now answers nothing and refuses nothing: the
-    /// token was verified when the request came.
+    /// Refuses `actor` when its token has expired, was revoked or its account suspended since it
+    /// was verified, or the Plane has run degraded since: what a long session asks again at every
+    /// renewal, a read that waits before each reading, which a token ended meanwhile must not get
+    /// (BUG-0396, `req1-iam-community.md` Revocation, Long sessions). A list not held now answers
+    /// nothing and refuses nothing: the token was verified when the request came.
     pub fn token_stands(&self, actor: &Actor) -> Result<(), AccessDenial> {
         let (Actor::Authenticated(context), Some((standing, time))) = (actor, &self.standing)
         else {
@@ -167,12 +168,19 @@ impl Authorization {
         let Some(grant) = context.token() else {
             return Ok(());
         };
-        match standing.standing(&grant.list_uri, grant.list_index, time.now_secs()) {
-            Some(false) => Err(AccessDenial::unauthenticated(
+        let now = time.now_secs();
+        if grant.expires_at.saturating_add(access_tokens::CLOCK_SKEW) <= now
+            || standing.standing(&grant.list_uri, grant.list_index, now) == Some(false)
+        {
+            return Err(AccessDenial::unauthenticated(
                 "the access token is not valid",
-            )),
-            _ => Ok(()),
+            ));
         }
+        if standing.degraded(&grant.list_uri, now) {
+            return Err(permguard_core::authz::TokenRefusal::Degraded
+                .denial(context.authorization_principal(), "a long session"));
+        }
+        Ok(())
     }
 
     /// The token's verdict for `actor`, when it bears one: refused when the token does not allow
@@ -180,7 +188,7 @@ impl Authorization {
     fn token_decides(
         actor: &Actor,
         operation: &str,
-        allowed: impl Fn(&TokenGrant) -> bool,
+        allowed: impl Fn(&TokenGrant) -> Result<(), TokenRefusal>,
     ) -> Result<Option<Principal>, AccessDenial> {
         let Actor::Authenticated(context) = actor else {
             return Ok(None);
@@ -188,10 +196,11 @@ impl Authorization {
         let Some(grant) = context.token() else {
             return Ok(None);
         };
-        if !allowed(grant) {
-            return Err(actor.without_grant_for(operation));
+        match allowed(grant) {
+            Ok(()) => Ok(Some(context.authorization_principal().clone())),
+            Err(TokenRefusal::NotGranted) => Err(actor.without_grant_for(operation)),
+            Err(refusal) => Err(refusal.denial(context.authorization_principal(), operation)),
         }
-        Ok(Some(context.authorization_principal().clone()))
     }
 
     /// The bootstrap principal's standing, when `actor` is it and `reach` holds.
@@ -229,7 +238,7 @@ impl Authorization {
     ) -> Result<Principal, AccessDenial> {
         actor.principal()?;
         if let Some(decided) =
-            Self::token_decides(actor, operation, |grant| grant.permits(operation, resource))?
+            Self::token_decides(actor, operation, |grant| grant.check(operation, resource))?
         {
             return Ok(decided);
         }
@@ -255,7 +264,7 @@ impl Authorization {
     ) -> Result<(), AccessDenial> {
         actor.principal()?;
         if Self::token_decides(actor, operation, |grant| {
-            grant.permits_anywhere_under(operation, scope)
+            grant.check_anywhere_under(operation, scope)
         })?
         .is_some()
             || self
@@ -277,7 +286,7 @@ impl Authorization {
             return false;
         }
         match Self::token_decides(actor, operation, |grant| {
-            grant.permits_whole(operation, scope)
+            grant.check_whole(operation, scope)
         }) {
             Err(_) => return false,
             Ok(Some(_)) => return true,
@@ -336,8 +345,15 @@ mod tests {
 
     fn token(operations: &[&str], selector: &str) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::service_account("https://authority.test", "billing").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+            )
+            .expect("a principal"),
             TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 audience: "permguard".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 details: vec![AuthorizationDetail {
@@ -376,7 +392,7 @@ mod tests {
                 .authorize_by(&bearer, operations::DECISION_EVALUATE, &ledger)
                 .expect("its scope")
                 .to_string(),
-            "sa:billing"
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing"
         );
         assert_eq!(
             public
@@ -606,6 +622,9 @@ mod tests {
         let by_token = Actor::Authenticated(ActorContext::of_token(
             bootstrap.clone(),
             TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 audience: "permguard".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 details: vec![AuthorizationDetail {
@@ -640,6 +659,47 @@ mod tests {
             assert_eq!((uri, index), ("u", 0), "the token's own list and index");
             self.0
         }
+    }
+
+    /// A list held valid, but older than `revocation.max_staleness`.
+    struct Stale;
+
+    impl access_tokens::TokenStanding for Stale {
+        fn standing(&self, _uri: &str, _index: u64, _now: u64) -> Option<bool> {
+            Some(true)
+        }
+
+        fn degraded(&self, uri: &str, _now: u64) -> bool {
+            uri == "u"
+        }
+    }
+
+    /// Long sessions (`req1-iam-community.md` Revocation): a session checked again at its renewal
+    /// is refused once its token has expired, `401`, or once the Plane's list for it went stale
+    /// past `revocation.max_staleness`, `503`, the Plane's state.
+    #[test]
+    fn a_long_session_is_refused_once_its_token_expired_or_the_plane_runs_degraded() {
+        let time = Arc::new(crate::time::TimeGuard::fixed(1_800_000_000));
+        let valid =
+            Authorization::closed().with_standing(Arc::new(OneList(Some(true))), Arc::clone(&time));
+        let bearer = token(&[operations::EVIDENCE_READ], "plane/control/*");
+        valid.token_stands(&bearer).expect("valid");
+        let Actor::Authenticated(context) = &bearer else {
+            panic!("a token's bearer");
+        };
+        let mut grant = context.token().expect("a grant").clone();
+        grant.expires_at = 1_800_000_000 - access_tokens::CLOCK_SKEW;
+        let expired = Actor::Authenticated(ActorContext::of_token(
+            context.authorization_principal().clone(),
+            grant,
+        ));
+        let refused = valid.token_stands(&expired).expect_err("expired");
+        assert_eq!(refused.http_status(), 401);
+        let degraded = Authorization::closed()
+            .with_standing(Arc::new(Stale), time)
+            .token_stands(&bearer)
+            .expect_err("degraded");
+        assert_eq!(degraded.http_status(), 503);
     }
 
     /// BUG-0396: a token revoked or suspended since it was verified no longer stands; one whose

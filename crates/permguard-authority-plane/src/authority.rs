@@ -1989,6 +1989,9 @@ mod tests {
             Principal::of_subject("https://authority.test", SUB)
                 .unwrap_or_else(|_| unreachable!("a principal")),
             TokenGrant {
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
                 audience: "permguard://acme.com/global/eu-west-1/authority-plane".to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 details: vec![AuthorizationDetail {

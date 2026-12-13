@@ -485,6 +485,14 @@ impl PlaneService {
             .limits(self.module.limits(context.config()))
             .metrics(context.metrics().clone())
             .authenticator(context.authenticator())
+            // A token for this Plane alone: its `aud` the identifier of the Plane's attestation.
+            .serving(
+                context
+                    .identifier(self.module.id())
+                    .cloned()
+                    .into_iter()
+                    .collect(),
+            )
             .client_authentication(self.module.client_authentication_paths())
             .readable_by_anyone(self.module.open_paths())
             // A TLS terminator declared for this listener, in its own block, or for every one

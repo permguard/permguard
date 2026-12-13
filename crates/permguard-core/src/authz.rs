@@ -47,7 +47,7 @@ use std::fmt;
 
 use crate::AccessDenial;
 use crate::codes;
-use crate::identifier::{Identifier, Tenant};
+use crate::identifier::{Identifier, Tenant, TenantType};
 
 pub use claims::{
     ATTESTATION, AUTHORIZATION_DETAILS, CRIT, CritError, ENFORCED_CLAIMS, TENANT, TenantClaim,
@@ -773,8 +773,8 @@ impl Reason {
                 "`plane/authority/tenant/<tenant>` never takes `/*`: `plane/authority` covers it"
             }
             Self::Principal => {
-                "a principal is `anonymous`, `cli`, `cert:sha256:<64 lower-case hex>`, a service \
-                 account `sa:<name>` of 1 to 512 bytes without control characters, or an identifier"
+                "a principal is `anonymous`, `cli`, `cert:sha256:<64 lower-case hex>` or an \
+                 identifier in its canonical form"
             }
         }
     }
@@ -1157,9 +1157,6 @@ pub fn operation_fits(operation: &str, selector: &Selector) -> bool {
     }
 }
 
-/// The longest service account name a principal carries, in bytes.
-pub const MAX_PRINCIPAL_BYTES: usize = 512;
-
 /// Who a request acts as: nobody, the Host's bootstrap certificate, the holder of a volume for an
 /// offline command, or a token's subject together with the issuer that vouched for it, the pair
 /// (`iss`, `sub`), so the same subject under two Authority Planes names two principals.
@@ -1174,10 +1171,8 @@ pub enum Principal {
     /// Whoever holds the volume an offline command runs on: such a command authenticates nobody
     /// (BUG-0100).
     Offline,
-    /// A service account as today's tokens name it, `sa:<name>`: until the Authority Plane issues
-    /// `permguard://` subjects.
-    ServiceAccount { issuer: String, name: String },
-    /// A workload or a principal of the Authority Plane, by its identifier.
+    /// A workload or a principal of the Authority Plane, by its identifier: every token's `sub`
+    /// (`req1-iam-community.md` Every caller has an identifier).
     Identifier {
         issuer: String,
         identifier: Identifier,
@@ -1195,39 +1190,19 @@ impl Principal {
             .ok_or_else(|| ParseError::new(Parsed::Principal, fingerprint, Reason::Principal))
     }
 
-    /// The service account `name`, as a token of `issuer` names it, `sa:<name>`: 1 to 512 bytes
-    /// with its prefix, without NUL or control characters, exactly as given.
-    pub fn service_account(
-        issuer: impl Into<String>,
-        name: impl Into<String>,
-    ) -> Result<Self, ParseError> {
-        let name = name.into();
-        if name.is_empty()
-            || name.len() + SERVICE_ACCOUNT.len() > MAX_PRINCIPAL_BYTES
-            || name.chars().any(char::is_control)
-        {
-            let shown: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-            return Err(ParseError::new(
-                Parsed::Principal,
-                &shown,
-                Reason::Principal,
-            ));
-        }
-        Ok(Self::ServiceAccount {
-            issuer: issuer.into(),
-            name,
-        })
-    }
-
-    /// The principal a token of `issuer` names by its `sub`: a service account, `sa:<name>`, or an
-    /// identifier in its canonical form; any other subject is refused.
+    /// The principal a token of `issuer` names by its `sub`: an identifier in its canonical form;
+    /// any other subject, today's `sa:<name>` included, is refused.
     pub fn of_subject(issuer: impl Into<String>, subject: &str) -> Result<Self, ParseError> {
-        match subject.strip_prefix(SERVICE_ACCOUNT) {
-            Some(name) => Self::service_account(issuer, name),
-            None => Identifier::parse(subject)
-                .map(|identifier| Self::identified(issuer, identifier))
-                .map_err(|_| ParseError::new(Parsed::Principal, subject, Reason::Principal)),
-        }
+        Identifier::parse(subject)
+            .map(|identifier| Self::identified(issuer, identifier))
+            .map_err(|_| {
+                let shown: String = subject
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(64)
+                    .collect();
+                ParseError::new(Parsed::Principal, &shown, Reason::Principal)
+            })
     }
 
     /// The subject `identifier`, as a token of `issuer` names it.
@@ -1241,7 +1216,7 @@ impl Principal {
     /// The issuer that vouched for a token's subject; `None` for a principal no token names.
     pub fn issuer(&self) -> Option<&str> {
         match self {
-            Self::ServiceAccount { issuer, .. } | Self::Identifier { issuer, .. } => Some(issuer),
+            Self::Identifier { issuer, .. } => Some(issuer),
             Self::Anonymous | Self::Bootstrap(_) | Self::Offline => None,
         }
     }
@@ -1252,18 +1227,14 @@ impl Principal {
     }
 }
 
-/// The prefix of today's service account subjects.
-const SERVICE_ACCOUNT: &str = "sa:";
-
-/// The subject as records and logs name it: `anonymous`, `cert:sha256:<hex>`, `cli`,
-/// `sa:<name>` or the identifier. The issuer is [`Principal::issuer`].
+/// The subject as records and logs name it: `anonymous`, `cert:sha256:<hex>`, `cli` or the
+/// identifier. The issuer is [`Principal::issuer`].
 impl fmt::Display for Principal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Anonymous => f.write_str("anonymous"),
             Self::Bootstrap(fingerprint) => write!(f, "cert:sha256:{fingerprint}"),
             Self::Offline => f.write_str("cli"),
-            Self::ServiceAccount { name, .. } => write!(f, "{SERVICE_ACCOUNT}{name}"),
             Self::Identifier { identifier, .. } => write!(f, "{identifier}"),
         }
     }
@@ -1358,16 +1329,27 @@ impl<'de> serde::Deserialize<'de> for AuthorizationDetail {
     }
 }
 
-/// What an access token lets its bearer do (`2-security/8`): its elements, the audience and the
-/// key it was verified for, and the status list it was checked against.
+/// What an access token lets its bearer do (`2-security/8`): its elements, the tenant it stays
+/// inside, the audience and the key it was verified for, and the status list it was checked
+/// against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenGrant {
-    /// The elements the token carries, at most [`MAX_TOKEN_SCOPES`].
+    /// The elements of the scope type the token carries, at most [`MAX_TOKEN_SCOPES`].
     pub details: Vec<AuthorizationDetail>,
-    /// The `aud` the token was verified for.
+    /// `permguard_tenant`, for a principal or a tenant's application: every resource it reaches
+    /// lies inside that tenant, unless the tenant's type is `administration` (`req1-iam-community.md`
+    /// What a Plane checks, step 7). `None` for any other workload, decided by its elements alone.
+    pub tenant: Option<TenantClaim>,
+    /// The `aud` the token was verified for: the identifier of the Plane or Host it was sent to.
     pub audience: String,
     /// How the token is bound to its holder's key.
     pub confirmation: Confirmation,
+    /// `exp`: a long session is checked against it again at every lease renewal.
+    pub expires_at: u64,
+    /// The status list it was found `VALID` in was older than `revocation.max_staleness`: the Plane
+    /// runs degraded, and the token allows `decision.evaluate` alone (`req1-iam-community.md`
+    /// When the Authority Plane is unreachable).
+    pub degraded: bool,
     pub jti: String,
     /// The status list the token was found `VALID` in: its `uri`, `iat` and the SHA-256 of its
     /// bytes, what a decision record names (WP-12.5).
@@ -1449,23 +1431,115 @@ pub fn per_host_reach(operation: &str, resource: &Resource) -> bool {
     }
 }
 
+/// Why a verified token does not allow an operation on a resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenRefusal {
+    /// No element holds the operation with a selector that covers the resource.
+    NotGranted,
+    /// The resource lies outside the tenant of the token's `permguard_tenant`: `tenant_forbidden`.
+    OutsideTenant,
+    /// The status lists are older than `revocation.max_staleness`, and the operation is not
+    /// `decision.evaluate`: the Plane's state, never the token's, so `503`.
+    Degraded,
+}
+
+impl TokenRefusal {
+    /// The answer to a caller refused for this reason, the token of `principal` asking `operation`.
+    pub fn denial(self, principal: &Principal, operation: &str) -> AccessDenial {
+        match self {
+            Self::NotGranted => AccessDenial::forbidden(format!(
+                "the token of `{principal}` carries no scope for `{operation}` on the resource asked"
+            )),
+            Self::OutsideTenant => AccessDenial::Forbidden {
+                code: codes::iam::TENANT_FORBIDDEN,
+                message: format!(
+                    "the token of `{principal}` reaches only resources of its own tenant"
+                ),
+            },
+            Self::Degraded => AccessDenial::pending(
+                "this Plane's status lists are older than revocation.max_staleness: it serves \
+                 decision.evaluate alone until it reads them again",
+            ),
+        }
+    }
+}
+
 impl TokenGrant {
-    /// Whether the token allows `operation` on `resource`: one element holds the operation and
-    /// covers the resource; elements are never joined.
+    /// Whether the token allows `operation` on `resource` ([`TokenGrant::check`]).
     pub fn permits(&self, operation: &str, resource: &Resource) -> bool {
-        self.details
+        self.check(operation, resource).is_ok()
+    }
+
+    /// Whether the token allows `operation` on `resource`: one element holds the operation and
+    /// covers the resource, elements never joined; the resource inside the token's tenant; and the
+    /// Plane not degraded, but for `decision.evaluate`.
+    pub fn check(&self, operation: &str, resource: &Resource) -> Result<(), TokenRefusal> {
+        self.serves(operation)?;
+        if !self
+            .details
             .iter()
             .any(|detail| detail.covers(operation, resource))
+        {
+            return Err(TokenRefusal::NotGranted);
+        }
+        self.inside_tenant(resource)
     }
 
     /// Whether the token allows `operation` on something at or under `scope`.
     pub fn permits_anywhere_under(&self, operation: &str, scope: &Resource) -> bool {
-        self.allows(operation, |selector| selector.reaches(scope))
+        self.check_anywhere_under(operation, scope).is_ok()
+    }
+
+    /// [`TokenGrant::permits_anywhere_under`], answering why not: for a tenant of type
+    /// `application`, something of its own tenant lies at or under `scope`, the Host or a Plane
+    /// holding every tenant's resources.
+    pub fn check_anywhere_under(
+        &self,
+        operation: &str,
+        scope: &Resource,
+    ) -> Result<(), TokenRefusal> {
+        self.serves(operation)?;
+        if !self.allows(operation, |selector| selector.reaches(scope)) {
+            return Err(TokenRefusal::NotGranted);
+        }
+        match scope {
+            Resource::Host | Resource::Plane { .. } => Ok(()),
+            _ => self.inside_tenant(scope),
+        }
     }
 
     /// Whether the token allows `operation` on everything under `scope`, whole.
     pub fn permits_whole(&self, operation: &str, scope: &Resource) -> bool {
-        self.allows(operation, |selector| selector.covers_whole(scope))
+        self.check_whole(operation, scope).is_ok()
+    }
+
+    /// [`TokenGrant::permits_whole`], answering why not.
+    pub fn check_whole(&self, operation: &str, scope: &Resource) -> Result<(), TokenRefusal> {
+        self.serves(operation)?;
+        if !self.allows(operation, |selector| selector.covers_whole(scope)) {
+            return Err(TokenRefusal::NotGranted);
+        }
+        self.inside_tenant(scope)
+    }
+
+    /// Whether `resource` lies inside the token's tenant: always for a token without
+    /// `permguard_tenant` or of a tenant of type `administration`; for any other, only a resource
+    /// of that tenant, never the Host or a Plane, which are the platform's.
+    fn inside_tenant(&self, resource: &Resource) -> Result<(), TokenRefusal> {
+        match self.tenant {
+            None => Ok(()),
+            Some(claim) if claim.r#type == TenantType::Administration => Ok(()),
+            Some(claim) if resource.tenant() == Some(claim.id) => Ok(()),
+            Some(_) => Err(TokenRefusal::OutsideTenant),
+        }
+    }
+
+    /// Whether a degraded Plane still serves `operation`: `decision.evaluate` alone.
+    fn serves(&self, operation: &str) -> Result<(), TokenRefusal> {
+        if self.degraded && operation != operations::DECISION_EVALUATE {
+            return Err(TokenRefusal::Degraded);
+        }
+        Ok(())
     }
 
     /// The operations the token carries, every element together.
@@ -1737,19 +1811,53 @@ impl AllowSet {
     }
 }
 
+/// What a request presents at the authentication boundary, and the listener it came on: what the
+/// connection's handshake verified, the bearer token, how the listener proves a caller's key, and
+/// the identifiers the listener answers as.
+#[derive(Debug, Clone, Copy)]
+pub struct Presented<'a> {
+    /// The certificate the connection's handshake verified, when it showed one.
+    pub peer: Option<&'a crate::PeerIdentity>,
+    /// The token of the request's `Authorization` header.
+    pub bearer: Option<&'a str>,
+    /// How the listener proves the key a token's `cnf` names (Accept or refuse).
+    pub profile: ListenerProfile,
+    /// The identifiers the listener answers as: a token's `aud` is one of them, or the token is
+    /// refused (`req1-iam-community.md` What a Plane checks, step 5).
+    pub audiences: &'a [Identifier],
+}
+
+impl<'a> Presented<'a> {
+    /// `peer` and `bearer`, on a TLS listener that answers as no identifier: what a caller with no
+    /// token presents, or a token no Plane here is the audience of.
+    pub fn new(peer: Option<&'a crate::PeerIdentity>, bearer: Option<&'a str>) -> Self {
+        Self {
+            peer,
+            bearer,
+            profile: ListenerProfile::Tls,
+            audiences: &[],
+        }
+    }
+
+    /// The same, on a listener of `profile` answering as `audiences`.
+    #[must_use]
+    pub fn on(self, profile: ListenerProfile, audiences: &'a [Identifier]) -> Self {
+        Self {
+            profile,
+            audiences,
+            ..self
+        }
+    }
+}
+
 /// What establishes who a request acts as: the Host's credential mapper, behind the transport.
 ///
-/// The transport asks it once per request, with what the connection authenticated and the bearer
-/// token the request carried, and attaches the answer to the request; nothing after the boundary
-/// can change it.
+/// The transport asks it once per request, with what the request presented and the listener it
+/// came on, and attaches the answer to the request; nothing after the boundary can change it.
 pub trait Authenticator: Send + Sync {
     /// Who the request acts as. Nothing presented is [`Actor::Anonymous`]; a credential no rule
     /// maps is [`Actor::Unmapped`]; a token that fails verification is a denial.
-    fn authenticate(
-        &self,
-        peer: Option<&crate::PeerIdentity>,
-        bearer: Option<&str>,
-    ) -> Result<Actor, AccessDenial>;
+    fn authenticate(&self, presented: &Presented<'_>) -> Result<Actor, AccessDenial>;
 
     /// Whether a bearer token presented to this authenticator can authenticate a caller: what a
     /// listener that accepts tokens can address a signed response to (BUG-0183). No by default.
@@ -1767,11 +1875,13 @@ pub struct ListenerAuthenticates(pub bool);
 
 /// How the listener a request arrived on proves a caller's key (`req1-iam-community.md` Token
 /// profiles, Accept or refuse): the listener decides which proof a token's `cnf` needs, never the
-/// token. The transport attaches it to every request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// token. The transport attaches it to every request, outside the authentication boundary, which
+/// reads it; a request that carries none is on a TLS listener, the default `client_auth: none`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ListenerProfile {
     /// `client_auth: none`: TLS, a key proved by a DPoP proof (`cnf.jkt`); a token without `cnf`
     /// only for a service account.
+    #[default]
     Tls,
     /// `client_auth: attestation`: mTLS, a key proved by the certificate on the connection
     /// (`cnf.x5t#S256`).
@@ -1930,12 +2040,8 @@ impl HostAuth {
 pub struct NoRules;
 
 impl Authenticator for NoRules {
-    fn authenticate(
-        &self,
-        peer: Option<&crate::PeerIdentity>,
-        bearer: Option<&str>,
-    ) -> Result<Actor, AccessDenial> {
-        match (peer, bearer) {
+    fn authenticate(&self, presented: &Presented<'_>) -> Result<Actor, AccessDenial> {
+        match (presented.peer, presented.bearer) {
             (None, None) => Ok(Actor::Anonymous),
             (Some(peer), _) => Ok(Actor::Unmapped {
                 reason: format!(
@@ -2074,8 +2180,15 @@ mod tests {
     /// The issuer of the tokens these tests' principals bear.
     const ISSUER: &str = "https://authority:8443";
 
+    /// The service account `name` of the tenant `administration`.
     fn principal(name: &str) -> Principal {
-        Principal::service_account(ISSUER, name).expect("a principal")
+        Principal::of_subject(
+            ISSUER,
+            &format!(
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/{name}"
+            ),
+        )
+        .expect("a principal")
     }
 
     fn allow(name: &str, operation: &str, selector: &str, resource_type: &str) -> Allow {
@@ -2473,25 +2586,21 @@ mod tests {
 
     #[test]
     fn a_principal_is_typed_and_its_subject_is_exact_and_bounded() {
-        assert_eq!(principal("billing").to_string(), "sa:billing");
         assert_eq!(
-            principal(" padded ").to_string(),
-            "sa: padded ",
-            "never trimmed"
+            principal("billing").to_string(),
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/billing"
         );
         assert_eq!(principal("billing").issuer(), Some(ISSUER));
-        assert!(Principal::service_account(ISSUER, "").is_err());
-        assert!(Principal::service_account(ISSUER, "a\u{0}b").is_err());
-        assert!(Principal::service_account(ISSUER, "a\nb").is_err());
-        assert!(Principal::service_account(ISSUER, "x".repeat(509)).is_ok());
-        assert!(Principal::service_account(ISSUER, "x".repeat(510)).is_err());
-        assert!(
-            Principal::service_account(ISSUER, "é".repeat(254)).is_ok(),
-            "512 bytes of UTF-8 with its prefix"
-        );
-        assert!(Principal::service_account(ISSUER, "é".repeat(255)).is_err());
-        let refused = Principal::service_account(ISSUER, "").expect_err("empty");
-        assert_eq!(refused.code(), codes::common::INVALID_ARGUMENT);
+        // Every caller has an identifier: today's `sa:` subject, and anything else, is refused.
+        for refused in [
+            "sa:billing",
+            "",
+            "billing",
+            "permguard://ACME.com/global/eu-west-1/host/x",
+        ] {
+            let refused = Principal::of_subject(ISSUER, refused).expect_err("not an identifier");
+            assert_eq!(refused.code(), codes::common::INVALID_ARGUMENT);
+        }
         assert!(Principal::Anonymous.is_anonymous());
         assert_eq!(Principal::Anonymous.to_string(), "anonymous");
         assert_eq!(Principal::Offline.to_string(), "cli");
@@ -2507,7 +2616,7 @@ mod tests {
     }
 
     /// A principal is the pair (`iss`, `sub`): the same subject under two Authority Planes names
-    /// two principals, and a service account is never an identifier.
+    /// two principals.
     #[test]
     fn the_same_subject_under_two_issuers_is_two_principals() {
         let lucia = Identifier::parse(
@@ -2519,10 +2628,6 @@ mod tests {
         assert_ne!(here, there);
         assert_eq!(here.to_string(), there.to_string(), "one subject");
         assert_eq!(here.issuer(), Some(ISSUER));
-        assert_ne!(
-            principal("billing"),
-            Principal::service_account("https://elsewhere:8443", "billing").expect("a principal")
-        );
     }
 
     #[test]
@@ -2719,14 +2824,22 @@ mod tests {
     fn no_rules_is_anonymous_for_nobody_and_closed_to_every_credential() {
         let peer = crate::PeerIdentity::new("CN=x", None, "ab", "01");
         assert_eq!(
-            NoRules.authenticate(None, None).expect("answers"),
+            NoRules
+                .authenticate(&Presented::new(None, None))
+                .expect("answers"),
             Actor::Anonymous
         );
         assert!(matches!(
-            NoRules.authenticate(Some(&peer), None).expect("answers"),
+            NoRules
+                .authenticate(&Presented::new(Some(&peer), None))
+                .expect("answers"),
             Actor::Unmapped { .. }
         ));
-        assert!(NoRules.authenticate(None, Some("token")).is_err());
+        assert!(
+            NoRules
+                .authenticate(&Presented::new(None, Some("token")))
+                .is_err()
+        );
     }
 
     /// Step 7 of `2-security/8` Verifying a token: a token permits exactly what one of its scopes
@@ -2738,6 +2851,9 @@ mod tests {
             selector: Selector::parse(selector).expect("a selector"),
         };
         let grant = TokenGrant {
+            tenant: None,
+            expires_at: u64::MAX,
+            degraded: false,
             audience: "permguard".to_owned(),
             confirmation: Confirmation::Bearer,
             details: vec![

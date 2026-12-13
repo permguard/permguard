@@ -21,11 +21,9 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::identifier::Identifier;
 use permguard_core::planes::discovery::{PlaneId, plane_http_base};
-use permguard_core::planes::settings::{
-    PlaneSettingKeys, SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_URL, plane_attestation,
-};
+use permguard_core::planes::settings::{SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_URL};
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{AccessTokenV1, Declaration, StatusListTokenV1};
 
@@ -36,51 +34,14 @@ use crate::rights::{self, Entry};
 use crate::state::{self, Table};
 use crate::{accounts, admin, tokens};
 
-/// Where provisioning writes the Authority Plane's own attestation in development, below the
-/// working directory, when none is configured.
-pub const DEVELOPMENT_ATTESTATION: &str = "tls/authority-plane.pem";
-
 /// The Authority Plane's own identifier: the one URI SAN of its attestation's certificate, of the
-/// kind `authority-plane`. Refused, naming the setting, when there is none, or it says something
-/// else.
+/// kind `authority-plane` (`permguard_host::attestation`). Refused, naming the setting, when there
+/// is none, or it says something else.
 pub fn own_identifier(config: &permguard_core::Config) -> Result<Identifier, String> {
-    let certificate = match plane_attestation(config, PlaneSettingKeys::AUTHORITY)
-        .map_err(|error| format!("{error:#}"))?
-    {
-        Some(permguard_core::attestation::Attestation::Files { cert, .. }) => config.resolve(cert),
-        Some(permguard_core::attestation::Attestation::Spiffe { .. }) => {
-            return Err(
-                "the Authority Plane's attestation is an SVID: its identifier is what an \
-                 authority's mapping gives it, which this release does not read; give it a \
-                 certificate (authorityPlane.attestation.cert and .key)"
-                    .to_owned(),
-            );
-        }
-        None if config.autogenerate() => config.working_dir().join(DEVELOPMENT_ATTESTATION),
-        None => {
-            return Err(
-                "the Authority Plane has no attestation: give it a certificate whose one URI SAN \
-                 is its identifier, `permguard://{org}/{partition}/{region}/authority-plane` \
-                 (authorityPlane.attestation.cert and .key)"
-                    .to_owned(),
-            );
-        }
-    };
-    let pem = std::fs::read_to_string(&certificate)
-        .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
-    let der = crate::x509::pem_certificates(&pem)
-        .map_err(|why| format!("{}: {why}", certificate.display()))?;
-    let uri =
-        crate::x509::uri_of(&der[0]).map_err(|why| format!("{}: {why}", certificate.display()))?;
-    let identifier = Identifier::parse(&uri)
-        .map_err(|error| format!("{}: its URI SAN {error}", certificate.display()))?;
-    if identifier.kind() != Kind::AuthorityPlane || identifier.tenant().is_some() {
-        return Err(format!(
-            "{}: its URI SAN `{identifier}` is not an Authority Plane's identifier",
-            certificate.display()
-        ));
-    }
-    Ok(identifier)
+    permguard_host::attestation::own_identifier(
+        config,
+        &permguard_host::attestation::AUTHORITY_PLANE,
+    )
 }
 
 /// How often the lists are signed again and handed to this Host: well within their `ttl`.
