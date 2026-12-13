@@ -1,0 +1,328 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+#![allow(clippy::expect_used)]
+
+use super::*;
+
+const PLANES: &str = "permguard://acme.com/global/eu-west-1";
+
+/// A `platformPlane` section: `edit` replaces one line of the valid one, or adds lines.
+fn section(edit: impl Fn(String) -> String) -> crate::Value {
+    let text = format!(
+        "attestation:
+  cert: /etc/permguard/attestation/platform-plane.pem
+  key: /etc/permguard/attestation/platform-plane.key
+  chain: /etc/permguard/attestation/chain.pem
+authority:
+  identifier: {PLANES}/authority-plane
+  url: https://ap.acme.com:8443
+audit:
+  identifier: {PLANES}/audit-plane
+  peer: https://audit.acme.internal:5445
+  url: https://audit.acme.com:9443
+  history: []
+inventory:
+  identifier: {PLANES}/inventory-plane
+  peer: https://inventory.acme.internal:5445
+  url: https://inventory.acme.com:10443
+"
+    );
+    serde_norway::from_str(&edit(text)).expect("the section is YAML")
+}
+
+fn parsed(edit: impl Fn(String) -> String) -> PlatformPlaneConfig {
+    PlatformPlaneConfig::parse(&section(edit)).unwrap_or_else(|error| panic!("{error:#}"))
+}
+
+fn refused(edit: impl Fn(String) -> String) -> String {
+    format!(
+        "{:#}",
+        PlatformPlaneConfig::parse(&section(edit)).expect_err("refused")
+    )
+}
+
+fn identifier(text: &str) -> Identifier {
+    Identifier::parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
+}
+
+/// The audit block of a succession: the active Plane and its history, newest first.
+fn audit(active: &str, history: &[&str]) -> impl Fn(String) -> String {
+    let history: Vec<String> = history
+        .iter()
+        .map(|former| {
+            format!("\n    - {{ identifier: \"{PLANES}/{former}\", url: \"https://old.acme.com:9443\" }}")
+        })
+        .collect();
+    let block = format!(
+        "audit:\n  identifier: {PLANES}/{active}\n  peer: https://audit.acme.internal:5445\n  url: https://audit.acme.com:9443\n  history:{}",
+        if history.is_empty() {
+            " []".to_owned()
+        } else {
+            history.concat()
+        }
+    );
+    move |text: String| {
+        let start = text.find("audit:").expect("an audit block");
+        let end = text.find("inventory:").expect("an inventory block");
+        format!("{}{block}\n{}", &text[..start], &text[end..])
+    }
+}
+
+#[test]
+fn the_platform_plane_reads_its_attestation_its_listener_and_the_planes_it_names() {
+    let config = parsed(|text| text);
+    assert!(matches!(
+        config.attestation(),
+        Attestation::Files { chain: Some(_), .. }
+    ));
+    assert_eq!(config.addr(), "0.0.0.0:11443", "the port the kind owns");
+    assert_eq!(config.advertised_url(), "https://0.0.0.0:11443");
+    assert_eq!(
+        config.authority().identifier(),
+        &identifier(&format!("{PLANES}/authority-plane"))
+    );
+    assert_eq!(config.authority().url(), "https://ap.acme.com:8443");
+    assert_eq!(config.audit().peer(), "https://audit.acme.internal:5445");
+    assert_eq!(config.audit().url(), "https://audit.acme.com:9443");
+    assert!(config.audit().history().is_empty());
+    assert_eq!(
+        config.inventory().identifier(),
+        &identifier(&format!("{PLANES}/inventory-plane"))
+    );
+
+    let listener = parsed(|text| {
+        format!(
+            "{text}public:\n  http: {{ addr: 0.0.0.0:12443, advertised_url: \"https://platform.acme.com:11443\" }}\n"
+        )
+    });
+    assert_eq!(listener.addr(), "0.0.0.0:12443");
+    assert_eq!(listener.advertised_url(), "https://platform.acme.com:11443");
+}
+
+#[test]
+fn an_svid_attests_the_platform_plane_and_no_attestation_is_refused() {
+    let svid = parsed(|text| {
+        let at = text.find("authority:").expect("an authority block");
+        format!(
+            "attestation:\n  spiffe: {{ socket: \"unix:///run/spire/sockets/agent.sock\", id: \"spiffe://acme.com/eu-west-1/platform-plane\" }}\n{}",
+            &text[at..]
+        )
+    });
+    assert!(matches!(svid.attestation(), Attestation::Spiffe { .. }));
+
+    let said = refused(|text| text[text.find("authority:").expect("authority")..].to_owned());
+    assert!(
+        said.contains("`platformPlane.attestation` is required"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_listener_that_is_no_address_or_no_https_or_grpc_is_refused() {
+    let said = refused(|text| format!("{text}public:\n  http: {{ addr: \"11443\" }}\n"));
+    assert!(said.contains("platformPlane.public.http.addr"), "{said}");
+    let said = refused(|text| {
+        format!("{text}public:\n  http: {{ advertised_url: \"http://platform.acme.com\" }}\n")
+    });
+    assert!(
+        said.contains("platformPlane.public.http.advertised_url"),
+        "{said}"
+    );
+    let said = refused(|text| format!("{text}public:\n  grpc: {{ addr: 0.0.0.0:11443 }}\n"));
+    assert!(said.contains("unknown field `grpc`"), "{said}");
+}
+
+#[test]
+fn each_plane_is_of_its_kind_and_reached_over_https() {
+    let said = refused(|text| {
+        text.replace(
+            &format!("identifier: {PLANES}/authority-plane"),
+            &format!("identifier: {PLANES}/audit-plane"),
+        )
+    });
+    assert!(
+        said.contains("platformPlane.authority.identifier")
+            && said.contains("not a `authority-plane`"),
+        "{said}"
+    );
+    let said = refused(|text| {
+        text.replace(
+            &format!("identifier: {PLANES}/inventory-plane"),
+            &format!("identifier: {PLANES}/control-plane/billing"),
+        )
+    });
+    assert!(
+        said.contains("platformPlane.inventory.identifier"),
+        "{said}"
+    );
+    let said = refused(|text| {
+        text.replace(
+            &format!("{PLANES}/authority-plane"),
+            &format!("{PLANES}/authority-plane/second"),
+        )
+    });
+    assert!(
+        said.contains("platformPlane.authority.identifier"),
+        "{said}"
+    );
+    let said = refused(|text| {
+        text.replace(
+            "url: https://ap.acme.com:8443",
+            "url: http://ap.acme.com:8443",
+        )
+    });
+    assert!(said.contains("platformPlane.authority.url"), "{said}");
+    let said = refused(|text| {
+        text.replace(
+            "peer: https://audit.acme.internal:5445",
+            "peer: audit.acme.internal:5445",
+        )
+    });
+    assert!(said.contains("platformPlane.audit.peer"), "{said}");
+}
+
+#[test]
+fn every_plane_named_is_of_one_org_and_partition() {
+    let other = "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1";
+    let said = refused(|text| {
+        text.replace(
+            &format!("{PLANES}/inventory-plane"),
+            &format!("{other}/inventory-plane"),
+        )
+    });
+    assert!(
+        said.contains("platformPlane.inventory.identifier")
+            && said.contains("another org or partition"),
+        "{said}"
+    );
+    let said = refused(|text| {
+        text.replace(
+            &format!("{PLANES}/audit-plane"),
+            "permguard://pluto.com/global/eu-west-1/audit-plane",
+        )
+    });
+    assert!(said.contains("another org or partition"), "{said}");
+    // Another region of the same partition is the same partition.
+    parsed(|text| {
+        text.replace(
+            &format!("{PLANES}/audit-plane"),
+            "permguard://acme.com/global/eu-central-1/audit-plane",
+        )
+    });
+}
+
+#[test]
+fn a_succession_names_every_successor_and_the_first_plane_alone_takes_no_name() {
+    let one = parsed(audit("audit-plane/2027", &["audit-plane"]));
+    assert_eq!(
+        one.audit().history()[0].identifier(),
+        &identifier(&format!("{PLANES}/audit-plane"))
+    );
+    assert_eq!(one.audit().history()[0].url(), "https://old.acme.com:9443");
+    parsed(audit(
+        "audit-plane/2028",
+        &["audit-plane/2027", "audit-plane"],
+    ));
+
+    for (edit, says) in [
+        (audit("audit-plane/2027", &[]), "names a successor"),
+        (
+            audit("audit-plane", &["audit-plane/2027"]),
+            "takes no name but",
+        ),
+        (
+            audit("audit-plane/2028", &["audit-plane/2027"]),
+            "its last entry is the partition's first",
+        ),
+        (
+            audit(
+                "audit-plane/2028",
+                &["audit-plane/2027", "audit-plane", "audit-plane"],
+            ),
+            "again",
+        ),
+        (
+            audit("audit-plane/2027", &["audit-plane/2027", "audit-plane"]),
+            "again",
+        ),
+        (
+            audit("audit-plane/2027", &["inventory-plane"]),
+            "platformPlane.audit.history[0].identifier",
+        ),
+    ] {
+        let said = refused(edit);
+        assert!(said.contains(says), "{says}: {said}");
+    }
+}
+
+#[test]
+fn a_member_outside_the_configuration_or_a_plane_left_out_is_refused() {
+    let said = refused(|text| format!("{text}rights: []\n"));
+    assert!(said.contains("unknown field `rights`"), "{said}");
+    let said = refused(|text| text[..text.find("inventory:").expect("inventory")].to_owned());
+    assert!(said.contains("missing field `inventory`"), "{said}");
+    let said = refused(|text| text.replace("  history: []\n", "  history: []\n  tls: {}\n"));
+    assert!(said.contains("unknown field `tls`"), "{said}");
+}
+
+#[test]
+fn the_platform_plane_names_only_its_own_partition() {
+    let config = parsed(|text| text);
+    config
+        .check_own(&identifier(&format!("{PLANES}/platform-plane")))
+        .expect("its own partition");
+    config
+        .check_own(&identifier(
+            "permguard://acme.com/global/us-east-1/platform-plane",
+        ))
+        .expect("another region of its partition");
+    let said = format!(
+        "{:#}",
+        config
+            .check_own(&identifier(
+                "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1/platform-plane"
+            ))
+            .expect_err("another partition")
+    );
+    assert!(said.contains("another org or partition"), "{said}");
+    let said = format!(
+        "{:#}",
+        config
+            .check_own(&identifier(&format!("{PLANES}/authority-plane")))
+            .expect_err("another kind")
+    );
+    assert!(said.contains("attested as a `platform-plane`"), "{said}");
+}
+
+#[test]
+fn a_host_reads_a_platform_plane_of_its_own_partition_only() {
+    let platform = Platform::new(
+        "https://platform.acme.com:11443",
+        &format!("{PLANES}/platform-plane"),
+        "/etc/permguard/attestation/chain.pem",
+    )
+    .expect("a platform block");
+    assert_eq!(platform.url(), "https://platform.acme.com:11443");
+    assert_eq!(
+        platform.anchor(),
+        Path::new("/etc/permguard/attestation/chain.pem")
+    );
+    platform
+        .check_host(&identifier(
+            "permguard://acme.com/global/eu-central-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+        ))
+        .expect("the Host's partition, in another region");
+    let said = format!(
+        "{:#}",
+        platform
+            .check_host(&identifier(
+                "permguard://pluto.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+            ))
+            .expect_err("another org")
+    );
+    assert!(
+        said.contains("PERMGUARD_PLATFORM_IDENTIFIER") && said.contains("another org or partition"),
+        "{said}"
+    );
+}

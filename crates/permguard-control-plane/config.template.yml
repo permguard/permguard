@@ -106,6 +106,71 @@ working_dir: /var/lib/permguard/control-plane
 #   restore_test_interval: 30d
 #   key_recovery_owner: security-team  # who recovers the keys: a label, never a secret
 
+# The partition's Platform Plane (target): the one every space of this Host reads, which names the
+# Authority, Audit and Inventory Plane. `url`, `identifier` and `anchor` together: the identifier is
+# a `platform-plane` of this Host's own org and partition, the anchor the certificate of the
+# authority that attests the Platform Plane and the Authority Plane. Read again every `refresh`.
+# No Host names its Audit or Inventory Plane: an address or an identifier under `audit` or
+# `inventory` is refused at start.
+# platform:
+#   url: "https://platform.acme.com:11443"
+#   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+#   anchor: /etc/permguard/attestation/chain.pem
+#   refresh: "5m"                      # the default
+
+# The Host's own attestation (target): a certificate whose URI SAN is `…/host/<host_id>`, its key,
+# readable by its owner alone, and the chain sent with it; or the one X.509-SVID `spiffe.id` names,
+# from the SPIFFE Workload API. Each Plane states its own in its section. Never an authority the
+# Authority Plane trusts: those are its runtime state (`permguard authority attestations`).
+# attestation:
+#   cert: /etc/permguard/attestation/host.pem
+#   key: /etc/permguard/attestation/host.key
+#   chain: /etc/permguard/attestation/chain.pem
+#   # or, in place of the files:
+#   # spiffe:
+#   #   socket: unix:///run/spire/sockets/agent.sock
+#   #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+
+# The Host's Peer API (target): other Hosts and their Planes reach every space of this Host on one
+# listener, `5445` by convention, beside the Operations API on `5444`. None unless stated: a Host
+# whose spaces open every connection themselves needs none.
+# peer:
+#   addr: 0.0.0.0:5445
+#   advertised_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
+
+# The revocation and DPoP bounds every Plane keeps (target): the status lists and keys read every
+# `refresh`, degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed
+# every `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share of them.
+# revocation:
+#   refresh: "30s"                     # the default
+#   max_staleness: "5m"                # the default
+# dpop:
+#   nonce_lifetime: "5m"               # the default
+#   jti_cache: 100000                  # the default
+#   jti_per_principal: 1000            # the default, at most jti_cache
+
+# Shipping to the Audit Plane and reporting to the Inventory Plane (target): a batch, a report or
+# a heartbeat every interval, and a checkpoint of each trail every `checkpoint_interval`. The Audit
+# and Inventory Plane hold a Host stale after three intervals without a contact and dead after
+# `host_dead_after`, which is longer; the Audit Plane bounds its quarantine per Host and in all.
+# audit:
+#   ship_interval: "60s"               # the default
+#   checkpoint_interval: "1h"          # the default
+#   host_dead_after: "15m"             # the default
+#   quarantine:
+#     retention: "30d"                 # the default
+#     host_quota: 1G                   # the default, at most quota
+#     quota: 20G                       # the default
+# inventory:
+#   report_interval: "60s"             # the default
+#   host_dead_after: "15m"             # the default
+
+# A Control Plane's tenant fences (target): a participant replica that has not acknowledged a
+# fence within `ack_timeout` is listed by `tenants fence status`, counted and recorded.
+# tenants:
+#   fence:
+#     ack_timeout: "5m"                # the default
+
 log:
   level: info
   format: json
@@ -123,6 +188,12 @@ log:
 #     grpc: { addr: 0.0.0.0:8443, tls: { cert: tls/server.pem, key: tls/server.key } }
 
 controlPlane:
+  # The plane's own attestation (target), as the Host's `attestation`: the certificate whose URI
+  # SAN is its identifier, or its SVID.
+  # attestation:
+  #   cert: /etc/permguard/attestation/control-plane.pem
+  #   key: /etc/permguard/attestation/control-plane.key
+  #   chain: /etc/permguard/attestation/chain.pem
   # The plane's signing ring: what the control plane serves is attested with these keys —
   # NOTP head statements today. Its own ring, never the operations ring that seals the audit
   # trail; published as JWKS at /control-plane/v1/keys and named by /.well-known/server-configuration.

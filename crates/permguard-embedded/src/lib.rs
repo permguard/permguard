@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result};
 use permguard_core::planes::settings::{
     AUTHORITY_SETTINGS, PlaneSettingKeys, SETTING_RUNTIME_OPTIONAL_PLANES, SETTING_RUNTIME_PLANES,
-    authority_settings, plane_settings, runtime_settings,
+    authority_settings, check_plane_settings, plane_settings, runtime_settings,
 };
 use permguard_core::{BoxFuture, BuildSettings, Config, Metrics, ProductIdentity};
 use permguard_data_plane::embedded::Hosted;
@@ -143,6 +143,8 @@ impl Builder {
             plane_settings(value, PlaneSettingKeys::DATA)
         })
         .with_structured_section(SECTION, data_plane_section)
+        // The Data Plane's own attestation, as every layer states it, refused before it starts.
+        .with_startup_check(|config| check_plane_settings(config, PlaneSettingKeys::DATA))
         // The Plane declares itself to the Host before any service starts, and is required.
         .with_plane_declaration(|config| {
             Some((

@@ -1,311 +1,460 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The platform record (`req1-iam-community.md` Platform Plane): the Platform Plane's document as
-//! a Host holds it, the one place every space reads the partition's Authority, Audit and Inventory
-//! Plane from, never from its own configuration.
+//! The partition's platform as configuration names it (target): the Host's `platform` block, the
+//! one Platform Plane every space of the Host reads, and the Platform Plane's own `platformPlane`,
+//! the only configuration that names the partition's Authority, Audit and Inventory Plane.
 //!
-//! A record is checked as a Host checks the document at start: its version, the Planes it names of
-//! the Platform Plane's org and partition, each of its kind, with no name but an Audit or Inventory
-//! Plane's successor's, and each `history` of the same kind as the Plane it came before, none of
-//! them the active one, none twice. Reading it, keeping it and following a succession are the
-//! Host's.
+//! ```yaml
+//! # every Host
+//! platform:
+//!   url: "https://platform.acme.com:11443"
+//!   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+//!   anchor: /etc/permguard/attestation/chain.pem   # what attests the Platform and Authority Plane
+//!   refresh: 5m
+//!
+//! # the Platform Plane
+//! platformPlane:
+//!   attestation: { cert: …, key: …, chain: … }
+//!   public:
+//!     http: { addr: 0.0.0.0:11443, advertised_url: "https://platform.acme.com:11443" }
+//!   authority: { identifier: "permguard://acme.com/global/eu-west-1/authority-plane", url: … }
+//!   audit: { identifier: …, peer: …, url: …, history: [] }
+//!   inventory: { identifier: …, peer: …, url: …, history: [] }
+//! ```
+//!
+//! Every identifier is read as an [`Identifier`] and checked for its kind; the org and partition
+//! they must share come from an attestation, the Host's or the Platform Plane's own, never from a
+//! setting, so the checks against it take that identifier ([`Platform::check_host`],
+//! [`PlatformPlaneConfig::check_own`]). Every address is `https`: whoever answers there is checked
+//! by its attestation, which only TLS carries.
 
-use std::fmt;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use crate::attestation::{Attestation, AttestationSection};
+use crate::config::{SETTING_PLATFORM_IDENTIFIER, SETTING_PLATFORM_URL};
 use crate::identifier::{Identifier, Kind};
 
-/// The partition's Authority Plane: a new one is another installation, never followed.
+mod record;
+
+pub use record::{AuthorityPlane, PlatformError, PlatformRecord, Predecessor, SharedPlane};
+
+/// How often a Host reads the Platform Plane's document again: 5 minutes.
+pub const DEFAULT_PLATFORM_REFRESH: Duration = Duration::from_secs(5 * 60);
+
+/// The Host's `platform` block: where it reads which Authority, Audit and Inventory Plane the
+/// partition uses, for every space it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthorityPlane {
-    pub identifier: Identifier,
-    /// Its public listener.
-    pub url: String,
-    /// The `iss` its tokens carry, the only issuer a Plane accepts.
-    pub issuer: String,
+pub struct Platform {
+    url: String,
+    identifier: Identifier,
+    anchor: PathBuf,
 }
 
-/// The partition's active Audit or Inventory Plane, and the ones before it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SharedPlane {
-    pub identifier: Identifier,
-    /// Its Peer API, where Hosts ship and report.
-    pub peer: String,
-    /// Its public listener, where readers read.
-    pub url: String,
-    /// The Planes that came before it, newest first, read only: empty until a change.
-    pub history: Vec<Predecessor>,
-}
-
-/// An Audit or Inventory Plane that came before the active one: it receives nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Predecessor {
-    pub identifier: Identifier,
-    /// Where readers read it.
-    pub url: String,
-}
-
-/// The Platform Plane's document, checked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlatformRecord {
-    platform: Identifier,
-    authority: AuthorityPlane,
-    audit: SharedPlane,
-    inventory: SharedPlane,
-    digest: String,
-}
-
-/// Why a document is no platform record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlatformError {
-    /// A version this release does not read.
-    Version(u64),
-    /// A Plane named with the wrong kind, a name where it takes none, or of another org or
-    /// partition than the Platform Plane's.
-    Plane {
-        field: &'static str,
-        identifier: String,
-    },
-    /// A `history` that names the active Plane, one Plane twice, or one of another kind.
-    History {
-        field: &'static str,
-        identifier: String,
-    },
-    /// A `digest` that is not `sha256:` and 64 lower-case hex characters.
-    Digest,
-}
-
-impl fmt::Display for PlatformError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Version(version) => write!(
-                f,
-                "the platform document's version {version} is not {}",
-                PlatformRecord::VERSION
-            ),
-            Self::Plane { field, identifier } => write!(
-                f,
-                "the platform document's `{field}` names `{identifier}`: a Plane of its kind, of \
-                 the Platform Plane's org and partition, with no name but an Audit or Inventory \
-                 Plane's successor's"
-            ),
-            Self::History { field, identifier } => write!(
-                f,
-                "the platform document's `{field}` lists `{identifier}`: a Plane of the active \
-                 one's kind, never the active one, never twice"
-            ),
-            Self::Digest => f.write_str(
-                "the platform document's `digest` is not `sha256:` and 64 lower-case hex characters",
-            ),
-        }
-    }
-}
-
-impl std::error::Error for PlatformError {}
-
-impl PlatformRecord {
-    /// The document's format this release reads.
-    pub const VERSION: u64 = 1;
-
-    /// The record of the document of version `version` the Platform Plane `platform` publishes,
-    /// checked.
-    pub fn new(
-        version: u64,
-        platform: Identifier,
-        authority: AuthorityPlane,
-        audit: SharedPlane,
-        inventory: SharedPlane,
-        digest: String,
-    ) -> Result<Self, PlatformError> {
-        if version != Self::VERSION {
-            return Err(PlatformError::Version(version));
-        }
-        let of_partition = |identifier: &Identifier| {
-            identifier.org() == platform.org() && identifier.partition() == platform.partition()
-        };
-        let named = |field: &'static str, identifier: &Identifier, kind: Kind| {
-            // The parser already refused a name on a kind that takes none.
-            (identifier.kind() == kind && of_partition(identifier))
-                .then_some(())
-                .ok_or_else(|| PlatformError::Plane {
-                    field,
-                    identifier: identifier.to_string(),
-                })
-        };
-        named("platform", &platform, Kind::PlatformPlane)?;
-        named(
-            "authority.identifier",
-            &authority.identifier,
-            Kind::AuthorityPlane,
-        )?;
-        named("audit.identifier", &audit.identifier, Kind::AuditPlane)?;
-        named(
-            "inventory.identifier",
-            &inventory.identifier,
-            Kind::InventoryPlane,
-        )?;
-        for (field, plane) in [("audit.history", &audit), ("inventory.history", &inventory)] {
-            let mut seen = vec![&plane.identifier];
-            for before in &plane.history {
-                let refused = || PlatformError::History {
-                    field,
-                    identifier: before.identifier.to_string(),
-                };
-                if before.identifier.kind() != plane.identifier.kind()
-                    || !of_partition(&before.identifier)
-                    || seen.contains(&&before.identifier)
-                {
-                    return Err(refused());
-                }
-                seen.push(&before.identifier);
-            }
-        }
-        let hex = digest.strip_prefix("sha256:").is_some_and(|hex| {
-            hex.len() == 64
-                && hex
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        });
-        if !hex {
-            return Err(PlatformError::Digest);
-        }
+impl Platform {
+    /// The block of `url`, `identifier` and `anchor`, each checked; a refusal names the setting.
+    pub(crate) fn new(url: &str, identifier: &str, anchor: &str) -> Result<Self> {
+        check_https(url).with_context(|| format!("reading {SETTING_PLATFORM_URL}"))?;
+        let identifier = identifier_of_kind(identifier, Kind::PlatformPlane)
+            .with_context(|| format!("reading {SETTING_PLATFORM_IDENTIFIER}"))?;
         Ok(Self {
-            platform,
-            authority,
-            audit,
-            inventory,
-            digest,
+            url: url.to_owned(),
+            identifier,
+            anchor: PathBuf::from(anchor),
         })
     }
 
-    /// The Platform Plane that publishes the document.
-    pub fn platform(&self) -> &Identifier {
-        &self.platform
+    /// Where the Platform Plane is reached.
+    pub fn url(&self) -> &str {
+        &self.url
     }
 
-    /// The partition's Authority Plane.
-    pub fn authority(&self) -> &AuthorityPlane {
+    /// Who must answer there: the partition's Platform Plane.
+    pub fn identifier(&self) -> &Identifier {
+        &self.identifier
+    }
+
+    /// The certificate of the authority that attests the Platform Plane and the Authority Plane,
+    /// as the configuration writes it.
+    pub fn anchor(&self) -> &Path {
+        &self.anchor
+    }
+
+    /// Refuses a Platform Plane of another org or partition than `host`'s, the Host's own
+    /// identifier as its attestation states it.
+    pub fn check_host(&self, host: &Identifier) -> Result<()> {
+        if !same_partition(&self.identifier, host) {
+            bail!(
+                "{SETTING_PLATFORM_IDENTIFIER} names `{}`, of another org or partition than this \
+                 Host, `{host}`: a Host reads only its own partition's Platform Plane",
+                self.identifier
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The Platform Plane's configuration, `platformPlane`, read whole from the file at start: what
+/// it publishes is this, and a change is a deployment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformPlaneConfig {
+    attestation: Attestation,
+    addr: String,
+    advertised_url: Option<String>,
+    authority: PublishedPlane,
+    audit: SuccessivePlane,
+    inventory: SuccessivePlane,
+}
+
+/// A Plane the Platform Plane publishes by its identifier and where it is read: the Authority
+/// Plane, and each Audit or Inventory Plane of a `history`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishedPlane {
+    identifier: Identifier,
+    url: String,
+}
+
+impl PublishedPlane {
+    pub fn identifier(&self) -> &Identifier {
+        &self.identifier
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+/// The partition's Audit or Inventory Plane: one active, its Peer API where Hosts ship and report,
+/// its public listener where readers read, and the ones before it, newest first, read only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuccessivePlane {
+    identifier: Identifier,
+    peer: String,
+    url: String,
+    history: Vec<PublishedPlane>,
+}
+
+impl SuccessivePlane {
+    pub fn identifier(&self) -> &Identifier {
+        &self.identifier
+    }
+
+    pub fn peer(&self) -> &str {
+        &self.peer
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn history(&self) -> &[PublishedPlane] {
+        &self.history
+    }
+}
+
+impl PlatformPlaneConfig {
+    /// Reads and checks the `platformPlane` section: its attestation, its one public listener,
+    /// and the Authority, Audit and Inventory Plane it names, each of its kind, all of one org and
+    /// partition; anything else is refused.
+    pub fn parse(section: &crate::Value) -> Result<Self> {
+        let section: PlatformPlaneSection =
+            serde_norway::from_value(section.clone()).context("parsing `platformPlane`")?;
+
+        let attestation = section
+            .attestation
+            .attestation("platformPlane.attestation")?
+            .context(
+                "`platformPlane.attestation` is required: the Platform Plane proves who it is by \
+                 it, under every Host's `platform.anchor`",
+            )?;
+
+        let http = section.public.http.unwrap_or_default();
+        let addr = match http.addr {
+            Some(addr) => {
+                check_listen_address(&addr).context("platformPlane.public.http.addr")?;
+                addr
+            }
+            None => default_addr(),
+        };
+        if let Some(url) = &http.advertised_url {
+            check_https(url).context("platformPlane.public.http.advertised_url")?;
+        }
+
+        let authority = section
+            .authority
+            .published(Kind::AuthorityPlane, "platformPlane.authority")?;
+        let audit = section
+            .audit
+            .successive(Kind::AuditPlane, "platformPlane.audit")?;
+        let inventory = section
+            .inventory
+            .successive(Kind::InventoryPlane, "platformPlane.inventory")?;
+
+        let config = Self {
+            attestation,
+            addr,
+            advertised_url: http.advertised_url,
+            authority,
+            audit,
+            inventory,
+        };
+        for (field, identifier) in config.named() {
+            if !same_partition(identifier, &config.authority.identifier) {
+                bail!(
+                    "{field} names `{identifier}`, of another org or partition than \
+                     platformPlane.authority, `{}`: a Platform Plane names one partition's Planes",
+                    config.authority.identifier
+                );
+            }
+        }
+        Ok(config)
+    }
+
+    /// Refuses Planes of another org or partition than `own`, the Platform Plane's own identifier
+    /// as its attestation states it, and an attestation of another kind.
+    pub fn check_own(&self, own: &Identifier) -> Result<()> {
+        if own.kind() != Kind::PlatformPlane {
+            bail!(
+                "platformPlane.attestation names `{own}`, a `{}`: the Platform Plane is attested \
+                 as a `platform-plane`",
+                own.kind()
+            );
+        }
+        if !same_partition(own, &self.authority.identifier) {
+            bail!(
+                "platformPlane names the Planes of another org or partition than its own \
+                 attestation, `{own}`: the Platform Plane names its own partition's Planes"
+            );
+        }
+        Ok(())
+    }
+
+    /// Who the Platform Plane is, and how it proves it.
+    pub fn attestation(&self) -> &Attestation {
+        &self.attestation
+    }
+
+    /// Where its one public listener binds: port `11443` unless stated.
+    pub fn addr(&self) -> &str {
+        &self.addr
+    }
+
+    /// Where its listener is reached: the advertised URL, else `https://` and the bound address.
+    pub fn advertised_url(&self) -> String {
+        self.advertised_url
+            .clone()
+            .unwrap_or_else(|| format!("https://{}", self.addr))
+    }
+
+    pub fn authority(&self) -> &PublishedPlane {
         &self.authority
     }
 
-    /// The partition's active Audit Plane, and the ones before it.
-    pub fn audit(&self) -> &SharedPlane {
+    pub fn audit(&self) -> &SuccessivePlane {
         &self.audit
     }
 
-    /// The partition's active Inventory Plane, and the ones before it.
-    pub fn inventory(&self) -> &SharedPlane {
+    pub fn inventory(&self) -> &SuccessivePlane {
         &self.inventory
     }
 
-    /// `sha256:` and the hex SHA-256 of the canonical document without it: what tells a change
-    /// from a refresh.
-    pub fn digest(&self) -> &str {
-        &self.digest
+    /// Every identifier the configuration names, with the member that names it.
+    fn named(&self) -> Vec<(String, &Identifier)> {
+        let mut named = Vec::new();
+        for (field, plane) in [
+            ("platformPlane.audit", &self.audit),
+            ("platformPlane.inventory", &self.inventory),
+        ] {
+            named.push((format!("{field}.identifier"), &plane.identifier));
+            for (at, former) in plane.history.iter().enumerate() {
+                named.push((
+                    format!("{field}.history[{at}].identifier"),
+                    &former.identifier,
+                ));
+            }
+        }
+        named
     }
+}
+
+/// The Platform Plane's listener bound on every interface, on the port its kind owns.
+fn default_addr() -> String {
+    let port = Kind::PlatformPlane.port().unwrap_or_default();
+    format!("0.0.0.0:{port}")
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformPlaneSection {
+    #[serde(default)]
+    attestation: AttestationSection,
+    #[serde(default)]
+    public: PublicSection,
+    authority: PublishedSection,
+    audit: SuccessiveSection,
+    inventory: SuccessiveSection,
+}
+
+/// One public listener, HTTP: the Platform Plane has no gRPC service.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicSection {
+    #[serde(default)]
+    http: Option<HttpSection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpSection {
+    #[serde(default)]
+    addr: Option<String>,
+    #[serde(default)]
+    advertised_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishedSection {
+    identifier: String,
+    url: String,
+}
+
+impl PublishedSection {
+    fn published(self, kind: Kind, field: &str) -> Result<PublishedPlane> {
+        let identifier = identifier_of_kind(&self.identifier, kind)
+            .with_context(|| format!("{field}.identifier"))?;
+        check_https(&self.url).with_context(|| format!("{field}.url"))?;
+        Ok(PublishedPlane {
+            identifier,
+            url: self.url,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuccessiveSection {
+    identifier: String,
+    peer: String,
+    url: String,
+    #[serde(default)]
+    history: Vec<PublishedSection>,
+}
+
+impl SuccessiveSection {
+    fn successive(self, kind: Kind, field: &str) -> Result<SuccessivePlane> {
+        let identifier = identifier_of_kind(&self.identifier, kind)
+            .with_context(|| format!("{field}.identifier"))?;
+        check_https(&self.peer).with_context(|| format!("{field}.peer"))?;
+        check_https(&self.url).with_context(|| format!("{field}.url"))?;
+        let history = self
+            .history
+            .into_iter()
+            .enumerate()
+            .map(|(at, former)| former.published(kind, &format!("{field}.history[{at}]")))
+            .collect::<Result<Vec<_>>>()?;
+        check_succession(field, &identifier, &history)?;
+        Ok(SuccessivePlane {
+            identifier,
+            peer: self.peer,
+            url: self.url,
+            history,
+        })
+    }
+}
+
+/// The names of one succession, newest first: the partition's first Audit or Inventory Plane
+/// takes no name, and every one after it a name of its own, so the active Plane is named exactly
+/// when `history` holds the ones before it, whose last is the first and the only one unnamed; no
+/// identifier comes twice.
+fn check_succession(field: &str, active: &Identifier, history: &[PublishedPlane]) -> Result<()> {
+    let mut seen = BTreeSet::from([active]);
+    for (at, former) in history.iter().enumerate() {
+        if !seen.insert(&former.identifier) {
+            bail!(
+                "{field}.history[{at}] names `{}` again: a Plane is in a succession once, and the \
+                 active one never in its history",
+                former.identifier
+            );
+        }
+    }
+    let Some((first, successors)) = history.split_last() else {
+        if active.name().is_some() {
+            bail!(
+                "{field}.identifier names a successor, `{active}`, and {field}.history names no \
+                 Plane before it: the partition's first takes no name"
+            );
+        }
+        return Ok(());
+    };
+    if active.name().is_none() {
+        bail!(
+            "{field}.identifier, `{active}`, takes no name but succeeds the Planes of \
+             {field}.history: a successor has a name of its own, `…/{}/<name>`",
+            active.kind()
+        );
+    }
+    if first.identifier.name().is_some() {
+        bail!(
+            "{field}.history ends with `{}`: its last entry is the partition's first Plane, which \
+             takes no name",
+            first.identifier
+        );
+    }
+    if let Some(at) = successors
+        .iter()
+        .position(|former| former.identifier.name().is_none())
+    {
+        bail!(
+            "{field}.history[{at}], `{}`, takes no name: only the partition's first Plane, the \
+             last entry, has none",
+            successors[at].identifier
+        );
+    }
+    Ok(())
+}
+
+/// An identifier of `kind`, or why `text` is not one.
+fn identifier_of_kind(text: &str, kind: Kind) -> Result<Identifier> {
+    let identifier = Identifier::parse(text)?;
+    if identifier.kind() != kind {
+        bail!(
+            "`{identifier}` is a `{}`, not a `{kind}`",
+            identifier.kind()
+        );
+    }
+    Ok(identifier)
+}
+
+/// Whether two identifiers are of one org and one partition, whatever their regions.
+fn same_partition(one: &Identifier, other: &Identifier) -> bool {
+    one.org() == other.org() && one.partition() == other.partition()
+}
+
+/// Refuses a URL that is not `https`, with a host and no credentials or fragment.
+fn check_https(url: &str) -> Result<()> {
+    crate::authz::check_service_url(url, false).map_err(|why| {
+        anyhow::anyhow!("{why}: the Plane there is checked by its attestation, so it is https")
+    })
+}
+
+/// Refuses a listen address that is not a host and a port.
+fn check_listen_address(addr: &str) -> Result<()> {
+    let port = addr
+        .rsplit_once(':')
+        .filter(|(host, _)| !host.is_empty())
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .filter(|port| *port != 0);
+    if port.is_none() {
+        bail!("`{addr}` is not a host and a port, such as `0.0.0.0:11443`");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used)]
-
-    use super::*;
-
-    const ROOT: &str = "permguard://acme.com/global/eu-west-1";
-
-    fn id(path: &str) -> Identifier {
-        Identifier::parse(&format!("{ROOT}/{path}")).expect("an identifier")
-    }
-
-    fn shared(path: &str, history: &[&str]) -> SharedPlane {
-        SharedPlane {
-            identifier: id(path),
-            peer: "https://peer.acme.internal:5445".to_owned(),
-            url: "https://read.acme.com".to_owned(),
-            history: history
-                .iter()
-                .map(|before| Predecessor {
-                    identifier: id(before),
-                    url: "https://old.acme.com".to_owned(),
-                })
-                .collect(),
-        }
-    }
-
-    fn record(audit: SharedPlane, inventory: SharedPlane) -> Result<PlatformRecord, PlatformError> {
-        PlatformRecord::new(
-            1,
-            id("platform-plane"),
-            AuthorityPlane {
-                identifier: id("authority-plane"),
-                url: "https://ap.acme.com:8443".to_owned(),
-                issuer: "https://ap.acme.com:8443".to_owned(),
-            },
-            audit,
-            inventory,
-            format!("sha256:{}", "0".repeat(64)),
-        )
-    }
-
-    #[test]
-    fn a_record_names_the_partition_s_planes_each_of_its_kind() {
-        let held = record(
-            shared("audit-plane/2027", &["audit-plane"]),
-            shared("inventory-plane", &[]),
-        )
-        .expect("a record");
-        assert_eq!(held.authority().identifier, id("authority-plane"));
-        assert_eq!(held.audit().identifier, id("audit-plane/2027"));
-        assert_eq!(held.audit().history[0].identifier, id("audit-plane"));
-        assert_eq!(held.inventory().identifier, id("inventory-plane"));
-
-        for (audit, inventory) in [
-            (
-                shared("inventory-plane", &[]),
-                shared("inventory-plane", &[]),
-            ),
-            (
-                shared("audit-plane", &["audit-plane"]),
-                shared("inventory-plane", &[]),
-            ),
-            (
-                shared(
-                    "audit-plane/2028",
-                    &["audit-plane/2027", "audit-plane/2027"],
-                ),
-                shared("inventory-plane", &[]),
-            ),
-            (
-                shared("audit-plane", &["inventory-plane"]),
-                shared("inventory-plane", &[]),
-            ),
-        ] {
-            assert!(record(audit, inventory).is_err());
-        }
-        let foreign = Identifier::parse(
-            "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/audit-plane",
-        )
-        .expect("an identifier");
-        let mut audit = shared("audit-plane", &[]);
-        audit.identifier = foreign;
-        assert!(matches!(
-            record(audit, shared("inventory-plane", &[])),
-            Err(PlatformError::Plane { .. })
-        ));
-        assert!(matches!(
-            PlatformRecord::new(
-                2,
-                id("platform-plane"),
-                AuthorityPlane {
-                    identifier: id("authority-plane"),
-                    url: String::new(),
-                    issuer: String::new(),
-                },
-                shared("audit-plane", &[]),
-                shared("inventory-plane", &[]),
-                format!("sha256:{}", "0".repeat(64)),
-            ),
-            Err(PlatformError::Version(2))
-        ));
-    }
-}
+mod tests;

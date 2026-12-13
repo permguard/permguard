@@ -677,6 +677,11 @@ impl PlaneServer {
                 })
                 .with_structured_section(section.name, move |config, value| {
                     module.structured(config, value)
+                })
+                // The plane's own attestation and the Authority Plane's egress rules, as every
+                // layer states them, refused before anything binds (target).
+                .with_startup_check(move |config| {
+                    settings::check_plane_settings(config, section.keys)
                 });
         }
 

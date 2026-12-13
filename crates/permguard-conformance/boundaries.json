@@ -1448,9 +1448,14 @@
       "reason": "a configuration value the operator sets"
     },
     {
-      "source": "crates/permguard-core/src/proxies.rs",
-      "item": "ProxyNetwork::from_str",
+      "source": "crates/permguard-core/src/network.rs",
+      "item": "Network::from_str",
       "reason": "a configuration value the operator sets"
+    },
+    {
+      "source": "crates/permguard-core/src/platform.rs",
+      "item": "PlatformPlaneConfig::parse",
+      "reason": "the configuration file the operator writes"
     },
     {
       "source": "crates/permguard-core/src/proxies.rs",

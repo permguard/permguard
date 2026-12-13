@@ -67,6 +67,16 @@ use crate::config::{
     SETTING_TELEMETRY_TLS_KEY, SETTING_TELEMETRY_TLS_MIN_VERSION, SETTING_TIME_MAX_CLOCK_SKEW,
     SETTING_TLS_RELOAD, SETTING_TLS_RELOAD_INTERVAL, SETTING_WORKING_DIR,
 };
+use crate::config::{
+    HOST_ATTESTATION, SETTING_AUDIT_CHECKPOINT_INTERVAL, SETTING_AUDIT_HOST_DEAD_AFTER,
+    SETTING_AUDIT_QUARANTINE_HOST_QUOTA, SETTING_AUDIT_QUARANTINE_QUOTA,
+    SETTING_AUDIT_QUARANTINE_RETENTION, SETTING_AUDIT_SHIP_INTERVAL, SETTING_DPOP_JTI_CACHE,
+    SETTING_DPOP_JTI_PER_PRINCIPAL, SETTING_DPOP_NONCE_LIFETIME, SETTING_INVENTORY_HOST_DEAD_AFTER,
+    SETTING_INVENTORY_REPORT_INTERVAL, SETTING_PEER_ADDR, SETTING_PEER_ADVERTISED_URL,
+    SETTING_PLATFORM_ANCHOR, SETTING_PLATFORM_IDENTIFIER, SETTING_PLATFORM_REFRESH,
+    SETTING_PLATFORM_URL, SETTING_REVOCATION_MAX_STALENESS, SETTING_REVOCATION_REFRESH,
+    SETTING_TENANTS_FENCE_ACK_TIMEOUT,
+};
 use crate::realm::{
     ClaimMapping, ExchangeProfileClaims, ExchangeProfileConfig, ExchangeProfilePrivileges,
     ExchangeProfileSource, ExchangeTokenValidation, PrivilegeEmit, PrivilegeRule, RealmInput,
@@ -74,7 +84,7 @@ use crate::realm::{
 };
 
 /// The section names this crate parses into typed settings.
-const KNOWN_SECTIONS: [&str; 13] = [
+const KNOWN_SECTIONS: [&str; 21] = [
     "public",
     "host",
     "telemetry",
@@ -88,6 +98,14 @@ const KNOWN_SECTIONS: [&str; 13] = [
     "operations",
     "notp",
     "experimental",
+    "platform",
+    "attestation",
+    "peer",
+    "revocation",
+    "dpop",
+    "tenants",
+    "audit",
+    "inventory",
 ];
 
 /// The parsed contents of a Permguard configuration file.
@@ -140,6 +158,30 @@ pub struct ConfigFile {
     /// deployment can see everything it has opted into at once.
     #[serde(default)]
     experimental: ExperimentalSection,
+    /// The partition's Platform Plane, the one every space of this Host reads (target).
+    #[serde(default)]
+    platform: PlatformSection,
+    /// The Host's own attestation (target).
+    #[serde(default)]
+    attestation: crate::attestation::AttestationSection,
+    /// The Host's Peer API listener (target).
+    #[serde(default)]
+    peer: PeerSection,
+    /// How fresh the status lists and keys a Plane holds stay (target).
+    #[serde(default)]
+    revocation: RevocationSection,
+    /// The DPoP proofs a replica accepts on its TLS listeners (target).
+    #[serde(default)]
+    dpop: DpopSection,
+    /// A Control Plane's tenant fences (target).
+    #[serde(default)]
+    tenants: TenantsSection,
+    /// Shipping to the Audit Plane, and the Audit Plane's own bounds (target).
+    #[serde(default)]
+    audit: AuditPlaneSection,
+    /// Reporting to the Inventory Plane, and the Inventory Plane's own bounds (target).
+    #[serde(default)]
+    inventory: InventoryPlaneSection,
     /// The Host's storage volume: what the operator declares about it, the qualified tuples, the
     /// compatibility mode and the safety floors. Structured, so carried from the file only, like
     /// `realms`; read with [`ConfigFile::volume`].
@@ -1146,6 +1188,106 @@ struct ShutdownSection {
     recover_drain: Option<String>,
 }
 
+/// The Host's `platform` block (target): the Platform Plane every space reads.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformSection {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    identifier: Option<String>,
+    #[serde(default)]
+    anchor: Option<String>,
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+/// The Host's Peer API listener (target): other Hosts and their Planes reach every space there.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerSection {
+    #[serde(default)]
+    addr: Option<String>,
+    #[serde(default)]
+    advertised_url: Option<String>,
+}
+
+/// The revocation bounds every Plane keeps (target).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevocationSection {
+    #[serde(default)]
+    refresh: Option<String>,
+    #[serde(default)]
+    max_staleness: Option<String>,
+}
+
+/// The DPoP bounds of a replica (target).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DpopSection {
+    #[serde(default)]
+    nonce_lifetime: Option<String>,
+    #[serde(default)]
+    jti_cache: Option<NumberValue>,
+    #[serde(default)]
+    jti_per_principal: Option<NumberValue>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TenantsSection {
+    #[serde(default)]
+    fence: FenceSection,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FenceSection {
+    #[serde(default)]
+    ack_timeout: Option<String>,
+}
+
+/// `audit` (target): how a Host ships to its Audit Plane, and the bounds an Audit Plane keeps.
+/// Which Audit Plane is never here: the Platform Plane names it, so any other member, an address
+/// or an identifier, is refused naming `platform` ([`ConfigFile::check_shape`]).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+struct AuditPlaneSection {
+    #[serde(default)]
+    ship_interval: Option<String>,
+    #[serde(default)]
+    checkpoint_interval: Option<String>,
+    #[serde(default)]
+    host_dead_after: Option<String>,
+    #[serde(default)]
+    quarantine: QuarantineSection,
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuarantineSection {
+    #[serde(default)]
+    retention: Option<String>,
+    #[serde(default)]
+    host_quota: Option<String>,
+    #[serde(default)]
+    quota: Option<String>,
+}
+
+/// `inventory` (target): how a Host reports to its Inventory Plane, and when the Inventory Plane
+/// holds a Host dead. Which Inventory Plane is never here, as for `audit`.
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+struct InventoryPlaneSection {
+    #[serde(default)]
+    report_interval: Option<String>,
+    #[serde(default)]
+    host_dead_after: Option<String>,
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
+}
+
 /// The Host's clock guard (WP-2.12).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1270,6 +1412,26 @@ impl ConfigFile {
 
     /// Members the file may spell but no surface reads, refused by name rather than ignored.
     fn check_shape(&self) -> Result<()> {
+        // No Host names its Audit or Inventory Plane: the Platform Plane `platform` names does.
+        for (section, other, known) in [
+            (
+                "audit",
+                &self.audit.other,
+                "ship_interval, checkpoint_interval, host_dead_after and quarantine",
+            ),
+            (
+                "inventory",
+                &self.inventory.other,
+                "report_interval and host_dead_after",
+            ),
+        ] {
+            if let Some(member) = other.keys().next() {
+                bail!(
+                    "`{section}.{member}` is not a setting: no Host names its {section} Plane, the \
+                     Platform Plane that `platform` names does. `{section}` holds {known}"
+                );
+            }
+        }
         if self
             .admin
             .tls
@@ -1934,6 +2096,81 @@ impl ConfigFile {
                 .into_iter()
                 .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone()))),
         );
+        settings.extend(
+            [
+                (SETTING_PLATFORM_URL, self.platform.url.as_ref()),
+                (
+                    SETTING_PLATFORM_IDENTIFIER,
+                    self.platform.identifier.as_ref(),
+                ),
+                (SETTING_PLATFORM_ANCHOR, self.platform.anchor.as_ref()),
+                (SETTING_PLATFORM_REFRESH, self.platform.refresh.as_ref()),
+                (SETTING_PEER_ADDR, self.peer.addr.as_ref()),
+                (
+                    SETTING_PEER_ADVERTISED_URL,
+                    self.peer.advertised_url.as_ref(),
+                ),
+                (SETTING_REVOCATION_REFRESH, self.revocation.refresh.as_ref()),
+                (
+                    SETTING_REVOCATION_MAX_STALENESS,
+                    self.revocation.max_staleness.as_ref(),
+                ),
+                (
+                    SETTING_DPOP_NONCE_LIFETIME,
+                    self.dpop.nonce_lifetime.as_ref(),
+                ),
+                (
+                    SETTING_TENANTS_FENCE_ACK_TIMEOUT,
+                    self.tenants.fence.ack_timeout.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_SHIP_INTERVAL,
+                    self.audit.ship_interval.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_CHECKPOINT_INTERVAL,
+                    self.audit.checkpoint_interval.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_HOST_DEAD_AFTER,
+                    self.audit.host_dead_after.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_QUARANTINE_RETENTION,
+                    self.audit.quarantine.retention.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_QUARANTINE_HOST_QUOTA,
+                    self.audit.quarantine.host_quota.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_QUARANTINE_QUOTA,
+                    self.audit.quarantine.quota.as_ref(),
+                ),
+                (
+                    SETTING_INVENTORY_REPORT_INTERVAL,
+                    self.inventory.report_interval.as_ref(),
+                ),
+                (
+                    SETTING_INVENTORY_HOST_DEAD_AFTER,
+                    self.inventory.host_dead_after.as_ref(),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone()))),
+        );
+        for (key, value) in [
+            (SETTING_DPOP_JTI_CACHE, self.dpop.jti_cache.as_ref()),
+            (
+                SETTING_DPOP_JTI_PER_PRINCIPAL,
+                self.dpop.jti_per_principal.as_ref(),
+            ),
+        ] {
+            if let Some(value) = value {
+                settings.push((key.to_owned(), value.as_setting_value()));
+            }
+        }
+        settings.extend(self.attestation.settings(HOST_ATTESTATION));
         for (key, value) in [
             (
                 crate::config::SETTING_STORAGE_POSTGRESQL_PORT,

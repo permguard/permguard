@@ -11,11 +11,13 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::attestation::{Attestation, AttestationKeys, AttestationSection};
 use crate::decisions::{
     DecisionStoreSection, DecisionsSection, EventStoreSection, EventsSection, IncludeSection,
     LogDestination,
 };
 use crate::mirrors::MirrorsSection;
+use crate::network::Network;
 use crate::storage::StorageSection;
 use crate::{Config, TlsSettings, TlsVersion, Value};
 
@@ -125,6 +127,38 @@ pub const SETTING_AUTHORITY_GRPC_TLS_ALLOW: &str = "PERMGUARD_AUTHORITY_GRPC_TLS
 pub const SETTING_AUTHORITY_GRPC_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_AUTHORITY_GRPC_TLS_TERMINATED_UPSTREAM";
 
+/// The Control Plane's own attestation (target): its certificate, key and chain, or its SVID.
+pub const CONTROL_ATTESTATION: AttestationKeys = AttestationKeys {
+    cert: "PERMGUARD_CONTROL_ATTESTATION_CERT",
+    key: "PERMGUARD_CONTROL_ATTESTATION_KEY",
+    chain: "PERMGUARD_CONTROL_ATTESTATION_CHAIN",
+    spiffe_socket: "PERMGUARD_CONTROL_ATTESTATION_SPIFFE_SOCKET",
+    spiffe_id: "PERMGUARD_CONTROL_ATTESTATION_SPIFFE_ID",
+};
+/// The Data Plane's own attestation (target).
+pub const DATA_ATTESTATION: AttestationKeys = AttestationKeys {
+    cert: "PERMGUARD_DATA_ATTESTATION_CERT",
+    key: "PERMGUARD_DATA_ATTESTATION_KEY",
+    chain: "PERMGUARD_DATA_ATTESTATION_CHAIN",
+    spiffe_socket: "PERMGUARD_DATA_ATTESTATION_SPIFFE_SOCKET",
+    spiffe_id: "PERMGUARD_DATA_ATTESTATION_SPIFFE_ID",
+};
+/// The Authority Plane's own attestation (target): the credential its listener serves as
+/// `…/authority-plane`, never an authority it trusts, which is runtime state.
+pub const AUTHORITY_ATTESTATION: AttestationKeys = AttestationKeys {
+    cert: "PERMGUARD_AUTHORITY_ATTESTATION_CERT",
+    key: "PERMGUARD_AUTHORITY_ATTESTATION_KEY",
+    chain: "PERMGUARD_AUTHORITY_ATTESTATION_CHAIN",
+    spiffe_socket: "PERMGUARD_AUTHORITY_ATTESTATION_SPIFFE_SOCKET",
+    spiffe_id: "PERMGUARD_AUTHORITY_ATTESTATION_SPIFFE_ID",
+};
+
+/// The private networks the Authority Plane's trust fetcher may reach (target): addresses or
+/// networks in CIDR notation, comma, space or line separated; none unless stated, so no bundle
+/// endpoint or CRL address resolving to a loopback, private, link-local or unspecified address is
+/// ever fetched.
+pub const SETTING_AUTHORITY_EGRESS_ALLOW: &str = "PERMGUARD_AUTHORITY_EGRESS_ALLOW";
+
 /// Where a Host reaches the Authority Plane whose tokens it verifies (`2-security/8` Where it
 /// runs): its public URL, which every token names as `iss`. Set on the Authority Plane's Server
 /// too, it is the issuer it signs as.
@@ -205,6 +239,8 @@ pub struct PlaneSettingKeys {
     /// The plane's signing ring: whether it is composed, and where it lives; none for the
     /// Authority Plane, whose `authority.tokens` ring is the Host's, under `host/keys`.
     keys: Option<(&'static str, &'static str)>,
+    /// The plane's own attestation, the credential its space proves who it is with (target).
+    attestation: AttestationKeys,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,12 +279,18 @@ pub struct PlaneSection {
 impl PlaneSettingKeys {
     /// The keys of a plane with no signing ring of its own, as
     /// [`plane_setting_keys!`](crate::plane_setting_keys) builds them.
-    pub const fn new(id: &'static str, http: PlaneEndpointKeys, grpc: PlaneEndpointKeys) -> Self {
+    pub const fn new(
+        id: &'static str,
+        http: PlaneEndpointKeys,
+        grpc: PlaneEndpointKeys,
+        attestation: AttestationKeys,
+    ) -> Self {
         Self {
             id,
             http,
             grpc,
             keys: None,
+            attestation,
         }
     }
 
@@ -265,6 +307,11 @@ impl PlaneSettingKeys {
     /// The keys of the gRPC endpoint.
     pub const fn grpc(&self) -> PlaneEndpointKeys {
         self.grpc
+    }
+
+    /// The keys of the plane's own attestation.
+    pub const fn attestation(&self) -> AttestationKeys {
+        self.attestation
     }
 
     pub const CONTROL: Self = Self {
@@ -305,6 +352,7 @@ impl PlaneSettingKeys {
             crate::config::SETTING_CONTROL_KEYS_ENABLED,
             crate::config::SETTING_CONTROL_KEYS_DIRECTORY,
         )),
+        attestation: CONTROL_ATTESTATION,
     };
 
     pub const DATA: Self = Self {
@@ -345,6 +393,7 @@ impl PlaneSettingKeys {
             crate::config::SETTING_DATA_KEYS_ENABLED,
             crate::config::SETTING_DATA_KEYS_DIRECTORY,
         )),
+        attestation: DATA_ATTESTATION,
     };
 
     pub const AUTHORITY: Self = Self {
@@ -382,6 +431,7 @@ impl PlaneSettingKeys {
             },
         },
         keys: None,
+        attestation: AUTHORITY_ATTESTATION,
     };
 
     pub const fn addresses(self) -> PlaneAddresses {
@@ -393,6 +443,11 @@ impl PlaneSettingKeys {
         settings.extend(self.grpc.settings());
         if let Some((enabled, directory)) = self.keys {
             settings.extend([enabled, directory]);
+        }
+        settings.extend(self.attestation.settings());
+        // The trust fetcher is the Authority Plane's alone.
+        if self.id == "authority" {
+            settings.push(SETTING_AUTHORITY_EGRESS_ALLOW);
         }
         // Where each transport is reached: the documents' links, and the registry's
         // `grpc_endpoint`.
@@ -426,7 +481,8 @@ impl PlaneEndpointKeys {
 
 /// The setting keys of a plane's section, spelled as the first-party planes spell theirs, under
 /// `prefix`: `plane_setting_keys!("edge", "PERMGUARD_EDGE")` names `PERMGUARD_EDGE_HTTP_ADDR`,
-/// `PERMGUARD_EDGE_HTTP_TLS_CERT`, `PERMGUARD_EDGE_GRPC_ADDR` and the rest.
+/// `PERMGUARD_EDGE_HTTP_TLS_CERT`, `PERMGUARD_EDGE_GRPC_ADDR`, `PERMGUARD_EDGE_ATTESTATION_CERT`
+/// and the rest.
 ///
 /// A macro because every layer of the configuration keys its settings by `&'static str`: the
 /// names are built at compile time, so nothing is leaked or allocated at run time.
@@ -447,6 +503,13 @@ macro_rules! plane_setting_keys {
             $id,
             $crate::plane_setting_keys!(@endpoint $prefix, "HTTP"),
             $crate::plane_setting_keys!(@endpoint $prefix, "GRPC"),
+            $crate::attestation::AttestationKeys {
+                cert: concat!($prefix, "_ATTESTATION_CERT"),
+                key: concat!($prefix, "_ATTESTATION_KEY"),
+                chain: concat!($prefix, "_ATTESTATION_CHAIN"),
+                spiffe_socket: concat!($prefix, "_ATTESTATION_SPIFFE_SOCKET"),
+                spiffe_id: concat!($prefix, "_ATTESTATION_SPIFFE_ID"),
+            },
         )
     };
     (@endpoint $prefix:literal, $protocol:literal) => {
@@ -642,6 +705,48 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
             );
         }
         settings.extend(storage.settings());
+    }
+
+    // Governance is runtime state, never a file: no `rights` under any Plane (target).
+    if section.rights.is_some() {
+        anyhow::bail!(
+            "`{}Plane.rights` is refused: the rights live in the Authority Plane's state, changed at \
+             runtime with `permguard authority rights`, never in a configuration",
+            keys.id
+        );
+    }
+
+    if let Some(attestation) = &section.attestation {
+        let block = format!("{}Plane.attestation", keys.id);
+        let attestation: AttestationSection = serde_norway::from_value(attestation.clone())
+            .with_context(|| {
+                if keys.id == "authority" {
+                    format!(
+                        "`{block}` is the Authority Plane's own credential, `cert`, `key` and \
+                         `chain` or `spiffe`: the authorities it trusts live in its state, set at \
+                         runtime with `permguard authority attestations`"
+                    )
+                } else {
+                    format!("parsing `{block}`")
+                }
+            })?;
+        attestation.attestation(&block)?;
+        settings.extend(attestation.settings(keys.attestation));
+    }
+
+    if let Some(egress) = &section.egress {
+        if keys.id != "authority" {
+            anyhow::bail!(
+                "`egress` belongs to the Authority Plane: it bounds what its trust fetcher reaches, \
+                 and the `{}` plane fetches no trust material",
+                keys.id
+            );
+        }
+        if let Some(allow) = &egress.allow {
+            let joined = allow.join("\n");
+            egress_networks(&joined).context("authorityPlane.egress.allow")?;
+            settings.push((SETTING_AUTHORITY_EGRESS_ALLOW.to_owned(), joined));
+        }
     }
 
     if let Some(signing) = section.keys {
@@ -876,6 +981,38 @@ pub fn event_producer_keys(value: &Value) -> Result<Vec<crate::decisions::EventP
     Ok(events.producer_keys().to_vec())
 }
 
+/// The plane's own attestation, as the settings in force state it (target); `None` when none is.
+pub fn plane_attestation(config: &Config, keys: PlaneSettingKeys) -> Result<Option<Attestation>> {
+    Attestation::stated(keys.attestation, |key| config.setting(key))
+}
+
+/// The private networks `authorityPlane.egress.allow` lets the trust fetcher reach: none unless
+/// stated.
+pub fn authority_egress_allow(config: &Config) -> Result<Vec<Network>> {
+    config
+        .setting(SETTING_AUTHORITY_EGRESS_ALLOW)
+        .map_or(Ok(Vec::new()), egress_networks)
+        .with_context(|| format!("reading {SETTING_AUTHORITY_EGRESS_ALLOW}"))
+}
+
+/// Refuses, at start, a plane's target settings that cannot be read: its own attestation, and the
+/// Authority Plane's egress rules.
+pub fn check_plane_settings(config: &Config, keys: PlaneSettingKeys) -> Result<()> {
+    plane_attestation(config, keys)?;
+    if keys.id == "authority" {
+        authority_egress_allow(config)?;
+    }
+    Ok(())
+}
+
+/// The networks of a list written comma, space or line separated.
+fn egress_networks(text: &str) -> Result<Vec<Network>> {
+    text.split(|character: char| character == ',' || character.is_whitespace())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.parse::<Network>().map_err(anyhow::Error::msg))
+        .collect()
+}
+
 /// A Plane setting written as a boolean, read as every other one is: the same spellings, and a
 /// refusal that names them all (BUG-0218).
 pub fn parse_bool(value: &str) -> Result<bool> {
@@ -1058,6 +1195,25 @@ pub struct PlaneSectionConfig {
     /// operations ring that seals the audit trail.
     #[serde(default)]
     keys: Option<PlaneKeysSection>,
+    /// The plane's own attestation (target). Held untyped so the Authority Plane's refusal names
+    /// where its trusted authorities live — see [`plane_settings`].
+    #[serde(default)]
+    attestation: Option<Value>,
+    /// What the Authority Plane's trust fetcher may reach beyond the public network (target).
+    #[serde(default)]
+    egress: Option<EgressSection>,
+    /// Retired before it was written: rights are runtime state, read only so a file that names
+    /// them is refused saying where they live.
+    #[serde(default)]
+    rights: Option<Value>,
+}
+
+/// `authorityPlane.egress`: the private destinations the trust fetcher may reach.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EgressSection {
+    #[serde(default)]
+    allow: Option<Vec<String>>,
 }
 
 /// A plane's signing-ring block: whether the ring is composed, and where it lives. The lifecycle
@@ -1357,7 +1513,217 @@ mod tests {
             assert_eq!(built.http(), written.http(), "{}", written.id());
             assert_eq!(built.grpc(), written.grpc(), "{}", written.id());
             assert_eq!(built.addresses(), written.addresses(), "{}", written.id());
+            assert_eq!(
+                built.attestation(),
+                written.attestation(),
+                "{}",
+                written.id()
+            );
         }
+    }
+
+    /// A Config holding `pairs` as its environment, the keys of `planes` declared.
+    fn config_of(planes: &[PlaneSettingKeys], pairs: &[(&str, &str)]) -> Config {
+        crate::Config::from_layers(
+            crate::BuildSettings::new("1.2.3", "2026", "Build Holder"),
+            planes.iter().flat_map(|keys| keys.settings()),
+            crate::Layers::new().with_environment(
+                pairs
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+            ),
+        )
+        .expect("the layers build a config")
+    }
+
+    /// Target: each space states its own attestation in its section, files or an SVID, read back
+    /// typed from the settings in force.
+    #[test]
+    fn a_plane_reads_its_own_attestation_from_its_section() {
+        let settings = plane_settings(
+            &value(
+                "attestation:\n  cert: data-plane.pem\n  key: data-plane.key\n  chain: chain.pem\n",
+            ),
+            PlaneSettingKeys::DATA,
+        )
+        .expect("the section reads");
+        assert_eq!(
+            settings,
+            vec![
+                (
+                    DATA_ATTESTATION.cert.to_owned(),
+                    "data-plane.pem".to_owned()
+                ),
+                (DATA_ATTESTATION.key.to_owned(), "data-plane.key".to_owned()),
+                (DATA_ATTESTATION.chain.to_owned(), "chain.pem".to_owned()),
+            ]
+        );
+        let pairs: Vec<(&str, &str)> = settings
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            plane_attestation(
+                &config_of(&[PlaneSettingKeys::DATA], &pairs),
+                PlaneSettingKeys::DATA
+            )
+            .expect("read"),
+            Some(Attestation::Files {
+                cert: "data-plane.pem".into(),
+                key: "data-plane.key".into(),
+                chain: Some("chain.pem".into()),
+            })
+        );
+
+        let svid = plane_settings(
+            &value(
+                "attestation:\n  spiffe:\n    socket: unix:///run/spire/sockets/agent.sock\n    id: spiffe://acme.com/eu-west-1/control-plane/billing\n",
+            ),
+            PlaneSettingKeys::CONTROL,
+        )
+        .expect("an SVID");
+        assert_eq!(svid.len(), 2);
+        assert_eq!(svid[1].0, CONTROL_ATTESTATION.spiffe_id);
+
+        let refused = format!(
+            "{:#}",
+            plane_settings(
+                &value("attestation:\n  key: a.key\n"),
+                PlaneSettingKeys::DATA
+            )
+            .expect_err("a key alone")
+        );
+        assert!(
+            refused.contains("`dataPlane.attestation.cert` and `dataPlane.attestation.key`"),
+            "{refused}"
+        );
+    }
+
+    /// Target: `authorityPlane.attestation` is the Authority Plane's own credential; the
+    /// authorities it trusts are runtime state, refused in the file naming the command that sets
+    /// them, and so are rights under any Plane.
+    #[test]
+    fn the_authority_plane_takes_its_own_attestation_never_the_authorities_it_trusts() {
+        plane_settings(
+            &value("attestation:\n  cert: authority-plane.pem\n  key: authority-plane.key\n"),
+            PlaneSettingKeys::AUTHORITY,
+        )
+        .expect("its own credential");
+        for governance in [
+            "attestation:\n  id: acme-ca\n  format: x509\n  anchor: { file: ./acme-ca.pem }\n  prefixes: [\"permguard://acme.com/global/eu-west-1/\"]\n",
+            "attestation:\n  - id: acme-ca\n",
+        ] {
+            let refused = format!(
+                "{:#}",
+                plane_settings(&value(governance), PlaneSettingKeys::AUTHORITY)
+                    .expect_err("an authority it trusts")
+            );
+            assert!(
+                refused.contains("`permguard authority attestations`"),
+                "{refused}"
+            );
+        }
+        for keys in [
+            PlaneSettingKeys::AUTHORITY,
+            PlaneSettingKeys::CONTROL,
+            PlaneSettingKeys::DATA,
+        ] {
+            let refused = plane_settings(&value("rights: []\n"), keys)
+                .expect_err("rights are runtime state")
+                .to_string();
+            assert!(
+                refused.contains("`permguard authority rights`"),
+                "{refused}"
+            );
+        }
+    }
+
+    /// Target: `authorityPlane.egress.allow` lists the private networks the trust fetcher may
+    /// reach, none unless stated; another Plane has no fetcher, and a network of every address
+    /// lifts the rules, so both are refused.
+    #[test]
+    fn the_authority_plane_reads_the_private_networks_its_fetcher_may_reach() {
+        let settings = plane_settings(
+            &value("egress:\n  allow: [10.20.0.0/16, \"192.0.2.7\", \"fd00::/8\"]\n"),
+            PlaneSettingKeys::AUTHORITY,
+        )
+        .expect("the egress block reads");
+        assert_eq!(
+            settings,
+            vec![(
+                SETTING_AUTHORITY_EGRESS_ALLOW.to_owned(),
+                "10.20.0.0/16\n192.0.2.7\nfd00::/8".to_owned()
+            )]
+        );
+        let config = config_of(
+            &[PlaneSettingKeys::AUTHORITY],
+            &[(&settings[0].0, &settings[0].1)],
+        );
+        let allowed = authority_egress_allow(&config).expect("read");
+        assert_eq!(allowed.len(), 3);
+        assert!(allowed[0].contains("10.20.3.4".parse().expect("an address")));
+        assert!(!allowed[0].contains("10.21.0.1".parse().expect("an address")));
+        assert!(
+            authority_egress_allow(&config_of(&[PlaneSettingKeys::AUTHORITY], &[]))
+                .expect("read")
+                .is_empty(),
+            "no private destination unless stated"
+        );
+
+        let refused = plane_settings(
+            &value("egress:\n  allow: [10.0.0.0/8]\n"),
+            PlaneSettingKeys::DATA,
+        )
+        .expect_err("a Data Plane fetches no trust material")
+        .to_string();
+        assert!(
+            refused.contains("belongs to the Authority Plane"),
+            "{refused}"
+        );
+        for every in ["0.0.0.0/0", "::/0", "intranet.acme.internal"] {
+            let refused = format!(
+                "{:#}",
+                plane_settings(
+                    &value(&format!("egress:\n  allow: [\"{every}\"]\n")),
+                    PlaneSettingKeys::AUTHORITY
+                )
+                .expect_err("refused")
+            );
+            assert!(refused.contains("authorityPlane.egress.allow"), "{refused}");
+        }
+    }
+
+    /// Target: what the environment states of a plane's attestation or egress rules is refused at
+    /// start by its setting, as the file's is.
+    #[test]
+    fn a_plane_setting_the_environment_breaks_is_refused_at_start_by_name() {
+        let planes = [PlaneSettingKeys::DATA, PlaneSettingKeys::AUTHORITY];
+        check_plane_settings(&config_of(&planes, &[]), PlaneSettingKeys::DATA)
+            .expect("nothing stated");
+        let refused = format!(
+            "{:#}",
+            check_plane_settings(
+                &config_of(&planes, &[(DATA_ATTESTATION.cert, "data-plane.pem")]),
+                PlaneSettingKeys::DATA
+            )
+            .expect_err("a certificate without its key")
+        );
+        assert!(
+            refused.contains("PERMGUARD_DATA_ATTESTATION_CERT and PERMGUARD_DATA_ATTESTATION_KEY"),
+            "{refused}"
+        );
+        let refused = format!(
+            "{:#}",
+            check_plane_settings(
+                &config_of(&planes, &[(SETTING_AUTHORITY_EGRESS_ALLOW, "0.0.0.0/0")]),
+                PlaneSettingKeys::AUTHORITY
+            )
+            .expect_err("every address")
+        );
+        assert!(
+            refused.contains("PERMGUARD_AUTHORITY_EGRESS_ALLOW"),
+            "{refused}"
+        );
     }
 
     const EDGE: PlaneSettingKeys = crate::plane_setting_keys!("edge", "PERMGUARD_EDGE");

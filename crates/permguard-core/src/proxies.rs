@@ -13,80 +13,12 @@
 
 use std::fmt;
 use std::net::IpAddr;
-use std::str::FromStr;
 
-/// One network of the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProxyNetwork {
-    address: IpAddr,
-    prefix: u8,
-}
-
-impl ProxyNetwork {
-    /// Whether `address` is inside this network. An IPv4 address carried as IPv6 (`::ffff:a.b.c.d`)
-    /// is read as the IPv4 address it is, on both sides.
-    pub fn contains(&self, address: IpAddr) -> bool {
-        match (self.address, address.to_canonical()) {
-            (IpAddr::V4(network), IpAddr::V4(address)) => {
-                let mask = u32::MAX
-                    .checked_shl(32 - u32::from(self.prefix))
-                    .unwrap_or(0);
-                u32::from(network) & mask == u32::from(address) & mask
-            }
-            (IpAddr::V6(network), IpAddr::V6(address)) => {
-                let mask = u128::MAX
-                    .checked_shl(128 - u32::from(self.prefix))
-                    .unwrap_or(0);
-                u128::from(network) & mask == u128::from(address) & mask
-            }
-            _ => false,
-        }
-    }
-}
-
-impl FromStr for ProxyNetwork {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let text = text.trim();
-        let (address, prefix) = match text.split_once('/') {
-            Some((address, prefix)) => (address, Some(prefix)),
-            None => (text, None),
-        };
-        let address: IpAddr = address
-            .parse()
-            .map_err(|_| format!("`{text}` is not an address or a network in CIDR notation"))?;
-        let address = address.to_canonical();
-        let width = if address.is_ipv4() { 32 } else { 128 };
-        let prefix = match prefix {
-            Some(prefix) => prefix
-                .parse::<u8>()
-                .ok()
-                .filter(|prefix| *prefix <= width)
-                .ok_or_else(|| format!("`{text}` has a prefix that is not 0 to {width}"))?,
-            None => width,
-        };
-        // `0.0.0.0/0` or `::/0` trusts every peer to name its client, which is the forged header
-        // this list exists to refuse.
-        if prefix == 0 {
-            return Err(format!(
-                "`{text}` names every address: a trusted proxy is a network the deployment runs"
-            ));
-        }
-
-        Ok(Self { address, prefix })
-    }
-}
-
-impl fmt::Display for ProxyNetwork {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}/{}", self.address, self.prefix)
-    }
-}
+use crate::network::Network;
 
 /// The list: empty unless the deployment states it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TrustedProxies(Vec<ProxyNetwork>);
+pub struct TrustedProxies(Vec<Network>);
 
 impl TrustedProxies {
     /// Reads the list as a setting writes it: networks separated by commas or white space.
@@ -109,7 +41,7 @@ impl TrustedProxies {
     }
 
     /// The networks, in the order they were written.
-    pub fn networks(&self) -> &[ProxyNetwork] {
+    pub fn networks(&self) -> &[Network] {
         &self.0
     }
 
@@ -154,41 +86,6 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().expect("an address")
-    }
-
-    #[test]
-    fn a_network_holds_its_addresses_and_no_other() {
-        let network: ProxyNetwork = "10.1.0.0/16".parse().expect("a network");
-        assert!(network.contains(ip("10.1.200.3")));
-        assert!(!network.contains(ip("10.2.0.1")));
-        assert!(!network.contains(ip("::1")));
-        assert!(
-            network.contains(ip("::ffff:10.1.0.9")),
-            "an IPv4 address carried as IPv6"
-        );
-
-        let single: ProxyNetwork = "192.0.2.7".parse().expect("an address");
-        assert_eq!(single.to_string(), "192.0.2.7/32");
-        assert!(single.contains(ip("192.0.2.7")));
-        assert!(!single.contains(ip("192.0.2.8")));
-
-        let six: ProxyNetwork = "2001:db8::/32".parse().expect("a network");
-        assert!(six.contains(ip("2001:db8:1::5")));
-        assert!(!six.contains(ip("2001:db9::5")));
-    }
-
-    #[test]
-    fn a_network_that_cannot_be_read_or_names_everyone_is_refused() {
-        for bad in [
-            "10.0.0.0/33",
-            "::/129",
-            "proxy.internal",
-            "10.0.0.0/x",
-            "0.0.0.0/0",
-            "::/0",
-        ] {
-            assert!(bad.parse::<ProxyNetwork>().is_err(), "{bad}");
-        }
     }
 
     #[test]

@@ -321,6 +321,89 @@ pub const SETTING_SHUTDOWN_RECOVER_DRAIN: &str = "PERMGUARD_SHUTDOWN_RECOVER_DRA
 /// passes the highest one observed (WP-2.12, owner decisions of 2026-10-07).
 pub const SETTING_TIME_MAX_CLOCK_SKEW: &str = "PERMGUARD_TIME_MAX_CLOCK_SKEW";
 
+/// Where the Host reaches the partition's Platform Plane, `https` (target): `platform.url`. The
+/// Platform Plane names the Authority, Audit and Inventory Plane of every space of the Host.
+pub const SETTING_PLATFORM_URL: &str = "PERMGUARD_PLATFORM_URL";
+/// Who must answer at `platform.url`: the Platform Plane's identifier, a `platform-plane` of the
+/// Host's own org and partition (target).
+pub const SETTING_PLATFORM_IDENTIFIER: &str = "PERMGUARD_PLATFORM_IDENTIFIER";
+/// The certificate of the authority that attests the Platform Plane and the Authority Plane, a
+/// file (target): every Host roots its trust in the platform there.
+pub const SETTING_PLATFORM_ANCHOR: &str = "PERMGUARD_PLATFORM_ANCHOR";
+/// How often the Host reads the Platform Plane's document again: 5 minutes unless stated (target).
+pub const SETTING_PLATFORM_REFRESH: &str = "PERMGUARD_PLATFORM_REFRESH";
+
+/// The Host's own attestation (target): its certificate, whose URI SAN is `…/host/<host_id>`.
+pub const SETTING_ATTESTATION_CERT: &str = "PERMGUARD_ATTESTATION_CERT";
+/// The private key of the Host's attestation certificate.
+pub const SETTING_ATTESTATION_KEY: &str = "PERMGUARD_ATTESTATION_KEY";
+/// The chain sent with the Host's attestation certificate.
+pub const SETTING_ATTESTATION_CHAIN: &str = "PERMGUARD_ATTESTATION_CHAIN";
+/// The SPIFFE Workload API the Host reads its X.509-SVID from, in place of files.
+pub const SETTING_ATTESTATION_SPIFFE_SOCKET: &str = "PERMGUARD_ATTESTATION_SPIFFE_SOCKET";
+/// The SPIFFE ID of the one SVID the Host takes from the Workload API.
+pub const SETTING_ATTESTATION_SPIFFE_ID: &str = "PERMGUARD_ATTESTATION_SPIFFE_ID";
+
+/// The settings of the Host's own `attestation`.
+pub const HOST_ATTESTATION: crate::attestation::AttestationKeys =
+    crate::attestation::AttestationKeys {
+        cert: SETTING_ATTESTATION_CERT,
+        key: SETTING_ATTESTATION_KEY,
+        chain: SETTING_ATTESTATION_CHAIN,
+        spiffe_socket: SETTING_ATTESTATION_SPIFFE_SOCKET,
+        spiffe_id: SETTING_ATTESTATION_SPIFFE_ID,
+    };
+
+/// Where the Host's Peer API binds (target): one listener for every space, other Hosts and their
+/// Planes its callers, possibly over the internet; `5445` by convention, beside the Operations
+/// API's `admin` on `5444`. No listener unless stated: a Host whose spaces open every connection
+/// themselves needs none.
+pub const SETTING_PEER_ADDR: &str = "PERMGUARD_PEER_ADDR";
+/// Where the Peer API is reached from outside, when that is not where it binds: `https`.
+pub const SETTING_PEER_ADVERTISED_URL: &str = "PERMGUARD_PEER_ADVERTISED_URL";
+
+/// How often a Plane reads the Authority Plane's status lists and keys: 30 seconds unless stated
+/// (target).
+pub const SETTING_REVOCATION_REFRESH: &str = "PERMGUARD_REVOCATION_REFRESH";
+/// How old the status lists a Plane holds may grow before it runs in degraded mode: 5 minutes
+/// unless stated (target).
+pub const SETTING_REVOCATION_MAX_STALENESS: &str = "PERMGUARD_REVOCATION_MAX_STALENESS";
+
+/// How long a replica's `DPoP-Nonce` lives: 5 minutes unless stated, and a new one at every start
+/// (target).
+pub const SETTING_DPOP_NONCE_LIFETIME: &str = "PERMGUARD_DPOP_NONCE_LIFETIME";
+/// The DPoP proofs' `jti` a replica remembers at most: 100 000 unless stated (target).
+pub const SETTING_DPOP_JTI_CACHE: &str = "PERMGUARD_DPOP_JTI_CACHE";
+/// The share of the `jti` cache one principal may hold: 1 000 unless stated (target).
+pub const SETTING_DPOP_JTI_PER_PRINCIPAL: &str = "PERMGUARD_DPOP_JTI_PER_PRINCIPAL";
+
+/// How long a Control Plane waits for a participant replica to acknowledge a tenant's fence before
+/// listing it, counting it and recording it: 5 minutes unless stated (target).
+pub const SETTING_TENANTS_FENCE_ACK_TIMEOUT: &str = "PERMGUARD_TENANTS_FENCE_ACK_TIMEOUT";
+
+/// How often a Host ships what its Audit Plane has not acknowledged, or else a heartbeat: 60
+/// seconds unless stated (target).
+pub const SETTING_AUDIT_SHIP_INTERVAL: &str = "PERMGUARD_AUDIT_SHIP_INTERVAL";
+/// How often a Host seals a checkpoint of each trail, even with nothing to record: 1 hour unless
+/// stated (target).
+pub const SETTING_AUDIT_CHECKPOINT_INTERVAL: &str = "PERMGUARD_AUDIT_CHECKPOINT_INTERVAL";
+/// How long an Audit Plane hears nothing from a Host before it holds it `dead`: 15 minutes unless
+/// stated (target). It is `stale` after three ship intervals.
+pub const SETTING_AUDIT_HOST_DEAD_AFTER: &str = "PERMGUARD_AUDIT_HOST_DEAD_AFTER";
+/// How long an Audit Plane keeps a quarantined batch whole: 30 days unless stated (target).
+pub const SETTING_AUDIT_QUARANTINE_RETENTION: &str = "PERMGUARD_AUDIT_QUARANTINE_RETENTION";
+/// The quarantine one Host may fill at an Audit Plane: 1 GiB unless stated (target).
+pub const SETTING_AUDIT_QUARANTINE_HOST_QUOTA: &str = "PERMGUARD_AUDIT_QUARANTINE_HOST_QUOTA";
+/// The quarantine of an Audit Plane in all: 20 GiB unless stated (target).
+pub const SETTING_AUDIT_QUARANTINE_QUOTA: &str = "PERMGUARD_AUDIT_QUARANTINE_QUOTA";
+
+/// How often a Host sends its Inventory Plane what changed, or else a heartbeat: 60 seconds unless
+/// stated (target).
+pub const SETTING_INVENTORY_REPORT_INTERVAL: &str = "PERMGUARD_INVENTORY_REPORT_INTERVAL";
+/// How long an Inventory Plane hears nothing from a Host before it holds it `dead`: 15 minutes
+/// unless stated (target). It is `stale` after three report intervals.
+pub const SETTING_INVENTORY_HOST_DEAD_AFTER: &str = "PERMGUARD_INVENTORY_HOST_DEAD_AFTER";
+
 /// Runtime setting key for the coordinator's appraisal policy: for each assurance control a task
 /// may require, the least evidence class that satisfies it, as `control=class` pairs, comma- or
 /// line-separated (WP-4.2, owner decisions of 2026-10-10). A control it does not name makes a task
@@ -1385,6 +1468,37 @@ const DEFAULT_SHUTDOWN_DEREGISTER_DELAY: Duration = Duration::ZERO;
 /// set back by hand does not.
 pub const DEFAULT_TIME_MAX_CLOCK_SKEW: Duration = Duration::from_secs(30);
 
+/// The status lists and keys read every 30 seconds.
+pub const DEFAULT_REVOCATION_REFRESH: Duration = Duration::from_secs(30);
+/// Degraded mode past 5 minutes without fresh status lists.
+pub const DEFAULT_REVOCATION_MAX_STALENESS: Duration = Duration::from_secs(5 * 60);
+/// A replica's DPoP nonce, renewed every 5 minutes.
+pub const DEFAULT_DPOP_NONCE_LIFETIME: Duration = Duration::from_secs(5 * 60);
+/// 100 000 `jti` a replica.
+pub const DEFAULT_DPOP_JTI_CACHE: u32 = 100_000;
+/// 1 000 `jti` a principal.
+pub const DEFAULT_DPOP_JTI_PER_PRINCIPAL: u32 = 1_000;
+/// A fence not acknowledged within 5 minutes is listed.
+pub const DEFAULT_TENANTS_FENCE_ACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// A batch or a heartbeat every 60 seconds.
+pub const DEFAULT_AUDIT_SHIP_INTERVAL: Duration = Duration::from_secs(60);
+/// A checkpoint every hour, as today's sweep.
+pub const DEFAULT_AUDIT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// A Host silent for 15 minutes is dead, at the Audit Plane and at the Inventory Plane alike.
+pub const DEFAULT_HOST_DEAD_AFTER: Duration = Duration::from_secs(15 * 60);
+/// A quarantined batch kept whole for 30 days.
+pub const DEFAULT_AUDIT_QUARANTINE_RETENTION: Duration = Duration::from_secs(30 * 86_400);
+/// 1 GiB of quarantine a Host.
+pub const DEFAULT_AUDIT_QUARANTINE_HOST_QUOTA: u64 = 1024 * 1024 * 1024;
+/// 20 GiB of quarantine in all.
+pub const DEFAULT_AUDIT_QUARANTINE_QUOTA: u64 = 20 * 1024 * 1024 * 1024;
+/// A report or a heartbeat every 60 seconds.
+pub const DEFAULT_INVENTORY_REPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How many intervals without a contact make a Host `stale`, at the Audit and Inventory Plane: a
+/// Host is held `dead` only after it is stale.
+const STALE_AFTER_INTERVALS: u32 = 3;
+
 /// Thirty days: the longest an assurance binding lasts when the configuration says nothing (owner
 /// decision of 2026-10-10).
 pub const DEFAULT_MEMBERSHIP_APPRAISAL_MAX_BINDING: Duration = Duration::from_secs(30 * 86_400);
@@ -1579,6 +1693,25 @@ pub struct Config {
     shutdown_recover_drain: bool,
     ship_linger: Duration,
     time_max_clock_skew: Duration,
+    platform: Option<crate::platform::Platform>,
+    platform_refresh: Duration,
+    attestation: Option<crate::attestation::Attestation>,
+    peer_addr: Option<String>,
+    peer_advertised_url: Option<String>,
+    revocation_refresh: Duration,
+    revocation_max_staleness: Duration,
+    dpop_nonce_lifetime: Duration,
+    dpop_jti_cache: u32,
+    dpop_jti_per_principal: u32,
+    tenants_fence_ack_timeout: Duration,
+    audit_ship_interval: Duration,
+    audit_checkpoint_interval: Duration,
+    audit_host_dead_after: Duration,
+    audit_quarantine_retention: Duration,
+    audit_quarantine_host_quota: u64,
+    audit_quarantine_quota: u64,
+    inventory_report_interval: Duration,
+    inventory_host_dead_after: Duration,
     assurance_profile: crate::assurance::AssuranceProfile,
     assurance_added: Vec<crate::assurance::Control>,
     membership_appraisal_controls:
@@ -1819,6 +1952,25 @@ impl Default for Config {
             shutdown_recover_drain: false,
             ship_linger: DEFAULT_SHIP_LINGER,
             time_max_clock_skew: DEFAULT_TIME_MAX_CLOCK_SKEW,
+            platform: None,
+            platform_refresh: crate::platform::DEFAULT_PLATFORM_REFRESH,
+            attestation: None,
+            peer_addr: None,
+            peer_advertised_url: None,
+            revocation_refresh: DEFAULT_REVOCATION_REFRESH,
+            revocation_max_staleness: DEFAULT_REVOCATION_MAX_STALENESS,
+            dpop_nonce_lifetime: DEFAULT_DPOP_NONCE_LIFETIME,
+            dpop_jti_cache: DEFAULT_DPOP_JTI_CACHE,
+            dpop_jti_per_principal: DEFAULT_DPOP_JTI_PER_PRINCIPAL,
+            tenants_fence_ack_timeout: DEFAULT_TENANTS_FENCE_ACK_TIMEOUT,
+            audit_ship_interval: DEFAULT_AUDIT_SHIP_INTERVAL,
+            audit_checkpoint_interval: DEFAULT_AUDIT_CHECKPOINT_INTERVAL,
+            audit_host_dead_after: DEFAULT_HOST_DEAD_AFTER,
+            audit_quarantine_retention: DEFAULT_AUDIT_QUARANTINE_RETENTION,
+            audit_quarantine_host_quota: DEFAULT_AUDIT_QUARANTINE_HOST_QUOTA,
+            audit_quarantine_quota: DEFAULT_AUDIT_QUARANTINE_QUOTA,
+            inventory_report_interval: DEFAULT_INVENTORY_REPORT_INTERVAL,
+            inventory_host_dead_after: DEFAULT_HOST_DEAD_AFTER,
             assurance_profile: crate::assurance::AssuranceProfile::Production,
             assurance_added: Vec::new(),
             membership_appraisal_controls: BTreeMap::new(),
@@ -2036,9 +2188,108 @@ impl Config {
         }
         config.apply_pairs(merged)?;
         config.check_cache_bounds()?;
+        config.check_target_bounds()?;
         config.check_host_join()?;
 
         Ok(config)
+    }
+
+    /// The Host's `platform` block and its own `attestation` (target): `url`, `identifier` and
+    /// `anchor` name the Platform Plane together, or not at all.
+    fn apply_platform(&mut self, settings: &BTreeMap<String, String>) -> Result<()> {
+        let value = |key: &str| {
+            settings
+                .get(key)
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+        };
+        let named = [
+            SETTING_PLATFORM_URL,
+            SETTING_PLATFORM_IDENTIFIER,
+            SETTING_PLATFORM_ANCHOR,
+        ]
+        .map(|key| (key, value(key)));
+        match named {
+            [(_, Some(url)), (_, Some(identifier)), (_, Some(anchor))] => {
+                self.platform = Some(crate::platform::Platform::new(url, identifier, anchor)?);
+            }
+            [(_, None), (_, None), (_, None)] => {}
+            _ => {
+                let missing: Vec<&str> = named
+                    .iter()
+                    .filter(|(_, value)| value.is_none())
+                    .map(|(key, _)| *key)
+                    .collect();
+                bail!(
+                    "`platform` names the Platform Plane by its url, its identifier and the anchor \
+                     its attestation chains to, together: missing {}",
+                    missing.join(" and ")
+                );
+            }
+        }
+        if let Some(value) = settings.get(SETTING_PLATFORM_REFRESH) {
+            self.platform_refresh = parse_duration(value)
+                .with_context(|| format!("reading {SETTING_PLATFORM_REFRESH}"))?;
+        }
+        self.attestation = crate::attestation::Attestation::stated(HOST_ATTESTATION, |key| {
+            settings.get(key).map(String::as_str)
+        })?;
+        Ok(())
+    }
+
+    /// The bounds of revocation, DPoP, the quarantine and liveness against each other, once every
+    /// layer has applied.
+    fn check_target_bounds(&self) -> Result<()> {
+        if self.revocation_refresh >= self.revocation_max_staleness {
+            bail!(
+                "{SETTING_REVOCATION_REFRESH} ({:?}) is not shorter than \
+                 {SETTING_REVOCATION_MAX_STALENESS} ({:?}): a Plane would run degraded between \
+                 two reads of the status lists",
+                self.revocation_refresh,
+                self.revocation_max_staleness
+            );
+        }
+        if self.dpop_jti_per_principal > self.dpop_jti_cache {
+            bail!(
+                "{SETTING_DPOP_JTI_PER_PRINCIPAL} ({}) is larger than {SETTING_DPOP_JTI_CACHE} \
+                 ({}): one principal's share could never be reached, and the setting would bound \
+                 nothing",
+                self.dpop_jti_per_principal,
+                self.dpop_jti_cache
+            );
+        }
+        if self.audit_quarantine_host_quota > self.audit_quarantine_quota {
+            bail!(
+                "{SETTING_AUDIT_QUARANTINE_HOST_QUOTA} ({}) is larger than \
+                 {SETTING_AUDIT_QUARANTINE_QUOTA} ({}): one Host's quota could never be reached, \
+                 and the setting would bound nothing",
+                self.audit_quarantine_host_quota,
+                self.audit_quarantine_quota
+            );
+        }
+        for (dead_key, dead_after, interval_key, interval) in [
+            (
+                SETTING_AUDIT_HOST_DEAD_AFTER,
+                self.audit_host_dead_after,
+                SETTING_AUDIT_SHIP_INTERVAL,
+                self.audit_ship_interval,
+            ),
+            (
+                SETTING_INVENTORY_HOST_DEAD_AFTER,
+                self.inventory_host_dead_after,
+                SETTING_INVENTORY_REPORT_INTERVAL,
+                self.inventory_report_interval,
+            ),
+        ] {
+            if dead_after <= interval.saturating_mul(STALE_AFTER_INTERVALS) {
+                bail!(
+                    "{dead_key} ({dead_after:?}) is not longer than three {interval_key} \
+                     ({interval:?}): a Host is stale after three intervals without a contact, and \
+                     dead only after that"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The zone's cache bounds against the whole cache's, once every layer has applied: a file may
@@ -3962,6 +4213,108 @@ produce: use `EdDSA` or `ES256`"
         self.time_max_clock_skew
     }
 
+    /// The Platform Plane every space of this Host reads, when `platform` names one (target).
+    pub fn platform(&self) -> Option<&crate::platform::Platform> {
+        self.platform.as_ref()
+    }
+
+    /// How often the Host reads the Platform Plane's document again. Never zero.
+    pub fn platform_refresh(&self) -> Duration {
+        self.platform_refresh
+    }
+
+    /// The Host's own attestation, when `attestation` states one (target).
+    pub fn attestation(&self) -> Option<&crate::attestation::Attestation> {
+        self.attestation.as_ref()
+    }
+
+    /// Where the Host's Peer API binds, when stated (target).
+    pub fn peer_addr(&self) -> Option<&str> {
+        self.peer_addr.as_deref()
+    }
+
+    /// Where the Peer API is reached from outside: the advertised URL, else `https://` and the
+    /// bound address; `None` without a Peer API.
+    pub fn peer_advertised_url(&self) -> Option<String> {
+        let addr = self.peer_addr()?;
+        Some(
+            self.peer_advertised_url
+                .as_deref()
+                .map(|url| url.trim_end_matches('/').to_owned())
+                .unwrap_or_else(|| format!("https://{addr}")),
+        )
+    }
+
+    /// How often a Plane reads the status lists and the keys. Never zero.
+    pub fn revocation_refresh(&self) -> Duration {
+        self.revocation_refresh
+    }
+
+    /// How old the status lists may grow before the Plane runs degraded. Above the refresh.
+    pub fn revocation_max_staleness(&self) -> Duration {
+        self.revocation_max_staleness
+    }
+
+    /// How long a replica's DPoP nonce lives. Never zero.
+    pub fn dpop_nonce_lifetime(&self) -> Duration {
+        self.dpop_nonce_lifetime
+    }
+
+    /// How many DPoP `jti` a replica remembers at most. Never zero.
+    pub fn dpop_jti_cache(&self) -> u32 {
+        self.dpop_jti_cache
+    }
+
+    /// How many of those one principal may hold. At most the cache.
+    pub fn dpop_jti_per_principal(&self) -> u32 {
+        self.dpop_jti_per_principal
+    }
+
+    /// How long a fence waits for a replica's acknowledgement before the replica is listed.
+    pub fn tenants_fence_ack_timeout(&self) -> Duration {
+        self.tenants_fence_ack_timeout
+    }
+
+    /// How often a Host ships to its Audit Plane, a batch or a heartbeat.
+    pub fn audit_ship_interval(&self) -> Duration {
+        self.audit_ship_interval
+    }
+
+    /// How often a Host seals a checkpoint of each trail.
+    pub fn audit_checkpoint_interval(&self) -> Duration {
+        self.audit_checkpoint_interval
+    }
+
+    /// How long an Audit Plane hears nothing from a Host before it is `dead`.
+    pub fn audit_host_dead_after(&self) -> Duration {
+        self.audit_host_dead_after
+    }
+
+    /// How long an Audit Plane keeps a quarantined batch whole.
+    pub fn audit_quarantine_retention(&self) -> Duration {
+        self.audit_quarantine_retention
+    }
+
+    /// The quarantine one Host may fill, in bytes. At most the whole quarantine.
+    pub fn audit_quarantine_host_quota(&self) -> u64 {
+        self.audit_quarantine_host_quota
+    }
+
+    /// The whole quarantine, in bytes.
+    pub fn audit_quarantine_quota(&self) -> u64 {
+        self.audit_quarantine_quota
+    }
+
+    /// How often a Host reports to its Inventory Plane, a report or a heartbeat.
+    pub fn inventory_report_interval(&self) -> Duration {
+        self.inventory_report_interval
+    }
+
+    /// How long an Inventory Plane hears nothing from a Host before it is `dead`.
+    pub fn inventory_host_dead_after(&self) -> Duration {
+        self.inventory_host_dead_after
+    }
+
     /// Returns the coordinator's appraisal policy: for each control, the least evidence class
     /// that satisfies it (WP-4.2). Empty unless configured: then no task requiring a control is
     /// approvable.
@@ -5101,6 +5454,24 @@ produce: use `EdDSA` or `ES256`"
             .collect()
     }
 
+    /// The value in force of one setting of the Host's `attestation`.
+    fn attestation_setting(&self, key: &str) -> Option<String> {
+        use crate::attestation::Attestation;
+        let path = |path: &Path| Some(path.display().to_string());
+        match (self.attestation.as_ref()?, key) {
+            (Attestation::Files { cert, .. }, SETTING_ATTESTATION_CERT) => path(cert),
+            (Attestation::Files { key: file, .. }, SETTING_ATTESTATION_KEY) => path(file),
+            (Attestation::Files { chain, .. }, SETTING_ATTESTATION_CHAIN) => {
+                chain.as_deref().and_then(path)
+            }
+            (Attestation::Spiffe { socket, .. }, SETTING_ATTESTATION_SPIFFE_SOCKET) => {
+                Some(socket.clone())
+            }
+            (Attestation::Spiffe { id, .. }, SETTING_ATTESTATION_SPIFFE_ID) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
     /// The value in force of core setting `key`, rendered as a configuration writes it.
     fn setting_in_force(&self, key: &str) -> Option<String> {
         fn b(value: bool) -> Option<String> {
@@ -5271,6 +5642,37 @@ produce: use `EdDSA` or `ES256`"
             SETTING_SHUTDOWN_DEREGISTER_DELAY => d(self.shutdown_deregister_delay),
             SETTING_SHUTDOWN_RECOVER_DRAIN => Some(self.shutdown_recover_drain.to_string()),
             SETTING_TIME_MAX_CLOCK_SKEW => d(self.time_max_clock_skew),
+            SETTING_PLATFORM_URL => self.platform.as_ref().map(|held| held.url().to_owned()),
+            SETTING_PLATFORM_IDENTIFIER => self
+                .platform
+                .as_ref()
+                .map(|held| held.identifier().to_string()),
+            SETTING_PLATFORM_ANCHOR => self
+                .platform
+                .as_ref()
+                .map(|held| held.anchor().display().to_string()),
+            SETTING_PLATFORM_REFRESH => d(self.platform_refresh),
+            SETTING_ATTESTATION_CERT
+            | SETTING_ATTESTATION_KEY
+            | SETTING_ATTESTATION_CHAIN
+            | SETTING_ATTESTATION_SPIFFE_SOCKET
+            | SETTING_ATTESTATION_SPIFFE_ID => self.attestation_setting(key),
+            SETTING_PEER_ADDR => self.peer_addr.clone(),
+            SETTING_PEER_ADVERTISED_URL => self.peer_advertised_url.clone(),
+            SETTING_REVOCATION_REFRESH => d(self.revocation_refresh),
+            SETTING_REVOCATION_MAX_STALENESS => d(self.revocation_max_staleness),
+            SETTING_DPOP_NONCE_LIFETIME => d(self.dpop_nonce_lifetime),
+            SETTING_DPOP_JTI_CACHE => n(self.dpop_jti_cache),
+            SETTING_DPOP_JTI_PER_PRINCIPAL => n(self.dpop_jti_per_principal),
+            SETTING_TENANTS_FENCE_ACK_TIMEOUT => d(self.tenants_fence_ack_timeout),
+            SETTING_AUDIT_SHIP_INTERVAL => d(self.audit_ship_interval),
+            SETTING_AUDIT_CHECKPOINT_INTERVAL => d(self.audit_checkpoint_interval),
+            SETTING_AUDIT_HOST_DEAD_AFTER => d(self.audit_host_dead_after),
+            SETTING_AUDIT_QUARANTINE_RETENTION => d(self.audit_quarantine_retention),
+            SETTING_AUDIT_QUARANTINE_HOST_QUOTA => n(self.audit_quarantine_host_quota),
+            SETTING_AUDIT_QUARANTINE_QUOTA => n(self.audit_quarantine_quota),
+            SETTING_INVENTORY_REPORT_INTERVAL => d(self.inventory_report_interval),
+            SETTING_INVENTORY_HOST_DEAD_AFTER => d(self.inventory_host_dead_after),
             SETTING_ASSURANCE_PROFILE => Some(self.assurance_profile.as_str().to_owned()),
             SETTING_ASSURANCE_ADDED_CONTROLS => {
                 list(self.assurance_added.iter().map(ToString::to_string))
@@ -6099,6 +6501,81 @@ produce: use `EdDSA` or `ES256`"
                 );
             }
             self.time_max_clock_skew = skew;
+        }
+
+        self.apply_platform(&settings)?;
+
+        if let Some(value) = settings.get(SETTING_PEER_ADDR) {
+            check_listen_address(value).with_context(|| format!("reading {SETTING_PEER_ADDR}"))?;
+            self.peer_addr = Some(value.trim().to_owned());
+        }
+        if let Some(value) = settings.get(SETTING_PEER_ADVERTISED_URL) {
+            crate::authz::check_service_url(value.trim(), false)
+                .map_err(|why| anyhow!("reading {SETTING_PEER_ADVERTISED_URL}: {why}"))?;
+            self.peer_advertised_url = Some(value.trim().to_owned());
+        }
+
+        for (key, held) in [
+            (SETTING_REVOCATION_REFRESH, &mut self.revocation_refresh),
+            (
+                SETTING_REVOCATION_MAX_STALENESS,
+                &mut self.revocation_max_staleness,
+            ),
+            (SETTING_DPOP_NONCE_LIFETIME, &mut self.dpop_nonce_lifetime),
+            (
+                SETTING_TENANTS_FENCE_ACK_TIMEOUT,
+                &mut self.tenants_fence_ack_timeout,
+            ),
+            (SETTING_AUDIT_SHIP_INTERVAL, &mut self.audit_ship_interval),
+            (
+                SETTING_AUDIT_CHECKPOINT_INTERVAL,
+                &mut self.audit_checkpoint_interval,
+            ),
+            (
+                SETTING_AUDIT_HOST_DEAD_AFTER,
+                &mut self.audit_host_dead_after,
+            ),
+            (
+                SETTING_AUDIT_QUARANTINE_RETENTION,
+                &mut self.audit_quarantine_retention,
+            ),
+            (
+                SETTING_INVENTORY_REPORT_INTERVAL,
+                &mut self.inventory_report_interval,
+            ),
+            (
+                SETTING_INVENTORY_HOST_DEAD_AFTER,
+                &mut self.inventory_host_dead_after,
+            ),
+        ] {
+            if let Some(value) = settings.get(key) {
+                *held = parse_duration(value).with_context(|| format!("reading {key}"))?;
+            }
+        }
+        for (key, held) in [
+            (SETTING_DPOP_JTI_CACHE, &mut self.dpop_jti_cache),
+            (
+                SETTING_DPOP_JTI_PER_PRINCIPAL,
+                &mut self.dpop_jti_per_principal,
+            ),
+        ] {
+            if let Some(value) = settings.get(key) {
+                *held = parse_count(value).with_context(|| format!("reading {key}"))?;
+            }
+        }
+        for (key, held) in [
+            (
+                SETTING_AUDIT_QUARANTINE_HOST_QUOTA,
+                &mut self.audit_quarantine_host_quota,
+            ),
+            (
+                SETTING_AUDIT_QUARANTINE_QUOTA,
+                &mut self.audit_quarantine_quota,
+            ),
+        ] {
+            if let Some(value) = settings.get(key) {
+                *held = parse_bytes(value).with_context(|| format!("reading {key}"))?;
+            }
         }
 
         if let Some(value) = settings.get(SETTING_SECRETS_PROVIDER) {
@@ -7344,6 +7821,20 @@ fn parse_token_initial_expiry_policy(value: &str) -> Result<TokenInitialExpiryPo
     }
 }
 
+/// Refuses a listen address that is not a host and a port.
+fn check_listen_address(addr: &str) -> Result<()> {
+    let port = addr
+        .trim()
+        .rsplit_once(':')
+        .filter(|(host, _)| !host.is_empty())
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .filter(|port| *port != 0);
+    if port.is_none() {
+        bail!("`{addr}` is not a host and a port, such as `0.0.0.0:5445`");
+    }
+    Ok(())
+}
+
 /// Reads a setting written as a count, refusing zero.
 ///
 /// A limit of zero would mean a surface that accepts nothing, which nobody configures on purpose and
@@ -7691,6 +8182,31 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_TELEMETRY_TLS_KEY,
     SETTING_TELEMETRY_TLS_MIN_VERSION,
     SETTING_TIME_MAX_CLOCK_SKEW,
+    SETTING_PLATFORM_URL,
+    SETTING_PLATFORM_IDENTIFIER,
+    SETTING_PLATFORM_ANCHOR,
+    SETTING_PLATFORM_REFRESH,
+    SETTING_ATTESTATION_CERT,
+    SETTING_ATTESTATION_KEY,
+    SETTING_ATTESTATION_CHAIN,
+    SETTING_ATTESTATION_SPIFFE_SOCKET,
+    SETTING_ATTESTATION_SPIFFE_ID,
+    SETTING_PEER_ADDR,
+    SETTING_PEER_ADVERTISED_URL,
+    SETTING_REVOCATION_REFRESH,
+    SETTING_REVOCATION_MAX_STALENESS,
+    SETTING_DPOP_NONCE_LIFETIME,
+    SETTING_DPOP_JTI_CACHE,
+    SETTING_DPOP_JTI_PER_PRINCIPAL,
+    SETTING_TENANTS_FENCE_ACK_TIMEOUT,
+    SETTING_AUDIT_SHIP_INTERVAL,
+    SETTING_AUDIT_CHECKPOINT_INTERVAL,
+    SETTING_AUDIT_HOST_DEAD_AFTER,
+    SETTING_AUDIT_QUARANTINE_RETENTION,
+    SETTING_AUDIT_QUARANTINE_HOST_QUOTA,
+    SETTING_AUDIT_QUARANTINE_QUOTA,
+    SETTING_INVENTORY_REPORT_INTERVAL,
+    SETTING_INVENTORY_HOST_DEAD_AFTER,
     SETTING_TLS_RELOAD,
     SETTING_TLS_RELOAD_INTERVAL,
     SETTING_VERSION,
@@ -7764,6 +8280,14 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_ADMIN_TLS_CRL,
     SETTING_TELEMETRY_TLS_CERT,
     SETTING_TELEMETRY_TLS_KEY,
+    SETTING_PLATFORM_ANCHOR,
+    SETTING_ATTESTATION_CERT,
+    SETTING_ATTESTATION_KEY,
+    SETTING_ATTESTATION_CHAIN,
+    SETTING_ATTESTATION_SPIFFE_SOCKET,
+    SETTING_ATTESTATION_SPIFFE_ID,
+    SETTING_PEER_ADDR,
+    SETTING_PEER_ADVERTISED_URL,
 ];
 
 /// The name endings of a startup setting: binds, advertised URLs, paths, key references, TLS

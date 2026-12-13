@@ -96,6 +96,12 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_ADMIN_TLS_KEY,
             SETTING_ADMIN_TLS_MIN_VERSION,
             SETTING_ASSURANCE_ADDED_CONTROLS,
+            // Unset: the Host states no attestation of its own (target).
+            SETTING_ATTESTATION_CERT,
+            SETTING_ATTESTATION_CHAIN,
+            SETTING_ATTESTATION_KEY,
+            SETTING_ATTESTATION_SPIFFE_ID,
+            SETTING_ATTESTATION_SPIFFE_SOCKET,
             SETTING_AUDIT_PSEUDONYM_KEY_REF,
             // Unset is the default: `security` days kept for ever (WP-3.7).
             SETTING_AUDIT_RETENTION_SECURITY,
@@ -131,6 +137,12 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_MIRRORS_EXPIRE_AFTER,
             SETTING_MIRRORS_REVOCATION_OBJECTIVE,
             SETTING_MIRRORS_STALE_AFTER,
+            // Unset: no Peer API listener, no Platform Plane named (target).
+            SETTING_PEER_ADDR,
+            SETTING_PEER_ADVERTISED_URL,
+            SETTING_PLATFORM_ANCHOR,
+            SETTING_PLATFORM_IDENTIFIER,
+            SETTING_PLATFORM_URL,
             SETTING_PUBLIC_GRPC_ADDR,
             SETTING_PUBLIC_HTTP_ADDR,
             SETTING_PUBLIC_TLS_ALLOW,

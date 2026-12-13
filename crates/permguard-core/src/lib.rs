@@ -19,6 +19,7 @@
 
 pub mod api;
 pub mod assurance;
+pub mod attestation;
 pub mod audit;
 pub mod authz;
 pub mod brand;
@@ -48,6 +49,7 @@ pub mod logging;
 pub mod metrics;
 pub mod mirrors;
 pub mod names;
+pub mod network;
 pub mod objectives;
 pub mod peer;
 pub mod plane;
