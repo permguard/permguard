@@ -25,6 +25,73 @@ use super::member::MemberTask;
 /// A session with nothing sent for this long is closed.
 pub const IDLE: Duration = Duration::from_secs(30);
 
+/// What a ship message carries beside its batch's records and the member's ring statement: the
+/// batch's envelope and signature, and the message's framing.
+pub const SHIP_OVERHEAD_BYTES: usize = 4096;
+
+/// The smallest `max_body_bytes` with which a ship task carries every batch its member seals for
+/// it (BUG-0441); `None` for a task that ships no stream.
+///
+/// A batch holds one record at least, and travels with the member's ring statement. The floor is
+/// therefore the largest ring statement a coordinator accepts, [`MAX_KEYS`] keys of the profile's
+/// largest public key and a binding envelope at its bound; [`SHIP_OVERHEAD_BYTES`] for the batch's
+/// envelope, signature and framing; and one record at the bound the task's stream enforces, as a
+/// sealed batch carries it, base64url and quoted. Below it a member may seal a batch no message
+/// of the task carries, and stops the subscription `unshippable`; at or above it every batch of
+/// one record ships. It is conservative: smaller records ship under a smaller bound, which the
+/// task cannot promise.
+///
+/// [`MAX_KEYS`]: super::record::MAX_KEYS
+pub fn ship_floor(task: super::record::TaskType) -> Option<u64> {
+    use super::record::TaskType;
+    let record = match task {
+        TaskType::DecisionsShip => permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES,
+        TaskType::EventsShip => permguard_core::config::EVENTS_STREAM_MAX_RECORD_BYTES,
+        _ => return None,
+    };
+    let record = record.div_ceil(3).saturating_mul(4).saturating_add(3);
+    let overhead = u64::try_from(SHIP_OVERHEAD_BYTES).unwrap_or(u64::MAX);
+    Some(
+        largest_statement_bytes()
+            .saturating_add(overhead)
+            .saturating_add(record),
+    )
+}
+
+/// The encoded size of the largest ring statement a ship task's batch travels with: the member's
+/// `data.attest` ring at the highest epoch a record carries, [`MAX_KEYS`] keys of whichever suite
+/// spells the longest, and a binding envelope at its bound.
+///
+/// [`MAX_KEYS`]: super::record::MAX_KEYS
+fn largest_statement_bytes() -> u64 {
+    use base64::Engine as _;
+    use permguard_objects::crypto::suite::Suite;
+
+    // A thumbprint is a SHA-256 digest, base64url: every kid of the ring is this long.
+    let thumbprint = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0u8; 32]);
+    let kid =
+        permguard_objects::crypto::thumbprint::kid(crate::keys::ring::DATA_ATTEST, &thumbprint);
+    Suite::ALL
+        .into_iter()
+        .filter_map(|suite| {
+            let public = crate::keys::PublicKey {
+                suite,
+                bytes: vec![0xff; suite.public_key_len()],
+            };
+            let jwk = serde_json::to_string(&crate::keys::ring::jwk_of(&kid, &public)).ok()?;
+            let statement = super::record::RingStatement {
+                ring: crate::keys::ring::DATA_ATTEST.to_owned(),
+                epoch: super::record::MAX_BOUND,
+                suite,
+                keys: vec![jwk; super::record::MAX_KEYS],
+                binding: vec![0xff; crate::keys::ring::MAX_BINDING_ENVELOPE_BYTES],
+            };
+            statement.encode().ok().map(|bytes| bytes.len() as u64)
+        })
+        .max()
+        .unwrap_or(u64::MAX)
+}
+
 /// How long a `rate_limited` answer empties the bucket: the bucket and the coordinator disagree.
 pub const RATE_LIMITED_WAIT: Duration = Duration::from_secs(1);
 
@@ -379,5 +446,22 @@ mod tests {
         assert!(matches!(sessions.take(&key, 0), Taken::Busy));
         sessions.put(&key, None);
         assert!(matches!(sessions.take(&key, 0), Taken::Free(None)));
+    }
+
+    /// BUG-0441: the floor of a ship task, as the contract and the refusal state it, is the
+    /// largest ring statement, the batch's envelope, signature and framing, and one record at
+    /// the stream's 256 KiB bound, base64url and quoted; it fits in one peer frame.
+    #[test]
+    fn a_ship_tasks_floor_is_the_one_the_contract_states() {
+        use crate::membership::record::TaskType;
+        let record = (256 * 1024_u64).div_ceil(3) * 4 + 3;
+        let floor = ship_floor(TaskType::DecisionsShip).expect("a floor");
+        assert_eq!(floor, ship_floor(TaskType::EventsShip).expect("a floor"));
+        assert_eq!(
+            floor - record - SHIP_OVERHEAD_BYTES as u64,
+            largest_statement_bytes()
+        );
+        assert_eq!(floor, 372_237, "the documented floor");
+        assert!(floor <= crate::membership::record::MAX_BODY_BYTES as u64);
     }
 }

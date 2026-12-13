@@ -4939,6 +4939,49 @@ fn a_batch_over_a_subscriptions_bound_stops_it_as_unshippable() {
     );
 }
 
+/// BUG-0441: a ship task whose `max_body_bytes` is the floor its invitation, join and approval
+/// hold it to carries a batch of one record at the decision stream's bound with the ring
+/// statement it travels with.
+#[test]
+fn a_ship_task_at_its_floor_carries_a_batch_of_one_record_at_the_streams_bound() {
+    let host = Host::new("ship-floor");
+    let cap = usize::try_from(permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES)
+        .expect("in range");
+    let mut capped = descriptor();
+    capped.max_record_bytes = u32::try_from(cap).expect("in range");
+    let producer = host
+        .streams()
+        .register_producer(capped, Text)
+        .expect("registered")
+        .with_signer(Arc::clone(&host.attest))
+        .expect("the descriptor's ring");
+    producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened");
+    producer
+        .append(&ledger(1), &"x".repeat(cap))
+        .expect("a record at the stream's bound");
+    let floor = permguard_host::membership::shipping::ship_floor(TaskType::DecisionsShip)
+        .expect("a ship task has a floor");
+    assert!(
+        floor <= permguard_host::membership::record::MAX_BODY_BYTES as u64,
+        "{floor}: a frame carries it"
+    );
+    let resource = ledger(1).to_string();
+    let task = subscribed("decisions", true, 1);
+    producer.due(&task).expect("due");
+    let shipment = producer
+        .next(&task, &resource, floor, u64::MAX)
+        .expect("next")
+        .expect("shipped at the floor");
+    assert_eq!((shipment.first_seq, shipment.last_seq), (1, 1));
+    assert!(
+        shipment.body.len() as u64 <= floor,
+        "{} over {floor}",
+        shipment.body.len()
+    );
+}
+
 /// BUG-0399: the task's signed `max_batch_records` bounds the batches sealed for it, and a batch
 /// already sealed over it stops the subscription as one over its bytes does.
 #[test]

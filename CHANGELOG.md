@@ -321,6 +321,10 @@ is cut.
 - **A subscription a member stops itself is said so.**
   A subscription stopped `unshippable`, its batch over the task's signed bound, logged nothing, and `host status` named every held stream as "shipping refused by the coordinator", although no coordinator refused anything.
   The stop is logged `host.stream.subscription_stopped` at ERROR with the membership, task, stream, the batch's size and records and the task's bounds; `degraded: evidence_shipping` now reads "streams not shipped", and an `unshippable` entry says this member stopped it (BUG-0441).
+- **A ship task too small to carry one batch is refused before it is signed.**
+  An invitation, a join and an approval took a `decisions.ship` or `events.ship` task with `max_body_bytes: 512`, and the membership turned `active` and never shipped a decision.
+  They now refuse a ship task below 372237 bytes `400 invalid_argument`, naming the task, the value and the floor: the largest ring statement a batch travels with, 4096 bytes for its envelope, signature and framing, and one record at its stream's 256 KiB bound, base64url.
+  The approval checks the tasks as requested as well as a narrowing, and `control replace` checks its invitation as a join does; a manifest already signed is not checked again, and the `unshippable` stop stays the backstop (BUG-0441).
 - **A member re-pins a moved ring and cuts over an activated key before it ships.**
   Shipping runs about 200 ms after a decision is recorded, while the re-pin of a published `data.attest` key and the cutover to an activated one waited for the membership pass, once a minute: each rotation answered shipments `unverifiable`, paused the subscription and turned the Host `degraded: evidence_shipping` until that pass.
   Every shipping round now re-pins a ring the coordinator pins at an older epoch and sends a cutover that is due before it ships, as the pass did before continuous shipping; nothing is sent when nothing moved (BUG-0409).

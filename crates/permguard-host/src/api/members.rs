@@ -228,8 +228,30 @@ impl TaskView {
         // A task that could never deliver is refused when it is offered, not when a session
         // first asks (BUG-0096).
         crate::membership::zone::check_offer(&task).map_err(invalid)?;
+        check_ship_floor(&task)?;
         Ok(task)
     }
+}
+
+/// Refuses a ship task whose `max_body_bytes` is below the floor one batch needs (BUG-0441): its
+/// member could seal a batch no message of the task carries, and the membership would look
+/// healthy and ship nothing. Asked of an invitation, a join and an approval, never of a manifest
+/// already signed.
+fn check_ship_floor(task: &Task) -> Result<(), Refusal> {
+    let Some(floor) = crate::membership::shipping::ship_floor(task.task_type) else {
+        return Ok(());
+    };
+    if task.limits.max_body_bytes >= floor {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "the `{}` task `{}` sets `max_body_bytes` to {}, below the {floor} bytes one batch may \
+         take: the largest ring statement it travels with, its envelope and signature, and one \
+         record at the bound its stream enforces",
+        task.task_type.as_str(),
+        task.task_id,
+        task.limits.max_body_bytes
+    )))
 }
 
 fn selector(text: &str) -> Result<Selector, Refusal> {
@@ -2118,6 +2140,17 @@ impl HostApi {
         // Every bound at least 1, the refusal naming it, before anything is signed (BUG-0093).
         if let Some(policy) = &lease_policy {
             policy.check().map_err(|error| invalid(error.0))?;
+        }
+        // Every ship task approved carries one batch, the requested ones as the narrowed
+        // (BUG-0441): a request enrolled from an invitation issued before the floor is refused
+        // here, before anything is signed.
+        match &narrow {
+            Some(narrow) => narrow.tasks.iter().try_for_each(check_ship_floor)?,
+            None => {
+                if let Some(held) = memberships.store.membership(&membership_id) {
+                    held.request.tasks.iter().try_for_each(check_ship_floor)?;
+                }
+            }
         }
         let (approvals, evidence) = match &approve.assurance {
             Some(offered) => offer(&offered.approvals, &offered.evidence)?,

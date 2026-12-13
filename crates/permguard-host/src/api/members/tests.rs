@@ -248,11 +248,23 @@ pub(crate) async fn enrolled_requiring(
 ) -> (String, Pending) {
     let mut task = decisions("plane/data/*");
     task.assurance_requirements = controls.iter().map(|name| (*name).to_owned()).collect();
+    enrolled_asking(api, member, request_id, task.clone(), task).await
+}
+
+/// Invites `member` to `offered` through the facade and enrolls it asking for `asked`, as the
+/// coordinator's session would.
+async fn enrolled_asking(
+    api: &HostApi,
+    member: &Host,
+    request_id: &str,
+    offered: crate::membership::record::Task,
+    task: crate::membership::record::Task,
+) -> (String, Pending) {
     let created = api
         .create_invite(
             &admin(),
             CreateInvite {
-                tasks: vec![TaskView::from(&task)],
+                tasks: vec![TaskView::from(&offered)],
                 ..create(request_id, Some(member))
             },
         )
@@ -2974,4 +2986,170 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
     keep(now);
     assert_eq!(standing(&api).state, "live");
     assert!(offline(&api).is_none(), "cleared by the lease");
+}
+
+/// BUG-0441: an invitation, a join and an approval refuse a ship task whose `max_body_bytes`
+/// cannot carry one batch, `invalid_argument` naming the task, the bound and the floor; a task at
+/// the floor is taken, and a task that ships no stream has none.
+#[tokio::test]
+async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_and_approval() {
+    use crate::membership::record::TaskType;
+    use crate::membership::shipping::ship_floor;
+    let root = scratch("members-ship-floor");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let floor = ship_floor(TaskType::DecisionsShip).expect("a floor");
+    assert_eq!(
+        ship_floor(TaskType::EventsShip),
+        Some(floor),
+        "one record bound"
+    );
+    for task in [
+        TaskType::PolicyMirror,
+        TaskType::EventsImport,
+        TaskType::ZoneSecrets,
+        TaskType::AuditCheckpoints,
+    ] {
+        assert_eq!(ship_floor(task), None, "{} ships no stream", task.as_str());
+    }
+    assert!(
+        floor > permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES
+            && floor <= crate::membership::record::MAX_BODY_BYTES as u64,
+        "{floor}"
+    );
+    let bounded = |max_body_bytes: u64| {
+        let mut task = decisions("plane/data/*");
+        task.limits.max_body_bytes = max_body_bytes;
+        task
+    };
+    let named = |refused: &Refusal| {
+        assert_eq!(
+            code(refused),
+            codes::common::INVALID_ARGUMENT,
+            "{refused:?}"
+        );
+        let said = format!("{refused:?}");
+        for part in [
+            "`decisions.ship`".to_owned(),
+            "`decisions`".to_owned(),
+            "`max_body_bytes`".to_owned(),
+            (floor - 1).to_string(),
+            floor.to_string(),
+        ] {
+            assert!(said.contains(&part), "{part} in {said}");
+        }
+    };
+
+    // The invitation.
+    let refused = api
+        .create_invite(
+            &admin(),
+            CreateInvite {
+                tasks: vec![TaskView::from(&bounded(floor - 1))],
+                ..create("floor-invite-short", None)
+            },
+        )
+        .await
+        .expect_err("below the floor");
+    named(&refused);
+    api.create_invite(
+        &admin(),
+        CreateInvite {
+            tasks: vec![TaskView::from(&bounded(floor))],
+            ..create("floor-invite", None)
+        },
+    )
+    .await
+    .expect("at the floor");
+
+    // The approval: a member may ask a narrower bound at enrollment than it was offered; approved
+    // as asked, or narrowed to it, the task is refused before anything is signed.
+    let member = Host::new("members-ship-floor-member");
+    let (id, _) = enrolled_asking(
+        &api,
+        &member,
+        "floor-enroll",
+        bounded(floor),
+        bounded(floor - 1),
+    )
+    .await;
+    let revision = api.member(&admin(), &id).expect("read").revision;
+    let approve = |request_id: &str, narrow: Option<NarrowView>| ApproveMember {
+        request_id: request_id.to_owned(),
+        expected_revision: revision,
+        narrow,
+        lease_policy: None,
+        assurance: None,
+        groups: None,
+        name: None,
+    };
+    named(
+        &api.approve_member(&admin(), &id, approve("floor-approve", None))
+            .await
+            .expect_err("asked below the floor"),
+    );
+    named(
+        &api.approve_member(
+            &admin(),
+            &id,
+            ApproveMember {
+                name: Some("edge-1".to_owned()),
+                ..approve("floor-approve-named", None)
+            },
+        )
+        .await
+        .expect_err("named, as asked"),
+    );
+    named(
+        &api.approve_member(
+            &admin(),
+            &id,
+            approve(
+                "floor-approve-narrow",
+                Some(NarrowView {
+                    selector: "plane/data/*".to_owned(),
+                    tasks: vec![TaskView::from(&bounded(floor - 1))],
+                }),
+            ),
+        )
+        .await
+        .expect_err("narrowed below the floor"),
+    );
+    assert_eq!(
+        api.member(&admin(), &id).expect("read").status,
+        "pending",
+        "nothing was signed"
+    );
+
+    // The join: refused before the coordinator is reached.
+    let down = Arc::new(DownConnector::default());
+    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        .expect("the test owns the membership service")
+        .connector = Some(down.clone());
+    let join = JoinMembership {
+        request_id: "floor-join".to_owned(),
+        coordinator: CoordinatorView {
+            address: "https://coordinator:7443".to_owned(),
+            host_id: uuid_text(&[0x33; 16]),
+            fingerprint: format!("sha256:{}", "ab".repeat(32)),
+            authority: None,
+        },
+        invite_id: uuid_text(&[0x44; 16]),
+        token: URL_SAFE_NO_PAD.encode([7u8; 32]),
+        requested: NarrowView {
+            selector: "plane/data/*".to_owned(),
+            tasks: vec![TaskView::from(&bounded(floor - 1))],
+        },
+        groups: None,
+        name: None,
+    };
+    named(
+        &api.join_membership(&admin(), join)
+            .await
+            .expect_err("below the floor"),
+    );
+    assert_eq!(
+        down.calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the coordinator is not reached"
+    );
 }

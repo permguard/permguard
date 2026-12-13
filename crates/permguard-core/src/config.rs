@@ -1237,6 +1237,10 @@ pub const DEFAULT_EVENTS_SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest event record the Host's event stream carries, its descriptor's bound: what a
 /// Data Plane ships and a coordinator verifies, the same on both sides of every membership.
 pub const EVENTS_STREAM_MAX_RECORD_BYTES: u64 = 256 * 1024;
+/// The largest decision record the Host's decision stream carries, its descriptor's bound: what a
+/// Data Plane ships and a coordinator verifies, and what a `decisions.ship` task's smallest
+/// `max_body_bytes` counts one of (BUG-0441).
+pub const DECISIONS_STREAM_MAX_RECORD_BYTES: u64 = 256 * 1024;
 /// The largest single event record a Data Plane accepts: the stream's own bound, never more, so a
 /// valid event is never accepted by the configuration and refused by the stream (BUG-0160).
 pub const DEFAULT_EVENTS_MAX_RECORD_BYTES: u64 = EVENTS_STREAM_MAX_RECORD_BYTES;

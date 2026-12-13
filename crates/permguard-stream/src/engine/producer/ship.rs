@@ -37,6 +37,10 @@ use permguard_core::codes;
 use permguard_host::composition::{self, Shipment, StreamShipping, Subscribed};
 use permguard_host::membership::local::LOCAL_MEMBERSHIP;
 use permguard_host::storage::Dir;
+// What a ship message carries beside its batch's records: the envelope, the signature, the
+// framing; the statement is counted on its own. The Host's, which a ship task's floor counts too
+// (BUG-0441).
+use permguard_host::membership::shipping::SHIP_OVERHEAD_BYTES;
 use permguard_host::storage::format;
 use permguard_host::storage::write::{read_view, replace_view};
 use permguard_objects::cbor::Value;
@@ -57,9 +61,6 @@ pub const MAX_SUBSCRIPTION_BYTES: usize = 64 * 1024;
 /// G4): five minutes after a coordinator recovers is not seconds of freshness.
 const BACKOFF_BASE_MS: u64 = 100;
 const BACKOFF_CAP_MS: u64 = 30_000;
-/// What a ship message carries beside its batch's records: the envelope, the signature, the
-/// framing; the statement is counted on its own.
-const SHIP_OVERHEAD_BYTES: usize = 4096;
 
 /// Where a subscription stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
