@@ -223,7 +223,9 @@ pub fn rings(
         binder,
         recorder: None,
     };
-    use permguard_host::keys::ring::{AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST};
+    use permguard_host::keys::ring::{
+        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST,
+    };
     let held = |ring: &str| permguard_host::keys::ring::files::held(volume, ring);
     // A Plane's ring the configuration does not enable, opened as its Plane opens it, under the
     // layout it already has.
@@ -253,11 +255,17 @@ pub fn rings(
     } else {
         None
     };
+    let trust = if held(AUTHORITY_TRUST) {
+        Some(crate::factories::authority_trust_keys_for(config, &opener)?)
+    } else {
+        None
+    };
     Ok([
         crate::factories::key_manager_for(config, &opener)?,
         control,
         data,
         tokens,
+        trust,
     ]
     .into_iter()
     .flatten()
@@ -414,11 +422,13 @@ mod tests {
     }
 
     /// BUG-0401, BUG-0360: every ring the volume holds is opened to be retired, whatever the
-    /// configuration enables: `authority.tokens` too, and the Planes' rings with no server
-    /// configuration.
+    /// configuration enables: `authority.tokens` and `authority.trust` too, and the Planes' rings
+    /// with no server configuration.
     #[test]
     fn the_rings_are_every_ring_the_volume_holds() {
-        use permguard_host::keys::ring::{AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST};
+        use permguard_host::keys::ring::{
+            AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST,
+        };
         let root = std::env::temp_dir().join(format!(
             "pg-offline-rings-{}-{:?}",
             std::process::id(),
@@ -467,7 +477,12 @@ mod tests {
             binder: None,
             recorder: None,
         };
-        for ring in [AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST] {
+        for ring in [
+            AUTHORITY_TOKENS,
+            AUTHORITY_TRUST,
+            CONTROL_ATTEST,
+            DATA_ATTEST,
+        ] {
             opener
                 .open(
                     ring,
@@ -482,6 +497,7 @@ mod tests {
             ids(&bare),
             vec![
                 AUTHORITY_TOKENS,
+                AUTHORITY_TRUST,
                 CONTROL_ATTEST,
                 DATA_ATTEST,
                 "host.operations"

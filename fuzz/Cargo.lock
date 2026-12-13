@@ -778,6 +778,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "hmac",
+ "permguard-canonical",
  "permguard-core",
  "permguard-objects",
  "permguard-owner-only",

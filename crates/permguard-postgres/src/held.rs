@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The PostgreSQL backend of [`HeldStore`]: what a Host holds of the Authority Plane, the key
-//! set and the status list tokens it verified.
+//! sets, the published authorities and the status list tokens it verified.
 //!
-//! A list is kept only when it is newer than the one held, by the statement that keeps it:
-//! whichever instance fetched it, a list fetched late never puts an older one back.
+//! A list is kept only when it is newer than the one held, by the statement that keeps it, and
+//! key sets only when they do not go back from the ones held, read in the transaction that keeps
+//! them: whichever instance fetched them, what is fetched late never puts an older one back.
 
 use permguard_host::authz::held::{HeldError, HeldStore, KeptKeys, Named};
 
@@ -44,16 +45,24 @@ impl HeldStore for PostgresHeld {
         Ok(held.and_then(|text| serde_json::from_str(&text).ok()))
     }
 
-    fn keep_keys(&self, keys: &KeptKeys) -> Result<(), HeldError> {
+    fn keep_keys(&self, keys: &KeptKeys) -> Result<bool, HeldError> {
         let text = serde_json::to_string(keys).map_err(|error| HeldError(Box::new(error)))?;
-        self.database.write(|unit| {
+        Ok(self.database.write(|unit| {
+            // Read in the transaction that keeps: `SERIALIZABLE` orders two keeps of two
+            // instances, the later one reading what the first kept.
+            let held: Option<KeptKeys> = unit
+                .query_opt("SELECT key_set FROM permguard_held_keys", &[])?
+                .and_then(|row| serde_json::from_str(&row.get::<_, String>(0)).ok());
+            if held.is_some_and(|held| keys.goes_back_from(&held)) {
+                return Ok(false);
+            }
             unit.execute(
                 "INSERT INTO permguard_held_keys (key_set) VALUES ($1)
                  ON CONFLICT (only_one) DO UPDATE SET key_set = EXCLUDED.key_set",
                 &[&text],
-            )
-        })?;
-        Ok(())
+            )?;
+            Ok(true)
+        })?)
     }
 
     fn restore(&self, verify: &dyn Fn(&str) -> Option<Named>) -> Result<Vec<String>, HeldError> {

@@ -744,15 +744,17 @@ fn the_host_secrets_and_trust_are_imported_as_they_were() {
     }
 
     let authority = TestAuthority::new();
-    let keys = KeptKeys {
-        issuer: permguard_host::authz::testing::ISSUER.to_owned(),
-        keys: authority.key_set()["keys"]
-            .as_array()
-            .expect("an array")
-            .clone(),
-    };
+    let keys: KeptKeys = permguard_host::authz::authority::kept_keys(
+        permguard_host::authz::testing::ISSUER,
+        &permguard_host::authz::published::verify_key_sets(
+            &authority.key_set(),
+            permguard_core::time::unix_now(),
+        )
+        .expect("the key sets verify"),
+        None,
+    );
     let held = FileHeld::open(&volume).expect("opens");
-    held.keep_keys(&keys).expect("kept");
+    assert!(held.keep_keys(&keys).expect("kept"));
     let token = authority.list_token();
     let named = Named {
         issuer: keys.issuer.clone(),

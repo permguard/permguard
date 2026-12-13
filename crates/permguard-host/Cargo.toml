@@ -27,6 +27,9 @@ permguard-core.workspace = true
 permguard-owner-only.workspace = true
 # The canonical CBOR of the bootstrap commitment (`authz`).
 permguard-objects.workspace = true
+# The canonical JSON of the authorities the Authority Plane publishes, which their digest names
+# (`authz::published`).
+permguard-canonical.workspace = true
 # The compact JWS of an access token and of a status list (`authz`); the Host API's documents and
 # the replay journal's frames (`api`).
 base64.workspace = true

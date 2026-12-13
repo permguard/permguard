@@ -26,6 +26,8 @@ use permguard_core::authz::AuthorizationDetail;
 pub(crate) const ISSUE_TOKEN_PATH: &str = "/permguard.authority.v1.TokenService/IssueToken";
 /// The gRPC paths of the key set and the status lists, which every verifier reads (BUG-0487).
 pub(crate) const GET_KEYS_PATH: &str = "/permguard.authority.v1.TokenService/GetKeys";
+/// The gRPC path of the published authorities, which every Plane reads.
+pub(crate) const GET_AUTHORITIES_PATH: &str = "/permguard.authority.v1.TokenService/GetAuthorities";
 pub(crate) const LIST_STATUS_LISTS_PATH: &str =
     "/permguard.authority.v1.TokenService/ListStatusLists";
 pub(crate) const GET_STATUS_LIST_PATH: &str = "/permguard.authority.v1.TokenService/GetStatusList";
@@ -406,6 +408,18 @@ impl v1::token_service_server::TokenService for Served {
                     jwks_json: document.to_string(),
                 })
             })
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn get_authorities(
+        &self,
+        _request: Request<v1::GetAuthoritiesRequest>,
+    ) -> Answer<v1::GetAuthoritiesResponse> {
+        let authority = Arc::clone(&self.authority);
+        tokio::task::spawn_blocking(move || authority.authorities_document())
+            .await
+            .map_err(|error| Status::internal(format!("the call did not finish: {error}")))?
+            .map(|document| Response::new(v1::GetAuthoritiesResponse { document }))
             .map_err(|refusal| self.refuse(&refusal))
     }
 

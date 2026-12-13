@@ -167,22 +167,34 @@ fn serve(
     let time = Arc::new(permguard_host::time::TimeGuard::system(
         Duration::from_secs(30),
     ));
-    let ring = Arc::new(
-        permguard_host::keys::ring::Ring::open(
-            &volume,
-            permguard_host::keys::ring::AUTHORITY_TOKENS,
-            permguard_host::identity::Suite::Ed25519Sha256V1,
-            permguard_host::keys::ring::Policy {
-                publish_ahead: Duration::from_secs(600),
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(7200),
-            },
-            Arc::clone(&time),
-        )
-        .expect("the ring opens")
-        .with_binder(Arc::clone(&identity) as Arc<dyn permguard_host::keys::ring::Binder>),
+    // The Authority Plane's two rings, bound to the Host identity that presents them.
+    let open = |id: &'static str| {
+        let ring = Arc::new(
+            permguard_host::keys::ring::Ring::open(
+                &volume,
+                id,
+                permguard_host::identity::Suite::Ed25519Sha256V1,
+                permguard_host::keys::ring::Policy {
+                    publish_ahead: Duration::from_secs(600),
+                    rotate_every: Duration::from_secs(3600),
+                    retain: Duration::from_secs(7200),
+                },
+                Arc::clone(&time),
+            )
+            .expect("the ring opens")
+            .with_binder(Arc::clone(&identity) as Arc<dyn permguard_host::keys::ring::Binder>),
+        );
+        permguard_core::KeyManager::maintain(ring.as_ref()).expect("the ring is maintained");
+        ring
+    };
+    let (ring, trust_ring) = (
+        open(permguard_host::keys::ring::AUTHORITY_TOKENS),
+        open(permguard_host::keys::ring::AUTHORITY_TRUST),
     );
-    permguard_core::KeyManager::maintain(ring.as_ref()).expect("the ring is maintained");
+    let presenter = Arc::new(permguard_host::keys::registry::Registry::new(
+        Some(Arc::clone(&identity)),
+        vec![Arc::clone(&ring), Arc::clone(&trust_ring)],
+    ));
     let mutations = Arc::new(
         permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
             .expect("the mutation journal opens"),
@@ -236,6 +248,8 @@ fn serve(
     let module = permguard_authority_plane_server::module();
     let registration = Host::builder()
         .ring(permguard_host::composition::AUTHORITY_TOKENS, ring)
+        .ring(permguard_host::composition::AUTHORITY_TRUST, trust_ring)
+        .presenter(presenter)
         .host_id(identity.host_id())
         .mutations(mutations)
         .authorization(Arc::new(Authorization::closed()))

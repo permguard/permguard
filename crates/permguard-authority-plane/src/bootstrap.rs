@@ -74,6 +74,8 @@ pub fn run(
         issuing: stores.issuing,
         tokens: None,
         lists: None,
+        // Offline: the runtime publishes the authorities once it starts on this state.
+        publishing: None,
         issuer: String::new(),
         // Bootstrap gives an identity, never an access key: no profile narrows it.
         profile: AssuranceProfile::Development,

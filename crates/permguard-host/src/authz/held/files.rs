@@ -5,7 +5,8 @@
 //!
 //! ```text
 //! host/authority/
-//! ├── keys.json        the last good key set, with the issuer it was taken for
+//! ├── keys.json        the last good key sets, with the issuer they were taken for and the
+//! │                    published authorities held under them
 //! └── lists/           every status list held, a signed statuslist+jwt each
 //! ```
 //!
@@ -106,10 +107,17 @@ impl HeldStore for FileHeld {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok()))
     }
 
-    fn keep_keys(&self, keys: &KeptKeys) -> Result<(), HeldError> {
+    fn keep_keys(&self, keys: &KeptKeys) -> Result<bool, HeldError> {
+        // One writer on a volume: the lists' lock holds the comparison to the write.
+        let _kept = self.kept();
+        if let Some(held) = self.keys()?
+            && keys.goes_back_from(&held)
+        {
+            return Ok(false);
+        }
         let bytes = serde_json::to_vec(keys).map_err(|error| HeldError(Box::new(error)))?;
         write::replace_bytes(&self.dir, KEYS, &bytes)?;
-        Ok(())
+        Ok(true)
     }
 
     fn restore(&self, verify: &dyn Fn(&str) -> Option<Named>) -> Result<Vec<String>, HeldError> {

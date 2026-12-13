@@ -1,22 +1,30 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a Host trusts access tokens from: the Authority Plane's key set and status lists, as it
-//! holds them (`2-security/8` Keys and lists on a Plane).
+//! What a Host trusts access tokens from: the Authority Plane's key sets, its published
+//! authorities and its status lists, as it holds them (`2-security/8` Keys and lists on a Plane;
+//! `req1-iam-community.md` Who the server is).
 //!
 //! Two feeds fill it, through the same checks: a Host beside the Authority Plane, in an
-//! all-in-one or on its own Server, is handed the key set and every list in-process; any other
-//! Host fetches them from `authority.url`. A list is verified under the held key set and the
-//! issuer before it replaces the one held, whatever brought it. What is held is kept in the
-//! [`HeldStore`], so a restart decides at once, and an Authority Plane away keeps a Plane deciding until a list's
-//! `exp`.
+//! all-in-one or on its own Server, is handed them in-process; any other Host fetches them from
+//! `authority.url`. The key sets, `tokens` and `trust`, are held only bound to the Authority
+//! Plane's Host identity, each above the epoch held or at it with the same digest
+//! ([`super::published`]); the authorities only signed with `trust`, ordered by (`revision`,
+//! `issued_at`); a list only under the held `tokens` set and the issuer. What is held is kept in
+//! the [`HeldStore`], so a restart decides at once, and an Authority Plane away keeps a Plane
+//! deciding until a list's `exp`.
+//!
+//! The Host identity held is the first one whose key sets verified: another one is refused here,
+//! and its first contact under `platform.anchor` and an operator's confirmation of another are
+//! the Host's own steps (`host authority trust`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use super::access_tokens::{Anchor, StatusLists, Trust};
-use super::held::{HeldStore, KeptKeys};
-use super::status_lists::{HeldLists, ListRefusal, PinnedKey, Standing, keys_of, verify_list};
+use super::held::{HeldStore, KeptAuthorities, KeptKeys, KeptSet};
+use super::published::{self, DocumentRefusal, KeySets, Order, PublishedDocument};
+use super::status_lists::{HeldLists, ListRefusal, PinnedKey, Standing, verify_list};
 
 pub use super::held::DIRECTORY;
 /// The audience every token names unless `authority.audience` says otherwise.
@@ -39,7 +47,12 @@ pub struct AuthorityTrust {
     regulated: bool,
     /// `revocation.max_staleness`, in seconds.
     max_staleness: u64,
-    keys: RwLock<Vec<PinnedKey>>,
+    /// The key sets held: `tokens` verifies tokens and lists, `trust` the published authorities.
+    sets: RwLock<Option<KeySets>>,
+    /// The published authorities held, ordered by (`revision`, `issued_at`).
+    document: RwLock<Option<PublishedDocument>>,
+    /// The key sets and published documents refused since the last report, by reason.
+    published_refused: Mutex<std::collections::BTreeMap<&'static str, u64>>,
     lists: HeldLists,
     store: Option<Arc<dyn HeldStore>>,
     /// A token named a key the held set lacks: the next refresh fetches the key set.
@@ -99,7 +112,9 @@ impl AuthorityTrust {
             audience: audience.to_owned(),
             regulated: false,
             max_staleness: DEFAULT_MAX_STALENESS,
-            keys: RwLock::default(),
+            sets: RwLock::default(),
+            document: RwLock::default(),
+            published_refused: Mutex::default(),
             lists: HeldLists::in_memory(),
             store: None,
             keys_wanted: AtomicBool::new(false),
@@ -126,9 +141,10 @@ impl AuthorityTrust {
         self
     }
 
-    /// A trust kept in `store`, what it held restored: the key set kept for the same issuer,
-    /// then every list that still verifies under it and has not expired. What the store cannot
-    /// read is not held: it is fetched again, and until then no token verifies.
+    /// A trust kept in `store`, what it held restored: the key sets kept for the same issuer,
+    /// when they still verify at `now`, the published authorities that verify under them, then
+    /// every list that still verifies and has not expired. What the store cannot read is not
+    /// held: it is fetched again, and until then no token verifies.
     pub fn kept_in(
         store: Arc<dyn HeldStore>,
         issuer: Option<&str>,
@@ -140,7 +156,9 @@ impl AuthorityTrust {
             audience: audience.to_owned(),
             regulated: false,
             max_staleness: DEFAULT_MAX_STALENESS,
-            keys: RwLock::default(),
+            sets: RwLock::default(),
+            document: RwLock::default(),
+            published_refused: Mutex::default(),
             lists: HeldLists::kept_in(Arc::clone(&store)),
             store: Some(Arc::clone(&store)),
             keys_wanted: AtomicBool::new(false),
@@ -159,13 +177,32 @@ impl AuthorityTrust {
             None
         });
         if let Some(kept) = kept {
-            // A key set kept for another issuer is not this one's: the first fetch replaces it.
+            // Key sets kept for another issuer are not this one's: the first fetch replaces them.
             let configured = trust.issuer();
             if configured.is_none() || configured.as_deref() == Some(kept.issuer.as_str()) {
                 *trust.issuer.write().unwrap_or_else(PoisonError::into_inner) =
                     Some(kept.issuer.clone());
-                *trust.keys.write().unwrap_or_else(PoisonError::into_inner) =
-                    parse_keys(&kept.keys);
+                match published::verify_key_sets(&kept.keys, now) {
+                    Ok(sets) => {
+                        // The document kept is held only as it verifies under the sets kept.
+                        let document = kept.authorities.as_ref().and_then(|authorities| {
+                            published::verify_document(&authorities.token, &sets.trust.keys, now)
+                                .ok()
+                        });
+                        *trust
+                            .document
+                            .write()
+                            .unwrap_or_else(PoisonError::into_inner) = document;
+                        *trust.sets.write().unwrap_or_else(PoisonError::into_inner) = Some(sets);
+                    }
+                    Err(reason) => tracing::warn!(
+                        event.name = "authz.authority_keys_unrestored",
+                        component = "host",
+                        reason = %reason,
+                        "the Authority Plane's key sets kept no longer verify: none is held \
+                         until they are fetched"
+                    ),
+                }
             }
         }
         if let Some(issuer) = trust.issuer() {
@@ -191,12 +228,32 @@ impl AuthorityTrust {
         &self.audience
     }
 
-    /// The key set held.
+    /// The `tokens` key set held: what verifies a token and a list.
     pub fn keys(&self) -> Vec<PinnedKey> {
-        self.keys
+        self.sets
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|sets| sets.tokens.keys.clone())
+            .unwrap_or_default()
+    }
+
+    /// The key sets held.
+    pub fn key_sets(&self) -> Option<KeySets> {
+        self.sets
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The published authorities a new peer connection is accepted under at `now`: none held,
+    /// or the one held past its `expires_at`, and no new peer connection is accepted.
+    pub fn authorities(&self, now: u64) -> Option<PublishedDocument> {
+        self.document
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|document| document.in_force(now))
     }
 
     /// The Authority Plane in this process announces its issuer. Another issuer than the one held
@@ -205,53 +262,147 @@ impl AuthorityTrust {
         let issuer = normalized(issuer);
         let mut held = self.issuer.write().unwrap_or_else(PoisonError::into_inner);
         if held.as_deref() != Some(issuer.as_str()) {
-            self.keys
+            *self.sets.write().unwrap_or_else(PoisonError::into_inner) = None;
+            *self
+                .document
                 .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
+                .unwrap_or_else(PoisonError::into_inner) = None;
             *held = Some(issuer);
         }
     }
 
-    /// Replaces the key set with `jwks`, a JWK set document, once kept on the volume. Answers how
-    /// many keys it holds; refused when it holds none this build verifies, or too many.
-    pub fn accept_keys(&self, jwks: &serde_json::Value) -> Result<usize, String> {
+    /// Holds the key sets `document` publishes, verified at `now` ([`published::verify_key_sets`])
+    /// and ordered against the ones held ([`KeySets::changes`]): kept first, then held. Answers
+    /// how many `tokens` keys it holds; refused when they do not verify, are bound to another
+    /// Host identity than the one held, or go back, here or in the store.
+    pub fn accept_keys(&self, document: &serde_json::Value, now: u64) -> Result<usize, String> {
         let issuer = self
             .issuer()
             .ok_or_else(|| "no issuer is known to take a key set for".to_owned())?;
-        let documents = jwks
-            .get("keys")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| "the key set is not a JWK set".to_owned())?
-            .clone();
-        if documents.len() > MAX_KEYS {
-            return Err(format!(
-                "the key set holds {} keys, past {MAX_KEYS}",
-                documents.len()
-            ));
+        let accepted = (|| {
+            let offered = published::verify_key_sets(document, now)?;
+            let mut sets = self.sets.write().unwrap_or_else(PoisonError::into_inner);
+            if offered.changes(sets.as_ref())? {
+                let held = self
+                    .document
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if !self.keep(&issuer, &offered, held.as_ref()) {
+                    return Err(
+                        "the key sets go back from the ones this Host keeps: a rollback".to_owned(),
+                    );
+                }
+                *sets = Some(offered);
+            }
+            Ok(sets.as_ref().map_or(0, |sets| sets.tokens.keys.len()))
+        })();
+        if accepted.is_err() {
+            self.published_refused("keys");
         }
-        let keys = parse_keys(&documents);
-        if keys.is_empty() {
-            return Err("the key set holds no key this build verifies".to_owned());
-        }
-        if let Some(store) = &self.store
-            && let Err(error) = store.keep_keys(&KeptKeys {
-                issuer,
-                keys: documents,
-            })
-        {
-            tracing::warn!(
-                event.name = "authz.authority_keys_unkept",
-                component = "host",
-                error = %error,
-                "the Authority Plane's key set could not be kept: it is held in memory only"
-            );
-        }
-        let count = keys.len();
-        *self.keys.write().unwrap_or_else(PoisonError::into_inner) = keys;
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         asked.answered = asked.taken;
-        Ok(count)
+        accepted
+    }
+
+    /// Holds the published authorities `token`, verified under the held `trust` set at `now`
+    /// and ordered by (`revision`, `issued_at`) against the one held ([`published::order`]): a
+    /// later revision, or a refresh of the one held, is kept, then held. Answers whether it
+    /// replaced the one held; an earlier document is refused, and so is another digest at the
+    /// revision held, which is kept and counted as a conflict.
+    pub fn accept_authorities(&self, token: &str, now: u64) -> Result<bool, DocumentRefusal> {
+        let accepted = (|| {
+            let Some((issuer, sets)) = self.issuer().zip(self.key_sets()) else {
+                return Err(DocumentRefusal::Signature(
+                    "no trust key set is held to verify the authorities with".to_owned(),
+                ));
+            };
+            let offered = published::verify_document(token, &sets.trust.keys, now)?;
+            if !offered.in_force(now) {
+                return Err(DocumentRefusal::Expired(offered.authorities.expires_at));
+            }
+            let mut held = self
+                .document
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            match published::order(
+                held.as_ref().map(|document| &document.authorities),
+                &offered.authorities,
+            )? {
+                Order::Same => Ok(false),
+                Order::Newer | Order::Refresh => {
+                    if !self.keep(&issuer, &sets, Some(&offered)) {
+                        return Err(DocumentRefusal::Rollback {
+                            held: held.as_ref().map_or((0, 0), |document| {
+                                (
+                                    document.authorities.revision,
+                                    document.authorities.issued_at,
+                                )
+                            }),
+                            offered: (offered.authorities.revision, offered.authorities.issued_at),
+                        });
+                    }
+                    *held = Some(offered);
+                    Ok(true)
+                }
+            }
+        })();
+        if let Err(refusal) = &accepted {
+            if matches!(refusal, DocumentRefusal::Conflict { .. }) {
+                tracing::warn!(
+                    event.name = "authz.authorities_conflict",
+                    component = "host",
+                    detail = %refusal,
+                    "the Authority Plane published two documents at one revision: the one held \
+                     is kept"
+                );
+            }
+            self.published_refused(refusal.signal());
+        }
+        accepted
+    }
+
+    /// Keeps `sets` and `document` in the store: answers whether the store took them, `false`
+    /// when they go back from what it keeps. A store that cannot be written leaves them held in
+    /// memory only, and says so.
+    fn keep(&self, issuer: &str, sets: &KeySets, document: Option<&PublishedDocument>) -> bool {
+        let Some(store) = &self.store else {
+            return true;
+        };
+        let kept = kept_keys(issuer, sets, document);
+        match store.keep_keys(&kept) {
+            Ok(kept) => kept,
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "authz.authority_keys_unkept",
+                    component = "host",
+                    error = %error,
+                    "the Authority Plane's key sets could not be kept: they are held in memory only"
+                );
+                true
+            }
+        }
+    }
+
+    fn published_refused(&self, reason: &'static str) {
+        *self
+            .published_refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(reason)
+            .or_default() += 1;
+    }
+
+    /// The key sets and published documents refused since the last call, by reason.
+    pub fn take_published_refused(&self) -> Vec<(&'static str, u64)> {
+        std::mem::take(
+            &mut *self
+                .published_refused
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+        .into_iter()
+        .collect()
     }
 
     /// Verifies `token`, a `statuslist+jwt`, under the held key set and issuer, and holds it in
@@ -391,21 +542,49 @@ pub fn normalized(issuer: &str) -> String {
     issuer.trim().trim_end_matches('/').to_owned()
 }
 
-/// Carries what a Host held into `to`: the key set `keys`, and of `tokens` every list that
-/// verifies under it, checked as a start checks them (iteration 03, WP-27.6). Answers how many
-/// lists were carried and how many were not: those a start would have dropped as well.
+/// What a store keeps of `sets` and `document`, taken for `issuer`.
+pub fn kept_keys(issuer: &str, sets: &KeySets, document: Option<&PublishedDocument>) -> KeptKeys {
+    let set = |bound: &published::BoundSet| KeptSet {
+        epoch: bound.epoch,
+        digest: bound
+            .digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    };
+    KeptKeys {
+        issuer: issuer.to_owned(),
+        identity: sets.identity.clone(),
+        tokens: set(&sets.tokens),
+        trust: set(&sets.trust),
+        keys: sets.document.clone(),
+        authorities: document.map(|document| KeptAuthorities {
+            revision: document.authorities.revision,
+            issued_at: document.authorities.issued_at,
+            digest: document.authorities.digest.clone(),
+            token: document.token.clone(),
+        }),
+    }
+}
+
+/// Carries what a Host held into `to`: the key sets `keys`, when they verify at `now`, and of
+/// `tokens` every list that verifies under them, checked as a start checks them (iteration 03,
+/// WP-27.6). Answers how many lists were carried and how many were not: those a start would have
+/// dropped as well.
 pub fn carry_held(
     keys: Option<&KeptKeys>,
     tokens: &[String],
     to: &dyn HeldStore,
     now: u64,
 ) -> Result<(usize, usize), super::held::HeldError> {
-    let Some(keys) = keys else {
-        // Without the key set no list verifies, as at a start.
+    // Without key sets that verify no list verifies, as at a start.
+    let Some((keys, sets)) =
+        keys.and_then(|keys| Some((keys, published::verify_key_sets(&keys.keys, now).ok()?)))
+    else {
         return Ok((0, tokens.len()));
     };
     to.keep_keys(keys)?;
-    let pinned = parse_keys(&keys.keys);
+    let pinned = sets.tokens.keys;
     let mut carried = 0;
     for token in tokens {
         if let Ok(list) = verify_list(token, &pinned, &keys.issuer, None, now) {
@@ -420,15 +599,6 @@ pub fn carry_held(
         }
     }
     Ok((carried, tokens.len() - carried))
-}
-
-fn parse_keys(documents: &[serde_json::Value]) -> Vec<PinnedKey> {
-    keys_of(
-        &documents
-            .iter()
-            .map(serde_json::Value::to_string)
-            .collect::<Vec<_>>(),
-    )
 }
 
 /// The `sub` of a compact JWS, read without verifying it.
@@ -458,22 +628,22 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use permguard_objects::status_list::{ENTRIES, StatusList};
-    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    use ring::signature::Ed25519KeyPair;
     use serde_json::json;
 
     const ISSUER: &str = "https://authority.example:8443";
     const URI: &str = "https://authority.example:8443/authority/v1/status-lists/l1";
-    const NOW: u64 = 1_800_000_000;
+    /// This run's now, once: the key sets' bindings are valid around the clock's own now.
+    static NOW: std::sync::LazyLock<u64> = std::sync::LazyLock::new(permguard_core::time::unix_now);
 
     fn pair() -> Ed25519KeyPair {
         Ed25519KeyPair::from_seed_unchecked(&[3; 32]).expect("a key")
     }
 
+    /// The key sets of a test Authority Plane whose `tokens` set holds `pair` alone.
     fn jwks(pair: &Ed25519KeyPair) -> serde_json::Value {
-        json!({"keys": [{
-            "kid": "authority.tokens:k1", "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA",
-            "use": "sig", "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
-        }]})
+        let trust = Ed25519KeyPair::from_seed_unchecked(&[4; 32]).expect("a key");
+        crate::authz::testing::TestIdentity::new(5).key_sets((1, &[pair]), (1, &[&trust]))
     }
 
     fn list_token(pair: &Ed25519KeyPair, iat: u64, revoked: &[usize]) -> String {
@@ -482,8 +652,11 @@ mod tests {
             list.set(*index, 1).expect("set");
         }
         let header = URL_SAFE_NO_PAD.encode(
-            json!({"alg": "EdDSA", "kid": "authority.tokens:k1", "typ": "statuslist+jwt"})
-                .to_string(),
+            json!({
+                "alg": "EdDSA", "typ": "statuslist+jwt",
+                "kid": crate::authz::testing::kid_of(crate::keys::ring::AUTHORITY_TOKENS, pair),
+            })
+            .to_string(),
         );
         let claims = URL_SAFE_NO_PAD.encode(
             json!({
@@ -532,28 +705,28 @@ mod tests {
         let pair = pair();
         let store = store_of(&volume);
         let trust =
-            AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, NOW);
-        trust.accept_keys(&jwks(&pair)).expect("held");
+            AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
+        trust.accept_keys(&jwks(&pair), *NOW).expect("held");
         // Another instance of this Host fetched a later list and kept it.
         let later = crate::authz::held::Named {
             issuer: ISSUER.to_owned(),
             uri: URI.to_owned(),
-            iat: NOW + 50,
+            iat: *NOW + 50,
         };
         assert!(
             store
-                .keep_list(&later, &list_token(&pair, NOW + 50, &[7]))
+                .keep_list(&later, &list_token(&pair, *NOW + 50, &[7]))
                 .expect("kept")
         );
         assert!(matches!(
-            trust.accept_list(&list_token(&pair, NOW + 5, &[]), NOW),
+            trust.accept_list(&list_token(&pair, *NOW + 5, &[]), *NOW),
             Err(ListRefusal::Rollback { .. })
         ));
         // A start holds the later one.
-        let restarted = AuthorityTrust::kept_in(store, Some(ISSUER), DEFAULT_AUDIENCE, NOW + 60);
+        let restarted = AuthorityTrust::kept_in(store, Some(ISSUER), DEFAULT_AUDIENCE, *NOW + 60);
         assert_eq!(
             restarted.lists().list(ISSUER, URI).expect("restored").iat,
-            NOW + 50
+            *NOW + 50
         );
     }
 
@@ -578,58 +751,330 @@ mod tests {
             store_of(&volume),
             Some(&format!("{ISSUER}/")),
             DEFAULT_AUDIENCE,
-            NOW,
+            *NOW,
         );
         assert_eq!(trust.anchor(), None, "no key set yet");
         // A list before its key set does not verify.
         assert!(
             trust
-                .accept_list(&list_token(&pair, NOW, &[]), NOW)
+                .accept_list(&list_token(&pair, *NOW, &[]), *NOW)
                 .is_err()
         );
-        assert_eq!(trust.accept_keys(&jwks(&pair)).expect("held"), 1);
+        assert_eq!(trust.accept_keys(&jwks(&pair), *NOW).expect("held"), 1);
         let anchor = trust.anchor().expect("an anchor");
         assert_eq!(anchor.issuer, ISSUER);
         assert!(
             trust
-                .accept_list(&list_token(&pair, NOW, &[]), NOW)
+                .accept_list(&list_token(&pair, *NOW, &[]), *NOW)
                 .expect("held")
         );
         assert!(
             !trust
-                .accept_list(&list_token(&pair, NOW, &[]), NOW)
+                .accept_list(&list_token(&pair, *NOW, &[]), *NOW)
                 .expect("the same list again")
         );
         assert!(
             trust
-                .accept_list(&list_token(&pair, NOW + 5, &[4]), NOW)
+                .accept_list(&list_token(&pair, *NOW + 5, &[4]), *NOW)
                 .expect("a newer one")
         );
         assert!(matches!(
-            trust.accept_list(&list_token(&pair, NOW + 1, &[]), NOW),
+            trust.accept_list(&list_token(&pair, *NOW + 1, &[]), *NOW),
             Err(ListRefusal::Rollback { .. })
         ));
         // Another key's list is refused.
         let other = Ed25519KeyPair::from_seed_unchecked(&[4; 32]).expect("a key");
         assert!(matches!(
-            trust.accept_list(&list_token(&other, NOW + 9, &[]), NOW),
+            trust.accept_list(&list_token(&other, *NOW + 9, &[]), *NOW),
             Err(ListRefusal::Signature(_))
         ));
         drop(trust);
         let restored =
-            AuthorityTrust::kept_in(store_of(&volume), Some(ISSUER), DEFAULT_AUDIENCE, NOW + 10);
+            AuthorityTrust::kept_in(store_of(&volume), Some(ISSUER), DEFAULT_AUDIENCE, *NOW + 10);
         assert_eq!(restored.keys().len(), 1);
         let held = restored.lists().list(ISSUER, URI).expect("restored");
-        assert_eq!(held.iat, NOW + 5);
+        assert_eq!(held.iat, *NOW + 5);
         assert_eq!(held.list.get(4).expect("in range"), 1);
         // Another issuer configured: what was kept is not its.
         let elsewhere = AuthorityTrust::kept_in(
             store_of(&volume),
             Some("https://other.example"),
             DEFAULT_AUDIENCE,
-            NOW + 10,
+            *NOW + 10,
         );
         assert_eq!(elsewhere.anchor(), None);
+    }
+
+    /// SEC-013: the key sets never go back to an older version, nor change at the same one:
+    /// each set is held only bound to the Host identity held, above its epoch or at it with the
+    /// same digest, in memory, in the store whoever keeps, and across a restart.
+    #[test]
+    fn sec_013_key_sets_never_go_back_nor_change_at_the_same_epoch() {
+        use crate::authz::testing::TestIdentity;
+
+        let root = scratch("sec-013-keys");
+        let volume = Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let key = |seed: u8| Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("a key");
+        let (tokens_2, tokens_3, other, trust) = (key(20), key(30), key(40), key(50));
+        let identity = TestIdentity::new(5);
+        let sets = |tokens: (u64, &Ed25519KeyPair), trust_epoch: u64| {
+            identity.key_sets((tokens.0, &[tokens.1]), (trust_epoch, &[&trust]))
+        };
+        let store = store_of(&volume);
+        let trust_held =
+            AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
+        trust_held
+            .accept_keys(&sets((2, &tokens_2), 1), *NOW)
+            .expect("the first sets");
+        let refused = |trust: &AuthorityTrust, document: &serde_json::Value, why: &str| {
+            let refusal = trust
+                .accept_keys(document, *NOW)
+                .expect_err(why)
+                .to_string();
+            assert_eq!(
+                trust.keys(),
+                published::verify_key_sets(&sets((2, &tokens_2), 1), *NOW)
+                    .expect("verified")
+                    .tokens
+                    .keys,
+                "{why}: the held set stays"
+            );
+            refusal
+        };
+        assert!(
+            refused(&trust_held, &sets((1, &tokens_2), 1), "a lower epoch").contains("rollback")
+        );
+        assert!(
+            refused(
+                &trust_held,
+                &sets((2, &other), 1),
+                "another set at the epoch"
+            )
+            .contains("another set")
+        );
+        assert!(
+            refused(
+                &trust_held,
+                &identity.key_sets((2, &[&tokens_2]), (1, &[&other])),
+                "another trust set at its epoch"
+            )
+            .contains("another set")
+        );
+        assert!(
+            refused(
+                &trust_held,
+                &TestIdentity::new(9).key_sets((3, &[&tokens_3]), (2, &[&trust])),
+                "another Host identity"
+            )
+            .contains("Host identity")
+        );
+        // A set the Host identity did not bind: the `tokens` statement of the held identity,
+        // its binding taken from another Host's.
+        let mut unbound = sets((3, &tokens_3), 1);
+        unbound[published::KEY_SETS]["tokens"] = TestIdentity::new(9)
+            .key_sets((3, &[&tokens_3]), (1, &[&trust]))[published::KEY_SETS]["tokens"]
+            .clone();
+        assert!(refused(&trust_held, &unbound, "an unbound set").contains("not bound"));
+        // `keys` that are not the bound `tokens` set.
+        let mut listed = sets((2, &tokens_2), 1);
+        listed["keys"] = json!([crate::authz::testing::jwk_of(
+            crate::keys::ring::AUTHORITY_TOKENS,
+            &other
+        )]);
+        assert!(refused(&trust_held, &listed, "keys beside the bound set").contains("bound"));
+        assert_eq!(
+            trust_held.take_published_refused(),
+            vec![("keys", 6)],
+            "every refusal is counted"
+        );
+
+        // A later epoch is held, the same sets again change nothing, and a restart holds them.
+        assert_eq!(
+            trust_held
+                .accept_keys(&sets((3, &tokens_3), 2), *NOW)
+                .expect("a later epoch"),
+            1
+        );
+        trust_held
+            .accept_keys(&sets((3, &tokens_3), 2), *NOW)
+            .expect("the same again");
+        drop(trust_held);
+        let restarted = AuthorityTrust::kept_in(store, Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
+        let held = restarted.key_sets().expect("restored");
+        assert_eq!((held.tokens.epoch, held.trust.epoch), (3, 2));
+        assert!(
+            restarted
+                .accept_keys(&sets((2, &tokens_2), 1), *NOW)
+                .is_err(),
+            "a restart goes back to nothing older"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// SEC-013: the published authorities never go back to an older version, nor change at the
+    /// same one: ordered by (`revision`, `issued_at`), a refresh held, an earlier one refused,
+    /// another digest at the revision held a conflict that keeps the held one, signed with
+    /// `trust` only, and none used past its `expires_at`; across a restart too.
+    #[test]
+    fn sec_013_published_authorities_never_go_back_nor_change_at_the_same_revision() {
+        use crate::authz::testing::{TestAuthority, authority};
+
+        let root = scratch("sec-013-authorities");
+        let volume = Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let publisher = TestAuthority::new();
+        let issuer = crate::authz::testing::ISSUER;
+        let store = store_of(&volume);
+        let trust =
+            AuthorityTrust::kept_in(Arc::clone(&store), Some(issuer), DEFAULT_AUDIENCE, *NOW);
+        assert_eq!(
+            trust
+                .accept_authorities(&publisher.authorities(5, *NOW, vec![]), *NOW)
+                .expect_err("no trust set held"),
+            DocumentRefusal::Signature(
+                "no trust key set is held to verify the authorities with".to_owned()
+            )
+        );
+        trust
+            .accept_keys(&publisher.key_set(), *NOW)
+            .expect("the key sets");
+        let acme = vec![authority(
+            "acme-ca",
+            "permguard://acme.com/global/eu-west-1/",
+        )];
+        let issued = *NOW - 100;
+        let held = publisher.authorities(5, issued, acme.clone());
+        assert!(trust.accept_authorities(&held, *NOW).expect("the first"));
+        assert!(
+            !trust
+                .accept_authorities(&held, *NOW)
+                .expect("the same again")
+        );
+        let in_force = trust.authorities(*NOW).expect("in force");
+        assert_eq!(in_force.authorities.authorities, acme);
+        assert_eq!(
+            in_force.authorities.expires_at,
+            issued + published::LIFETIME
+        );
+
+        // A refresh: the same revision and digest, issued later.
+        let refreshed = publisher.authorities(5, issued + 10, acme.clone());
+        assert!(
+            trust
+                .accept_authorities(&refreshed, *NOW)
+                .expect("a refresh")
+        );
+        // Earlier at the same revision, a lower revision: refused.
+        for (document, why) in [
+            (
+                publisher.authorities(5, issued + 5, acme.clone()),
+                "issued earlier",
+            ),
+            (
+                publisher.authorities(4, *NOW, acme.clone()),
+                "a lower revision",
+            ),
+        ] {
+            assert!(
+                matches!(
+                    trust.accept_authorities(&document, *NOW),
+                    Err(DocumentRefusal::Rollback { .. })
+                ),
+                "{why}"
+            );
+        }
+        // Another digest at the revision held: a conflict, the held one kept.
+        let other = vec![authority("evil-ca", "permguard://acme.com/global/")];
+        assert_eq!(
+            trust.accept_authorities(&publisher.authorities(5, *NOW, other.clone()), *NOW),
+            Err(DocumentRefusal::Conflict { revision: 5 })
+        );
+        assert_eq!(
+            trust.authorities(*NOW).expect("held").token,
+            refreshed,
+            "the held one is kept"
+        );
+        // Signed with a key that signs tokens: never a trust key.
+        let tokens_key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).expect("the tokens key");
+        assert!(matches!(
+            trust.accept_authorities(
+                &crate::authz::testing::signed_authorities(
+                    &tokens_key,
+                    crate::keys::ring::AUTHORITY_TOKENS,
+                    6,
+                    *NOW,
+                    other.clone()
+                ),
+                *NOW
+            ),
+            Err(DocumentRefusal::Signature(_))
+        ));
+        // A digest that is not the authorities': refused, whoever signed it.
+        let forged = {
+            let mut parts = publisher
+                .authorities(6, *NOW, other.clone())
+                .split('.')
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let mut claims: serde_json::Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&parts[1]).expect("base64"))
+                    .expect("claims");
+            claims["authorities"] = json!([]);
+            parts[1] = URL_SAFE_NO_PAD.encode(claims.to_string());
+            parts.join(".")
+        };
+        assert!(matches!(
+            trust.accept_authorities(&forged, *NOW),
+            Err(DocumentRefusal::Signature(_) | DocumentRefusal::Malformed(_))
+        ));
+        // Expired on arrival: refused.
+        assert!(matches!(
+            trust.accept_authorities(
+                &publisher.authorities(9, *NOW - published::LIFETIME - 1, other.clone()),
+                *NOW
+            ),
+            Err(DocumentRefusal::Expired(_))
+        ));
+        let refused = trust.take_published_refused();
+        assert!(refused.contains(&("conflict", 1)), "{refused:?}");
+        assert!(refused.contains(&("rollback", 2)), "{refused:?}");
+
+        // No new peer connection under a document past its `expires_at`.
+        assert!(
+            trust
+                .authorities(issued + 10 + published::LIFETIME - 1)
+                .is_some()
+        );
+        assert!(
+            trust
+                .authorities(issued + 10 + published::LIFETIME)
+                .is_none()
+        );
+
+        // A restart holds the last one, and orders against it.
+        drop(trust);
+        let restarted = AuthorityTrust::kept_in(store, Some(issuer), DEFAULT_AUDIENCE, *NOW);
+        assert_eq!(
+            restarted.authorities(*NOW).expect("restored").token,
+            refreshed
+        );
+        assert!(matches!(
+            restarted.accept_authorities(&publisher.authorities(4, *NOW, acme), *NOW),
+            Err(DocumentRefusal::Rollback { .. })
+        ));
+        assert!(
+            restarted
+                .accept_authorities(&publisher.authorities(6, *NOW, other), *NOW)
+                .expect("a later revision")
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// BUG-0336: an unknown list asks for the lists once per uri in a while, another uri asks
@@ -654,7 +1099,7 @@ mod tests {
     #[test]
     fn an_unknown_key_waits_for_the_fetch_it_asked_for() {
         let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE);
-        trust.accept_keys(&jwks(&pair())).expect("held");
+        trust.accept_keys(&jwks(&pair()), *NOW).expect("held");
         assert!(
             trust.unknown_key("authority.tokens:forged"),
             "asked, not judged"
@@ -664,7 +1109,7 @@ mod tests {
             trust.unknown_key("authority.tokens:forged"),
             "the fetch is not in"
         );
-        trust.accept_keys(&jwks(&pair())).expect("fetched");
+        trust.accept_keys(&jwks(&pair()), *NOW).expect("fetched");
         assert!(
             !trust.unknown_key("authority.tokens:forged"),
             "missing from the set fetched since its ask"
@@ -675,7 +1120,7 @@ mod tests {
         assert!(trust.unknown_key("authority.tokens:new"));
         // A fetch that started before the ask, and so did not take it, does not answer it.
         trust
-            .accept_keys(&jwks(&pair()))
+            .accept_keys(&jwks(&pair()), *NOW)
             .expect("a fetch already under way");
         assert!(
             trust.unknown_key("authority.tokens:new"),
@@ -686,7 +1131,7 @@ mod tests {
             "the other key does not hold it back"
         );
         trust
-            .accept_keys(&jwks(&pair()))
+            .accept_keys(&jwks(&pair()), *NOW)
             .expect("the fetch it asked for");
         assert!(!trust.unknown_key("authority.tokens:new"));
     }
@@ -694,9 +1139,12 @@ mod tests {
     #[test]
     fn an_announced_issuer_and_an_unknown_key_are_taken_in_turn() {
         let trust = AuthorityTrust::in_memory(None, DEFAULT_AUDIENCE);
-        assert!(trust.accept_keys(&jwks(&pair())).is_err(), "no issuer yet");
+        assert!(
+            trust.accept_keys(&jwks(&pair()), *NOW).is_err(),
+            "no issuer yet"
+        );
         trust.announce(ISSUER);
-        trust.accept_keys(&jwks(&pair())).expect("held");
+        trust.accept_keys(&jwks(&pair()), *NOW).expect("held");
         assert!(trust.anchor().is_some());
         trust.announce(ISSUER);
         assert!(trust.anchor().is_some(), "the same issuer keeps its keys");
@@ -709,7 +1157,7 @@ mod tests {
         assert!(!trust.take_keys_wanted(), "asked once a minute at most");
         assert!(
             trust
-                .accept_keys(&json!({"keys": [{"kty": "RSA", "kid": "r", "x": "", "alg": "RS256", "use": "sig"}]}))
+                .accept_keys(&json!({"keys": [{"kty": "RSA", "kid": "r", "x": "", "alg": "RS256", "use": "sig"}]}), *NOW)
                 .is_err()
         );
     }

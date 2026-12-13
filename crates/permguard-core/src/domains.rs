@@ -260,6 +260,9 @@ pub mod jwt {
     pub const ACCESS_TOKEN: &str = "at+jwt";
     /// A token status list, `draft-ietf-oauth-status-list-21` (iteration 02, WP-11.5).
     pub const STATUS_LIST_TOKEN: &str = "statuslist+jwt";
+    /// The authorities the Authority Plane publishes, one document signed with its `trust` key
+    /// set (`req1-iam-community.md` Who the server is): Permguard's own profile of a JWS.
+    pub const AUTHORITIES: &str = "authorities+jwt";
 }
 
 /// Capability URNs listed by discovery documents.
@@ -604,6 +607,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         ("subject.HOST_V1_PREFIX", subject::HOST_V1_PREFIX),
         ("jwt.ACCESS_TOKEN", jwt::ACCESS_TOKEN),
         ("jwt.STATUS_LIST_TOKEN", jwt::STATUS_LIST_TOKEN),
+        ("jwt.AUTHORITIES", jwt::AUTHORITIES),
         ("capability.PDP_V1_PREFIX", capability::PDP_V1_PREFIX),
         (
             "capability.PDP_V1_STORE_IN_PAYLOAD",

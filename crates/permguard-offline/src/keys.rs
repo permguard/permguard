@@ -213,10 +213,12 @@ pub fn custodian_for(
 ) -> Result<Arc<permguard_host::keys::custody::Custodian>> {
     use permguard_core::config::KeyCustody;
     use permguard_host::keys::ring::{
-        AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST, HOST_IDENTITY, HOST_OPERATIONS,
+        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_IDENTITY,
+        HOST_OPERATIONS,
     };
 
     // Every ring this build may open: a ring missing here would fall to the plaintext custody.
+    // `authority.trust` is kept under the custody of `authority.tokens`.
     let custodies: Vec<(&'static str, KeyCustody)> = [
         HOST_IDENTITY,
         HOST_OPERATIONS,
@@ -226,6 +228,7 @@ pub fn custodian_for(
     ]
     .into_iter()
     .map(|ring| (ring, config.keys_custody_of(ring)))
+    .chain([(AUTHORITY_TRUST, config.keys_custody_of(AUTHORITY_TOKENS))])
     .collect();
     let host_custody = config.keys_custody();
     let uses = |wanted: KeyCustody| {

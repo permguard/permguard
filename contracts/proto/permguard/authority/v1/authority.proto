@@ -44,8 +44,12 @@ service TokenService {
   // `POST /authority/v1/token`: a token for one destination, for an access key and its secret
   // key, or for the attestation the connection's client certificate presents (RFC 8705).
   rpc IssueToken(IssueTokenRequest) returns (IssueTokenResponse);
-  // `GET /authority/v1/keys`: the `authority.tokens` key set, a JWK set.
+  // `GET /authority/v1/keys`: the key sets `tokens` and `trust`, each bound to the Authority
+  // Plane's Host identity with its purpose and epoch; `keys`, the `tokens` set, a JWK set.
   rpc GetKeys(GetKeysRequest) returns (GetKeysResponse);
+  // `GET /authority/v1/authorities`: the authorities it publishes, with their prefixes, one
+  // `authorities+jwt` signed with its `trust` key set.
+  rpc GetAuthorities(GetAuthoritiesRequest) returns (GetAuthoritiesResponse);
   // `GET /authority/v1/status-lists`: the lists every token's status is read in.
   rpc ListStatusLists(ListStatusListsRequest) returns (ListStatusListsResponse);
   // `GET /authority/v1/status-lists/{id}`: one list, a signed `statuslist+jwt`.
@@ -235,6 +239,13 @@ message GetKeysRequest {}
 message GetKeysResponse {
   // The JWK set, as JSON: byte-identical to the HTTP answer.
   string jwks_json = 1;
+}
+
+message GetAuthoritiesRequest {}
+
+message GetAuthoritiesResponse {
+  // The compact `authorities+jwt`: byte-identical to the HTTP answer.
+  string document = 1;
 }
 
 message ListStatusListsRequest {}

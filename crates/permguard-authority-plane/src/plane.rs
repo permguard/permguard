@@ -9,6 +9,8 @@
 //! | ---------------------------------- | -------------------------------- | --------------------------- |
 //! | signs `AccessTokenV1`              | `Signer<AccessTokenV1>`          | the token endpoint, the keys |
 //! | signs `StatusListTokenV1`          | `Signer<StatusListTokenV1>`      | the status lists            |
+//! | signs `AuthoritiesV1`              | `Signer<AuthoritiesV1>`          | the published authorities   |
+//! | presents `authority.tokens`, `authority.trust` | `RingPresentation`   | the key sets it publishes   |
 //! | audit schema [`AuthorityAudit`]    | `AuditHandle<AuthorityAudit>`    | tokens issued and refused   |
 //! | mutates `authority.accounts`, `authority.tokens`, `authority.authorities` | `MutationHandle` | every change |
 //! | feeds the token trust              | `AuthorityTrust`                 | this Host's verification    |
@@ -25,7 +27,9 @@ use permguard_core::identifier::Identifier;
 use permguard_core::planes::discovery::{PlaneId, plane_http_base};
 use permguard_core::planes::settings::{SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_URL};
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
-use permguard_host::composition::{AccessTokenV1, Declaration, StatusListTokenV1};
+use permguard_host::composition::{
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, AuthoritiesV1, Declaration, StatusListTokenV1,
+};
 
 use crate::authorities::{self, Trusted};
 use crate::authority::{Authority, AuthorityAudit, Parts};
@@ -389,6 +393,35 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         signer("token");
     }
     let list_signer = registration.signer::<StatusListTokenV1>().ok().flatten();
+    // The key sets and the authorities are published with the `trust` ring and the Host's
+    // presentation of both sets: without either, nothing is published, and no Plane elsewhere
+    // takes a key set.
+    let publishing = match (
+        registration.signer::<AuthoritiesV1>().ok().flatten(),
+        registration
+            .ring_presentation(AUTHORITY_TOKENS)
+            .ok()
+            .flatten(),
+        registration
+            .ring_presentation(AUTHORITY_TRUST)
+            .ok()
+            .flatten(),
+    ) {
+        (Some(signer), Some(tokens), Some(trust)) => Some(crate::authority::Publishing {
+            signer,
+            tokens,
+            trust,
+        }),
+        _ => {
+            tracing::warn!(
+                event.name = "authority.unpublished",
+                component = crate::COMPONENT,
+                "no authority.trust ring, or no Host identity presenting the key sets, is \
+                 composed: the Authority Plane publishes neither its key sets nor its authorities"
+            );
+            None
+        }
+    };
     let audit = registration.audit::<AuthorityAudit>().ok().flatten();
     let issuing = match &shared {
         Some(stores) => Issuing::Database(stores.database.clone()),
@@ -405,6 +438,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         issuing,
         tokens: token_signer,
         lists: list_signer,
+        publishing,
         issuer: issuer.clone(),
         profile: config.assurance().profile(),
         authorization: registration.authorization(),
@@ -561,12 +595,16 @@ fn seed_development(
     Ok(())
 }
 
-/// What the Authority Plane declares to the Host: the two artifacts it signs, its audit schema,
-/// the domains it mutates, and the token trust it feeds.
+/// What the Authority Plane declares to the Host: the three artifacts it signs, the two key sets
+/// it publishes with the Host's presentation, its audit schema, the domains it mutates, and the
+/// token trust it feeds.
 pub fn declaration(_config: &permguard_core::Config) -> Declaration {
     Declaration::new(crate::PLANE)
         .signs::<AccessTokenV1>()
         .signs::<StatusListTokenV1>()
+        .signs::<AuthoritiesV1>()
+        .presents_ring(AUTHORITY_TOKENS)
+        .presents_ring(AUTHORITY_TRUST)
         .audits::<AuthorityAudit>()
         .mutates(accounts::DOMAIN)
         .mutates(tokens::DOMAIN)

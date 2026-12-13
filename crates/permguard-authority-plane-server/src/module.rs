@@ -169,16 +169,19 @@ impl PlaneModule for AuthorityPlaneModule {
         ]
     }
 
-    /// The key set and the status lists a Host verifying tokens in another process fetches with
-    /// no credential (BUG-0487), and the plane's own documents over gRPC, as the discovery
+    /// The key sets, the published authorities and the status lists a Host verifying tokens in
+    /// another process fetches with no credential (BUG-0487), and the plane's own documents over
+    /// gRPC, as the discovery
     /// documents and probes are over HTTP: the listener asks for a certificate without requiring
     /// one, and refuses a caller with neither a certificate nor a token everywhere else.
     fn open_paths(&self) -> Vec<String> {
         vec![
             crate::http::KEYS_PATH.to_owned(),
+            crate::http::AUTHORITIES_PATH.to_owned(),
             crate::http::STATUS_LISTS_PATH.to_owned(),
             format!("{}/", crate::http::STATUS_LISTS_PATH),
             crate::grpc::GET_KEYS_PATH.to_owned(),
+            crate::grpc::GET_AUTHORITIES_PATH.to_owned(),
             crate::grpc::LIST_STATUS_LISTS_PATH.to_owned(),
             crate::grpc::GET_STATUS_LIST_PATH.to_owned(),
             // The plane's own documents, its information, health and discovery document, every

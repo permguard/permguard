@@ -15,8 +15,10 @@ use base64::Engine as _;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::authz::Authorization;
+use permguard_host::authz::testing::AuthorityRings;
 use permguard_host::composition::{
-    AUTHORITY_TOKENS, AccessTokenV1, Declaration, Host, StatusListTokenV1,
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, AuthoritiesV1, Declaration, Host, Presenter,
+    StatusListTokenV1,
 };
 use permguard_host::identity::record::uuid_text;
 use permguard_host::time::TimeGuard;
@@ -30,36 +32,35 @@ use crate::state::postgres::PostgresTable;
 use crate::tokens::postgres::{PostgresMarks, PostgresTokens};
 use crate::tokens::{TokenDraft, TokenStore, status};
 
-/// An Authority Plane of one instance over `database`, signing lists with the keys at `keys`.
-fn instance(database: &permguard_postgres::Database, keys: &std::path::Path) -> Authority {
-    instance_feeding(database, keys, None)
+/// An Authority Plane of one instance over `database`, signing with `rings`, the Host's.
+fn instance(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
+    instance_feeding(database, rings, None)
 }
 
-/// [`instance`], also signing tokens, feeding the trust `trust` of its Host when one is given.
+/// [`instance`], feeding the trust `trust` of its Host when one is given.
 fn instance_feeding(
     database: &permguard_postgres::Database,
-    keys: &std::path::Path,
+    rings: &AuthorityRings,
     trust: Option<Arc<permguard_host::authz::authority::AuthorityTrust>>,
 ) -> Authority {
-    let ring: Arc<dyn permguard_core::KeyManager> =
-        Arc::new(permguard_std::keys::DirectoryKeyManager::new(
-            keys.to_path_buf(),
-            permguard_std::keys::KeyPolicy {
-                publish_ahead: std::time::Duration::ZERO,
-                rotate_every: std::time::Duration::from_secs(3600),
-                retain: std::time::Duration::from_secs(3600),
-                verify_retain: std::time::Duration::from_secs(3600),
-            },
-        ));
-    ring.maintain().expect("the ring publishes");
-    ring.maintain().expect("the ring activates");
     let registration = Host::builder()
-        .ring(AUTHORITY_TOKENS, ring)
+        .ring(
+            AUTHORITY_TOKENS,
+            Arc::clone(&rings.tokens) as Arc<dyn permguard_core::KeyManager>,
+        )
+        .ring(
+            AUTHORITY_TRUST,
+            Arc::clone(&rings.trust) as Arc<dyn permguard_core::KeyManager>,
+        )
+        .presenter(Arc::clone(&rings.presenter) as Arc<dyn Presenter>)
         .build()
         .register(
             Declaration::new(PLANE)
                 .signs::<AccessTokenV1>()
-                .signs::<StatusListTokenV1>(),
+                .signs::<StatusListTokenV1>()
+                .signs::<AuthoritiesV1>()
+                .presents_ring(AUTHORITY_TOKENS)
+                .presents_ring(AUTHORITY_TRUST),
         )
         .expect("the declaration registers");
     let lists = registration
@@ -70,6 +71,20 @@ fn instance_feeding(
         .signer::<AccessTokenV1>()
         .expect("a signer")
         .expect("the ring is composed");
+    let publishing = crate::authority::Publishing {
+        signer: registration
+            .signer::<AuthoritiesV1>()
+            .expect("a signer")
+            .expect("the trust ring is composed"),
+        tokens: registration
+            .ring_presentation(AUTHORITY_TOKENS)
+            .expect("declared")
+            .expect("presented"),
+        trust: registration
+            .ring_presentation(AUTHORITY_TRUST)
+            .expect("declared")
+            .expect("presented"),
+    };
     Authority::new(Parts {
         own: permguard_core::identifier::Identifier::parse(
             "permguard://acme.com/global/eu-west-1/authority-plane",
@@ -87,6 +102,7 @@ fn instance_feeding(
         issuing: crate::issuing::Issuing::Database(database.clone()),
         tokens: Some(tokens),
         lists: Some(lists),
+        publishing: Some(publishing),
         issuer: "https://authority.example:8443".to_owned(),
         profile: AssuranceProfile::Development,
         authorization: Arc::new(Authorization::permissive()),
@@ -131,10 +147,11 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     };
     let cases = Cases::new(server);
     let database = cases.next();
-    let keys = std::env::temp_dir().join(format!("pg-authority-instances-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&keys);
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-instances-{}", std::process::id())),
+    );
     // Both made before either signs: each read the marks as they were then, none.
-    let (one, other) = (instance(&database, &keys), instance(&database, &keys));
+    let (one, other) = (instance(&database, &rings), instance(&database, &rings));
     let registry = PostgresTokens::new(database.clone());
     let now = permguard_core::time::unix_now();
     let draft = || TokenDraft {
@@ -189,7 +206,6 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     let (last, both) = read(&one.list_token(&list).expect("signed"));
     assert!(last > later);
     assert_ne!(both, bits, "the second revocation is in the list");
-    let _ = std::fs::remove_dir_all(keys);
 }
 
 /// An instance that read the marks at its start signs a list after another instance signed
@@ -203,8 +219,9 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
     };
     let cases = Cases::new(server);
     let database = cases.next();
-    let keys = std::env::temp_dir().join(format!("pg-authority-behind-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&keys);
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-behind-{}", std::process::id())),
+    );
     // Another list the tokens hold, signed up to 10 when this instance starts.
     let other_list = [9_u8; 16];
     database
@@ -221,7 +238,7 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
     marks
         .keep(&std::collections::BTreeMap::from([(other_list, 10)]))
         .expect("kept");
-    let behind = instance(&database, &keys);
+    let behind = instance(&database, &rings);
     // Another instance signs that list past it.
     marks
         .keep(&std::collections::BTreeMap::from([(other_list, 20)]))
@@ -252,7 +269,6 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
         Some(&20),
         "and never lowered"
     );
-    let _ = std::fs::remove_dir_all(keys);
 }
 
 /// WP-28.7: a token another instance issued names a list it opened a moment ago. This instance's
@@ -269,15 +285,15 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
     };
     let cases = Cases::new(server);
     let database = cases.next();
-    let keys =
-        std::env::temp_dir().join(format!("pg-authority-instances-fed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&keys);
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-instances-fed-{}", std::process::id())),
+    );
     let issuer = "https://authority.example:8443";
     let trust = Arc::new(permguard_host::authz::authority::AuthorityTrust::in_memory(
         Some(issuer),
         "permguard",
     ));
-    let this = instance_feeding(&database, &keys, Some(Arc::clone(&trust)));
+    let this = instance_feeding(&database, &rings, Some(Arc::clone(&trust)));
     this.feed_trust();
     assert!(!this.trust_wanted(), "nothing wanted yet");
     // Another instance issues, through the store both keep, from a list it opens.
@@ -309,5 +325,4 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
         trust.lists().list(issuer, &uri).is_some(),
         "the feed hands the list over"
     );
-    let _ = std::fs::remove_dir_all(keys);
 }

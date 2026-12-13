@@ -8,7 +8,8 @@
 //! | Part             | Here                                                                         |
 //! | ---------------- | ---------------------------------------------------------------------------- |
 //! | token endpoint   | an access key, or an attestation, for a token of one destination (`token`)   |
-//! | keys and lists   | the `authority.tokens` key set; each list signed again on a change or its `ttl` |
+//! | keys and lists   | the `tokens` and `trust` key sets, bound to the Host identity; each list signed again on a change or its `ttl` |
+//! | published        | the authorities, one document signed with `trust` (`publication`)          |
 //! | trust            | the key set and every list handed to this Host in-process, after each change  |
 //! | accounts         | by tenant; every change one security mutation of `authority.accounts`, tokens following |
 //! | authorities      | owned, at runtime, one security mutation of `authority.authorities` each (`attestations`) |
@@ -16,6 +17,7 @@
 //! | tokens           | listed and revoked, a revocation one mutation of `authority.tokens`           |
 
 mod attestations;
+mod publication;
 mod rights;
 mod token;
 
@@ -24,6 +26,7 @@ pub use attestations::{
     AuthorityChange, AuthorityGot, AuthorityList, ManagementAnswer, PrefixChange, RetireAuthority,
     SetAuthority, StateChange,
 };
+pub use publication::Publishing;
 pub use rights::actions as rights_actions;
 pub use rights::{
     ApplyRights, Bootstrapped, DEFAULT_MAX_SESSION, DeleteGrant, EntryBody, Explained, GrantBody,
@@ -40,7 +43,6 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{Actor, AuthorizationDetail, Resource, operations};
 use permguard_core::extension::{Admission, RolePolicy, TenantDirectory};
 use permguard_core::identifier::{Identifier, Tenant};
-use permguard_core::keys::PublicSet as _;
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, Subject, codes};
 use permguard_host::authz::{AuthorityTrust, Authorization};
@@ -680,6 +682,9 @@ pub struct Parts {
     pub issuing: Issuing,
     pub tokens: Option<Signer<AccessTokenV1>>,
     pub lists: Option<Signer<StatusListTokenV1>>,
+    /// What publishes the key sets and the authorities: none without a `trust` key set and a
+    /// Host identity that presents both sets, and nothing is published.
+    pub publishing: Option<Publishing>,
     pub issuer: String,
     pub profile: AssuranceProfile,
     pub authorization: Arc<Authorization>,
@@ -722,6 +727,9 @@ pub struct Authority {
     issuing: Issuing,
     tokens: Option<Signer<AccessTokenV1>>,
     lists: Option<Signer<StatusListTokenV1>>,
+    publishing: Option<Publishing>,
+    /// The authorities' document last signed.
+    published: Mutex<Option<publication::Signed>>,
     issuer: String,
     profile: AssuranceProfile,
     timing: ListTiming,
@@ -798,6 +806,8 @@ impl Authority {
             issuing: parts.issuing,
             tokens: parts.tokens,
             lists: parts.lists,
+            publishing: parts.publishing,
+            published: Mutex::default(),
             issuer: permguard_host::authz::authority::normalized(&parts.issuer),
             timing: ListTiming::of(parts.profile),
             profile: parts.profile,
@@ -834,10 +844,12 @@ impl Authority {
         Arc::clone(&self.listener)
     }
 
-    /// Rebuilds the listener's trust when the authorities' revision moved, here or on another
-    /// replica, and swaps it without dropping a connection. A store that does not answer leaves
-    /// the trust it had, and says so.
+    /// Follows the authorities when their revision moved, here or on another replica: rebuilds
+    /// the listener's trust and swaps it without dropping a connection, and publishes them again
+    /// ([`Self::authorities_document`]), at least every 15 minutes whatever moved. A store that
+    /// does not answer leaves what it had, and says so.
     pub fn follow_authorities(&self) {
+        self.publish_authorities();
         match self.listener.follow(&*self.authorities) {
             Ok(true) => tracing::info!(
                 event.name = "authority.listener_trust_rebuilt",
@@ -966,15 +978,6 @@ impl Authority {
             self.issuer,
             uuid_text(list_id)
         )
-    }
-
-    /// The `authority.tokens` key set, a JWK set document.
-    pub fn keys_document(&self) -> Result<serde_json::Value, Refusal> {
-        let signer = self.tokens.as_ref().ok_or_else(|| {
-            unavailable("no authority.tokens ring is composed in this deployment")
-        })?;
-        let keys = signer.public_keys().map_err(unavailable)?;
-        serde_json::to_value(permguard_core::keys::JwkSet::new(keys)).map_err(unavailable)
     }
 
     /// The RFC 8414 authorization server metadata.
@@ -1123,8 +1126,9 @@ impl Authority {
         })
     }
 
-    /// Hands this Host the key set and every list as they stand: what a change or a tick of the
-    /// plane calls, so the Planes in this process verify with what was just decided.
+    /// Hands this Host the key sets and every list as they stand: what a change or a tick of the
+    /// plane calls, so the Planes in this process verify with what was just decided, through the
+    /// checks a Host elsewhere makes of what it fetches.
     pub fn feed_trust(&self) {
         let Some(trust) = &self.trust else {
             return;
@@ -1132,7 +1136,7 @@ impl Authority {
         trust.announce(&self.issuer);
         match self.keys_document() {
             Ok(jwks) => {
-                if let Err(reason) = trust.accept_keys(&jwks) {
+                if let Err(reason) = trust.accept_keys(&jwks, self.now()) {
                     tracing::warn!(
                         event.name = "authority.trust_keys_refused",
                         component = crate::COMPONENT,

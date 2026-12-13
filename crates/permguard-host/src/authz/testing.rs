@@ -1,9 +1,10 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A test Authority Plane: one Ed25519 key and one status list, the trust a Host verifies with
-//! built from them, and access tokens minted for any subject and scopes. For the tests of every
-//! crate that authorizes a token, behind the `test-support` feature; never in a release build.
+//! A test Authority Plane: a Host identity, its `tokens` and `trust` key sets bound to it, one
+//! status list, the trust a Host verifies with built from them, and access tokens minted for any
+//! subject and scopes. For the tests of every crate that authorizes a token, behind the
+//! `test-support` feature; never in a release build.
 
 #![allow(clippy::expect_used)]
 
@@ -17,6 +18,11 @@ use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
 use super::access_tokens::{TokenAuthenticator, Trust};
 use super::authority::{AuthorityTrust, DEFAULT_AUDIENCE};
+use super::published::{self, Authorities, PublishedAuthority};
+use crate::keys::ring::{AUTHORITY_TOKENS, AUTHORITY_TRUST};
+use permguard_objects::cose::Sign1;
+use permguard_objects::crypto::suite::Suite;
+use permguard_objects::crypto::thumbprint::{self, KeySet};
 
 /// The destination the test tokens are for: one identifier, as the Authority Plane writes `aud`.
 pub const AUDIENCE: &str = "permguard://acme.com/global/eu-west-1/data-plane/test";
@@ -37,16 +43,279 @@ pub fn subject(account: &str) -> String {
 pub const ISSUER: &str = "https://authority.test:8443";
 /// The one status list's id, as the index names it.
 pub const LIST_ID: &str = "0198f2aa-0000-7000-8000-000000000001";
-const KID: &str = "authority.tokens:test";
+/// The Authority Plane every test document names.
+pub const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+
+/// A Host identity of one epoch, its key derived from a seed, and what it signs: its
+/// presentation and the binding of a key set, as an Authority Plane's Host presents them.
+pub struct TestIdentity {
+    pair: Ed25519KeyPair,
+    host_id: [u8; 16],
+}
+
+impl TestIdentity {
+    /// The identity whose key `seed` derives.
+    pub fn new(seed: u8) -> Self {
+        let mut host_id = [seed; 16];
+        // A UUIDv7, as every Host's id is.
+        host_id[6] = (host_id[6] & 0x0f) | 0x70;
+        host_id[8] = (host_id[8] & 0x3f) | 0x80;
+        Self {
+            pair: Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("a key"),
+            host_id,
+        }
+    }
+
+    fn sign(&self, content_type: &str, payload: Vec<u8>) -> Vec<u8> {
+        Sign1::sign_with(
+            Suite::Ed25519Sha256V1,
+            content_type,
+            b"1",
+            payload,
+            |bytes| Ok(self.pair.sign(bytes).as_ref().to_vec()),
+        )
+        .and_then(|envelope| envelope.encode())
+        .expect("signed")
+    }
+
+    /// The Host's presentation: its document at epoch 1, no succession.
+    pub fn presentation(&self) -> Vec<u8> {
+        let public = crate::keys::PublicKey {
+            suite: Suite::Ed25519Sha256V1,
+            bytes: self.pair.public_key().as_ref().to_vec(),
+        };
+        let document = crate::identity::record::Document {
+            host_id: self.host_id,
+            subject: crate::identity::record::subject(&self.host_id),
+            epoch: 1,
+            suite: Suite::Ed25519Sha256V1,
+            public_key: public.bytes.clone(),
+            fingerprint: public.fingerprint(),
+            last_succession: None,
+            protocols: Vec::new(),
+            revision: 1,
+            issued_at: permguard_core::time::unix_now(),
+        };
+        crate::session::record::Presentation {
+            document: self.sign(
+                permguard_core::domains::protected::HOST_IDENTITY,
+                document.encode().expect("encoded"),
+            ),
+            successions: Vec::new(),
+            first_public_key: public.bytes,
+        }
+        .encode()
+        .expect("encoded")
+    }
+
+    /// The statement of `ring` at `epoch` publishing `keys`, its binding signed by this identity.
+    pub fn statement(&self, ring: &str, epoch: u64, keys: &[&Ed25519KeyPair]) -> Vec<u8> {
+        let thumbprints: Vec<String> = keys.iter().map(|pair| thumbprint_of(pair)).collect();
+        let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
+        let now = permguard_core::time::unix_now();
+        let binding = crate::keys::record::Binding {
+            host_id: self.host_id,
+            ring: ring.to_owned(),
+            epoch,
+            key_set_digest: KeySet::new(ring, epoch, Suite::Ed25519Sha256V1, &refs)
+                .and_then(|set| set.digest())
+                .expect("a set"),
+            suite: Suite::Ed25519Sha256V1,
+            not_before: now.saturating_sub(60),
+            not_after: now + 30 * 86_400,
+        };
+        crate::membership::record::RingStatement {
+            ring: ring.to_owned(),
+            epoch,
+            suite: Suite::Ed25519Sha256V1,
+            keys: keys
+                .iter()
+                .map(|pair| jwk_of(ring, pair).to_string())
+                .collect(),
+            binding: self.sign(
+                permguard_core::domains::protected::HOST_RING_BINDING,
+                binding.encode().expect("encoded"),
+            ),
+        }
+        .encode()
+        .expect("encoded")
+    }
+
+    /// The key sets' document of `tokens` and `trust`, each an epoch and its keys, as
+    /// `GET /authority/v1/keys` answers it.
+    pub fn key_sets(
+        &self,
+        tokens: (u64, &[&Ed25519KeyPair]),
+        trust: (u64, &[&Ed25519KeyPair]),
+    ) -> serde_json::Value {
+        published::keys_document(
+            &self.presentation(),
+            &self.statement(AUTHORITY_TOKENS, tokens.0, tokens.1),
+            &self.statement(AUTHORITY_TRUST, trust.0, trust.1),
+        )
+        .expect("the key sets")
+    }
+}
+
+fn thumbprint_of(pair: &Ed25519KeyPair) -> String {
+    thumbprint::jwk_thumbprint(Suite::Ed25519Sha256V1, pair.public_key().as_ref())
+        .expect("a thumbprint")
+}
+
+/// The `kid` of `pair` in `ring`: `<ring>:<thumbprint>`.
+pub fn kid_of(ring: &str, pair: &Ed25519KeyPair) -> String {
+    thumbprint::kid(ring, &thumbprint_of(pair))
+}
+
+/// The JWK of `pair`, published in `ring`.
+pub fn jwk_of(ring: &str, pair: &Ed25519KeyPair) -> serde_json::Value {
+    serde_json::json!({
+        "kid": kid_of(ring, pair), "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig",
+        "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+    })
+}
+
+/// The authorities' document of `authorities` at `revision`, issued at `issued_at`, signed with
+/// `pair` as a key of `ring`: `authority.trust`, or another to see it refused.
+pub fn signed_authorities(
+    pair: &Ed25519KeyPair,
+    ring: &str,
+    revision: u64,
+    issued_at: u64,
+    authorities: Vec<PublishedAuthority>,
+) -> String {
+    let document = Authorities::new(
+        &permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
+        revision,
+        issued_at,
+        authorities,
+    )
+    .expect("a document");
+    let header = URL_SAFE_NO_PAD.encode(
+        serde_json::json!({
+            "alg": "EdDSA", "kid": kid_of(ring, pair),
+            "typ": permguard_core::domains::jwt::AUTHORITIES,
+        })
+        .to_string(),
+    );
+    let input = format!(
+        "{header}.{}",
+        URL_SAFE_NO_PAD.encode(document.payload().expect("a payload"))
+    );
+    let signature = URL_SAFE_NO_PAD.encode(pair.sign(input.as_bytes()));
+    format!("{input}.{signature}")
+}
+
+/// One authority of the platform, `id`, attesting under `prefix`.
+pub fn authority(id: &str, prefix: &str) -> PublishedAuthority {
+    PublishedAuthority {
+        owner: "platform".to_owned(),
+        id: id.to_owned(),
+        state: "active".to_owned(),
+        format: "x509".to_owned(),
+        anchors: vec!["-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_owned()],
+        crl: None,
+        prefixes: vec![prefix.to_owned()],
+    }
+}
+
+/// The Authority Plane's two key rings, `authority.tokens` and `authority.trust`, opened on a
+/// volume of their own and bound to a Host identity provisioned there, as a Host running the
+/// Authority Plane composes them; the key registry presents both.
+pub struct AuthorityRings {
+    pub tokens: Arc<crate::keys::ring::Ring>,
+    pub trust: Arc<crate::keys::ring::Ring>,
+    /// The Host's presentation and each ring's statement.
+    pub presenter: Arc<crate::keys::registry::Registry>,
+    _volume: crate::storage::volume::Volume,
+    root: std::path::PathBuf,
+}
+
+impl AuthorityRings {
+    /// The rings at `root`, made empty first.
+    pub fn new(root: &std::path::Path) -> Self {
+        use crate::keys::ring::{Policy, Ring};
+
+        let _ = std::fs::remove_dir_all(root);
+        let volume = crate::storage::volume::Volume::claim(
+            root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("the volume is claimed");
+        let provider: Arc<dyn crate::keys::KeyProvider> =
+            Arc::new(crate::keys::FileKeyProvider::new(
+                crate::identity::directories(&volume)
+                    .expect("the identity's directories")
+                    .1,
+            ));
+        let now = permguard_core::time::unix_now();
+        let identity = Arc::new(
+            crate::identity::Identity::provision(
+                &volume,
+                provider,
+                Suite::Ed25519Sha256V1,
+                now,
+                now * 1000,
+            )
+            .expect("provisioned"),
+        );
+        let time = Arc::new(crate::time::TimeGuard::system(
+            permguard_core::config::DEFAULT_TIME_MAX_CLOCK_SKEW,
+        ));
+        let ring = |id: &'static str| {
+            let ring = Arc::new(
+                Ring::open(
+                    &volume,
+                    id,
+                    Suite::Ed25519Sha256V1,
+                    Policy {
+                        publish_ahead: std::time::Duration::from_secs(600),
+                        rotate_every: std::time::Duration::from_secs(3600),
+                        retain: std::time::Duration::from_secs(7200),
+                    },
+                    Arc::clone(&time),
+                )
+                .expect("the ring opens")
+                .with_binder(Arc::clone(&identity) as Arc<dyn crate::keys::ring::Binder>),
+            );
+            ring.maintain_now().expect("the first key");
+            ring
+        };
+        let (tokens, trust) = (ring(AUTHORITY_TOKENS), ring(AUTHORITY_TRUST));
+        let presenter = Arc::new(crate::keys::registry::Registry::new(
+            Some(identity),
+            vec![Arc::clone(&tokens), Arc::clone(&trust)],
+        ));
+        Self {
+            tokens,
+            trust,
+            presenter,
+            _volume: volume,
+            root: root.to_path_buf(),
+        }
+    }
+}
+
+impl Drop for AuthorityRings {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
 
 /// A test Authority Plane.
 pub struct TestAuthority {
-    /// The key it signs with, and its `kid`.
-    key: std::sync::Mutex<(String, Ed25519KeyPair)>,
+    /// Its Host identity.
+    identity: TestIdentity,
+    /// The `tokens` key it signs with, and the epoch of its set.
+    key: std::sync::Mutex<(u64, Ed25519KeyPair)>,
+    /// The `trust` key.
+    trust_key: Ed25519KeyPair,
     trust: Arc<AuthorityTrust>,
     list: std::sync::Mutex<StatusList>,
     /// The list token last published, as the Authority Plane serves it.
     published: std::sync::Mutex<String>,
+    /// The authorities' document last published.
+    authorities_published: std::sync::Mutex<String>,
     next: AtomicU64,
     iat: AtomicU64,
     /// How many times the key was rotated.
@@ -65,19 +334,23 @@ impl TestAuthority {
         let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).expect("a key");
         let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
         let authority = Self {
-            key: std::sync::Mutex::new((KID.to_owned(), pair)),
+            identity: TestIdentity::new(5),
+            key: std::sync::Mutex::new((1, pair)),
+            trust_key: Ed25519KeyPair::from_seed_unchecked(&[6; 32]).expect("a key"),
             trust,
             list: std::sync::Mutex::new(StatusList::new(2, ENTRIES).expect("a list")),
             published: std::sync::Mutex::new(String::new()),
+            authorities_published: std::sync::Mutex::new(String::new()),
             next: AtomicU64::new(0),
             iat: AtomicU64::new(permguard_core::time::unix_now().saturating_sub(10)),
             rotations: AtomicU64::new(0),
         };
         authority
             .trust
-            .accept_keys(&authority.key_set())
+            .accept_keys(&authority.key_set(), permguard_core::time::unix_now())
             .expect("the key set is held");
         authority.publish();
+        authority.publish_authorities(1, permguard_core::time::unix_now(), Vec::new());
         authority
     }
 
@@ -87,7 +360,9 @@ impl TestAuthority {
             .key
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let header = serde_json::json!({"alg": "EdDSA", "kid": key.0, "typ": typ});
+        let header = serde_json::json!({
+            "alg": "EdDSA", "kid": kid_of(AUTHORITY_TOKENS, &key.1), "typ": typ,
+        });
         let input = format!(
             "{}.{}",
             URL_SAFE_NO_PAD.encode(header.to_string()),
@@ -101,21 +376,63 @@ impl TestAuthority {
         format!("{ISSUER}/authority/v1/status-lists/{LIST_ID}")
     }
 
-    /// The key set, as `GET /authority/v1/keys` answers it.
+    /// The key sets, as `GET /authority/v1/keys` answers it: the `tokens` key in force and the
+    /// `trust` key, each set bound to the Host identity.
     pub fn key_set(&self) -> serde_json::Value {
         let key = self
             .key
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        serde_json::json!({"keys": [{
-            "kid": key.0, "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig",
-            "x": URL_SAFE_NO_PAD.encode(key.1.public_key().as_ref()),
-        }]})
+        self.identity
+            .key_sets((key.0, &[&key.1]), (1, &[&self.trust_key]))
     }
 
-    /// Rotates to a new key and revokes the old one, as after a compromise: the key set holds the
-    /// new key alone, and everything is signed with it from now on. Its own trust takes the new
-    /// set; a remote Host's holds the old one until it fetches again.
+    /// The authorities' document of `authorities` at `revision`, issued at `issued_at`, signed
+    /// with the `trust` key, as `GET /authority/v1/authorities` answers it.
+    pub fn authorities(
+        &self,
+        revision: u64,
+        issued_at: u64,
+        authorities: Vec<PublishedAuthority>,
+    ) -> String {
+        signed_authorities(
+            &self.trust_key,
+            AUTHORITY_TRUST,
+            revision,
+            issued_at,
+            authorities,
+        )
+    }
+
+    /// Publishes `authorities` at `revision`, issued at `issued_at`: what
+    /// [`Self::published_authorities`] answers from now on, handed to its own trust.
+    pub fn publish_authorities(
+        &self,
+        revision: u64,
+        issued_at: u64,
+        authorities: Vec<PublishedAuthority>,
+    ) {
+        let document = self.authorities(revision, issued_at, authorities);
+        let _ = self
+            .trust
+            .accept_authorities(&document, permguard_core::time::unix_now());
+        *self
+            .authorities_published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = document;
+    }
+
+    /// The authorities' document last published, as `GET /authority/v1/authorities` answers it.
+    pub fn published_authorities(&self) -> String {
+        self.authorities_published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Rotates to a new key and revokes the old one, as after a compromise: the `tokens` set, at
+    /// the next epoch, holds the new key alone, and everything is signed with it from now on. Its
+    /// own trust takes the new set; a remote Host's holds the old one until it fetches again.
     pub fn rotate(&self) {
         {
             let mut key = self
@@ -125,12 +442,12 @@ impl TestAuthority {
             let rotation = self.rotations.fetch_add(1, Ordering::SeqCst) + 1;
             let seed = 7u8.wrapping_add(u8::try_from(rotation % 200).expect("under 200"));
             *key = (
-                format!("{KID}-{rotation}"),
+                key.0 + 1,
                 Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("a key"),
             );
         }
         self.trust
-            .accept_keys(&self.key_set())
+            .accept_keys(&self.key_set(), permguard_core::time::unix_now())
             .expect("the key set is held");
         self.publish();
     }

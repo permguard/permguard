@@ -14,7 +14,7 @@ use permguard_core::{
 use permguard_host::identity::Suite;
 use permguard_host::keys::registry::Opener;
 use permguard_host::keys::ring::{
-    AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Policy, Ring,
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Policy, Ring,
 };
 use permguard_std::catalog::FileCatalog;
 use permguard_std::secrets::{DirectorySecretStore, EnvironmentSecretStore};
@@ -133,6 +133,24 @@ pub fn data_signing_keys_for(
 /// `regulated` keeps it in a PKCS#11 token or a KMS, and no profile but `development` keeps it in
 /// plaintext. Opened only by the Host of a Server running the Authority Plane.
 pub fn authority_tokens_keys_for(config: &Config, rings: &Opener<'_>) -> anyhow::Result<Arc<Ring>> {
+    authority_keys_for(config, rings, AUTHORITY_TOKENS)
+}
+
+/// The Authority Plane's `trust` ring, `authority.trust`, under `host/keys`: it signs the
+/// authorities the Authority Plane publishes, and nothing else, so every Plane trusts a server by
+/// it (`req1-iam-community.md` Who the server is). It is kept under the custody of
+/// `authority.tokens`, by the same rules: no setting of its own. Opened only by the Host of a
+/// Server running the Authority Plane.
+pub fn authority_trust_keys_for(config: &Config, rings: &Opener<'_>) -> anyhow::Result<Arc<Ring>> {
+    authority_keys_for(config, rings, AUTHORITY_TRUST)
+}
+
+/// One of the Authority Plane's rings, `ring`, under the custody of `authority.tokens`.
+fn authority_keys_for(
+    config: &Config,
+    rings: &Opener<'_>,
+    ring: &'static str,
+) -> anyhow::Result<Arc<Ring>> {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::config::KeyCustody;
 
@@ -142,7 +160,7 @@ pub fn authority_tokens_keys_for(config: &Config, rings: &Opener<'_>) -> anyhow:
         && !matches!(custody, KeyCustody::Pkcs11 | KeyCustody::Kms)
     {
         anyhow::bail!(
-            "the `regulated` profile keeps `{AUTHORITY_TOKENS}` in a PKCS#11 token or a KMS, and its \
+            "the `regulated` profile keeps `{ring}` in a PKCS#11 token or a KMS, and its \
              custody is `{}`: set {} (operations.keys.rings.\"authority.tokens\".custody)",
             custody.as_str(),
             permguard_core::config::SETTING_KEYS_TOKENS_CUSTODY
@@ -150,17 +168,12 @@ pub fn authority_tokens_keys_for(config: &Config, rings: &Opener<'_>) -> anyhow:
     }
     if profile != AssuranceProfile::Development && custody == KeyCustody::Development {
         anyhow::bail!(
-            "`{AUTHORITY_TOKENS}` is under the `development` custody, plaintext files, which the `{}` \
+            "`{ring}` is under the `development` custody, plaintext files, which the `{}` \
              profile refuses",
             profile.as_str()
         );
     }
-    Ok(rings.open(
-        AUTHORITY_TOKENS,
-        Suite::Ed25519Sha256V1,
-        ring_policy(config),
-        None,
-    )?)
+    Ok(rings.open(ring, Suite::Ed25519Sha256V1, ring_policy(config), None)?)
 }
 
 /// The capability a Host reports degraded while `authority.tokens` is kept in files on its volume.

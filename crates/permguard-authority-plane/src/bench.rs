@@ -1,9 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A whole Authority in a test: its stores on a scratch volume, the mutation engine, a ring
-//! that signs, a CA whose attestations it may trust, and its rights table seeded through the
-//! store, as bootstrap seeds it (iteration 03, decision E30).
+//! A whole Authority in a test: its stores on a scratch volume, the mutation engine, its two
+//! rings bound to a Host identity that presents them, a CA whose attestations it may trust, and
+//! its rights table seeded through the store, as bootstrap seeds it (iteration 03, decision E30).
 //!
 //! What it proves is what no store proves alone: the token endpoint end to end, from the
 //! credential to the claims, and that a change of what `/token` issues and the tokens it ends are
@@ -24,10 +24,12 @@ use permguard_core::authz::{
 };
 use permguard_core::codes;
 use permguard_core::identifier::{Identifier, Tenant};
-use permguard_core::keys::PublicSet;
 use permguard_host::authz::Authorization;
+use permguard_host::authz::testing::AuthorityRings;
 use permguard_host::composition::MutationHandle;
-use permguard_host::composition::{AUTHORITY_TOKENS, AccessTokenV1, Declaration, Host};
+use permguard_host::composition::{
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, AuthoritiesV1, Declaration, Host, Presenter,
+};
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Failure, Mutations};
 use permguard_host::storage::Dir;
@@ -41,8 +43,8 @@ use crate::accounts::{self, AccessKey, Account, AccountStore, Status};
 use crate::authorities::{self, State, Trusted};
 use crate::authority::{
     AnchorBody, ApplyAuthorities, AuthoritiesDocument, Authority, AuthorityBody,
-    CLIENT_CREDENTIALS, Change, Parts, Refusal, RetireAuthority, SetAuthority, StateChange,
-    TokenRefusal, TokenRequest,
+    CLIENT_CREDENTIALS, Change, Parts, Publishing, Refusal, RetireAuthority, SetAuthority,
+    StateChange, TokenRefusal, TokenRequest,
 };
 use crate::completion::complete_tokens;
 use crate::issuing::Issuing;
@@ -69,43 +71,6 @@ const LUCIA: &str =
 const MARIO: &str =
     "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario";
 const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
-
-/// A ring at its first epoch: what a signer reads of a key set.
-struct EpochOne(Ring);
-
-impl permguard_core::keys::Sign for EpochOne {
-    fn active_key_id(&self) -> permguard_core::keys::Result<permguard_core::KeyId> {
-        self.0.active_key_id()
-    }
-    fn sign(&self, payload: &[u8]) -> permguard_core::keys::Result<permguard_core::Signature> {
-        self.0.sign(payload)
-    }
-}
-
-impl PublicSet for EpochOne {
-    fn public_keys(&self) -> permguard_core::keys::Result<Vec<permguard_core::Jwk>> {
-        self.0.public_keys()
-    }
-    fn key_set(&self) -> permguard_core::keys::Result<permguard_core::keys::KeySetView> {
-        let keys = self.0.public_keys()?;
-        let published = serde_json::to_vec(&permguard_core::JwkSet::new(keys))
-            .map_err(|error| permguard_core::KeyError::backend(error.to_string()))?;
-        Ok(permguard_core::keys::KeySetView {
-            epoch: 1,
-            digest: *permguard_objects::Digest::compute(&published).raw(),
-            algorithm: "EdDSA",
-        })
-    }
-}
-
-impl permguard_core::KeyManager for EpochOne {
-    fn name(&self) -> &'static str {
-        self.0.name()
-    }
-    fn maintain(&self) -> permguard_core::keys::Result<permguard_core::Maintenance> {
-        self.0.maintain()
-    }
-}
 
 /// The accounts as the Authority reads them, with one read a test may hold: the read a token's
 /// issue makes of its account under the tokens' revision row, so a test places a change of the
@@ -310,6 +275,8 @@ pub(crate) struct Bench {
     ca: Ca,
     /// Held while the backend does not answer, as the composition holds it (BUG-0383).
     outage: permguard_host::backend::Outage,
+    /// The Authority Plane's two rings and the Host identity that binds them.
+    rings: Arc<AuthorityRings>,
     root: std::path::PathBuf,
     profile: AssuranceProfile,
 }
@@ -332,16 +299,34 @@ fn bench(tag: &str) -> Bench {
 
 /// A bench whose Authority Plane runs under `profile`, authorizing as `authorization` does.
 fn bench_with(tag: &str, profile: AssuranceProfile, authorization: Authorization) -> Bench {
+    bench_at(
+        tag,
+        profile,
+        authorization,
+        Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
+    )
+}
+
+/// [`bench_with`], its Authority Plane reading `time`.
+fn bench_at(
+    tag: &str,
+    profile: AssuranceProfile,
+    authorization: Authorization,
+    time: Arc<TimeGuard>,
+) -> Bench {
     let root =
         std::env::temp_dir().join(format!("pg-authority-bench-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("scratch");
+    let rings = Arc::new(AuthorityRings::new(&root.join("rings")));
     let bench = open_bench(
         root,
         profile,
         authorization,
         Extensions::community(),
         Ca::new("acme CA", None),
+        rings,
+        time,
     );
     bench.trust(&trusted(
         "platform",
@@ -370,17 +355,19 @@ impl Extensions {
 }
 
 /// The Authority over the state under `root`, as it stands: a new one, or one a bench left.
+/// `rings` are the Authority Plane's own, kept across a reopen; `time` is what it reads.
 fn open_bench(
     root: std::path::PathBuf,
     profile: AssuranceProfile,
     authorization: Authorization,
     extensions: Extensions,
     ca: Ca,
+    rings: Arc<AuthorityRings>,
+    time: Arc<TimeGuard>,
 ) -> Bench {
     let volume = Volume::claim(&root.join("volume"), AssuranceProfile::Development)
         .expect("the volume is claimed");
     // The Host's audit engine, read back by a test: where every security record lands.
-    let time = Arc::new(TimeGuard::system(std::time::Duration::from_secs(30)));
     let stamp = permguard_host::audit::Stamp::draw(
         volume.id(),
         "bench",
@@ -395,7 +382,7 @@ fn open_bench(
         Mutations::open(
             &volume,
             Arc::clone(&trail) as Arc<dyn permguard_host::operations::mutation::Projection>,
-            time,
+            Arc::clone(&time),
         )
         .expect("the engine opens"),
     );
@@ -420,20 +407,10 @@ fn open_bench(
     )
     .expect("security_seq");
 
-    let keys: Ring = Arc::new(permguard_std::keys::DirectoryKeyManager::new(
-        root.join("keys"),
-        permguard_std::keys::KeyPolicy {
-            publish_ahead: std::time::Duration::ZERO,
-            rotate_every: std::time::Duration::from_secs(3600),
-            retain: std::time::Duration::from_secs(3600),
-            verify_retain: std::time::Duration::from_secs(3600),
-        },
-    ));
-    keys.maintain().expect("the ring publishes");
-    keys.maintain().expect("the ring activates");
-    let keys: Ring = Arc::new(EpochOne(keys));
     let registration = Host::builder()
-        .ring(AUTHORITY_TOKENS, keys)
+        .ring(AUTHORITY_TOKENS, Arc::clone(&rings.tokens) as Ring)
+        .ring(AUTHORITY_TRUST, Arc::clone(&rings.trust) as Ring)
+        .presenter(Arc::clone(&rings.presenter) as Arc<dyn Presenter>)
         .audit(permguard_core::AuditRecorder::new(Arc::new(
             permguard_host::audit::HostAuditSink::new(Arc::clone(&trail), None),
         )))
@@ -441,6 +418,9 @@ fn open_bench(
         .register(
             Declaration::new(PLANE)
                 .signs::<AccessTokenV1>()
+                .signs::<AuthoritiesV1>()
+                .presents_ring(AUTHORITY_TOKENS)
+                .presents_ring(AUTHORITY_TRUST)
                 .audits::<crate::authority::AuthorityAudit>(),
         )
         .expect("the declaration registers");
@@ -452,6 +432,20 @@ fn open_bench(
         .audit::<crate::authority::AuthorityAudit>()
         .expect("declared")
         .expect("composed");
+    let publishing = Publishing {
+        signer: registration
+            .signer::<AuthoritiesV1>()
+            .expect("a signer")
+            .expect("the trust ring is composed"),
+        tokens: registration
+            .ring_presentation(AUTHORITY_TOKENS)
+            .expect("declared")
+            .expect("presented"),
+        trust: registration
+            .ring_presentation(AUTHORITY_TRUST)
+            .expect("declared")
+            .expect("presented"),
+    };
 
     let authority = Authority::new(Parts {
         own: identifier(AP),
@@ -464,13 +458,14 @@ fn open_bench(
         issuing: Issuing::volume(),
         tokens: Some(signer),
         lists: None,
+        publishing: Some(publishing),
         issuer: "https://authority.example:8443".to_owned(),
         profile,
         authorization: Arc::new(authorization),
         mutations: Some(MutationHandle::new(engine, accounts::DOMAIN).in_subsystem(PLANE)),
         audit: Some(audit),
         trust: None,
-        time: Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
+        time,
         marks: None,
         plane_operations: [EDGE_READ].map(str::to_owned).into(),
         directory: extensions.directory,
@@ -490,6 +485,7 @@ fn open_bench(
         trail,
         ca,
         outage,
+        rings,
         root,
         profile,
     }
@@ -543,8 +539,17 @@ impl Bench {
         let root = std::mem::take(&mut self.root);
         let ca = std::mem::replace(&mut self.ca, Ca::new("spent", None));
         let profile = self.profile;
+        let rings = Arc::clone(&self.rings);
         drop(self);
-        open_bench(root, profile, authorization, extensions, ca)
+        open_bench(
+            root,
+            profile,
+            authorization,
+            extensions,
+            ca,
+            rings,
+            Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
+        )
     }
 
     /// Seeds `entry` in the rights table, as bootstrap does.
@@ -1786,4 +1791,158 @@ fn the_metadata_publishes_the_authorization_details_type() {
             .contains("tls_client_auth")
     );
     assert!(metadata["scopes_supported"].to_string().contains(EDGE_READ));
+}
+
+/// The key sets `/authority/v1/keys` publishes: `tokens` and `trust`, each bound to the Authority
+/// Plane's Host identity with its purpose and epoch, `keys` the `tokens` set alone, what verifies
+/// the tokens it issues (`req1-iam-community.md` Who the server is).
+#[test]
+fn the_key_sets_are_published_bound_to_the_host_identity_with_purpose_and_epoch() {
+    use permguard_host::authz::published;
+
+    let bench = bench("published-keys");
+    let document = bench.authority.keys_document().expect("the key sets");
+    let sets = published::verify_key_sets(&document, now()).expect("bound");
+    assert!(sets.identity.starts_with("sha256:"), "{}", sets.identity);
+    assert_eq!((sets.tokens.epoch, sets.trust.epoch), (1, 1));
+    assert!(
+        sets.tokens
+            .keys
+            .iter()
+            .all(|key| key.kid.starts_with("authority.tokens:"))
+    );
+    assert!(
+        sets.trust
+            .keys
+            .iter()
+            .all(|key| key.kid.starts_with("authority.trust:"))
+    );
+    assert_ne!(
+        sets.tokens.digest, sets.trust.digest,
+        "two sets, two purposes"
+    );
+    let listed: Vec<&str> = document["keys"]
+        .as_array()
+        .expect("a JWK set")
+        .iter()
+        .filter_map(|key| key["kid"].as_str())
+        .collect();
+    assert_eq!(
+        listed,
+        sets.tokens
+            .keys
+            .iter()
+            .map(|key| key.kid.as_str())
+            .collect::<Vec<_>>(),
+        "an OAuth client reads the tokens set alone"
+    );
+}
+
+/// SEC-013: the authorities are published as one document signed with `trust`, never `tokens`:
+/// the Authority Plane's identifier, the authorities' revision, `issued_at` and `expires_at` an
+/// hour later, every authority by owner and `id` with its prefixes, and the digest of the
+/// canonical authorities; the same while nothing moves, a later revision on a change, and a
+/// refresh of the same revision once 15 minutes have passed.
+#[test]
+fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back() {
+    use permguard_core::time::ManualClock;
+    use permguard_host::authz::published::{self, DocumentRefusal, Order};
+    use permguard_host::time::ManualMonotonic;
+
+    let start = now();
+    let (wall, monotonic) = (
+        Arc::new(ManualClock::at(i64::try_from(start).expect("a time"))),
+        Arc::new(ManualMonotonic::default()),
+    );
+    let bench = bench_at(
+        "published-authorities",
+        AssuranceProfile::Development,
+        Authorization::permissive(),
+        Arc::new(TimeGuard::new(
+            Arc::clone(&wall) as Arc<dyn permguard_core::time::Clock>,
+            Arc::clone(&monotonic) as Arc<dyn permguard_host::time::Monotonic>,
+            std::time::Duration::from_secs(30),
+        )),
+    );
+    let advance = |seconds: u64| {
+        wall.jump(i64::try_from(seconds).expect("a time"));
+        monotonic.advance(std::time::Duration::from_secs(seconds));
+    };
+    let sets = published::verify_key_sets(
+        &bench.authority.keys_document().expect("the key sets"),
+        now(),
+    )
+    .expect("bound");
+    let first = bench
+        .authority
+        .authorities_document()
+        .expect("the authorities");
+    let held = published::verify_document(&first, &sets.trust.keys, start).expect("signed");
+    let claims = &held.authorities;
+    assert_eq!(claims.authority_plane, AP);
+    assert_eq!(
+        claims.revision,
+        bench
+            .authority
+            .authorities()
+            .revision()
+            .expect("a revision")
+    );
+    assert_eq!(claims.issued_at, start);
+    assert_eq!(claims.expires_at, start + published::LIFETIME);
+    assert_eq!(claims.authorities.len(), 1);
+    let acme = &claims.authorities[0];
+    assert_eq!(
+        (acme.owner.as_str(), acme.id.as_str(), acme.state.as_str()),
+        ("platform", "acme-ca", "active")
+    );
+    assert_eq!(acme.prefixes, ["permguard://acme.com/global/eu-west-1/"]);
+    assert_eq!(
+        claims.digest,
+        published::digest_of(&serde_json::to_value(&claims.authorities).expect("JSON"))
+            .expect("a digest")
+    );
+    // Never under `tokens`.
+    assert!(matches!(
+        published::verify_document(&first, &sets.tokens.keys, start),
+        Err(DocumentRefusal::Signature(_))
+    ));
+
+    // Nothing moved: the same document, until 15 minutes have passed.
+    advance(published::REPUBLISH_EVERY - 1);
+    assert_eq!(
+        bench.authority.authorities_document().expect("again"),
+        first
+    );
+    advance(1);
+    let refreshed = bench.authority.authorities_document().expect("again");
+    let later = start + published::REPUBLISH_EVERY;
+    let refreshed =
+        published::verify_document(&refreshed, &sets.trust.keys, later).expect("signed");
+    assert_eq!(refreshed.authorities.revision, claims.revision);
+    assert_eq!(
+        published::order(Some(claims), &refreshed.authorities),
+        Ok(Order::Refresh),
+        "the same revision and digest, issued later"
+    );
+
+    // A change of the authorities: a later revision, published at once.
+    bench.trust(&trusted(
+        "platform",
+        "spare-ca",
+        &Ca::new("spare CA", None),
+        &["permguard://acme.com/global/eu-central-1/"],
+    ));
+    let changed = bench.authority.authorities_document().expect("published");
+    let changed = published::verify_document(&changed, &sets.trust.keys, later).expect("signed");
+    assert!(changed.authorities.revision > claims.revision);
+    assert_eq!(changed.authorities.authorities.len(), 2);
+    assert_eq!(
+        published::order(Some(&refreshed.authorities), &changed.authorities),
+        Ok(Order::Newer)
+    );
+    assert!(matches!(
+        published::order(Some(&changed.authorities), claims),
+        Err(DocumentRefusal::Rollback { .. })
+    ));
 }

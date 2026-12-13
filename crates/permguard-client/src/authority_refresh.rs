@@ -1,12 +1,14 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Authority Plane's key set and status lists, fetched by a Host that verifies its tokens
-//! from another process (`2-security/8` Keys and lists on a Plane): one task, never a request.
+//! The Authority Plane's key sets, published authorities and status lists, fetched by a Host that
+//! verifies its tokens from another process (`2-security/8` Keys and lists on a Plane;
+//! `req1-iam-community.md` Who the server is): one task, never a request.
 //!
 //! | Rule        | Here                                                                                       |
 //! | ----------- | ------------------------------------------------------------------------------------------ |
-//! | key set     | `<url>/authority/v1/keys` every `revocation.refresh`, and when a token or a list names an unknown `kid`, at most once a minute; a change of its keys logged |
+//! | key sets    | `<url>/authority/v1/keys` every `revocation.refresh`, and when a token or a list names an unknown `kid`, at most once a minute; held only bound to the Host identity held, never below the epoch held nor another set at it; a change of its keys logged |
+//! | authorities | `<url>/authority/v1/authorities` every `revocation.refresh`, under the held `trust` set, ordered by (`revision`, `issued_at`): an earlier one, or another digest at the revision held, refused and counted |
 //! | lists       | `<url>/authority/v1/status-lists`, then each list, every `revocation.refresh` (`req1-iam-community.md` Revocation) |
 //! | verified    | every list a signed `statuslist+jwt`, checked under the held key set and the issuer before it is held |
 //! | source      | `authority.endpoint`, else `authority.url`: REST at `https://`, `TokenService` over gRPC at `grpcs://` (owner decision of 2026-11-15), the same bounds on either |
@@ -35,6 +37,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
 
 /// Where the Authority Plane's documents are under its URL.
 pub const KEYS_PATH: &str = "/authority/v1/keys";
+pub const AUTHORITIES_PATH: &str = "/authority/v1/authorities";
 pub const LISTS_PATH: &str = "/authority/v1/status-lists";
 
 /// The age of the oldest list held.
@@ -53,6 +56,13 @@ pub const LISTS_EXPIRED: permguard_core::Metric = permguard_core::Metric::gauge(
 pub const REFRESH_FAILURES: permguard_core::Metric = permguard_core::Metric::counter(
     "permguard_authority_refresh_failures_total",
     "Fetches of the Authority Plane's key set or status lists that failed; what is held serves meanwhile.",
+);
+
+/// The key sets and published authorities refused, by reason.
+pub const PUBLISHED_REFUSED: permguard_core::Metric = permguard_core::Metric::counter(
+    "permguard_authority_published_rejected_total",
+    "Key sets and published authorities of the Authority Plane this Host refused, by reason: \
+     keys, signature, malformed, expired, elsewhere, rollback, conflict.",
 );
 
 /// The list tokens refused, by reason.
@@ -133,6 +143,13 @@ pub fn report(trust: &AuthorityTrust, observing: &Observing) {
             .metrics
             .add(&LISTS_REFUSED, &[(labels::REASON, reason)], count as f64);
     }
+    for (reason, count) in trust.take_published_refused() {
+        observing.metrics.add(
+            &PUBLISHED_REFUSED,
+            &[(labels::REASON, reason)],
+            count as f64,
+        );
+    }
     let lifecycle = observing.health.lifecycle();
     if standing.expired.is_empty() {
         lifecycle.restore(
@@ -167,7 +184,7 @@ async fn run(
                 || trust.take_keys_wanted()
                 || std::time::Instant::now() >= keys_due
             {
-                let fetched = fetch_keys(&trust, &source, &tls).await;
+                let fetched = fetch_keys(&trust, &source, &tls, time.now_secs()).await;
                 if fetched.is_ok() {
                     keys_due = std::time::Instant::now() + source.refresh;
                 }
@@ -180,8 +197,9 @@ async fn run(
             if trust.anchor().is_none() {
                 return keys.and(Err("no key set is held to verify the lists with".to_owned()));
             }
+            let authorities = fetch_authorities(&trust, &source, &tls, time.now_secs()).await;
             let lists = fetch_lists(&trust, &source, &tls, time.now_secs()).await;
-            keys.and(lists).map(|()| source.refresh)
+            keys.and(authorities).and(lists).map(|()| source.refresh)
         }
         .await;
         let pause = match outcome {
@@ -290,6 +308,42 @@ impl Fetcher {
                     answer,
                     MAX_DOCUMENT_BYTES,
                     &self.at(source, KEYS_PATH, "GetKeys"),
+                )
+            }
+        }
+    }
+
+    /// The published authorities, the compact `authorities+jwt`.
+    async fn authorities(&self, source: &Source) -> Result<Vec<u8>, String> {
+        let max = permguard_host::authz::published::MAX_DOCUMENT_BYTES;
+        match self {
+            Self::Rest(tls) => {
+                get(
+                    &format!("{}{AUTHORITIES_PATH}", source.url),
+                    tls,
+                    source.allow_http,
+                    max,
+                )
+                .await
+            }
+            Self::Grpc(tls) => {
+                let document = grpc(
+                    source,
+                    tls,
+                    max,
+                    "GetAuthorities",
+                    |mut client| async move {
+                        client
+                            .get_authorities(crate::authority_v1::GetAuthoritiesRequest {})
+                            .await
+                            .map(|answer| answer.into_inner().document.into_bytes())
+                    },
+                )
+                .await?;
+                bounded(
+                    document,
+                    max,
+                    &self.at(source, AUTHORITIES_PATH, "GetAuthorities"),
                 )
             }
         }
@@ -446,8 +500,13 @@ where
         })?
 }
 
-/// Fetches the key set and holds it.
-async fn fetch_keys(trust: &AuthorityTrust, source: &Source, tls: &Fetcher) -> Result<(), String> {
+/// Fetches the key sets and holds them, verified at `now`.
+async fn fetch_keys(
+    trust: &AuthorityTrust,
+    source: &Source,
+    tls: &Fetcher,
+    now: u64,
+) -> Result<(), String> {
     let url = tls.at(source, KEYS_PATH, "GetKeys");
     let document = tls.keys(source).await?;
     let jwks: serde_json::Value = serde_json::from_slice(&document)
@@ -455,7 +514,7 @@ async fn fetch_keys(trust: &AuthorityTrust, source: &Source, tls: &Fetcher) -> R
     let before: std::collections::BTreeSet<String> =
         trust.keys().into_iter().map(|key| key.kid).collect();
     let held = trust
-        .accept_keys(&jwks)
+        .accept_keys(&jwks, now)
         .map_err(|reason| format!("the key set at {url}: {reason}"))?;
     let after: std::collections::BTreeSet<String> =
         trust.keys().into_iter().map(|key| key.kid).collect();
@@ -485,6 +544,32 @@ async fn fetch_keys(trust: &AuthorityTrust, source: &Source, tls: &Fetcher) -> R
         );
     }
     Ok(())
+}
+
+/// Fetches the published authorities and holds them when they verify under the held `trust`
+/// set and come after the ones held: a refusal is the round's failure, the held ones kept.
+async fn fetch_authorities(
+    trust: &AuthorityTrust,
+    source: &Source,
+    tls: &Fetcher,
+    now: u64,
+) -> Result<(), String> {
+    let url = tls.at(source, AUTHORITIES_PATH, "GetAuthorities");
+    let document = tls.authorities(source).await?;
+    let document = String::from_utf8(document)
+        .map_err(|_| format!("the authorities at {url} are not text"))?;
+    match trust.accept_authorities(document.trim(), now) {
+        Ok(true) => {
+            tracing::debug!(
+                event.name = "authz.authorities_held",
+                component = "server",
+                "the Authority Plane's published authorities are held"
+            );
+            Ok(())
+        }
+        Ok(false) => Ok(()),
+        Err(refusal) => Err(format!("the authorities at {url}: {refusal}")),
+    }
 }
 
 /// Fetches the index, then every list it names, and holds each one that verifies. Answers when
@@ -811,6 +896,8 @@ mod tests {
                         .push((path.clone(), std::time::Instant::now()));
                     let (status, body) = if path == KEYS_PATH {
                         ("200 OK", authority.key_set().to_string())
+                    } else if path == AUTHORITIES_PATH {
+                        ("200 OK", authority.published_authorities())
                     } else if path == LISTS_PATH {
                         (
                             "200 OK",
@@ -866,7 +953,7 @@ mod tests {
 
         let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
         assert!(trust.anchor().is_none(), "nothing held before the fetch");
-        fetch_keys(&trust, &source, &tls)
+        fetch_keys(&trust, &source, &tls, permguard_core::time::unix_now())
             .await
             .expect("the key set");
         assert!(trust.anchor().is_some(), "the key set is held");
@@ -980,6 +1067,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
+    /// SEC-013 at a Host elsewhere: the key sets and the published authorities are fetched over
+    /// HTTPS and held only as they come after the ones held: a later revision is held, an
+    /// earlier one, or another digest at the revision held, refused and the held one kept; a key
+    /// set rotated in is held at its next epoch.
+    #[tokio::test]
+    async fn sec_013_the_published_authorities_and_key_sets_are_fetched_and_never_go_back() {
+        use permguard_host::authz::published::DocumentRefusal;
+        use permguard_host::authz::testing::authority;
+
+        let directory = scratch("published");
+        let (ca, config) = pki(&directory);
+        let publisher = Arc::new(TestAuthority::new());
+        let port = serve(Arc::clone(&publisher), config).await;
+        let source = Source {
+            url: format!("https://localhost:{port}"),
+            ca: Some(ca),
+            allow_http: false,
+            refresh: Duration::from_secs(30),
+        };
+        let tls = Fetcher::of(&source).expect("the fetcher");
+        let now = permguard_core::time::unix_now();
+        let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE);
+        fetch_keys(&trust, &source, &tls, now)
+            .await
+            .expect("the key sets");
+        let acme = vec![authority(
+            "acme-ca",
+            "permguard://acme.com/global/eu-west-1/",
+        )];
+        publisher.publish_authorities(2, now - 10, acme.clone());
+        fetch_authorities(&trust, &source, &tls, now)
+            .await
+            .expect("the authorities");
+        let held = trust.authorities(now).expect("held");
+        assert_eq!(held.authorities.revision, 2);
+        assert_eq!(held.authorities.authorities, acme);
+
+        // An earlier revision, then another digest at the revision held: refused, held kept.
+        publisher.publish_authorities(1, now, acme.clone());
+        let refused = fetch_authorities(&trust, &source, &tls, now)
+            .await
+            .expect_err("an earlier revision");
+        assert!(refused.contains("rollback"), "{refused}");
+        publisher.publish_authorities(2, now, vec![authority("evil-ca", "permguard://acme.com/")]);
+        let refused = fetch_authorities(&trust, &source, &tls, now)
+            .await
+            .expect_err("another digest at the revision");
+        assert!(refused.contains("conflict"), "{refused}");
+        assert_eq!(trust.authorities(now).expect("held").token, held.token);
+        assert!(matches!(
+            trust.accept_authorities(&publisher.published_authorities(), now),
+            Err(DocumentRefusal::Conflict { revision: 2 })
+        ));
+        let counted = trust.take_published_refused();
+        assert!(counted.contains(&("conflict", 2)), "{counted:?}");
+
+        // A rotation: the `tokens` set at its next epoch, held at the next fetch.
+        let before = trust.key_sets().expect("held").tokens.epoch;
+        publisher.rotate();
+        fetch_keys(&trust, &source, &tls, now)
+            .await
+            .expect("the rotated set");
+        assert_eq!(trust.key_sets().expect("held").tokens.epoch, before + 1);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
     /// BUG-0451: after the Authority Plane rotates and revokes its active key, a remote Host's
     /// first token of the new key is not judged until the fetch it asks for, never refused as
     /// not valid, and is served within the boundary's wait; a token naming an unknown key a
@@ -1083,16 +1236,26 @@ mod tests {
         let elsewhere = scratch("elsewhere");
         let (other, _) = pki(&elsewhere);
         let untrusted = Fetcher::Rest(connector(Some(&other), &[]).expect("the connector"));
-        let refused = fetch_keys(&trust, &https(""), &untrusted)
-            .await
-            .expect_err("an untrusted certificate");
+        let refused = fetch_keys(
+            &trust,
+            &https(""),
+            &untrusted,
+            permguard_core::time::unix_now(),
+        )
+        .await
+        .expect_err("an untrusted certificate");
         assert!(refused.contains("TLS handshake"), "{refused}");
 
         // A redirect is never followed.
         let tls = Fetcher::Rest(connector(Some(&ca), &[]).expect("the connector"));
-        let refused = fetch_keys(&trust, &https("/moved"), &tls)
-            .await
-            .expect_err("a redirect");
+        let refused = fetch_keys(
+            &trust,
+            &https("/moved"),
+            &tls,
+            permguard_core::time::unix_now(),
+        )
+        .await
+        .expect_err("a redirect");
         assert!(refused.contains("redirects are not followed"), "{refused}");
 
         // Plain HTTP, outside `development`.
@@ -1102,7 +1265,11 @@ mod tests {
             allow_http: false,
             refresh: Duration::from_secs(30),
         };
-        assert!(fetch_keys(&trust, &clear, &tls).await.is_err());
+        assert!(
+            fetch_keys(&trust, &clear, &tls, permguard_core::time::unix_now())
+                .await
+                .is_err()
+        );
         assert!(trust.anchor().is_none(), "nothing refused is held");
         let _ = std::fs::remove_dir_all(&directory);
         let _ = std::fs::remove_dir_all(&elsewhere);
@@ -1137,6 +1304,17 @@ mod tests {
             Ok(tonic::Response::new(crate::authority_v1::GetKeysResponse {
                 jwks_json: self.0.key_set().to_string(),
             }))
+        }
+
+        async fn get_authorities(
+            &self,
+            _: tonic::Request<crate::authority_v1::GetAuthoritiesRequest>,
+        ) -> Answer<crate::authority_v1::GetAuthoritiesResponse> {
+            Ok(tonic::Response::new(
+                crate::authority_v1::GetAuthoritiesResponse {
+                    document: self.0.published_authorities(),
+                },
+            ))
         }
 
         async fn list_status_lists(
@@ -1216,10 +1394,18 @@ mod tests {
         assert!(matches!(tls, Fetcher::Grpc(_)));
 
         let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
-        fetch_keys(&trust, &source, &tls)
+        fetch_keys(&trust, &source, &tls, permguard_core::time::unix_now())
             .await
             .expect("the key set over gRPC");
         assert!(trust.anchor().is_some(), "the key set is held");
+        fetch_authorities(&trust, &source, &tls, permguard_core::time::unix_now())
+            .await
+            .expect("the authorities over gRPC");
+        assert!(
+            trust
+                .authorities(permguard_core::time::unix_now())
+                .is_some()
+        );
         fetch_lists(&trust, &source, &tls, permguard_core::time::unix_now())
             .await
             .expect("the lists over gRPC");
@@ -1266,6 +1452,7 @@ mod tests {
             &fresh,
             &untrusted,
             &Fetcher::of(&untrusted).expect("a fetcher"),
+            permguard_core::time::unix_now(),
         )
         .await
         .expect_err("an untrusted certificate");
@@ -1278,9 +1465,14 @@ mod tests {
             allow_http: false,
             refresh: Duration::from_secs(30),
         };
-        let refused = fetch_keys(&fresh, &clear, &Fetcher::of(&clear).expect("a fetcher"))
-            .await
-            .expect_err("in the clear");
+        let refused = fetch_keys(
+            &fresh,
+            &clear,
+            &Fetcher::of(&clear).expect("a fetcher"),
+            permguard_core::time::unix_now(),
+        )
+        .await
+        .expect_err("in the clear");
         assert!(refused.contains("development"), "{refused}");
         let _ = std::fs::remove_dir_all(&directory);
         let _ = std::fs::remove_dir_all(&elsewhere);

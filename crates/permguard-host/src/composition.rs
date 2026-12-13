@@ -80,24 +80,30 @@ pub const HOST_OPERATIONS: RingId = RingId("host.operations");
 /// The Authority Plane's ring: access tokens and status list tokens, which only the Authority
 /// Plane signs; no other Plane declares a signer on it.
 pub const AUTHORITY_TOKENS: RingId = RingId("authority.tokens");
+/// The Authority Plane's `trust` ring: the authorities it publishes, with their prefixes, which
+/// only the Authority Plane signs, and never with `authority.tokens` (`req1-iam-community.md` Who
+/// the server is).
+pub const AUTHORITY_TRUST: RingId = RingId("authority.trust");
 
 /// The Host identity's ring: it binds every other ring, and no Plane signs under it.
 pub const HOST_IDENTITY: RingId = RingId("host.identity");
 
 /// The rings the Host and the first-party Planes name, opened by the Host whoever declares them;
 /// every other ring a Plane signs under is its own, named under it (HX-3).
-const FIRST_PARTY_RINGS: [RingId; 5] = [
+const FIRST_PARTY_RINGS: [RingId; 6] = [
     HOST_IDENTITY,
     HOST_OPERATIONS,
     CONTROL_ATTEST,
     DATA_ATTEST,
     AUTHORITY_TOKENS,
+    AUTHORITY_TRUST,
 ];
 
 /// The directory under the volume root each Plane keeps its own state in.
 pub const PLANES: &str = "planes";
 
-/// The Plane that issues the access tokens, and alone signs under [`AUTHORITY_TOKENS`].
+/// The Plane that issues the access tokens, and alone signs under [`AUTHORITY_TOKENS`] and
+/// [`AUTHORITY_TRUST`].
 pub const AUTHORITY_PLANE: &str = "authority";
 
 /// The Plane artifacts allowed on [`HOST_OPERATIONS`]: each a payload the Host writes.
@@ -789,11 +795,12 @@ impl Host {
             });
         }
         // `host.operations` is the Host's: a Plane signs under it only a payload the Host writes
-        // (WP-7.10). `authority.tokens` is the Authority Plane's alone: whoever signs under it
-        // decides on every Plane.
+        // (WP-7.10). `authority.tokens` and `authority.trust` are the Authority Plane's alone:
+        // whoever signs under them decides on every Plane.
         if let Some((artifact, _)) = declaration.signers.iter().find(|(artifact, ring)| {
             (*ring == HOST_OPERATIONS && !OPERATIONS_ARTIFACTS.contains(artifact))
-                || (*ring == AUTHORITY_TOKENS && plane != AUTHORITY_PLANE)
+                || ((*ring == AUTHORITY_TOKENS || *ring == AUTHORITY_TRUST)
+                    && plane != AUTHORITY_PLANE)
         }) {
             return Err(CompositionError::Reserved {
                 plane,
@@ -2071,8 +2078,27 @@ impl Artifact for StatusListTokenV1 {
     const TIME_SENSITIVE: bool = true;
 }
 
+/// The authorities the Authority Plane publishes: `authorities+jwt`, one document signed with
+/// its `trust` key set alone (`req1-iam-community.md` Who the server is).
+pub struct AuthoritiesV1;
+
+impl Artifact for AuthoritiesV1 {
+    const TYPE: &'static str = permguard_core::domains::jwt::AUTHORITIES;
+    const RING: RingId = AUTHORITY_TRUST;
+    /// `issued_at` orders two documents of one revision and `expires_at` bounds its use.
+    const TIME_SENSITIVE: bool = true;
+}
+
 impl sealed::Sealed for AccessTokenV1 {}
 impl sealed::Sealed for StatusListTokenV1 {}
+impl sealed::Sealed for AuthoritiesV1 {}
+
+/// The published authorities' header is the JCS `{"alg","kid","typ"}`.
+impl JwsArtifact for AuthoritiesV1 {
+    const ALGORITHM: &'static str = "EdDSA";
+    const DECLARES_TYPE: bool = true;
+    const CANONICAL_HEADER: bool = true;
+}
 
 /// The access tokens' header is the JCS `{"alg","kid","typ"}`.
 impl JwsArtifact for AccessTokenV1 {
@@ -3413,6 +3439,7 @@ mod tests {
             framing::<DecisionResponseV1>(),
             framing::<AccessTokenV1>(),
             framing::<StatusListTokenV1>(),
+            framing::<AuthoritiesV1>(),
         ] {
             assert_eq!(canonical.algorithm, "EdDSA");
             assert!(matches!(canonical.header, Header::Canonical(_)));

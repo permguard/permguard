@@ -66,6 +66,8 @@ pub const CONTROL_ATTEST: &str = "control.attest";
 pub const DATA_ATTEST: &str = "data.attest";
 /// The Authority Plane's ring: access tokens and status list tokens.
 pub const AUTHORITY_TOKENS: &str = "authority.tokens";
+/// The Authority Plane's `trust` ring: the authorities it publishes, never a token.
+pub const AUTHORITY_TRUST: &str = "authority.trust";
 /// The rings this build registers.
 pub const REGISTERED: &[&str] = &[
     HOST_IDENTITY,
@@ -73,6 +75,7 @@ pub const REGISTERED: &[&str] = &[
     CONTROL_ATTEST,
     DATA_ATTEST,
     AUTHORITY_TOKENS,
+    AUTHORITY_TRUST,
 ];
 
 /// The most bytes a ring binding's envelope takes: its payload's bound, the protected header and

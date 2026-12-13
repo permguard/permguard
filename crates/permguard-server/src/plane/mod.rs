@@ -966,7 +966,11 @@ fn always_open(path: &str, grpc: bool) -> bool {
                 (service, method),
                 (
                     services::AUTHORITY_TOKEN_SERVICE,
-                    "GetMetadata" | "GetKeys" | "ListStatusLists" | "GetStatusList"
+                    "GetMetadata"
+                        | "GetKeys"
+                        | "GetAuthorities"
+                        | "ListStatusLists"
+                        | "GetStatusList"
                 )
             )
             || matches!(
@@ -986,6 +990,7 @@ fn always_open(path: &str, grpc: bool) -> bool {
     // or `signers` past the gate (WP-13.1).
     const OPEN: &[&str] = &[
         "/authority/v1/keys",
+        "/authority/v1/authorities",
         "/authority/v1/status-lists",
         "/authority/v1/status-lists/*",
         "/control-plane/v1/keys",
@@ -1127,6 +1132,7 @@ mod tests {
             "/data-plane/v1/keys",
             "/decisions/v1/streams/p/i/signers",
             "/authority/v1/keys",
+            "/authority/v1/authorities",
             "/authority/v1/status-lists",
             "/authority/v1/status-lists/l0",
         ] {

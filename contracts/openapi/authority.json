@@ -180,21 +180,21 @@
     "/authority/v1/keys": {
       "get": {
         "operationId": "authorityKeys",
-        "summary": "The token keys",
-        "description": "Open to every caller: the `authority.tokens` public keys as a JWKS, what access tokens and status lists are verified with; the current keys and those retiring while they overlap.",
+        "summary": "The key sets",
+        "description": "Open to every caller: the key sets `tokens` and `trust`, each bound to the Authority Plane's Host identity with its purpose and epoch. `keys` is the `tokens` set as a JWKS, what access tokens and status lists are verified with; the current keys and those retiring while they overlap.",
         "responses": {
           "200": {
-            "description": "The JWKS.",
+            "description": "The key sets.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "common.json#/components/schemas/JwkSet"
+                  "$ref": "#/components/schemas/AuthorityKeySets"
                 }
               }
             }
           },
           "503": {
-            "description": "No `authority.tokens` key is published yet (`unavailable`).",
+            "description": "No key set is published yet, or no Host identity presents them (`unavailable`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -205,6 +205,42 @@
           }
         },
         "x-grpc-rpc": "permguard.authority.v1.TokenService/GetKeys",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "tokens",
+          "credential": "no"
+        }
+      }
+    },
+    "/authority/v1/authorities": {
+      "get": {
+        "operationId": "getPublishedAuthorities",
+        "summary": "The published authorities",
+        "description": "Open to every caller: the authorities the Authority Plane trusts, each by owner and `id` with its prefixes, one `authorities+jwt` signed with its `trust` key set, never with `tokens`. Its claims are `authority_plane`, `revision`, `issued_at`, `expires_at` one hour later, `authorities` and `digest`, the SHA-256 of the canonical authorities; it is signed again on a change of the authorities and at least every 15 minutes.",
+        "responses": {
+          "200": {
+            "description": "The compact `authorities+jwt`.",
+            "content": {
+              "application/jwt": {
+                "schema": {
+                  "type": "string",
+                  "description": "The compact JWS."
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No `authority.trust` key signs the authorities yet (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.TokenService/GetAuthorities",
         "x-permguard-endpoint": {
           "plane": "authority",
           "category": "tokens",
@@ -4231,6 +4267,50 @@
         "x-grpc-message": null,
         "x-grpc-note": "a refused token request is a gRPC status, not a message"
       },
+      "AuthorityKeySets": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "common.json#/components/schemas/Jwk"
+            },
+            "description": "The `tokens` key set: what access tokens and status lists are verified with."
+          },
+          "permguard_host": {
+            "type": "string",
+            "description": "The Authority Plane's Host presentation, base64url: its identity document, its successions and its first public key."
+          },
+          "permguard_key_sets": {
+            "type": "object",
+            "properties": {
+              "tokens": {
+                "type": "string",
+                "description": "The `authority.tokens` ring statement, base64url: its keys and the binding the Host identity signed of them at its epoch."
+              },
+              "trust": {
+                "type": "string",
+                "description": "The `authority.trust` ring statement, base64url: its keys and the binding the Host identity signed of them at its epoch."
+              }
+            },
+            "required": [
+              "tokens",
+              "trust"
+            ],
+            "additionalProperties": false,
+            "description": "Each key set by its purpose."
+          }
+        },
+        "required": [
+          "keys",
+          "permguard_host",
+          "permguard_key_sets"
+        ],
+        "additionalProperties": false,
+        "description": "The Authority Plane's key sets: a JWK set (RFC 7517) of the `tokens` set, with each set bound to its Host identity.",
+        "x-grpc-message": null,
+        "x-grpc-note": "gRPC carries the document as JSON text, `GetKeysResponse.jwks_json`."
+      },
       "StatusListIds": {
         "type": "object",
         "properties": {
@@ -5333,9 +5413,16 @@
     },
     {
       "message": "permguard.authority.v1.GetKeysResponse",
-      "note": "`jwks_json` holds the JWKS REST answers as the body",
+      "note": "`jwks_json` holds the key sets REST answers as the body",
       "fields": [
         "jwks_json"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.GetAuthoritiesResponse",
+      "note": "REST answers the document itself as the body",
+      "fields": [
+        "document"
       ]
     },
     {

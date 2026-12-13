@@ -121,6 +121,10 @@
       "reason": "the file implementation of `authz::store::BootstrapStore`"
     },
     {
+      "path": "crates/permguard-host/src/authz/testing.rs",
+      "reason": "test support, behind `test-support`: composes a Host identity and the Authority Plane's two rings on a volume of their own, as a Host running the Authority Plane does"
+    },
+    {
       "path": "crates/permguard-host/src/composition.rs",
       "reason": "the Host's composition of the file backend: what it opens on the volume it is given"
     },

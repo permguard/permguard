@@ -71,9 +71,13 @@ pub fn layouts() -> Vec<(&'static str, crate::storage::migrate::Reads)> {
             "keys-data-attest",
             Reads::from(SOURCE_VERSION, TARGET_VERSION),
         ),
-        // The Authority Plane's ring has no legacy directory: it is laid out at the target.
+        // The Authority Plane's rings have no legacy directory: they are laid out at the target.
         (
             "keys-authority-tokens",
+            Reads::from(SOURCE_VERSION, TARGET_VERSION),
+        ),
+        (
+            "keys-authority-trust",
             Reads::from(SOURCE_VERSION, TARGET_VERSION),
         ),
     ]

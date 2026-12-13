@@ -2259,6 +2259,15 @@ impl Composition {
         } else {
             None
         };
+        // The ring the published authorities are signed with, never a token: on the same Host.
+        let authority_trust_keys = if authority_host {
+            Some(
+                permguard_offline::factories::authority_trust_keys_for(config, &opener)
+                    .context("opening the authority.trust key ring")?,
+            )
+        } else {
+            None
+        };
         // The rings the selected Planes sign under of their own (HX-3), each named under its Plane:
         // opened as the Host's are, so they rotate, journal, audit and answer `/host/v1/keys` like
         // them.
@@ -2272,6 +2281,7 @@ impl Composition {
                 &control_signing_keys,
                 &data_signing_keys,
                 &authority_tokens_keys,
+                &authority_trust_keys,
             ]
             .into_iter()
             .flatten()
@@ -3349,6 +3359,11 @@ impl Composition {
             let keys: Arc<dyn KeyManager> = keys;
             context = context.with_maintained_ring("authority-tokens", Arc::clone(&keys));
             host = host.ring(permguard_host::composition::AUTHORITY_TOKENS, keys);
+        }
+        if let Some(keys) = authority_trust_keys {
+            let keys: Arc<dyn KeyManager> = keys;
+            context = context.with_maintained_ring("authority-trust", Arc::clone(&keys));
+            host = host.ring(permguard_host::composition::AUTHORITY_TRUST, keys);
         }
         host = host.authority_trust(Arc::clone(&trust));
         if let Some(volume) = &volume {

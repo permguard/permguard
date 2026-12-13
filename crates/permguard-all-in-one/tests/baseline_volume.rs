@@ -576,7 +576,7 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
     assert_eq!(
         status
             .lines()
-            .filter(|line| line.contains("(idle)") && !line.starts_with("keys-authority-tokens"))
+            .filter(|line| line.contains("(idle)") && !line.starts_with("keys-authority-"))
             .count(),
         SUBSYSTEMS.len(),
         "{status}"

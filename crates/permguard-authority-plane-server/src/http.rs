@@ -28,8 +28,10 @@ use crate::wire;
 
 /// The token endpoint's path: where `Authorization: Basic` is the client's own credential.
 pub const TOKEN_PATH: &str = "/authority/v1/token";
-/// The key set every verifier fetches.
+/// The key sets every verifier fetches.
 pub const KEYS_PATH: &str = "/authority/v1/keys";
+/// The published authorities every Plane fetches.
+pub const AUTHORITIES_PATH: &str = "/authority/v1/authorities";
 /// The index of the status lists; each list is under it.
 pub const STATUS_LISTS_PATH: &str = "/authority/v1/status-lists";
 /// The trusted authorities, `AttestationService`'s REST side.
@@ -53,6 +55,7 @@ pub(crate) fn routes(served: Served) -> Router {
         .route("/.well-known/oauth-authorization-server", get(metadata))
         .route(TOKEN_PATH, post(token))
         .route(KEYS_PATH, get(keys))
+        .route(AUTHORITIES_PATH, get(authorities))
         .route(STATUS_LISTS_PATH, get(status_lists))
         .route(&format!("{STATUS_LISTS_PATH}/{{id}}"), get(status_list))
         .route("/authority/v1/tokens", get(list_tokens))
@@ -434,6 +437,21 @@ async fn keys(State(served): State<Served>) -> Response {
             response.headers_mut().insert(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("public, max-age=60"),
+            );
+            response
+        }
+        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+    }
+}
+
+async fn authorities(State(served): State<Served>) -> Response {
+    // A new document reads the authorities' table and signs: off the async workers.
+    match blocking(&served, Authority::authorities_document).await {
+        Ok(document) => {
+            let mut response = (StatusCode::OK, document).into_response();
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/jwt"),
             );
             response
         }
