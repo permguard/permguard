@@ -1095,6 +1095,20 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
                 &measure::MIRRORS,
                 &[(permguard_core::metrics::labels::OUTCOME, "timeout")],
             );
+            // As for a pull that failed: a damaged mirror is refused, and said so (BUG-0431).
+            if matches!(warm(context, served).await, Attempt::Damaged) {
+                warn!(
+                    event.name = "sync.mirror_timeout",
+                    component = COMPONENT,
+                    server = server,
+                    ledger = mirror.label().as_str(),
+                    deadline.seconds = context.deadline.as_secs(),
+                    "the mirror ran out of its deadline, and what it holds is damaged: it is \
+                     refused `ledger_damaged` until a round fetches it whole"
+                );
+
+                return Attempt::Damaged;
+            }
             warn!(
                 event.name = "sync.mirror_timeout",
                 component = COMPONENT,

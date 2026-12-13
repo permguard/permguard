@@ -1304,9 +1304,14 @@ mod tests {
     impl crate::Warm for Reading {
         fn warm(&self, mirror: &permguard_mirror::held::Mirror) -> crate::Warmed {
             let store = permguard_mirror::store::FsStore::new(&mirror.path);
-            match permguard_mirror::checkpoint::read(&store, "refs/main") {
-                Ok(Some(_)) => crate::Warmed::Ready { compiled: 0 },
-                Ok(None) => crate::Warmed::Empty,
+            let checkpoint = match permguard_mirror::checkpoint::read(&store, "refs/main") {
+                Ok(Some(checkpoint)) => checkpoint,
+                Ok(None) => return crate::Warmed::Empty,
+                Err(error) => return crate::Warmed::Damaged(error),
+            };
+            let head = Digest::parse(&checkpoint.head).expect("a head");
+            match permguard_mirror::pull::walk_local(&store, "objects", &head) {
+                Ok(_) => crate::Warmed::Ready { compiled: 0 },
                 Err(error) => crate::Warmed::Damaged(error),
             }
         }
@@ -1549,6 +1554,103 @@ mod tests {
                 .expect("reads")
                 .expect("switched");
             assert_eq!((state.head.clone(), state.counter), (head.clone(), 4));
+        }
+    }
+
+    /// [`reading_context`], its pulls abandoned after `deadline`.
+    fn reading_context_within(
+        root: &std::path::Path,
+        ring: &PinnedRing,
+        answer: &std::sync::Arc<Mutex<Answer>>,
+        deadline: std::time::Duration,
+    ) -> std::sync::Arc<super::super::round::Context> {
+        let mut context = std::sync::Arc::try_unwrap(reading_context(root, ring, answer))
+            .unwrap_or_else(|_| panic!("one"));
+        context.deadline = deadline;
+        std::sync::Arc::new(context)
+    }
+
+    /// `answer`, every negotiation stalled past a round's deadline.
+    fn stalling(answer: Answer) -> Answer {
+        Box::new(move |request: &MirrorRequest| {
+            if request.operation == MirrorOperation::NegotiatePull {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+            answer(request)
+        })
+    }
+
+    /// BUG-0431: a pull that runs out of its deadline on a damaged mirror — an object no longer
+    /// what its digest names, or a checkpoint that does not parse beside no journal state — is
+    /// reported damaged, as a pull that failed is, never as a mirror still served; one that runs
+    /// out on a whole mirror is not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pull_that_runs_out_of_its_deadline_on_a_damaged_mirror_reports_it_damaged() {
+        let key = keypair(1);
+        let ring = pinned(&key);
+        let set = Digest::from_raw(ring.key_set_digest);
+        let (objects, head) = closure();
+        let statement = statement(&head, COORDINATOR, ring.epoch, &set);
+        let signed = SignedHead::sign(&statement, &key, kid_of(&key).as_bytes())
+            .expect("signed")
+            .encode()
+            .expect("encoded");
+        let whole = || serving(signed.clone(), statement.clone(), objects.clone());
+        let deadline = std::time::Duration::from_millis(200);
+        let damaged = |outcome: &super::super::round::Outcome| {
+            outcome
+                .sources
+                .iter()
+                .flat_map(|source| source.damaged.clone())
+                .collect::<Vec<_>>()
+        };
+        let objects_of = |mirror: &std::path::Path| {
+            let mut files = Vec::new();
+            for fan in std::fs::read_dir(mirror.join("objects")).expect("the objects") {
+                for file in std::fs::read_dir(fan.expect("a fan").path()).expect("a fan") {
+                    files.push(file.expect("an object").path());
+                }
+            }
+            files
+        };
+
+        for case in [
+            "whole",
+            "an object damaged",
+            "a checkpoint that does not parse",
+        ] {
+            let root = scratch(&format!("round-timeout-{}", case.replace(' ', "-")));
+            let (mirror, label) = task_mirror(&root);
+            let answer = std::sync::Arc::new(Mutex::new(whole()));
+            match case {
+                "a checkpoint that does not parse" => {
+                    std::fs::create_dir_all(mirror.join("refs")).expect("the mirror");
+                    std::fs::write(mirror.join("refs/main"), b"garbage").expect("damaged");
+                }
+                _ => {
+                    let context = reading_context(&root, &ring, &answer);
+                    let outcome = super::super::round::run(context).await;
+                    assert_eq!(outcome.failed, 0, "{case}: {outcome:?}");
+                }
+            }
+            if case == "an object damaged" {
+                let object = objects_of(&mirror).into_iter().next().expect("an object");
+                let mut bytes = std::fs::read(&object).expect("the object");
+                let last = bytes.len() - 1;
+                bytes[last] ^= 1;
+                std::fs::write(&object, bytes).expect("damaged");
+            }
+
+            *answer.lock().expect("the script") = stalling(whole());
+            let context = reading_context_within(&root, &ring, &answer, deadline);
+            let outcome = super::super::round::run(context).await;
+            assert_eq!(outcome.failed, 1, "{case}: {outcome:?}");
+            let expected = if case == "whole" {
+                Vec::new()
+            } else {
+                vec![label.clone()]
+            };
+            assert_eq!(damaged(&outcome), expected, "{case}: {outcome:?}");
         }
     }
 
