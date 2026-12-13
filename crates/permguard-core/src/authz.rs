@@ -1825,6 +1825,31 @@ pub struct Presented<'a> {
     /// The identifiers the listener answers as: a token's `aud` is one of them, or the token is
     /// refused (`req1-iam-community.md` What a Plane checks, step 5).
     pub audiences: &'a [Identifier],
+    /// How the `Authorization` header carried the token: `Bearer`, or `DPoP` with a proof.
+    pub scheme: TokenScheme,
+    /// The request's DPoP proof (RFC 9449): the `DPoP` header on HTTP, the `dpop` metadata on gRPC.
+    pub dpop: Option<&'a str>,
+    /// The request a DPoP proof signs, when the transport knows it.
+    pub request: Option<RequestLine<'a>>,
+}
+
+/// How a request's `Authorization` header carries its access token (`req1-iam-community.md` Token
+/// profiles): `Bearer <JWT>` (RFC 6750) or `DPoP <JWT>` with a proof of the key (RFC 9449).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TokenScheme {
+    #[default]
+    Bearer,
+    Dpop,
+}
+
+/// The request a DPoP proof signs (`req1-iam-community.md` What a Plane checks): its method, `POST`
+/// on gRPC, and the path of its operation, which the Plane joins to its own public URL to compare
+/// with the proof's `htu`, never to what the request says its host was; on gRPC
+/// `/<service>/<method>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestLine<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
 }
 
 impl<'a> Presented<'a> {
@@ -1836,6 +1861,9 @@ impl<'a> Presented<'a> {
             bearer,
             profile: ListenerProfile::Tls,
             audiences: &[],
+            scheme: TokenScheme::Bearer,
+            dpop: None,
+            request: None,
         }
     }
 
@@ -1845,6 +1873,22 @@ impl<'a> Presented<'a> {
         Self {
             profile,
             audiences,
+            ..self
+        }
+    }
+
+    /// The same, with the scheme its token came under, its DPoP proof and the request it signs.
+    #[must_use]
+    pub fn proving(
+        self,
+        scheme: TokenScheme,
+        dpop: Option<&'a str>,
+        request: Option<RequestLine<'a>>,
+    ) -> Self {
+        Self {
+            scheme,
+            dpop,
+            request,
             ..self
         }
     }
