@@ -92,6 +92,21 @@ fn the_run_statements_are_the_bytes_the_independent_generator_computed() {
         successor.approval.map(|approval| approval.to_vec()),
         Some(hex(&v["successor"]["approval"]))
     );
+    // A statement written before BUG-0116 names no sealed watermark of its predecessor.
+    assert_eq!(successor.predecessor_sealed_seq, None);
+
+    // BUG-0116: an ordinary rollover's successor names how far its predecessor was sealed.
+    let rollover_payload = verified(&v, &hex(&v["rollover"]["cose_sign1"]));
+    assert_eq!(rollover_payload, hex(&v["rollover"]["payload"]));
+    let rollover = RunStatement::decode(&rollover_payload).expect("decodes");
+    assert_eq!(rollover.encode().expect("encodes"), rollover_payload);
+    assert_eq!(rollover.run_id, id(&v["rollover"]["run_id"]));
+    assert_eq!(rollover.predecessor, Some(end));
+    assert_eq!(rollover.approval, None);
+    assert_eq!(
+        rollover.predecessor_sealed_seq,
+        v["rollover"]["predecessor_sealed_seq"].as_u64()
+    );
 }
 
 #[test]

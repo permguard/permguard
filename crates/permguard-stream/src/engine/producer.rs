@@ -1172,6 +1172,7 @@ impl Physical {
             predecessor: None,
             fence,
             approval: None,
+            predecessor_sealed_seq: None,
         };
         let envelope = statement.sign(&context.operations)?;
         writer.journal.append(RUN_OPEN, &envelope)?;
@@ -1374,6 +1375,13 @@ impl Physical {
         let Some(run) = writer.run.clone() else {
             return Err(StreamError::Invalid("the stream holds no run".to_owned()));
         };
+        // How far the run that ends was sealed, signed into its successor: what proves it sealed
+        // while no later run has sealed a batch, so its batches removed are found (BUG-0116).
+        let sealed = writer
+            .state
+            .as_ref()
+            .filter(|state| state.run_id == run.statement.run_id)
+            .map_or(0, |state| state.signed_seq.min(run.last_seq));
         let statement = RunStatement {
             key: self.key.clone(),
             run_id: random_id()?,
@@ -1382,6 +1390,7 @@ impl Physical {
             predecessor: Some(run.end()),
             fence,
             approval,
+            predecessor_sealed_seq: (sealed > 0).then_some(sealed),
         };
         let envelope = statement.sign(&context.operations)?;
         let rolled = writer.complete_rollover(&run, envelope);

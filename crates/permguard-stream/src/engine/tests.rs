@@ -503,6 +503,347 @@ fn an_ended_runs_missing_batches_are_found_and_never_sealed_again() {
     let _ = second;
 }
 
+/// A producer writing each journal frame to its own segment, so a test rewrites one frame by
+/// rewriting one file; sealing under `data.attest` when `sealing`.
+fn one_frame_producer(host: &Host, sealing: bool) -> Producer<Text> {
+    let producer = host
+        .streams()
+        .with_segment_bytes(1)
+        .register_producer(descriptor(), Text)
+        .expect("registered");
+    if sealing {
+        producer
+            .with_signer(Arc::clone(&host.attest))
+            .expect("the descriptor's ring")
+    } else {
+        producer
+    }
+}
+
+/// Rewrites, in a journal of one frame a segment, each frame `change` answers new bytes for, its
+/// checksum recomputed as a holder of the volume can: how many it rewrote.
+fn rewrite_frames(records: &Path, mut change: impl FnMut(u16, &[u8]) -> Option<Vec<u8>>) -> usize {
+    let mut rewritten = 0;
+    for entry in std::fs::read_dir(records).expect("records") {
+        let path = entry.expect("entry").path();
+        let bytes = std::fs::read(&path).expect("a segment");
+        // header (48) | length u32 | kind u16 | claim u64 | payload | checksum (32)
+        if bytes.len() < 62 + 32 {
+            continue;
+        }
+        let kind = u16::from_be_bytes([bytes[52], bytes[53]]);
+        let claim = u64::from_be_bytes(bytes[54..62].try_into().expect("eight bytes"));
+        let Some(payload) = change(kind, &bytes[62..bytes.len() - 32]) else {
+            continue;
+        };
+        let mut segment = bytes[..48].to_vec();
+        segment.extend(
+            permguard_host::storage::journal::encode_frame(kind, claim, &payload).expect("a frame"),
+        );
+        std::fs::write(&path, segment).expect("rewritten");
+        rewritten += 1;
+    }
+    rewritten
+}
+
+/// A record group's payload with `from` replaced by `to` in its one record.
+fn altered_group(payload: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
+    let (first, records) = decode_group(payload).ok()?;
+    if records.len() != 1 || records[0] != from.as_bytes() {
+        return None;
+    }
+    encode_group(first, [to.as_bytes()]).ok()
+}
+
+/// BUG-0116: right after a `dr` restore, its successor still empty, an ended run whose batches
+/// went is a finding offline, through what the successor's signed statement says was sealed, and
+/// is never sealed again; a record altered in it is found through the same finding, its last
+/// record by content, and a successor's statement altered is found under the `host.operations`
+/// keys.
+#[test]
+fn an_ended_runs_batches_removed_while_its_successor_is_empty_are_found_and_never_sealed_again() {
+    let host = Host::new("ended-empty-successor");
+    let producer = one_frame_producer(&host, true);
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    producer.append(&ledger(1), &"b".to_owned()).expect("b");
+    producer.append(&ledger(1), &"c".to_owned()).expect("c");
+    sealed(producer.seal(&ledger(1), 2).expect("the first batch"));
+    sealed(producer.seal(&ledger(1), 2).expect("the second batch"));
+    drop(producer);
+    // The `dr` restore's rollover: the successor names how far its predecessor was sealed.
+    let restored = one_frame_producer(&host, false)
+        .succeed_restored()
+        .expect("restored");
+    assert_eq!(restored.rolled.len(), 1);
+    let successor = &restored.rolled[0];
+    assert_eq!(
+        successor.predecessor.map(|end| (end.run_id, end.last_seq)),
+        Some((first.run_id, 3))
+    );
+    assert_eq!(successor.predecessor_sealed_seq, Some(3));
+
+    let producer_dir = host.producer_dir(&ledger(1));
+    let keys = super::verify::Keys::from_document(
+        &host.attest.export_document().expect("the ring exports"),
+        DATA_ATTEST,
+    )
+    .expect("the keys");
+    let run_keys = super::verify::Keys::from_document(
+        &host.operations.export_document().expect("the ring exports"),
+        permguard_host::keys::ring::HOST_OPERATIONS,
+    )
+    .expect("the run keys")
+    .keys;
+    let check = |dir: &Path, run_keys: &[permguard_core::keys::Jwk]| {
+        super::verify::verify_directory_under(dir, &keys, run_keys, &[descriptor()])
+            .expect("checked")
+    };
+    let copy = |tag: &str| -> PathBuf {
+        let to = scratch(tag).join(producer_dir.file_name().expect("a name"));
+        copy_tree(&producer_dir, &to);
+        to
+    };
+    let missing = |report: &super::verify::Report| {
+        report.findings.iter().any(|finding| {
+            finding.contains(&hex(&first.run_id))
+                && finding.contains("sealed through 3, and its batches reach 0")
+        })
+    };
+    // As it is, it verifies; under the run keys the statements verify too.
+    let sound = check(&copy("empty-successor-sound"), &[]);
+    assert!(sound.sound(), "{}", sound.render());
+    assert!(
+        sound
+            .notes
+            .iter()
+            .any(|note| note.contains("no `host.operations` keys")),
+        "{}",
+        sound.render()
+    );
+    let sound = check(&copy("empty-successor-sound-run-keys"), &run_keys);
+    assert!(sound.sound(), "{}", sound.render());
+    assert!(
+        !sound
+            .notes
+            .iter()
+            .any(|note| note.contains("no `host.operations` keys")),
+        "{}",
+        sound.render()
+    );
+
+    // The ended run's batches removed: a finding naming it, the exit-2 path.
+    let removed = copy("empty-successor-removed");
+    std::fs::remove_dir_all(removed.join("batches").join(hex(&first.run_id))).expect("removed");
+    for run_keys in [&[][..], &run_keys[..]] {
+        let report = check(&removed, run_keys);
+        assert!(!report.sound(), "{}", report.render());
+        assert!(missing(&report), "{}", report.render());
+    }
+
+    // And a record in the middle of its range altered: the same finding names the run.
+    let altered = copy("empty-successor-altered");
+    std::fs::remove_dir_all(altered.join("batches").join(hex(&first.run_id))).expect("removed");
+    assert_eq!(
+        rewrite_frames(&altered.join("records"), |kind, payload| {
+            (kind == super::producer::RECORDS)
+                .then(|| altered_group(payload, "b", "x"))
+                .flatten()
+        }),
+        1
+    );
+    let report = check(&altered, &[]);
+    assert!(missing(&report), "{}", report.render());
+    // Its last record altered: found by content, against the digest the successor names.
+    let last = copy("empty-successor-last");
+    std::fs::remove_dir_all(last.join("batches").join(hex(&first.run_id))).expect("removed");
+    rewrite_frames(&last.join("records"), |kind, payload| {
+        (kind == super::producer::RECORDS)
+            .then(|| altered_group(payload, "c", "z"))
+            .flatten()
+    });
+    let report = check(&last, &[]);
+    assert!(
+        report.findings.iter().any(|finding| finding
+            .contains("record 3 is not the last one its successor's statement names")),
+        "{}",
+        report.render()
+    );
+
+    // The successor's statement altered by a holder of the volume, who cannot sign it again:
+    // under the run keys, a finding naming its frame.
+    let forged = copy("empty-successor-forged");
+    rewrite_frames(&forged.join("records"), |kind, payload| {
+        let statement = (kind == super::producer::RUN_OPEN)
+            .then(|| payload_of(payload))
+            .and_then(|bytes| RunStatement::decode(&bytes).ok())?;
+        statement.predecessor?;
+        let mut envelope = payload.to_vec();
+        let last = envelope.len() - 1;
+        envelope[last] ^= 0x01;
+        Some(envelope)
+    });
+    let report = check(&forged, &run_keys);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.contains("its run statement does not verify")),
+        "{}",
+        report.render()
+    );
+
+    // On the volume, the same removal and alteration: the Host does not seal the range again,
+    // says so on health, and keeps the run sealed through 3.
+    std::fs::remove_dir_all(producer_dir.join("batches").join(hex(&first.run_id)))
+        .expect("removed");
+    rewrite_frames(&records_dir(&producer_dir), |kind, payload| {
+        (kind == super::producer::RECORDS)
+            .then(|| altered_group(payload, "b", "x"))
+            .flatten()
+    });
+    let fresh = one_frame_producer(&host, true);
+    assert!(matches!(
+        fresh.seal(&ledger(1), 10),
+        Err(StreamError::Corruption(_))
+    ));
+    assert_eq!(
+        std::fs::read_dir(producer_dir.join("batches").join(hex(&first.run_id)))
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        0,
+        "not sealed again"
+    );
+    let refused = fresh.refused().expect("read");
+    assert!(
+        refused
+            .iter()
+            .any(|refusal| refusal.resource == ledger(1).to_string()
+                && refusal.state.starts_with("corrupt")),
+        "{refused:?}"
+    );
+    // Its pressure fails as corrupt: what holds the Plane's readiness on `/health` (AC2).
+    assert!(matches!(
+        fresh.measure_pressure(
+            &ledger(1),
+            PressureBounds {
+                max_bytes: u64::MAX,
+                max_age_secs: u64::MAX,
+            }
+        ),
+        Err(StreamError::Corruption(_))
+    ));
+    {
+        use permguard_host::api::streams::StreamReads as _;
+        let reads = super::reads::Reads::default()
+            .with(Arc::new(one_frame_producer(&host, true)) as Arc<dyn super::reads::Inspect>);
+        let frontier = reads
+            .frontier("data", "decisions", &ledger(1).to_string())
+            .expect("read")
+            .expect("served");
+        let ended = frontier
+            .producer
+            .iter()
+            .find(|run| run.run == hex(&first.run_id))
+            .expect("listed");
+        assert_eq!((ended.sealed, ended.last_seq), (3, 3), "{ended:?}");
+    }
+}
+
+/// BUG-0116: a successor's statement of an earlier release names no sealed watermark of its
+/// predecessor. Such a stream still verifies, opens and seals as before; its ended run's batches
+/// removed while every later run holds no sealed batch are noted unsealed, as before, and not
+/// found.
+#[test]
+fn a_successor_statement_of_an_earlier_release_verifies_as_before() {
+    let host = Host::new("earlier-successor");
+    let producer = one_frame_producer(&host, true);
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    producer.append(&ledger(1), &"b".to_owned()).expect("b");
+    sealed(producer.seal(&ledger(1), 10).expect("sealed"));
+    let successor = producer.rollover(&ledger(1), None).expect("rolled over");
+    assert_eq!(successor.predecessor_sealed_seq, Some(2));
+    drop(producer);
+    // The successor as an earlier release signed it: no `predecessor_sealed_seq`.
+    let earlier = RunStatement {
+        predecessor_sealed_seq: None,
+        ..successor.clone()
+    };
+    let envelope = earlier.sign(&host.operations).expect("signed");
+    let producer_dir = host.producer_dir(&ledger(1));
+    assert_eq!(
+        rewrite_frames(&records_dir(&producer_dir), |kind, payload| {
+            (kind == super::producer::RUN_OPEN
+                && RunStatement::decode(&payload_of(payload))
+                    .is_ok_and(|statement| statement.run_id == successor.run_id))
+            .then(|| envelope.clone())
+        }),
+        1
+    );
+    let dir = permguard_host::storage::Dir::open(&producer_dir).expect("the stream");
+    let mut state = super::state::State::decode(
+        &permguard_host::storage::write::read_view(
+            &dir,
+            "STATE",
+            permguard_host::storage::format::VIEW,
+        )
+        .expect("read")
+        .expect("held"),
+    )
+    .expect("decodes");
+    state.run_statement_digest = super::run::statement_digest(&envelope);
+    permguard_host::storage::write::replace_view(
+        &dir,
+        "STATE",
+        permguard_host::storage::format::VIEW,
+        &state.encode().expect("encodes"),
+    )
+    .expect("written");
+
+    let keys = super::verify::Keys::from_document(
+        &host.attest.export_document().expect("the ring exports"),
+        DATA_ATTEST,
+    )
+    .expect("the keys");
+    let run_keys = super::verify::Keys::from_document(
+        &host.operations.export_document().expect("the ring exports"),
+        permguard_host::keys::ring::HOST_OPERATIONS,
+    )
+    .expect("the run keys")
+    .keys;
+    let check = |dir: &Path| {
+        super::verify::verify_directory_under(dir, &keys, &run_keys, &[descriptor()])
+            .expect("checked")
+    };
+    let copy = |tag: &str| -> PathBuf {
+        let to = scratch(tag).join(producer_dir.file_name().expect("a name"));
+        copy_tree(&producer_dir, &to);
+        to
+    };
+    let report = check(&copy("earlier-sound"));
+    assert!(report.sound(), "{}", report.render());
+    assert_eq!((report.runs, report.batches, report.records), (2, 1, 2));
+    // What it cannot prove, as before: noted unsealed.
+    let removed = copy("earlier-removed");
+    std::fs::remove_dir_all(removed.join("batches").join(hex(&first.run_id))).expect("removed");
+    let report = check(&removed);
+    assert!(report.sound(), "{}", report.render());
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("2 record(s) past the last batch, not yet sealed")),
+        "{}",
+        report.render()
+    );
+
+    // It opens, and its successor seals as before.
+    let reopened = one_frame_producer(&host, true);
+    let next = reopened.append(&ledger(1), &"c".to_owned()).expect("c");
+    assert_eq!((next.run_id, next.seq), (successor.run_id, 1));
+    let (run, from, through, _) = sealed(reopened.seal(&ledger(1), 10).expect("sealed"));
+    assert_eq!((run, from, through), (successor.run_id, 1, 1));
+}
+
 /// BUG-0191: a run sealed through its end, then an ended run with no record, then a run with
 /// records: the seal moves past the empty run, in the same handle and without a restart.
 #[test]

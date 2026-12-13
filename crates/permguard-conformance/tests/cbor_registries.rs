@@ -2258,6 +2258,7 @@ fn stream_samples() -> Vec<Sample> {
         predecessor: None,
         fence: None,
         approval: None,
+        predecessor_sealed_seq: None,
     };
     let successor = RunStatement {
         run_id: [6; 16],
@@ -2268,6 +2269,7 @@ fn stream_samples() -> Vec<Sample> {
             epoch: 4,
         }),
         approval: Some([7; 32]),
+        predecessor_sealed_seq: Some(2),
         ..genesis.clone()
     };
     let state = State {

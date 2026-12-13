@@ -186,8 +186,13 @@ impl App {
                 what: KeysCommand::Export { directory },
             }) => self.export_keys(directory, out),
             Action::Named(Command::Streams {
-                what: StreamsCommand::Verify { directory, keys },
-            }) => verify_streams(directory, keys, out),
+                what:
+                    StreamsCommand::Verify {
+                        directory,
+                        keys,
+                        run_keys,
+                    },
+            }) => verify_streams(directory, keys, run_keys.as_deref(), out),
             Action::Named(Command::Volume {
                 what:
                     VolumeCommand::Claim {
@@ -314,9 +319,15 @@ fn acts_on_a_volume(action: &Action) -> Option<&'static str> {
     }
 }
 
-/// `streams verify <dir> --keys <file>` (WP-5.7c): the report, and a [`NegativeCheck`] when a
-/// check found an alteration.
-fn verify_streams(directory: &Path, keys: &Path, out: &mut dyn Write) -> Result<()> {
+/// `streams verify <dir> --keys <file> [--run-keys <file>]` (WP-5.7c): the report, and a
+/// [`NegativeCheck`] when a check found an alteration. The run statements are verified under the
+/// `host.operations` keys when given (BUG-0116).
+fn verify_streams(
+    directory: &Path,
+    keys: &Path,
+    run_keys: Option<&Path>,
+    out: &mut dyn Write,
+) -> Result<()> {
     let descriptors = [
         permguard_decisions::stream::descriptor(),
         permguard_events::stream::descriptor(),
@@ -332,9 +343,28 @@ fn verify_streams(directory: &Path, keys: &Path, out: &mut dyn Write) -> Result<
     let keys = permguard_stream::engine::verify::Keys::from_document(&text, descriptors[0].ring)
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("reading the keys in {}", keys.display()))?;
-    let report = permguard_stream::engine::verify::verify_directory(directory, &keys, &descriptors)
-        .map_err(|error| anyhow::anyhow!("{error}"))
-        .with_context(|| format!("checking the stream in {}", directory.display()))?;
+    let run_keys = match run_keys {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading the run keys in {}", path.display()))?;
+            permguard_stream::engine::verify::Keys::from_document(
+                &text,
+                permguard_host::keys::ring::HOST_OPERATIONS,
+            )
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("reading the run keys in {}", path.display()))?
+            .keys
+        }
+        None => Vec::new(),
+    };
+    let report = permguard_stream::engine::verify::verify_directory_under(
+        directory,
+        &keys,
+        &run_keys,
+        &descriptors,
+    )
+    .map_err(|error| anyhow::anyhow!("{error}"))
+    .with_context(|| format!("checking the stream in {}", directory.display()))?;
     writeln!(out, "{}", report.render()).context("writing the result")?;
     if !report.sound() {
         return Err(anyhow::Error::new(crate::command::NegativeCheck(format!(
