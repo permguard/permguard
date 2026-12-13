@@ -9,6 +9,65 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::identifier::{Tenant, TenantType};
+
+/// The token's permissions (RFC 9396, section 9.1): one element per selector, with its operations,
+/// and no role. A Plane authorizes from it alone; `scope` is only its projection.
+pub const AUTHORIZATION_DETAILS: &str = "authorization_details";
+
+/// The tenant of a principal or of a tenant's application: `{ "id": …, "type": … }`.
+pub const TENANT: &str = "permguard_tenant";
+
+/// How the token was obtained: the authority by `owner` and `id`, the SPIFFE `subject` when an
+/// SVID came, and the `method`. Informational: a Plane never decides from it.
+pub const ATTESTATION: &str = "permguard_attestation";
+
+/// The value of `permguard_tenant`: the tenant its `sub` names, and that tenant's type, which
+/// decides how far it reaches (`req1-iam-community.md` Tenants). A member a Plane does not know
+/// inside it informs and constrains nothing, so it is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TenantClaim {
+    pub id: Tenant,
+    pub r#type: TenantType,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TenantClaimForm {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+impl Serialize for TenantClaim {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        TenantClaimForm {
+            id: self.id.to_string(),
+            kind: self.r#type.as_str().to_owned(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for TenantClaim {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let form = TenantClaimForm::deserialize(deserializer)?;
+        let id = Tenant::parse(&form.id)
+            .ok_or_else(|| serde::de::Error::custom("permguard_tenant.id is not a tenant"))?;
+        let r#type = match form.kind.as_str() {
+            "administration" => TenantType::Administration,
+            "application" => TenantType::Application,
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "permguard_tenant.type is not administration or application",
+                ));
+            }
+        };
+        Ok(Self { id, r#type })
+    }
+}
+
 /// The claim that names the claims a Plane must enforce.
 pub const CRIT: &str = "permguard_crit";
 
@@ -81,6 +140,30 @@ pub fn check_crit(names: &[&str], holds: impl Fn(&str) -> bool) -> Result<(), Cr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permguard_tenant_reads_and_writes_its_id_and_type_and_ignores_what_it_does_not_know() {
+        let claim: TenantClaim = serde_json::from_value(serde_json::json!(
+            { "id": "application", "type": "application", "plan": "gold" }
+        ))
+        .expect("a tenant claim");
+        assert_eq!(claim.id, Tenant::Application);
+        assert_eq!(claim.r#type, TenantType::Application);
+        assert_eq!(
+            serde_json::to_value(claim).expect("written"),
+            serde_json::json!({ "id": "application", "type": "application" })
+        );
+        for refused in [
+            serde_json::json!({ "id": "Application", "type": "application" }),
+            serde_json::json!({ "id": "application", "type": "tenant" }),
+            serde_json::json!({ "id": "application" }),
+        ] {
+            assert!(
+                serde_json::from_value::<TenantClaim>(refused.clone()).is_err(),
+                "{refused}"
+            );
+        }
+    }
 
     #[test]
     fn permguard_crit_names_only_claims_the_token_holds_and_the_plane_enforces() {

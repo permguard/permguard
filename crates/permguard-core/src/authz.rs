@@ -49,7 +49,10 @@ use crate::AccessDenial;
 use crate::codes;
 use crate::identifier::{Identifier, Tenant};
 
-pub use claims::{CRIT, CritError, ENFORCED_CLAIMS, check_crit};
+pub use claims::{
+    ATTESTATION, AUTHORIZATION_DETAILS, CRIT, CritError, ENFORCED_CLAIMS, TENANT, TenantClaim,
+    check_crit,
+};
 pub use roles::{BUILT_IN_ROLES, Grantable, Role, Scope, ScopeError, ScopeReason, resolve};
 
 /// The operations this release's routes check, closed: a grant naming another is refused at
@@ -1754,6 +1757,19 @@ pub trait Authenticator: Send + Sync {
 /// transport attaches it to every request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListenerAuthenticates(pub bool);
+
+/// How the listener a request arrived on proves a caller's key (`req1-iam-community.md` Token
+/// profiles, Accept or refuse): the listener decides which proof a token's `cnf` needs, never the
+/// token. The transport attaches it to every request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenerProfile {
+    /// `client_auth: none`: TLS, a key proved by a DPoP proof (`cnf.jkt`); a token without `cnf`
+    /// only for a service account.
+    Tls,
+    /// `client_auth: attestation`: mTLS, a key proved by the certificate on the connection
+    /// (`cnf.x5t#S256`).
+    Attestation,
+}
 
 /// The first stage of every route's authorization, asked by the transport before a request's body
 /// or the names in its path are read (`2-security/8` Authorization): whether the actor holds
