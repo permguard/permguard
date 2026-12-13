@@ -381,37 +381,108 @@ fn test_the_volume_is_the_working_directory() {
     assert_eq!(Volume::of(&config).root(), root);
 }
 
+/// Opens `root`, made here before provisioning runs, to others: what provisioning must narrow.
 #[cfg(unix)]
-#[test]
-fn test_generated_material_is_readable_by_nobody_else() {
-    use std::os::unix::fs::PermissionsExt;
+fn open_to_others(root: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    for directory in [root.to_path_buf(), root.join("tls")] {
+        fs::create_dir_all(&directory).expect("the directory is created");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("opened");
+    }
+}
 
-    let root = volume("modes");
-    prepare(&generating(
+/// Opens `root`, made here before provisioning runs, to others: `Users` may read it and everything
+/// it will hold, as a folder of a shared machine may grant them.
+#[cfg(windows)]
+fn open_to_others(root: &Path) {
+    fs::create_dir_all(root).expect("the directory is created");
+    let granted = std::process::Command::new("icacls")
+        .arg(root)
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)R"])
+        .output()
+        .expect("icacls runs");
+    assert!(granted.status.success(), "{granted:?}");
+    assert!(
+        !permguard_owner_only::access_beyond_owner(root)
+            .expect("its access list reads")
+            .is_empty(),
+        "the volume is open to others before provisioning"
+    );
+}
+
+/// Asserts that `path` is its owner's alone: `0700` for a directory and `0600` for a file on Unix.
+#[cfg(unix)]
+fn assert_owner_only(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let metadata = fs::metadata(path).expect("it is there");
+    let mode = metadata.permissions().mode() & 0o777;
+    let expected = if metadata.is_dir() { 0o700 } else { 0o600 };
+    assert_eq!(mode, expected, "{} is {mode:o}", path.display());
+}
+
+/// Asserts that `path` is its owner's alone: an access list that grants nobody but the owner,
+/// `SYSTEM` and the Administrators on Windows.
+#[cfg(windows)]
+fn assert_owner_only(path: &Path) {
+    assert_eq!(
+        permguard_owner_only::access_beyond_owner(path).expect("its access list reads"),
+        Vec::<String>::new(),
+        "{} may be read by others",
+        path.display()
+    );
+}
+
+/// SEC-015, `req1-iam-community.md` The key is the identity: no private key is readable by anyone
+/// but its owner, on every platform. Every key provisioning writes (the local authority's, the
+/// server's, each space's attestation and the two people's) is its owner's alone, and so are the
+/// secret, the certificates and the revocation list beside them, and the directories that hold
+/// them, though the volume was open to others before: `0600` and `0700` on Unix, an access list
+/// granting the owner alone on Windows. `production` verifies every file of the volume private,
+/// and refused the server's own generated certificates when they were `0644`.
+#[test]
+fn sec_015_every_key_provisioning_writes_is_readable_by_its_owner_alone() {
+    use permguard_host::attestation::{
+        AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE, DEVELOPMENT_PEOPLE, HOST,
+    };
+
+    let root = volume("sec-015");
+    open_to_others(&root);
+    let config = generating(
         &root,
         &[
             ("PERMGUARD_PUBLIC_TLS_CERT", "tls/server.pem"),
             ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
         ],
-    ))
-    .expect("the volume is prepared");
+    );
+    prepare(&config).expect("the volume is prepared");
+    permguard_std::provision::prepare_host_attestation(
+        &config,
+        "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+    )
+    .expect("the Host's attestation");
 
-    // The certificates and the revocation list too: `production` verifies every file of the
-    // volume private, and refused the server's own generated certificates when they were 0644.
-    for private in [
-        "operations/secrets/audit-pseudonym",
-        "tls/server.key",
+    let mut files = vec![
         "tls/ca.key",
-        "tls/server.pem",
+        "tls/server.key",
         "tls/ca.pem",
         "tls/ca.crl",
-    ] {
-        let mode = fs::metadata(root.join(private))
-            .expect("the file is there")
-            .permissions()
-            .mode()
-            & 0o777;
-
-        assert_eq!(mode, 0o600, "{private} is {mode:o}");
+        "tls/server.pem",
+        "operations/secrets/audit-pseudonym",
+    ];
+    for (certificate, key) in [HOST, AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE]
+        .map(|space| space.development)
+        .into_iter()
+        .chain(DEVELOPMENT_PEOPLE.map(|person| person.development))
+    {
+        files.extend([key, certificate]);
     }
+    for file in files {
+        let path = root.join(file);
+        assert!(path.is_file(), "{file} was not generated");
+        assert_owner_only(&path);
+    }
+    for directory in ["tls", "operations", "operations/secrets"] {
+        assert_owner_only(&root.join(directory));
+    }
+    assert_owner_only(&root);
 }

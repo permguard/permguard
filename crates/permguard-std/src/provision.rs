@@ -55,8 +55,9 @@
 //! directory cannot run, and creating a directory grants no trust. Only the *material* inside
 //! `secrets/` and `tls/` is generated, and only when it is allowed.
 //!
-//! Everything it writes is `0600`, in directories that are `0700`. Nothing is ever overwritten: a
-//! file that exists is a file somebody meant to put there.
+//! Everything it writes is its owner's alone, on every platform: `0600`, in directories that are
+//! `0700`, on Unix; a protected access list granting the current user alone on Windows. Nothing is
+//! ever overwritten: a file that exists is a file somebody meant to put there.
 
 use permguard_core::encoding::hex;
 use std::fs;
@@ -614,18 +615,22 @@ fn write_whole(path: &Path, contents: &[u8]) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// Narrows permissions where the platform has them.
-#[cfg(unix)]
+/// Makes `path` its owner's alone on every platform (`req1-iam-community.md` The key is the
+/// identity, SEC-015): `mode` on Unix; on Windows, which has no mode, a protected access list
+/// granting the current user alone, which a directory hands down to everything it holds
+/// (`permguard-owner-only`).
 fn restrict(path: &Path, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
 
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-        .with_context(|| format!("restricting {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn restrict(_path: &Path, _mode: u32) -> Result<()> {
-    Ok(())
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .with_context(|| format!("restricting {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    permguard_owner_only::restrict_to_owner(path)
+        .with_context(|| format!("restricting {} to its owner", path.display()))
 }
 
 #[cfg(test)]

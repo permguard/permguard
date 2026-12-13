@@ -27,7 +27,7 @@ audit = []
 catalog = ["dep:ring", "dep:serde", "dep:serde_json", "dep:permguard-host"]
 keys = ["dep:ring", "dep:serde", "dep:serde_json", "dep:tokio", "dep:zeroize", "dep:permguard-host"]
 metrics = []
-provision = ["dep:rcgen", "dep:ring", "dep:permguard-host"]
+provision = ["dep:rcgen", "dep:ring", "dep:permguard-host", "dep:permguard-owner-only"]
 pseudonym = ["dep:hmac", "dep:sha2", "dep:zeroize"]
 secrets = []
 storage = []
@@ -38,6 +38,9 @@ permguard-core.workspace = true
 # The storage library: every temporary, rename, flush and torn-tail cut goes through it (WP-1.11).
 # The storage library, for the stores behind `audit`, `catalog`, `keys` and `provision` (WP-1.11).
 permguard-host = { workspace = true, optional = true }
+# The keys provisioning writes are their owner's alone on Windows too, as the mode makes them on
+# Unix (SEC-015).
+permguard-owner-only = { workspace = true, optional = true }
 tracing.workspace = true
 
 hmac = { workspace = true, optional = true }
