@@ -95,6 +95,8 @@ service KeyService {
   rpc ListKeyRings(ListKeyRingsRequest) returns (ListKeyRingsResponse);
   // `GET /host/v1/keys/{ring}`.
   rpc GetKeyRing(GetKeyRingRequest) returns (GetKeyRingResponse);
+  // `GET /host/v1/keys/{ring}/states`.
+  rpc GetKeyRingStates(GetKeyRingStatesRequest) returns (GetKeyRingStatesResponse);
   // `POST /host/v1/keys/{ring}/rotate`.
   rpc RotateKeyRing(RotateKeyRingRequest) returns (RotateKeyRingResponse);
   // `POST /host/v1/keys/{ring}/revoke/plan`.
@@ -920,6 +922,44 @@ message GetKeyRingResponse {
   // How long a client may cache the set, in seconds.
   uint32 cache_max_age = 5;
   repeated Jwk keys = 6;
+}
+
+// `GET /host/v1/keys/{ring}/states` (BUG-0439), under `keys.read`: where each key of a ring
+// stands, for an operator, beside the published set and never in it.
+message GetKeyRingStatesRequest {
+  string ring = 1;
+}
+message GetKeyRingStatesResponse {
+  string ring = 1;
+  uint64 epoch = 2;
+  // Each key prepublished, active, retired-public or revoked, oldest first.
+  repeated KeyState keys = 3;
+  // How many keys left the published set past their retention: counted, not listed.
+  uint64 archived = 4;
+  // The prepublished key past its window the activation gate holds back; absent when none.
+  HeldActivation held_activation = 5;
+}
+// One key of a ring and where it stands (BUG-0439).
+message KeyState {
+  string kid = 1;
+  // `prepublished`, `active`, `retired-public` or `revoked`.
+  string state = 2;
+  // RFC 3339; absent for `host.identity`.
+  optional string prepublished_at = 3;
+  // For a prepublished key, when it falls due to take over, RFC 3339.
+  optional string due_at = 4;
+  optional string activated_at = 5;
+  optional string retired_at = 6;
+  optional string revoked_at = 7;
+}
+// A prepublished key the activation gate holds back past its window (BUG-0439).
+message HeldActivation {
+  // The epoch whose pin the memberships do not hold yet.
+  uint64 epoch = 1;
+  // When the key fell due, RFC 3339.
+  string due_at = 2;
+  // The memberships it waits for, as UUID text.
+  repeated string waiting = 3;
 }
 
 // One public key as RFC 7517 defines it; the private half is never expressed.

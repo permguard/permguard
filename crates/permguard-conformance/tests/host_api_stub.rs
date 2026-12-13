@@ -46,6 +46,11 @@ const SHAPED: &[&str] = &[
     "KeyRingSummary",
     "GetKeyRingRequest",
     "GetKeyRingResponse",
+    // Where each key of a ring stands, for an operator (BUG-0439).
+    "GetKeyRingStatesRequest",
+    "GetKeyRingStatesResponse",
+    "KeyState",
+    "HeldActivation",
     "Jwk",
     "GetStatusResponse",
     "HostDegraded",

@@ -2141,7 +2141,7 @@ pub enum KeysAction {
         after_help = "Examples:\n  permguard host keys list\n  permguard --host-endpoint grpcs://host.example:9443 host keys list -o json"
     )]
     List,
-    /// Print one ring's public keys, epoch and binding.
+    /// Print one ring's public keys, epoch and binding, and beside them where each key stands.
     #[command(
         after_help = "Examples:\n  permguard host keys show host.operations\n  permguard host keys show data.attest -o json"
     )]

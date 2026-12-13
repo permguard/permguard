@@ -65,6 +65,7 @@ fn host_routes() -> Router<Served> {
         .route("/host/v1/keys", get(list_rings))
         .route("/host/v1/keys/bundle", get(key_bundle))
         .route("/host/v1/keys/{ring}", get(get_ring))
+        .route("/host/v1/keys/{ring}/states", get(ring_key_states))
         .route("/host/v1/keys/{ring}/rotate", post(rotate_ring))
         .route("/host/v1/keys/{ring}/revoke/plan", post(plan_key_revoke))
         .route("/host/v1/keys/{ring}/revoke/run", post(run_key_revoke))
@@ -550,6 +551,18 @@ async fn get_ring(State(served): State<Served>, Path(ring): Path<String>) -> Res
         }
         Err(refusal) => served.refuse(&refusal),
     }
+}
+
+async fn ring_key_states(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(ring): Path<String>,
+) -> Response {
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.ring_key_states(&actor, &ring),
+    )
 }
 
 async fn rotate_ring(

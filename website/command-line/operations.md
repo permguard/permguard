@@ -371,7 +371,7 @@ permguard host keys bundle export [OPTIONS] --resource <RESOURCE> --out <FILE>
 | Command         | What it does                                                                                         |
 | --------------- | ---------------------------------------------------------------------------------------------------- |
 | `list`          | lists the key rings the Host composes, with their epochs and key counts                              |
-| `show`          | prints one ring's public keys, epoch and binding                                                     |
+| `show`          | prints one ring's public keys, epoch and binding, and beside them where each key stands              |
 | `rotate`        | rotates a ring: its next key is prepublished, then activated                                         |
 | `revoke plan`   | plans a key's revocation, a terminal compromise transition, and writes its private confirmation file |
 | `revoke run`    | runs a planned key revocation                                                                        |
@@ -393,6 +393,11 @@ permguard host keys bundle export --resource plane/control/zone/z1 --out bundle.
 ```
 
 The bundle is the shape `ledgers import --bundle` and `backup verify --bundle` read.
+
+`show` prints the published set as a peer reads it, its `keys` carrying no state, and beside it `states`, read under `keys.read`.
+`states` lists each key `prepublished`, `active`, `retired-public` or `revoked` with when it changed, and for a prepublished key `due_at`, when it falls due to take over; archived keys are counted.
+On `host.operations` and `control.attest`, a prepublished key past `due_at` waits until every active membership pins its epoch: `held_activation` names the epoch and the memberships it waits for, as `host status` does under `degraded`.
+A caller without `keys.read` gets the published set alone, `states` `null`, and a warning.
 
 ## host audit
 

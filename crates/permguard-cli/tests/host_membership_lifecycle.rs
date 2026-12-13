@@ -1275,6 +1275,29 @@ fn the_host_operations_commands_answer_over_both_transports() {
             rotated["receipt"]["operation_id"].is_string(),
             "{scheme}: {rotated}"
         );
+        // BUG-0439: `show` prints each key's state beside the published set, which carries
+        // none: the successor prepublished, with when it falls due, beside the active key.
+        let shown = call(&["host", "keys", "show", "data.attest"]);
+        let states = shown["states"]["keys"].as_array().expect("key states");
+        let successor = states
+            .iter()
+            .find(|key| key["kid"] == new_kid.as_str())
+            .expect("the successor is listed");
+        assert_eq!(successor["state"], "prepublished", "{scheme}: {shown}");
+        assert!(successor["due_at"].is_string(), "{scheme}: {shown}");
+        assert_eq!(
+            states.iter().filter(|key| key["state"] == "active").count(),
+            1,
+            "{scheme}: {shown}"
+        );
+        assert!(
+            shown["keys"]
+                .as_array()
+                .expect("the published set")
+                .iter()
+                .all(|key| key.get("state").is_none()),
+            "{scheme}: {shown}"
+        );
         let retired = before
             .iter()
             .find(|kid| **kid != new_kid)

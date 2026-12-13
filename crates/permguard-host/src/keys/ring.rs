@@ -893,6 +893,12 @@ impl Ring {
         export_of(self.store.as_ref(), self.id)
     }
 
+    /// How long a key is published before it signs: when a prepublished key falls due to take
+    /// over, counted from its prepublication (BUG-0439).
+    pub fn publish_ahead(&self) -> Duration {
+        self.policy.publish_ahead
+    }
+
     /// The ring epoch: `0` before its first key.
     pub fn epoch(&self) -> u64 {
         // A store that cannot be read leaves the epoch as read: what a transition expects is

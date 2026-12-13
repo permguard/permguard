@@ -18,8 +18,9 @@ use permguard_host::api::backups::{
 use permguard_host::api::config::{Effective, PublicGrant, Setting};
 use permguard_host::api::gc::{GcPlanned, GcRan, PlanGc, RunGc};
 use permguard_host::api::keys::{
-    KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyView, PlanKeyRevoke, RingRotated, RingSummary,
-    RingView, Rings, RotateRing, RunKeyRevoke,
+    HeldActivationView, KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, KeyView,
+    PlanKeyRevoke, RingKeyStates, RingRotated, RingSummary, RingView, Rings, RotateRing,
+    RunKeyRevoke,
 };
 use permguard_host::api::plans::{ApprovalView, ApprovePlan, PlanApproved, PlanList, PlanView};
 use permguard_host::gc::{Entry, Kept, Report};
@@ -43,6 +44,8 @@ pub trait Operations {
     fn rings(&self) -> Result<Rings, Failure>;
     /// `GET /host/v1/keys/{ring}`, `KeyService.GetKeyRing`.
     fn ring(&self, ring: &str) -> Result<RingView, Failure>;
+    /// `GET /host/v1/keys/{ring}/states`, `KeyService.GetKeyRingStates` (BUG-0439).
+    fn ring_key_states(&self, ring: &str) -> Result<RingKeyStates, Failure>;
     /// `POST /host/v1/keys/{ring}/rotate`, `KeyService.RotateKeyRing`.
     fn rotate_ring(&self, ring: &str, request: &RotateRing) -> Result<RingRotated, Failure>;
     /// `POST /host/v1/keys/{ring}/revoke/plan`, `KeyService.PlanKeyRevoke`.
@@ -118,6 +121,10 @@ impl Operations for RestHost {
 
     fn ring(&self, ring: &str) -> Result<RingView, Failure> {
         self.get(&format!("/host/v1/keys/{}", segment(ring)?))
+    }
+
+    fn ring_key_states(&self, ring: &str) -> Result<RingKeyStates, Failure> {
+        self.get(&format!("/host/v1/keys/{}/states", segment(ring)?))
     }
 
     fn rotate_ring(&self, ring: &str, request: &RotateRing) -> Result<RingRotated, Failure> {
@@ -293,6 +300,34 @@ fn ring_in(answer: proto::GetKeyRingResponse) -> RingView {
     }
 }
 
+/// Where each key of a ring stands, as gRPC carries it (BUG-0439).
+#[cfg(feature = "grpc")]
+fn key_states_in(answer: proto::GetKeyRingStatesResponse) -> RingKeyStates {
+    RingKeyStates {
+        ring: answer.ring,
+        epoch: answer.epoch,
+        keys: answer
+            .keys
+            .into_iter()
+            .map(|key| KeyStateView {
+                kid: key.kid,
+                state: key.state,
+                prepublished_at: key.prepublished_at,
+                due_at: key.due_at,
+                activated_at: key.activated_at,
+                retired_at: key.retired_at,
+                revoked_at: key.revoked_at,
+            })
+            .collect(),
+        archived: answer.archived,
+        held_activation: answer.held_activation.map(|held| HeldActivationView {
+            epoch: held.epoch,
+            due_at: held.due_at,
+            waiting: held.waiting,
+        }),
+    }
+}
+
 #[cfg(feature = "grpc")]
 fn records_in(records: Vec<proto::AuditRecord>) -> Vec<AuditRecordView> {
     records
@@ -418,6 +453,21 @@ impl Operations for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(ring_in(answer))
+    }
+
+    fn ring_key_states(&self, ring: &str) -> Result<RingKeyStates, Failure> {
+        segment(ring)?;
+        let answer = self
+            .0
+            .run(
+                "GetKeyRingStates",
+                self.keys_client()
+                    .get_key_ring_states(proto::GetKeyRingStatesRequest {
+                        ring: ring.to_owned(),
+                    }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(key_states_in(answer))
     }
 
     fn rotate_ring(&self, ring: &str, request: &RotateRing) -> Result<RingRotated, Failure> {

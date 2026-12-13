@@ -1354,6 +1354,92 @@
         }
       }
     },
+    "/host/v1/keys/{ring}/states": {
+      "get": {
+        "operationId": "getKeyRingStates",
+        "summary": "Where each key of a ring stands",
+        "description": "Under `keys.read` on the Host (BUG-0439). The operator's view of a ring, beside its published set and never in it: what a peer verifies and pins, and the set's digest, stay `GET /host/v1/keys/{ring}`'s. Each key prepublished, active, retired-public or revoked, with when it changed and, for a prepublished key, when it falls due to take over; the archived keys counted; and the prepublished key past its window that the activation gate holds back, with the memberships that do not pin its epoch yet. `host.identity` answers its one active key.",
+        "parameters": [
+          {
+            "name": "ring",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ring id: `host.identity`, `host.operations`, `control.attest`, `data.attest` or `authority.tokens`.",
+            "x-grpc-field": "ring"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each key's state and the held activation, if any.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyRingStates"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No ring of that name is composed (`ring_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The ring could not be read (`ring_unreadable`), or the principal is over its bound (`principal_bound_exceeded`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.KeyService/GetKeyRingStates",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "keys",
+          "credential": "access token",
+          "operation": "keys.read",
+          "target": "host"
+        }
+      }
+    },
     "/host/v1/keys/{ring}/rotate": {
       "post": {
         "operationId": "rotateKeyRing",
@@ -6473,6 +6559,169 @@
         "additionalProperties": false,
         "description": "What `GET /host/v1/keys/{ring}` answers: one ring's public set with its digest and cache policy.",
         "x-grpc-message": "permguard.host.v1.GetKeyRingResponse"
+      },
+      "KeyRingStates": {
+        "type": "object",
+        "properties": {
+          "ring": {
+            "type": "string",
+            "description": "The ring id.",
+            "x-grpc-field": "ring"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The ring epoch.",
+            "x-grpc-field": "epoch"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyState"
+            },
+            "description": "Each key prepublished, active, retired-public or revoked, oldest first.",
+            "x-grpc-field": "keys"
+          },
+          "archived": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many keys left the published set past their retention: counted, not listed.",
+            "x-grpc-field": "archived"
+          },
+          "held_activation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HeldActivation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The prepublished key past its window that waits for memberships to pin its epoch while the active key goes on signing; `null` when none is held back.",
+            "x-grpc-field": "held_activation"
+          }
+        },
+        "required": [
+          "ring",
+          "epoch",
+          "keys",
+          "archived",
+          "held_activation"
+        ],
+        "additionalProperties": false,
+        "description": "What `GET /host/v1/keys/{ring}/states` answers: where each key of a ring stands, for an operator (BUG-0439).",
+        "x-grpc-message": "permguard.host.v1.GetKeyRingStatesResponse"
+      },
+      "KeyState": {
+        "type": "object",
+        "properties": {
+          "kid": {
+            "type": "string",
+            "description": "The key, `<ring>:<thumbprint>`.",
+            "x-grpc-field": "kid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "prepublished",
+              "active",
+              "retired-public",
+              "revoked"
+            ],
+            "description": "Where the key stands: published ahead of its turn, signing, retired and still published for verification, or revoked.",
+            "x-grpc-field": "state"
+          },
+          "prepublished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was published; `null` for `host.identity`, which its chain dates.",
+            "x-grpc-field": "prepublished_at"
+          },
+          "due_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "For a prepublished key, when its window ends and it falls due to take over; `null` otherwise.",
+            "x-grpc-field": "due_at"
+          },
+          "activated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it began to sign; `null` before.",
+            "x-grpc-field": "activated_at"
+          },
+          "retired_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it stopped signing; `null` before.",
+            "x-grpc-field": "retired_at"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was revoked; `null` unless revoked.",
+            "x-grpc-field": "revoked_at"
+          }
+        },
+        "required": [
+          "kid",
+          "state",
+          "prepublished_at",
+          "due_at",
+          "activated_at",
+          "retired_at",
+          "revoked_at"
+        ],
+        "additionalProperties": false,
+        "description": "One key of a ring and where it stands (BUG-0439).",
+        "x-grpc-message": "permguard.host.v1.KeyState"
+      },
+      "HeldActivation": {
+        "type": "object",
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The epoch whose pin the memberships do not hold yet.",
+            "x-grpc-field": "epoch"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the key fell due.",
+            "x-grpc-field": "due_at"
+          },
+          "waiting": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The memberships it waits for, as UUID text.",
+            "x-grpc-field": "waiting"
+          }
+        },
+        "required": [
+          "epoch",
+          "due_at",
+          "waiting"
+        ],
+        "additionalProperties": false,
+        "description": "A prepublished key the activation gate holds back past its window (BUG-0439).",
+        "x-grpc-message": "permguard.host.v1.HeldActivation"
       },
       "KeyBundlePage": {
         "type": "object",

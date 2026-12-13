@@ -3309,6 +3309,16 @@ const OPEN_ROUTES: &[(&str, Open, &str)] = &[
         "keys.read is public in this facade",
     ),
     (
+        "GET /host/v1/keys/{ring}/states",
+        Open::Public,
+        "keys.read is public in this facade",
+    ),
+    (
+        "permguard.host.v1.KeyService/GetKeyRingStates",
+        Open::Public,
+        "keys.read is public in this facade",
+    ),
+    (
         "permguard.host.v1.KeyService/GetKeyBundle",
         Open::Public,
         "keys.read is public in this facade",

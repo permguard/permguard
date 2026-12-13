@@ -101,6 +101,10 @@ is cut.
 - **A held key activation names the memberships it waits for.**
   A prepublished key of a pinned ring past its window waits until every membership holds its pin, and only an INFO line without names said so.
   `host status` now lists `keys.<ring>.activation` under `degraded` with the epoch, when it fell due and the memberships that have not pinned it, and `host.keys.activation_held` carries them in `memberships`; the entry clears once the key takes over (BUG-0439).
+- **`host keys show` says where each key of a ring stands.**
+  The ring's view was its published set alone, bare JWKs, so an operator could not tell the active key from a prepublished one past its time, nor see a retired or revoked key.
+  `GET /host/v1/keys/{ring}/states`, `KeyService.GetKeyRingStates` under `keys.read`, answers each key `prepublished`, `active`, `retired-public` or `revoked` with its times, a prepublished key's `due_at`, the archived keys counted, and the held activation with the memberships it waits for.
+  `host keys show` prints it as `states` beside the published set, which, like its digest, carries no state and is what peers verify as before; a caller without `keys.read` gets the set and a warning (BUG-0439).
 - **A Host running both Planes reads its first decisions once.**
   The local `decisions.ship` task, first to cover a stream whose first run no membership fenced, rolled that run over and carried its records into its own run, while it reads every run, so its Control Plane, `decisions list`, `decisions export` and Permguard Admin showed each of those decisions twice.
   The local task no longer carries a run it reads itself; a membership's task still carries one, as before (BUG-0408).
