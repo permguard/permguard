@@ -37,22 +37,30 @@ control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/push/negotiate
 control,policy (notp),GET,/notp/v1/zones/{zone}/ledgers/{ledger}/refs/{name},access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
 control,public keys,GET,/control-plane/v1/keys,no,,
 control,public keys,GET,/control-plane/v1/ring-statement,no,,
-authority,access keys,GET,/authority/v1/service-accounts/{name}/keys,access token,accounts.read,plane/authority
-authority,access keys,POST,/authority/v1/service-accounts/{name}/keys,access token,accounts.write,plane/authority
-authority,access keys,DELETE,/authority/v1/service-accounts/{name}/keys/{access_key},access token,accounts.write,plane/authority
+authority,access keys,GET,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,accounts.read,plane/authority/tenant/<tenant>
+authority,access keys,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,accounts.write,plane/authority/tenant/<tenant>
+authority,access keys,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key},access token,accounts.write,plane/authority/tenant/<tenant>
+authority,attestations,GET,/authority/v1/attestations,access token,attestations.read,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,GET,/authority/v1/attestations/{id},access token,attestations.read,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,PUT,/authority/v1/attestations/{id},access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations/{id}:disable,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations/{id}:enable,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations/{id}:retire,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations:apply,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,GET,/authority/v1/attestations:export,access token,attestations.read,plane/authority | plane/authority/tenant/<tenant>
 authority,discovery,GET,/.well-known/oauth-authorization-server,no,,
-authority,scopes,GET,/authority/v1/service-accounts/{name}/scopes,access token,accounts.read,plane/authority
-authority,scopes,PUT,/authority/v1/service-accounts/{name}/scopes,access token,accounts.write,plane/authority
 authority,service accounts,GET,/authority/v1/service-accounts,access token,accounts.read,plane/authority
-authority,service accounts,POST,/authority/v1/service-accounts,access token,accounts.write,plane/authority
-authority,service accounts,GET,/authority/v1/service-accounts/{name},access token,accounts.read,plane/authority
-authority,service accounts,PATCH,/authority/v1/service-accounts/{name},access token,accounts.write,plane/authority
-authority,service accounts,DELETE,/authority/v1/service-accounts/{name},access token,accounts.write,plane/authority
-authority,service accounts,POST,/authority/v1/service-accounts/{name}/resume,access token,accounts.write,plane/authority
-authority,service accounts,POST,/authority/v1/service-accounts/{name}/suspend,access token,accounts.write,plane/authority
+authority,service accounts,GET,/authority/v1/tenants/{tenant}/service-accounts,access token,accounts.read,plane/authority/tenant/<tenant>
+authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts,access token,accounts.write,plane/authority/tenant/<tenant>
+authority,service accounts,GET,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,accounts.read,plane/authority/tenant/<tenant>
+authority,service accounts,PATCH,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,accounts.write,plane/authority/tenant/<tenant>
+authority,service accounts,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,accounts.write,plane/authority/tenant/<tenant>
+authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/resume,access token,accounts.write,plane/authority/tenant/<tenant>
+authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/suspend,access token,accounts.write,plane/authority/tenant/<tenant>
 authority,tokens,GET,/authority/v1/keys,no,,
 authority,tokens,GET,/authority/v1/status-lists,no,,
 authority,tokens,GET,/authority/v1/status-lists/{id},no,,
+authority,tokens,GET,/authority/v1/tenants/{tenant}/service-accounts/{name}/tokens,access token,tokens.read,plane/authority/tenant/<tenant>
 authority,tokens,POST,/authority/v1/token,access key and secret key,,
 authority,tokens,GET,/authority/v1/tokens,access token,tokens.read,plane/authority
 authority,tokens,POST,/authority/v1/tokens/{jti}/revoke,access token,tokens.revoke,plane/authority

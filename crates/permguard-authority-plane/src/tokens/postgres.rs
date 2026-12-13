@@ -1,24 +1,26 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The PostgreSQL backend of [`TokenStore`]: a row a token, a row a list, the scopes of a token
-//! beside it.
+//! The PostgreSQL backend of [`TokenStore`]: a row a token, a row a list, the elements of a
+//! token beside it.
 //!
 //! | Rule of the contract                              | Kept by                                        |
 //! | ------------------------------------------------- | ---------------------------------------------- |
-//! | an entry is never drawn again in its list         | the unique key of a list's entries             |
-//! | one list is open                                  | a unique index on the open list                |
+//! | an entry is never drawn again in its list         | the list's counter, and the unique key of its entries |
+//! | up to [`OPEN_LISTS`] lists are open               | the count read before a list is opened         |
 //! | `INVALID` is terminal                             | the statement that changes a status            |
 //! | a list's tokens are forgotten with it             | the tokens' foreign key                        |
 //! | the revision rises with every change              | one row, raised in the transaction of a change |
 //!
 //! A list is not kept as its bits: it is the status of the tokens that drew its entries, read
-//! when the list is asked for. Every change raises the tokens' revision row, so the changes of
-//! the tokens are applied one after another, in the order the revision gives them: a list's
-//! `changed_at` is never behind a change another transaction committed first.
+//! when the list is asked for. Every change of a status raises the tokens' revision row, so those
+//! changes are applied one after another: a list's `changed_at` is never behind a change another
+//! transaction committed first. An issue raises nothing: it draws from a list's counter, so issues
+//! on different lists never meet, and run side by side under the issuing row its caller holds in
+//! share mode (`req1-iam-community.md` Rights).
 //!
-//! Nothing is kept in memory. A token is issued inside the unit of work its caller holds the
-//! subsystem in (decision E26), and a status is changed inside the operation's transaction.
+//! Nothing is kept in memory. A token is issued inside the unit of work its caller holds, and a
+//! status is changed inside the operation's transaction.
 
 use std::collections::BTreeMap;
 
@@ -31,7 +33,7 @@ use permguard_objects::status_list::{ENTRIES, StatusList};
 use permguard_postgres::{Database, DbError, Failure, SqlError, Unit};
 
 use super::files::random;
-use super::{BITS, IssuedToken, ListView, OPEN_UNTIL, TokenDraft, TokenError, TokenStore, status};
+use super::{BITS, IssuedToken, ListView, OPEN_LISTS, TokenDraft, TokenError, TokenStore, status};
 
 /// The tokens of one database.
 #[derive(Debug, Clone)]
@@ -78,7 +80,7 @@ fn raise(unit: &Unit) -> Result<i64, SqlError> {
         .get(0))
 }
 
-/// The tokens `condition` selects, newest first, each with its scopes in their order.
+/// The tokens `condition` selects, newest first, each with its elements in their order.
 fn tokens(
     unit: &Unit,
     condition: &str,
@@ -86,12 +88,13 @@ fn tokens(
 ) -> Result<Vec<IssuedToken>, Failure<TokenError>> {
     let rows = unit.query(
         &format!(
-            "SELECT t.jti, t.list_id, t.entry, t.account, t.access_key, t.issued_at,
-                    t.expires_at, t.status, s.operations, s.selector
+            "SELECT t.jti, t.list_id, t.entry, t.subject, t.access_key, t.audience, t.authority,
+                    t.anchor, t.certificate, t.key, t.issued_at, t.expires_at, t.status,
+                    d.actions, d.selector
              FROM permguard_authority_tokens t
-             LEFT JOIN permguard_authority_token_scopes s ON s.jti = t.jti
+             LEFT JOIN permguard_authority_token_details d ON d.jti = t.jti
              WHERE {condition}
-             ORDER BY t.jti DESC, s.position"
+             ORDER BY t.jti DESC, d.position"
         ),
         parameters,
     )?;
@@ -99,30 +102,80 @@ fn tokens(
     for row in rows {
         let jti = id(row.get(0), "a token's id")?;
         if found.last().is_none_or(|last| last.jti != jti) {
-            found.push(IssuedToken {
-                jti,
-                list_id: id(row.get(1), "a list's id")?,
-                index: u64::try_from(row.get::<_, i32>(2)).map_err(|_| held_wrong("an entry"))?,
-                account: row.get(3),
+            let draft = TokenDraft {
+                subject: row.get(3),
                 access_key: row.get(4),
-                scopes: Vec::new(),
-                issued_at: unsigned(row.get(5), "a time")?,
-                expires_at: unsigned(row.get(6), "a time")?,
-                status: u8::try_from(row.get::<_, i16>(7)).map_err(|_| held_wrong("a status"))?,
-            });
+                audience: row.get(5),
+                details: Vec::new(),
+                authority: row.get(6),
+                anchor: row.get(7),
+                certificate: row.get(8),
+                key: row.get(9),
+                expires_at: unsigned(row.get(11), "a time")?,
+            };
+            let mut token = IssuedToken::of(
+                draft,
+                jti,
+                id(row.get(1), "a list's id")?,
+                u64::try_from(row.get::<_, i32>(2)).map_err(|_| held_wrong("an entry"))?,
+                unsigned(row.get(10), "a time")?,
+            );
+            token.status =
+                u8::try_from(row.get::<_, i16>(12)).map_err(|_| held_wrong("a status"))?;
+            found.push(token);
         }
-        if let (Some(operations), Some(selector), Some(token)) = (
-            row.get::<_, Option<Vec<String>>>(8),
-            row.get::<_, Option<String>>(9),
+        if let (Some(actions), Some(selector), Some(token)) = (
+            row.get::<_, Option<Vec<String>>>(13),
+            row.get::<_, Option<String>>(14),
             found.last_mut(),
         ) {
-            token.scopes.push(AuthorizationDetail {
-                actions: operations.into_iter().collect(),
+            token.details.push(AuthorizationDetail {
+                actions: actions.into_iter().collect(),
                 selector: Selector::parse(&selector).map_err(|_| held_wrong("a selector"))?,
             });
         }
     }
     Ok(found)
+}
+
+/// Writes `token`'s row and its elements.
+fn insert(unit: &Unit, token: &IssuedToken) -> Result<(), Failure<TokenError>> {
+    let entry = i32::try_from(token.index)
+        .map_err(|_| Failure::Refused(TokenError::Invalid("an entry".into())))?;
+    unit.execute(
+        "INSERT INTO permguard_authority_tokens
+             (jti, list_id, entry, subject, access_key, audience, authority, anchor,
+              certificate, key, issued_at, expires_at, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+        &[
+            &token.jti.as_slice(),
+            &token.list_id.as_slice(),
+            &entry,
+            &token.subject,
+            &token.access_key,
+            &token.audience,
+            &token.authority,
+            &token.anchor,
+            &token.certificate,
+            &token.key,
+            &kept(token.issued_at)?,
+            &kept(token.expires_at)?,
+            &i16::from(token.status),
+        ],
+    )?;
+    for (position, detail) in token.details.iter().enumerate() {
+        unit.execute(
+            "INSERT INTO permguard_authority_token_details (jti, position, actions, selector)
+             VALUES ($1, $2, $3, $4)",
+            &[
+                &token.jti.as_slice(),
+                &(position as i32),
+                &detail.actions.iter().cloned().collect::<Vec<String>>(),
+                &detail.selector.to_string(),
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 impl PostgresTokens {
@@ -165,36 +218,7 @@ impl PostgresTokens {
                 )?;
             }
             for token in &exported.tokens {
-                let entry = i32::try_from(token.index)
-                    .map_err(|_| Failure::Refused(TokenError::Invalid("an entry".into())))?;
-                unit.execute(
-                    "INSERT INTO permguard_authority_tokens
-                         (jti, list_id, entry, account, access_key, issued_at, expires_at, status)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-                    &[
-                        &token.jti.as_slice(),
-                        &token.list_id.as_slice(),
-                        &entry,
-                        &token.account,
-                        &token.access_key,
-                        &kept(token.issued_at)?,
-                        &kept(token.expires_at)?,
-                        &i16::from(token.status),
-                    ],
-                )?;
-                for (position, scope) in token.scopes.iter().enumerate() {
-                    unit.execute(
-                        "INSERT INTO permguard_authority_token_scopes
-                             (jti, position, operations, selector)
-                         VALUES ($1, $2, $3, $4)",
-                        &[
-                            &token.jti.as_slice(),
-                            &(position as i32),
-                            &scope.actions.iter().cloned().collect::<Vec<String>>(),
-                            &scope.selector.to_string(),
-                        ],
-                    )?;
-                }
+                insert(unit, token)?;
             }
             for (operation, revision, named) in &exported.operations {
                 unit.execute(
@@ -239,105 +263,68 @@ impl TokenStore for PostgresTokens {
                 "a token expires after it is issued".to_owned(),
             ));
         }
-        if draft.scopes.is_empty() {
-            return Err(TokenError::Invalid("a token carries a scope".to_owned()));
+        if draft.details.is_empty() {
+            return Err(TokenError::Invalid("a token carries an element".to_owned()));
         }
         self.within(|unit| {
-            // The revision row first: every change of the tokens takes it, so this one reads the
-            // open list as the change before it left it.
-            let mut revision = raise(unit)?;
-            let open = unit.query_opt(
-                "SELECT list_id FROM permguard_authority_lists WHERE open AND drawn < $1",
-                &[&(OPEN_UNTIL as i32)],
-            )?;
-            let list_id = match open {
-                Some(row) => id(row.get(0), "a list's id")?,
-                None => {
-                    let list_id = uuid_v7(
-                        now.saturating_mul(1000),
-                        random().map_err(Failure::Refused)?,
-                    );
-                    unit.execute(
-                        "UPDATE permguard_authority_lists SET open = false WHERE open",
+            let open = unit
+                .query(
+                    "SELECT list_id FROM permguard_authority_lists WHERE open ORDER BY list_id",
+                    &[],
+                )?
+                .into_iter()
+                .map(|row| id(row.get(0), "a list's id"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let list_id = if open.len() < OPEN_LISTS {
+                let list_id = uuid_v7(
+                    now.saturating_mul(1000),
+                    random().map_err(Failure::Refused)?,
+                );
+                let revision: i64 = unit
+                    .query_one(
+                        "SELECT revision FROM permguard_authority_revisions WHERE store = 'tokens'",
                         &[],
-                    )?;
-                    unit.execute(
-                        "INSERT INTO permguard_authority_lists
-                             (list_id, open, drawn, latest_expiry, changed_at)
-                         VALUES ($1, true, 0, 0, $2)",
-                        &[&list_id.as_slice(), &revision],
-                    )?;
-                    // Opening the list is a change of its own, as the token is.
-                    revision = raise(unit)?;
-                    list_id
-                }
+                    )?
+                    .get(0);
+                unit.execute(
+                    "INSERT INTO permguard_authority_lists
+                         (list_id, open, drawn, latest_expiry, changed_at)
+                     VALUES ($1, true, 0, 0, $2)",
+                    &[&list_id.as_slice(), &revision],
+                )?;
+                list_id
+            } else {
+                let pick = u32::from_le_bytes(random().map_err(Failure::Refused)?) as usize;
+                open[pick % open.len()]
             };
-            let _ = revision;
+            // The next of the list's counter: the list's row is the only one two issues on one
+            // list both write.
+            let index: i32 = unit
+                .query_one(
+                    "UPDATE permguard_authority_lists
+                     SET drawn = drawn + 1, open = drawn + 1 < $2,
+                         latest_expiry = GREATEST(latest_expiry, $3)
+                     WHERE list_id = $1 RETURNING drawn - 1",
+                    &[
+                        &list_id.as_slice(),
+                        &(ENTRIES as i32),
+                        &kept(draft.expires_at)?,
+                    ],
+                )?
+                .get(0);
             let jti = uuid_v7(
                 now.saturating_mul(1000),
                 random().map_err(Failure::Refused)?,
             );
-            // Drawn at random among the free entries; a bound of draws keeps a failing random
-            // source from spinning. An entry already drawn in the list writes nothing.
-            let mut drawn = None;
-            for _ in 0..256 {
-                let candidate =
-                    (u32::from_le_bytes(random().map_err(Failure::Refused)?) as usize) % ENTRIES;
-                let written = unit.execute(
-                    "INSERT INTO permguard_authority_tokens
-                         (jti, list_id, entry, account, access_key, issued_at, expires_at, status)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, 0)
-                     ON CONFLICT (list_id, entry) DO NOTHING",
-                    &[
-                        &jti.as_slice(),
-                        &list_id.as_slice(),
-                        &(candidate as i32),
-                        &draft.account,
-                        &draft.access_key,
-                        &kept(now)?,
-                        &kept(draft.expires_at)?,
-                    ],
-                )?;
-                if written == 1 {
-                    drawn = Some(candidate);
-                    break;
-                }
-            }
-            let index = drawn.ok_or_else(|| {
-                Failure::Refused(TokenError::Invalid(
-                    "no free entry was drawn in 256 tries".to_owned(),
-                ))
-            })?;
-            unit.execute(
-                "UPDATE permguard_authority_lists
-                 SET drawn = drawn + 1, latest_expiry = GREATEST(latest_expiry, $2)
-                 WHERE list_id = $1",
-                &[&list_id.as_slice(), &kept(draft.expires_at)?],
-            )?;
-            for (position, scope) in draft.scopes.iter().enumerate() {
-                unit.execute(
-                    "INSERT INTO permguard_authority_token_scopes
-                         (jti, position, operations, selector)
-                     VALUES ($1, $2, $3, $4)",
-                    &[
-                        &jti.as_slice(),
-                        &(position as i32),
-                        &scope.actions.iter().cloned().collect::<Vec<String>>(),
-                        &scope.selector.to_string(),
-                    ],
-                )?;
-            }
-            Ok(IssuedToken {
+            let token = IssuedToken::of(
+                draft.clone(),
                 jti,
                 list_id,
-                index: index as u64,
-                account: draft.account.clone(),
-                access_key: draft.access_key.clone(),
-                scopes: draft.scopes.clone(),
-                issued_at: now,
-                expires_at: draft.expires_at,
-                status: status::VALID,
-            })
+                u64::try_from(index).map_err(|_| held_wrong("an entry"))?,
+                now,
+            );
+            insert(unit, &token)?;
+            Ok(token)
         })
     }
 
@@ -606,30 +593,32 @@ mod tests {
         });
     }
 
-    /// E26 between instances: a token is issued in the unit of work its caller holds the
-    /// subsystem in, and a suspension ends the account's tokens in its own operation, under the
-    /// same subsystem. Whichever instance each reached and however they met, no token of a
-    /// suspended account is left valid.
+    /// SEC-044 between instances: a token is issued in a transaction that takes the issuing row
+    /// in share mode, the account read and the token recorded in it, and a suspension raises the
+    /// row in its own operation, which ends the account's tokens. Whichever instance each
+    /// reached and however they met, no token of a suspended account is left valid.
     #[test]
-    fn a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql() {
+    fn sec_044_a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql() {
         use std::sync::Barrier;
 
         use permguard_core::authz::{Selector, operations};
+        use permguard_core::identifier::Tenant;
         use permguard_host::composition::MutationHandle;
         use permguard_host::operations::journal::Initiator;
         use permguard_host::operations::mutation::{Applied, Begin, Failure, MutationError};
         use permguard_postgres::testing::{config, scratch};
 
         use crate::accounts::postgres::PostgresAccounts;
-        use crate::accounts::{Account, AccountStore as _, Status};
+        use crate::accounts::{Account, AccountStore as _, Status, key_of};
+        use crate::issuing::Issuing;
 
-        let test =
-            "a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql";
+        let test = "sec_044_a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql";
         let Some(server) = server(test) else {
             return;
         };
         let case = scratch(&server);
-        // Two instances: connections, stores and an engine each, over one database.
+        // Two instances: connections, stores, the issuing row and an engine each, over one
+        // database.
         let instance = || {
             let database = Database::connect(config(&server, Some(case.schema.clone()), 4))
                 .expect("an instance connects");
@@ -637,10 +626,11 @@ mod tests {
                 PostgresAccounts::new(database.clone()),
                 PostgresTokens::new(database.clone()),
                 MutationHandle::over(
-                    Arc::new(permguard_postgres::testing::engine(database)),
+                    Arc::new(permguard_postgres::testing::engine(database.clone())),
                     crate::accounts::DOMAIN,
                 )
                 .in_subsystem(crate::PLANE),
+                Issuing::Database(database),
             )
         };
         let (issuer, suspender) = (instance(), instance());
@@ -652,47 +642,53 @@ mod tests {
         const NOW: u64 = 1_800_000_000;
         for round in 0..ROUNDS {
             let name = format!("billing-{round}");
+            let key = key_of(Tenant::Application, &name);
             issuer
                 .0
                 .create(
                     None,
-                    Account::new(&name, "", vec![scope.clone()], NOW),
+                    Account::new(Tenant::Application, &name, "", NOW),
                     "t",
                     NOW,
                 )
                 .expect("an account");
             let barrier = Barrier::new(2);
             std::thread::scope(|threads| {
-                // One instance issues a token, the account read and the token recorded as one
-                // step under the subsystem.
+                // One instance issues a token, the account read and the token recorded in one
+                // transaction holding the row in share mode.
                 threads.spawn(|| {
                     barrier.wait();
-                    let (accounts, tokens, handle) = &issuer;
-                    let _ = handle.consistent(|| {
-                        let account = accounts.get(&name).expect("read").expect("held");
+                    let (accounts, tokens, _, issuing) = &issuer;
+                    let _ = issuing.share(|| {
+                        let account = accounts.get(&key).map_err(|error| error.to_string())?;
+                        let account = account.ok_or("gone")?;
                         // Long enough for the suspension to end between the read and the
-                        // issue, were the subsystem not held from the one to the other.
+                        // issue, were the row not held from the one to the other.
                         std::thread::sleep(std::time::Duration::from_millis(40));
                         if account.status == Status::Active {
                             tokens
                                 .issue(
                                     TokenDraft {
-                                        account: name.clone(),
+                                        subject: name.clone(),
                                         access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                                        scopes: vec![scope.clone()],
+                                        audience: "permguard://acme.com/global/x/data-plane/y"
+                                            .to_owned(),
+                                        details: vec![scope.clone()],
                                         expires_at: NOW + 600,
+                                        ..TokenDraft::default()
                                     },
                                     NOW,
                                 )
-                                .expect("issued");
+                                .map_err(|error| error.to_string())?;
                         }
+                        Ok::<(), String>(())
                     });
                 });
-                // The other suspends the account and ends its tokens, in one operation, run
-                // again while the database could not serialize it.
+                // The other suspends the account and ends its tokens, in one operation that
+                // raises the row, run again while the database could not serialize it.
                 threads.spawn(|| {
                     barrier.wait();
-                    let (accounts, tokens, handle) = &suspender;
+                    let (accounts, tokens, handle, issuing) = &suspender;
                     loop {
                         let ended = handle.run_checked::<(), String>(
                             Begin {
@@ -705,10 +701,11 @@ mod tests {
                             },
                             || Ok(()),
                             |applying| {
+                                issuing.raise().map_err(Failure::Indeterminate)?;
                                 accounts
                                     .update(
                                         Some(applying),
-                                        &name,
+                                        &key,
                                         &|held| {
                                             Ok(Account {
                                                 status: Status::Suspended,
@@ -722,7 +719,7 @@ mod tests {
                                 tokens
                                     .set_status(
                                         None,
-                                        &|token| token.account == name,
+                                        &|token| token.subject == name,
                                         status::INVALID,
                                         "t",
                                         NOW,
@@ -748,14 +745,14 @@ mod tests {
                     }
                 });
             });
-            let account = issuer.0.get(&name).expect("read").expect("held");
+            let account = issuer.0.get(&key).expect("read").expect("held");
             assert_eq!(account.status, Status::Suspended, "round {round}");
             let left: Vec<_> = issuer
                 .1
                 .live_tokens(NOW)
                 .expect("read")
                 .into_iter()
-                .filter(|token| token.account == name && token.status == status::VALID)
+                .filter(|token| token.subject == name && token.status == status::VALID)
                 .collect();
             assert!(
                 left.is_empty(),
@@ -830,7 +827,7 @@ mod tests {
 
     /// The tokens a volume held, read back on PostgreSQL as they were: every token, its entry
     /// and status, every list as its bits and its last change, the revision, the operations and
-    /// the marks; the next token draws from the open list carried.
+    /// the marks; the next token draws from the lists carried.
     #[test]
     fn the_tokens_of_a_volume_are_imported_as_they_were() {
         use crate::marks::MarkStore as _;
@@ -849,14 +846,17 @@ mod tests {
             permguard_host::storage::journal::Options::default(),
         )
         .expect("opens");
-        let draft = |account: &str| TokenDraft {
-            account: account.to_owned(),
+        let draft = |subject: &str| TokenDraft {
+            subject: subject.to_owned(),
             access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-            scopes: vec![AuthorizationDetail {
+            audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+            details: vec![AuthorizationDetail {
                 actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
             }],
+            authority: Some("platform/acme-ca".to_owned()),
             expires_at: NOW + 3_600,
+            ..TokenDraft::default()
         };
         let first = files.issue(draft("billing"), NOW).expect("issued");
         let second = files.issue(draft("payroll"), NOW + 1).expect("issued");
@@ -921,15 +921,17 @@ mod tests {
             );
         }
         assert_eq!(target_marks.held(), marks.held());
-        // The next token draws from the list carried, at the next revision.
-        let third = target.issue(draft("billing"), NOW + 3).expect("issued");
-        assert_eq!(third.list_id, first.list_id);
-        assert_ne!(third.index, first.index);
-        assert_ne!(third.index, second.index);
-        assert_eq!(
-            target.revision().expect("read"),
-            files.revision().expect("read") + 1
-        );
+        // The next tokens draw from the lists carried, and from new ones while fewer than
+        // the lists open at once are, never an entry drawn already; an issue raises no revision.
+        let carried = files.revision().expect("read");
+        for _ in 0..crate::tokens::OPEN_LISTS {
+            let next = target.issue(draft("billing"), NOW + 3).expect("issued");
+            assert!(
+                (next.list_id, next.index) != (first.list_id, first.index)
+                    && (next.list_id, next.index) != (second.list_id, second.index)
+            );
+        }
+        assert_eq!(target.revision().expect("read"), carried);
         let _ = std::fs::remove_dir_all(root);
     }
 }

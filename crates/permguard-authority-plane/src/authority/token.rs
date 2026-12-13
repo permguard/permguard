@@ -1,0 +1,826 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The token endpoint (`req1-iam-community.md` Exchange a credential for a token): a credential
+//! gives an identity here only, and the rights table says what a token for one destination
+//! carries.
+//!
+//! | Step | Check                                                                              |
+//! | ---: | ---------------------------------------------------------------------------------- |
+//! | 1-3  | an access key and its secret; or the certificate the handshake proved, chaining to the one `active` authority whose prefix is the longest for its URI SAN, within its CRL, read in the token's transaction |
+//! | 4    | the URI SAN equals `client_id`: it becomes `sub`; a service account is never attested |
+//! | 5-6  | `resource`, the Authority Plane when left out, is a destination of the longest entry, the longest destination applying alone; the roles resolved, one element per selector |
+//! | 7    | `cnf.x5t#S256` when a certificate is the credential                               |
+//! | 8    | the tenant held by the directory, every element admitted by the role policy and inside the tenant |
+//!
+//! Every read runs under the tokens' revision row in share mode, so the token is issued under the
+//! state a change committed, or before it and then revoked by it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use permguard_core::assurance::AssuranceProfile;
+use permguard_core::authz::{ATTESTATION, AUTHORIZATION_DETAILS, TENANT, TenantClaim};
+use permguard_core::authz::{AuthorizationDetail, Principal, contained, operations};
+use permguard_core::extension::{AdmissionRequest, Owner, TenantState};
+use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
+use permguard_core::platform::PlatformRecord;
+use permguard_host::composition::{AccessTokenV1, Jws};
+
+use super::{
+    Authority, CLIENT_CREDENTIALS, Issued, SOURCE_REQUESTS_PER_MINUTE, TokenAnswer, TokenRefusal,
+    TokenRequest, max_lifetime, source_key,
+};
+use crate::accounts::{self, Status};
+use crate::authorities::{self, State};
+use crate::rights;
+use crate::tokens::{IssuedToken, TokenDraft, status};
+use crate::{access_keys, x509};
+
+/// A workload's token: ten minutes, never past its attestation's `notAfter`.
+pub const WORKLOAD_LIFETIME: u64 = 600;
+/// A person's or the CLI's token, as today.
+pub const DEFAULT_LIFETIME: u64 = 3_600;
+
+/// How a caller proved who it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    ClientSecretBasic,
+    ClientSecretPost,
+    TlsClientAuth,
+}
+
+impl Method {
+    /// The method as `permguard_attestation.method` names it (RFC 8705, RFC 6749).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ClientSecretBasic => "client_secret_basic",
+            Self::ClientSecretPost => "client_secret_post",
+            Self::TlsClientAuth => "tls_client_auth",
+        }
+    }
+}
+
+/// Who the credential proved, in the token's transaction.
+struct Proved {
+    identifier: Identifier,
+    method: Method,
+    access_key: String,
+    /// The authority that attested it, with what the chain proved; none for an access key.
+    attested: Option<(authorities::Trusted, x509::Proved)>,
+}
+
+/// The resource a token is for: the Authority Plane itself when left out (RFC 8707).
+fn destination(own: &Identifier, resource: Option<&str>) -> Result<Identifier, TokenRefusal> {
+    let Some(resource) = resource.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(own.clone());
+    };
+    let identifier = Identifier::parse(resource).map_err(|_| {
+        TokenRefusal::InvalidTarget(format!(
+            "`{resource}` is not the identifier of a Plane or a Host"
+        ))
+    })?;
+    if identifier.org() != own.org() || identifier.partition() != own.partition() {
+        return Err(TokenRefusal::InvalidTarget(format!(
+            "`{resource}` is outside this Authority Plane's trust domain and partition"
+        )));
+    }
+    let destination = rights::plane_of(identifier.kind()).is_some()
+        && (identifier.kind() != Kind::AuthorityPlane || identifier == *own);
+    if !destination {
+        return Err(TokenRefusal::InvalidTarget(format!(
+            "`{resource}` is not a Plane or a Host this Authority Plane issues tokens for"
+        )));
+    }
+    Ok(identifier)
+}
+
+/// No token toward an Audit or Inventory Plane the platform record does not name
+/// (`req1-iam-community.md` Platform Plane, One partition, one set): the active one, or one in its
+/// `history` for reads only. Without a record, none.
+pub fn shared_plane_allowed(
+    record: Option<&PlatformRecord>,
+    destination: &Identifier,
+    details: &[AuthorizationDetail],
+) -> bool {
+    let reads = |operation: &str| {
+        operations::class(operation) == Some(operations::Class::Read)
+            || operation == operations::AUDIT_READ
+            || operation == operations::INVENTORY_READ
+    };
+    let shared = match destination.kind() {
+        Kind::AuditPlane => record.map(|record| record.audit()),
+        Kind::InventoryPlane => record.map(|record| record.inventory()),
+        _ => return true,
+    };
+    let Some(shared) = shared else {
+        return false;
+    };
+    if shared.identifier == *destination {
+        return true;
+    }
+    shared
+        .history
+        .iter()
+        .any(|before| before.identifier == *destination)
+        && details
+            .iter()
+            .all(|detail| detail.actions.iter().all(|operation| reads(operation)))
+}
+
+/// The elements `granted` gives that the request asks: the operations of `scope`, when it names
+/// some, and the elements of `authorization_details`, when it holds some, each inside one element
+/// granted (RFC 9396): its selector covered, its actions among that element's.
+fn asked(
+    granted: Vec<AuthorizationDetail>,
+    scope: Option<&str>,
+    authorization_details: Option<&str>,
+) -> Result<Vec<AuthorizationDetail>, TokenRefusal> {
+    let operations: BTreeSet<&str> = scope
+        .map(|scope| scope.split_whitespace().collect())
+        .unwrap_or_default();
+    if let Some(missing) = operations.iter().find(|operation| {
+        !granted
+            .iter()
+            .any(|detail| detail.actions.contains(**operation))
+    }) {
+        return Err(TokenRefusal::InvalidScope(format!(
+            "the rights give no `{missing}` toward this destination"
+        )));
+    }
+    let narrowed: Vec<AuthorizationDetail> = granted
+        .into_iter()
+        .filter_map(|detail| {
+            let actions: BTreeSet<String> = detail
+                .actions
+                .into_iter()
+                .filter(|operation| {
+                    operations.is_empty() || operations.contains(operation.as_str())
+                })
+                .collect();
+            (!actions.is_empty()).then_some(AuthorizationDetail {
+                selector: detail.selector,
+                actions,
+            })
+        })
+        .collect();
+    let Some(text) = authorization_details
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    else {
+        return Ok(narrowed);
+    };
+    let requested: Vec<AuthorizationDetail> = serde_json::from_str(text).map_err(|error| {
+        TokenRefusal::InvalidAuthorizationDetails(format!(
+            "`authorization_details` is an array of elements of the type `{}`: {error}",
+            permguard_core::authz::SCOPE_TYPE
+        ))
+    })?;
+    if requested.is_empty() {
+        return Err(TokenRefusal::InvalidAuthorizationDetails(
+            "`authorization_details` asks no element".to_owned(),
+        ));
+    }
+    let mut merged: BTreeMap<String, AuthorizationDetail> = BTreeMap::new();
+    for element in requested {
+        let inside = narrowed.iter().any(|granted| {
+            granted.selector.covers(&element.selector)
+                && element.actions.is_subset(&granted.actions)
+        });
+        if !inside {
+            return Err(TokenRefusal::InvalidAuthorizationDetails(format!(
+                "the rights give no `{}` on `{}` toward this destination",
+                element
+                    .actions
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                element.selector
+            )));
+        }
+        merged
+            .entry(element.selector.to_string())
+            .or_insert_with(|| AuthorizationDetail {
+                selector: element.selector.clone(),
+                actions: BTreeSet::new(),
+            })
+            .actions
+            .extend(element.actions);
+    }
+    Ok(merged.into_values().collect())
+}
+
+impl Authority {
+    /// Issues a token for `request`, from `source`. Verifies a secret key with Argon2id: called
+    /// off the async workers, within [`Self::hashing`].
+    pub fn issue_token(
+        &self,
+        request: &TokenRequest,
+        source: &str,
+    ) -> Result<Issued, TokenRefusal> {
+        let now = self.now();
+        // While the database or the bucket does not answer, no token is issued (BUG-0383).
+        if let Some(reason) = self
+            .outage
+            .as_ref()
+            .and_then(permguard_host::backend::Outage::held)
+        {
+            return Err(TokenRefusal::Unavailable(format!(
+                "the database or the bucket does not answer, and no token is issued until both \
+                 do: {reason}"
+            )));
+        }
+        // Who asks is known before anything of the request is read: a client that names itself and
+        // presents a secret key or a certificate.
+        if request.client_id.is_empty()
+            || (request.client_secret.is_empty() && request.chain.is_empty())
+        {
+            return Err(TokenRefusal::InvalidClient);
+        }
+        if request.grant_type != CLIENT_CREDENTIALS {
+            return Err(TokenRefusal::UnsupportedGrantType(format!(
+                "`{}` is not a grant this Authority Plane serves: {CLIENT_CREDENTIALS}",
+                request.grant_type
+            )));
+        }
+        self.limiter
+            .admit(&source_key(source), SOURCE_REQUESTS_PER_MINUTE, now)?;
+        let resource = destination(&self.own, request.resource.as_deref())?;
+        // An access key is proved before the row is taken: the hash is the slow part, and only a
+        // caller naming a held key makes the endpoint spend it.
+        let by_key = if request.client_secret.is_empty() {
+            None
+        } else {
+            // An access key's token is a bearer: under `regulated` every token is bound, so it
+            // gets none (iteration 06, D17).
+            if self.profile == AssuranceProfile::Regulated {
+                return Err(TokenRefusal::InvalidClient);
+            }
+            if !access_keys::is_access_key(&request.client_id)
+                || !access_keys::is_secret_key(&request.client_secret)
+            {
+                return Err(TokenRefusal::InvalidClient);
+            }
+            let (_, key) = self
+                .accounts
+                .by_access_key(&request.client_id)
+                .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
+                .ok_or(TokenRefusal::InvalidClient)?;
+            if !access_keys::verify(&request.client_secret, &key.secret_hash) {
+                return Err(TokenRefusal::InvalidClient);
+            }
+            // Only a request that proved the key counts against it (BUG-0334).
+            self.limiter
+                .admit(&request.client_id, super::CLIENT_REQUESTS_PER_MINUTE, now)?;
+            Some(if request.basic {
+                Method::ClientSecretBasic
+            } else {
+                Method::ClientSecretPost
+            })
+        };
+        let requested_lifetime = match request.requested_lifetime {
+            Some(0) => {
+                return Err(TokenRefusal::InvalidRequest(
+                    "`requested_lifetime` is at least one second".to_owned(),
+                ));
+            }
+            Some(asked) if asked > max_lifetime(self.profile) => {
+                return Err(TokenRefusal::InvalidRequest(format!(
+                    "`requested_lifetime` is at most {} seconds under the `{}` profile",
+                    max_lifetime(self.profile),
+                    self.profile.as_str()
+                )));
+            }
+            other => other,
+        };
+        let signer = self
+            .tokens
+            .as_ref()
+            .ok_or_else(|| TokenRefusal::Unavailable("no authority.tokens ring".to_owned()))?;
+        signer
+            .ready()
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+
+        let issued = self
+            .issuing
+            .share(|| {
+                let proved = match by_key {
+                    Some(method) => self.proved_by_key(&request.client_id, method, now)?,
+                    None => self.proved_by_certificate(request, now)?,
+                };
+                self.record_token(&proved, &resource, request, requested_lifetime, now)
+            })
+            .map_err(TokenRefusal::Unavailable)??;
+        let (token, tenant, proved_method, attested) = issued;
+        let mut claims = serde_json::json!({
+            "iss": self.issuer,
+            "sub": token.subject,
+            "client_id": if token.access_key.is_empty() { &token.subject } else { &token.access_key },
+            "aud": token.audience,
+            "scope": scope_words(&token.details),
+            AUTHORIZATION_DETAILS: token.details,
+            "iat": now,
+            "nbf": now,
+            "exp": token.expires_at,
+            "jti": token.jti_text(),
+            "status": {"status_list": {"idx": token.index, "uri": self.list_uri(&token.list_id)}},
+        });
+        let mut attestation = serde_json::json!({ "method": proved_method.as_str() });
+        if let Some(authority) = &attested {
+            attestation["authority"] = serde_json::json!(authority.id);
+            attestation["owner"] = serde_json::json!(authority.owner);
+        }
+        claims[ATTESTATION] = attestation;
+        if let Some(tenant) = tenant {
+            claims[TENANT] = serde_json::to_value(tenant)
+                .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+        }
+        // Bound to the certificate that proved the caller (RFC 8705 §3.1).
+        if let Some(certificate) = &token.certificate {
+            claims["cnf"] = serde_json::json!({ "x5t#S256": certificate });
+        }
+        let bytes = serde_json::to_vec(&claims)
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+        let parts = signer
+            .sign(&Jws::<AccessTokenV1>::new(&bytes))
+            .map_err(|error| TokenRefusal::Unavailable(format!("signing the token: {error}")))?;
+        let compact = format!("{}.{}.{}", parts.protected, parts.payload, parts.signature);
+        if compact.len() > super::MAX_TOKEN_BYTES {
+            // Never handed out: an over-long token is revoked at once.
+            let _ = self.registry.set_status(
+                None,
+                &|held: &IssuedToken| held.jti == token.jti,
+                status::INVALID,
+                "authority",
+                now,
+            );
+            return Err(TokenRefusal::InvalidScope(format!(
+                "the token would take {} bytes, past {}: ask fewer elements",
+                compact.len(),
+                super::MAX_TOKEN_BYTES
+            )));
+        }
+        // A token's list changed: this Host's Planes hold it before anyone presents the token.
+        self.feed_trust();
+        Ok(Issued {
+            answer: TokenAnswer {
+                access_token: compact,
+                token_type: "Bearer".to_owned(),
+                expires_in: token.expires_at.saturating_sub(now),
+                scope: scope_words(&token.details),
+                authorization_details: token.details.clone(),
+            },
+            subject: token.subject.clone(),
+            client_id: request.client_id.clone(),
+            jti: token.jti_text(),
+            expires_at: token.expires_at,
+        })
+    }
+
+    /// The account holding `access_key`, read again in the token's transaction: no token for an
+    /// account, a key or a tenant a change that has ended its tokens took away.
+    fn proved_by_key(
+        &self,
+        access_key: &str,
+        method: Method,
+        now: u64,
+    ) -> Result<Proved, TokenRefusal> {
+        let (account, key) = self
+            .accounts
+            .by_access_key(access_key)
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
+            .ok_or(TokenRefusal::InvalidClient)?;
+        if account.status != Status::Active || !key.is_live(now) {
+            return Err(TokenRefusal::InvalidClient);
+        }
+        let identifier = accounts::identifier_of(&self.own, account.tenant, &account.name)
+            .map_err(TokenRefusal::Unavailable)?;
+        Ok(Proved {
+            identifier,
+            method,
+            access_key: key.access_key,
+            attested: None,
+        })
+    }
+
+    /// The certificate chain the handshake proved, verified again in the token's transaction
+    /// against the authorities read there: the one whose prefix is the longest for the identifier
+    /// `client_id` names, `active`, its anchors and CRL in force. `invalid_client` otherwise,
+    /// naming no authority.
+    fn proved_by_certificate(
+        &self,
+        request: &TokenRequest,
+        now: u64,
+    ) -> Result<Proved, TokenRefusal> {
+        let refuse = |why: &str| {
+            tracing::info!(
+                event.name = "authority.attestation_refused",
+                component = crate::COMPONENT,
+                reason = why,
+                "an attestation was refused at the token endpoint"
+            );
+            TokenRefusal::InvalidClient
+        };
+        if request.client_id.trim().is_empty() {
+            return Err(TokenRefusal::InvalidRequest(
+                "`client_id` names the identifier the certificate attests (RFC 8705)".to_owned(),
+            ));
+        }
+        let identifier = Identifier::parse(&request.client_id)
+            .map_err(|_| refuse("client_id is no identifier"))?;
+        if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
+            return Err(refuse("an identifier of another trust domain or partition"));
+        }
+        if !authorities::attests(&identifier) {
+            return Err(refuse("a service account proves itself with its key"));
+        }
+        if identifier.kind() == Kind::AuthorityPlane
+            && identifier.principal().is_some()
+            && identifier.region() != self.own.region()
+        {
+            return Err(refuse("a principal of another Authority Plane"));
+        }
+        let held = self
+            .authorities
+            .matching(&authorities::terms_of(&identifier))
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+        let (authority, _) =
+            authorities::attesting(&held, &identifier).ok_or_else(|| refuse("no authority"))?;
+        if authority.state != State::Active {
+            return Err(refuse("the authority for its prefix is not active"));
+        }
+        if let Owner::Tenant(tenant) = authority.owner_ref()
+            && !crate::key::Key::Identifier(identifier.clone()).within_tenant(&self.own, tenant)
+        {
+            return Err(refuse("a tenant's authority outside its tenant"));
+        }
+        let anchors = authority.anchors_der().map_err(TokenRefusal::Unavailable)?;
+        let crl = match &authority.crl {
+            None => None,
+            Some(crl) => match &crl.pem {
+                Some(pem) => Some(x509::pem_crl(pem).map_err(TokenRefusal::Unavailable)?),
+                // A CRL to fetch, which no fetcher has read: no token under it.
+                None => return Err(refuse("the authority's CRL has not been read")),
+            },
+        };
+        let proved = x509::verify(&request.chain, &anchors, crl.as_deref(), now)
+            .map_err(|refused| refuse(&refused.0))?;
+        if proved.identifier != identifier {
+            return Err(refuse("the URI SAN is not client_id"));
+        }
+        Ok(Proved {
+            identifier,
+            method: Method::TlsClientAuth,
+            access_key: String::new(),
+            attested: Some((authority.clone(), proved)),
+        })
+    }
+
+    /// Steps 5 to 8 and the record, in the token's transaction.
+    #[allow(clippy::type_complexity)]
+    fn record_token(
+        &self,
+        proved: &Proved,
+        resource: &Identifier,
+        request: &TokenRequest,
+        requested_lifetime: Option<u64>,
+        now: u64,
+    ) -> Result<
+        (
+            IssuedToken,
+            Option<TenantClaim>,
+            Method,
+            Option<authorities::Trusted>,
+        ),
+        TokenRefusal,
+    > {
+        let identifier = &proved.identifier;
+        let tenant = match identifier.tenant() {
+            None => None,
+            Some(tenant) => {
+                let entry = self.directory.tenant(tenant).ok_or_else(|| {
+                    TokenRefusal::TenantUnknown(format!("`{tenant}` is no tenant"))
+                })?;
+                if entry.state != TenantState::Active {
+                    return Err(TokenRefusal::TenantFenced);
+                }
+                Some(TenantClaim {
+                    id: tenant,
+                    r#type: entry.tenant_type,
+                })
+            }
+        };
+        let entry = self
+            .rights
+            .applying(identifier)
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
+            .ok_or_else(|| {
+                TokenRefusal::InvalidTarget(format!("no rights entry for {identifier}"))
+            })?;
+        // A tenant's identifiers take their rights only from entries under its own branch.
+        if let Some(claim) = tenant
+            && entry.owner() != Some(claim.id)
+        {
+            return Err(TokenRefusal::TenantForbidden(format!(
+                "the entry {} that applies to {identifier} lies outside its tenant",
+                entry.identifier
+            )));
+        }
+        let grant = entry.destination(resource).ok_or_else(|| {
+            TokenRefusal::InvalidTarget(format!("not a destination of {identifier}"))
+        })?;
+        let granted = rights::effective(&grant.scopes, resource.kind(), |_, _| true);
+        let details = asked(
+            granted,
+            request.scope.as_deref(),
+            request.authorization_details.as_deref(),
+        )?;
+        if details.is_empty() {
+            return Err(TokenRefusal::InvalidScope(
+                "the rights give nothing toward this destination: a token would allow nothing"
+                    .to_owned(),
+            ));
+        }
+        if let Some(claim) = tenant {
+            self.within_tenant(claim, &details)?;
+        }
+        if !shared_plane_allowed(self.platform.as_ref(), resource, &details) {
+            return Err(TokenRefusal::InvalidTarget(format!(
+                "{resource} is not the Audit or Inventory Plane the platform record names"
+            )));
+        }
+        let principal = Principal::identified(self.issuer.clone(), identifier.clone());
+        self.admission
+            .admit(&AdmissionRequest {
+                principal: &principal,
+                tenant: tenant.map(|claim| claim.id),
+                operation: None,
+            })
+            .map_err(|refusal| TokenRefusal::Admission(refusal.message().to_owned()))?;
+        let workload = proved.access_key.is_empty()
+            && !(identifier.kind() == Kind::AuthorityPlane && identifier.principal().is_some());
+        let mut lifetime = requested_lifetime.unwrap_or(if workload {
+            WORKLOAD_LIFETIME
+        } else {
+            DEFAULT_LIFETIME
+        });
+        if workload {
+            lifetime = lifetime.min(WORKLOAD_LIFETIME);
+        }
+        let mut expires_at = now.saturating_add(lifetime);
+        if let Some((_, chain)) = &proved.attested {
+            expires_at = expires_at.min(chain.not_after);
+        }
+        if proved.attested.is_none() {
+            // An access key that expires bounds its tokens.
+            let (_, key) = self
+                .accounts
+                .by_access_key(&proved.access_key)
+                .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
+                .ok_or(TokenRefusal::InvalidClient)?;
+            if let Some(end) = key.expires_at {
+                expires_at = expires_at.min(end);
+            }
+        }
+        if expires_at <= now {
+            return Err(TokenRefusal::InvalidClient);
+        }
+        let (authority, chain) = match &proved.attested {
+            Some((authority, chain)) => (Some(authority.clone()), Some(chain)),
+            None => (None, None),
+        };
+        let token = self
+            .registry
+            .issue(
+                TokenDraft {
+                    subject: identifier.to_string(),
+                    access_key: proved.access_key.clone(),
+                    audience: resource.to_string(),
+                    details,
+                    authority: authority.as_ref().map(crate::state::Item::key),
+                    anchor: chain.map(|chain| chain.anchor.clone()),
+                    certificate: chain.map(|chain| chain.certificate.clone()),
+                    key: chain.and_then(|chain| chain.key.clone()),
+                    expires_at,
+                },
+                now,
+            )
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+        Ok((token, tenant, proved.method, authority))
+    }
+
+    /// Tenant containment at `/token` (Authority Plane, Important): every element of a token of a
+    /// tenant's principal or application is admitted by the role policy and lies inside its
+    /// tenant; one outside refuses the token, never narrows it, since it means the stored state
+    /// broke the rule.
+    fn within_tenant(
+        &self,
+        claim: TenantClaim,
+        details: &[AuthorizationDetail],
+    ) -> Result<(), TokenRefusal> {
+        for detail in details {
+            for operation in &detail.actions {
+                if !self
+                    .policy
+                    .admits(claim.id, claim.r#type, operation, &detail.selector)
+                {
+                    return Err(TokenRefusal::TenantForbidden(format!(
+                        "`{operation}` on `{}` is not a role the tenant `{}` may hold",
+                        detail.selector, claim.id
+                    )));
+                }
+            }
+            if claim.r#type != TenantType::Administration && !contained(claim.id, &detail.selector)
+            {
+                return Err(TokenRefusal::TenantForbidden(format!(
+                    "`{}` lies outside the tenant `{}`",
+                    detail.selector, claim.id
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The operations of `details`, space separated, as OAuth tools read `scope`: only their
+/// projection, which no Plane authorizes from.
+pub fn scope_words(details: &[AuthorizationDetail]) -> String {
+    details
+        .iter()
+        .flat_map(|detail| detail.actions.iter().map(String::as_str))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The tenant a token's `sub` names, for the trail: never decided from the claim itself.
+pub fn tenant_of(subject: &str) -> Option<Tenant> {
+    Identifier::parse(subject)
+        .ok()
+        .and_then(|identifier| identifier.tenant())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::authz::Selector;
+
+    use super::*;
+
+    fn detail(actions: &[&str], selector: &str) -> AuthorizationDetail {
+        AuthorizationDetail {
+            actions: actions.iter().map(|action| (*action).to_owned()).collect(),
+            selector: Selector::parse(selector).expect("a selector"),
+        }
+    }
+
+    const ZONE: &str = "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+
+    #[test]
+    fn a_request_narrows_by_operation_or_by_element_and_never_widens() {
+        let granted = vec![detail(
+            &["catalog.read", "catalog.write"],
+            "plane/control/tenant/application/profile/native/*",
+        )];
+        let by_scope = asked(granted.clone(), Some("catalog.read"), None).expect("narrowed");
+        assert_eq!(
+            by_scope,
+            vec![detail(
+                &["catalog.read"],
+                "plane/control/tenant/application/profile/native/*"
+            )]
+        );
+        assert!(matches!(
+            asked(granted.clone(), Some("policy.push"), None),
+            Err(TokenRefusal::InvalidScope(_))
+        ));
+        let element = serde_json::json!([{
+            "type": permguard_core::authz::SCOPE_TYPE,
+            "selector": ZONE,
+            "actions": ["catalog.read"],
+        }])
+        .to_string();
+        assert_eq!(
+            asked(granted.clone(), None, Some(&element)).expect("narrowed"),
+            vec![detail(&["catalog.read"], ZONE)]
+        );
+        for refused in [
+            serde_json::json!([{ "type": "payment_initiation", "selector": ZONE, "actions": ["catalog.read"] }]),
+            serde_json::json!([{ "type": permguard_core::authz::SCOPE_TYPE, "selector": "plane/data/*", "actions": ["catalog.read"] }]),
+            serde_json::json!([{ "type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE, "actions": ["policy.push"] }]),
+            serde_json::json!([{ "type": permguard_core::authz::SCOPE_TYPE, "selector": ZONE, "actions": ["catalog.read"], "role": "x" }]),
+            serde_json::json!({}),
+            serde_json::json!([]),
+        ] {
+            assert!(
+                matches!(
+                    asked(granted.clone(), None, Some(&refused.to_string())),
+                    Err(TokenRefusal::InvalidAuthorizationDetails(_))
+                ),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resource_is_a_plane_or_a_host_of_the_partition() {
+        let own = Identifier::parse("permguard://acme.com/global/eu-west-1/authority-plane")
+            .expect("an identifier");
+        assert_eq!(destination(&own, None).expect("itself"), own);
+        destination(
+            &own,
+            Some("permguard://acme.com/global/us-east-1/control-plane/billing"),
+        )
+        .expect("a Control Plane in any region");
+        for refused in [
+            "permguard://pluto.com/global/eu-west-1/control-plane/billing",
+            "permguard://acme.com/global/us-east-1/authority-plane",
+            "permguard://acme.com/global/eu-west-1/application/orders",
+            "permguard://acme.com/global/eu-west-1/data-plane/",
+            "permguard://acme.com/global/eu-west-1/platform-plane",
+            "permguard",
+        ] {
+            assert!(
+                matches!(
+                    destination(&own, Some(refused)),
+                    Err(TokenRefusal::InvalidTarget(_))
+                ),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn sec_047_no_token_toward_a_shared_plane_the_platform_record_does_not_name() {
+        let audit = Identifier::parse("permguard://acme.com/global/eu-west-1/audit-plane")
+            .expect("an identifier");
+        let write = vec![detail(&["audit.ship", "members.join"], "plane/audit/*")];
+        assert!(
+            !shared_plane_allowed(None, &audit, &write),
+            "without a record, no token toward an Audit Plane"
+        );
+        let control =
+            Identifier::parse("permguard://acme.com/global/eu-west-1/control-plane/billing")
+                .expect("an identifier");
+        assert!(shared_plane_allowed(None, &control, &write));
+        let id = |text: &str| Identifier::parse(text).expect("an identifier");
+        let record = |history: &[&str], active: &str| {
+            PlatformRecord::new(
+                PlatformRecord::VERSION,
+                id("permguard://acme.com/global/eu-west-1/platform-plane"),
+                permguard_core::platform::AuthorityPlane {
+                    identifier: id("permguard://acme.com/global/eu-west-1/authority-plane"),
+                    url: "https://ap.acme.com:8443".to_owned(),
+                    issuer: "https://ap.acme.com:8443".to_owned(),
+                },
+                permguard_core::platform::SharedPlane {
+                    identifier: id(active),
+                    peer: "https://audit.acme.internal:5445".to_owned(),
+                    url: "https://audit.acme.com:9443".to_owned(),
+                    history: history
+                        .iter()
+                        .map(|before| permguard_core::platform::Predecessor {
+                            identifier: id(before),
+                            url: "https://old.acme.com:9443".to_owned(),
+                        })
+                        .collect(),
+                },
+                permguard_core::platform::SharedPlane {
+                    identifier: id("permguard://acme.com/global/eu-west-1/inventory-plane"),
+                    peer: "https://inventory.acme.internal:5445".to_owned(),
+                    url: "https://inventory.acme.com:10443".to_owned(),
+                    history: Vec::new(),
+                },
+                format!("sha256:{}", "0".repeat(64)),
+            )
+            .expect("a record")
+        };
+        let named = record(&[], "permguard://acme.com/global/eu-west-1/audit-plane");
+        assert!(shared_plane_allowed(Some(&named), &audit, &write));
+        let other = Identifier::parse("permguard://acme.com/global/eu-west-1/audit-plane/2027")
+            .expect("an identifier");
+        assert!(
+            !shared_plane_allowed(Some(&named), &other, &write),
+            "an Audit Plane the record does not name"
+        );
+        let succeeded = record(
+            &["permguard://acme.com/global/eu-west-1/audit-plane"],
+            "permguard://acme.com/global/eu-west-1/audit-plane/2027",
+        );
+        assert!(shared_plane_allowed(Some(&succeeded), &other, &write));
+        assert!(
+            !shared_plane_allowed(Some(&succeeded), &audit, &write),
+            "no write token toward one in history"
+        );
+        assert!(
+            shared_plane_allowed(
+                Some(&succeeded),
+                &audit,
+                &[detail(&["audit.read"], "plane/audit/*")]
+            ),
+            "reads toward one in history"
+        );
+    }
+}

@@ -561,6 +561,16 @@
       "fuzz": "text_tokens"
     },
     {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/identifier/parts.rs",
+      "item": "Tenant::parse",
+      "entry": "permguard_core::identifier::Tenant::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: a path segment, a query member or a field of the API, under the request line and body limits; matched against the tenants Community defines",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
       "crate": "permguard-host",
       "source": "crates/permguard-host/src/authz/access_tokens.rs",
       "item": "verify",
@@ -1382,6 +1392,46 @@
     },
     {
       "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/state/files.rs",
+      "item": "Change::decode",
+      "entry": "permguard_authority_plane::state::files::Change::decode",
+      "max_input_bytes": 262144,
+      "limit": "`cbor::MAX_RECORD_BYTES`, checked by the decoder before it parses; read from the Authority Plane's own rights and authorities journals only",
+      "enforced_at_decoder": true,
+      "fuzz": "account_record"
+    },
+    {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/key.rs",
+      "item": "Key::parse",
+      "entry": "permguard_authority_plane::key::Key::parse",
+      "max_input_bytes": 2048,
+      "limit": "`identifier::MAX_BYTES`, checked by `Identifier::parse` or `Prefix::parse` before the text is split: a rights key, a destination or an authority's prefix",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/authorities.rs",
+      "item": "State::parse",
+      "entry": "permguard_authority_plane::authorities::State::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: an authority's `state` in a body `apply` reads, under the API's body limits; matched against three words",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/x509.rs",
+      "item": "verify",
+      "entry": "permguard_authority_plane::x509::verify",
+      "max_input_bytes": 65535,
+      "limit": "no length check at the decoder: the client's chain arrives in the TLS handshake, under rustls's handshake message ceiling of 64 KiB; the end entity and at most `MAX_INTERMEDIATES` certificates above it are parsed",
+      "enforced_at_decoder": false,
+      "fuzz": "x509_chain"
+    },
+    {
+      "crate": "permguard-authority-plane",
       "source": "crates/permguard-authority-plane/src/tokens/files.rs",
       "item": "TokenTransition::decode",
       "entry": "permguard_authority_plane::tokens::files::TokenTransition::decode",
@@ -1796,6 +1846,11 @@
       "source": "crates/permguard-authority-plane/src/tokens/files.rs",
       "item": "FileTokens::open",
       "reason": "the token registry's own journal on the Authority Plane's volume, written by this process; every frame is decoded by `TokenTransition::decode`, the registered boundary"
+    },
+    {
+      "source": "crates/permguard-authority-plane/src/state/files.rs",
+      "item": "FileTable::open",
+      "reason": "the rights' and the authorities' own journals on the Authority Plane's volume, written by this process; every frame is decoded by `Change::decode`, the registered boundary, and each item by the JSON this process encoded"
     },
     {
       "source": "crates/permguard-host/src/identity/files.rs",

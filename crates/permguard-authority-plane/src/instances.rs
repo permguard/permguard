@@ -26,6 +26,7 @@ use crate::PLANE;
 use crate::accounts::postgres::PostgresAccounts;
 use crate::authority::{Authority, Parts};
 use crate::marks::MarkStore;
+use crate::state::postgres::PostgresTable;
 use crate::tokens::postgres::{PostgresMarks, PostgresTokens};
 use crate::tokens::{TokenDraft, TokenStore, status};
 
@@ -70,12 +71,21 @@ fn instance_feeding(
         .expect("a signer")
         .expect("the ring is composed");
     Authority::new(Parts {
+        own: permguard_core::identifier::Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/authority-plane",
+        )
+        .expect("an identifier"),
         accounts: Arc::new(PostgresAccounts::new(database.clone())),
         registry: Arc::new(PostgresTokens::new(database.clone())),
+        rights: Arc::new(PostgresTable::new(database.clone(), crate::rights::STORE)),
+        authorities: Arc::new(PostgresTable::new(
+            database.clone(),
+            crate::authorities::STORE,
+        )),
+        issuing: crate::issuing::Issuing::Database(database.clone()),
         tokens: Some(tokens),
         lists: Some(lists),
         issuer: "https://authority.example:8443".to_owned(),
-        audience: "permguard".to_owned(),
         profile: AssuranceProfile::Development,
         authorization: Arc::new(Authorization::permissive()),
         mutations: None,
@@ -84,6 +94,11 @@ fn instance_feeding(
         time: Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
         marks: Some(Arc::new(PostgresMarks::new(database.clone())) as Arc<dyn MarkStore>),
         plane_operations: std::collections::BTreeSet::new(),
+        directory: Arc::new(permguard_core::extension::FixedTenants),
+        policy: Arc::new(permguard_core::extension::TenantBound),
+        admission: Arc::new(permguard_core::extension::AdmitAll),
+        platform: None,
+        max_staleness: 300,
     })
     .expect("the Authority is made")
 }
@@ -119,17 +134,22 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     let registry = PostgresTokens::new(database.clone());
     let now = permguard_core::time::unix_now();
     let draft = || TokenDraft {
-        account: "billing".to_owned(),
+        subject: "billing".to_owned(),
         access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-        scopes: vec![AuthorizationDetail {
+        audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
+        details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         }],
         expires_at: now + 3_600,
+        ..TokenDraft::default()
     };
     let first = registry.issue(draft(), now).expect("issued");
-    let second = registry.issue(draft(), now).expect("issued");
-    assert_eq!(first.list_id, second.list_id);
+    // A second token in the same list: several are open at once, each drawn from at random.
+    let second = (0..200)
+        .map(|_| registry.issue(draft(), now).expect("issued"))
+        .find(|token| token.list_id == first.list_id)
+        .expect("a second token in the first list");
     let list = uuid_text(&first.list_id);
 
     let (signed, _) = read(&one.list_token(&list).expect("signed"));
@@ -207,13 +227,15 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
     let issued = registry
         .issue(
             TokenDraft {
-                account: "billing".to_owned(),
+                subject: "billing".to_owned(),
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                scopes: vec![AuthorizationDetail {
+                audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
+                details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
                 expires_at: now + 3_600,
+                ..TokenDraft::default()
             },
             now,
         )
@@ -259,13 +281,15 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
     let issued = PostgresTokens::new(database.clone())
         .issue(
             TokenDraft {
-                account: "billing".to_owned(),
+                subject: "billing".to_owned(),
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                scopes: vec![AuthorizationDetail {
+                audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
+                details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
                 expires_at: now + 3_600,
+                ..TokenDraft::default()
             },
             now,
         )

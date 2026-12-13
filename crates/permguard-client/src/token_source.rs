@@ -1,9 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Access tokens for a client (`2-security/7` The client): a service account's token, obtained at
-//! the Authority Plane's token endpoint with an access key and its secret key, held while it
-//! serves and obtained again a minute before it expires. Over REST or gRPC as the endpoint's scheme
+//! Access tokens for a client (`2-security/7` The client): a service account's token for one
+//! destination, obtained at the Authority Plane's token endpoint with an access key and its
+//! secret key, held while it serves and obtained again a minute before it expires. Over REST or gRPC as the endpoint's scheme
 //! says. Nothing here prints, traces or logs a token or a secret: `Debug` of every type that holds
 //! one masks it.
 
@@ -60,6 +60,9 @@ pub struct TokenSource {
     access_key: String,
     secret_key: Zeroizing<String>,
     scope: Option<String>,
+    /// The destination's identifier its tokens are for (RFC 8707); the Authority Plane when
+    /// `None`.
+    resource: Option<String>,
     tls: TlsOptions,
     held: Mutex<Option<Issued>>,
 }
@@ -70,6 +73,7 @@ impl std::fmt::Debug for TokenSource {
             .field("endpoint", &self.endpoint.to_string())
             .field("access_key", &self.access_key)
             .field("scope", &self.scope)
+            .field("resource", &self.resource)
             .finish_non_exhaustive()
     }
 }
@@ -127,9 +131,17 @@ impl TokenSource {
             access_key: access_key.trim().to_owned(),
             secret_key,
             scope: scope.filter(|scope| !scope.trim().is_empty()),
+            resource: None,
             tls,
             held: Mutex::new(None),
         })
+    }
+
+    /// The same source, its tokens for `resource`, a Plane's or a Host's identifier.
+    #[must_use]
+    pub fn for_resource(mut self, resource: Option<String>) -> Self {
+        self.resource = resource.filter(|resource| !resource.trim().is_empty());
+        self
     }
 
     /// The access key the source obtains tokens with.
@@ -177,10 +189,12 @@ impl TokenSource {
             crate::authority::client(&self.url, &self.tls, Box::new(crate::narrate::Silent))
                 .map_err(usage)?;
         let answer = authority.issue_token(&TokenAsk {
-            access_key: self.access_key.clone(),
+            client_id: self.access_key.clone(),
             secret_key: self.secret_key.clone(),
             scope: self.scope.clone(),
             lifetime: None,
+            resource: self.resource.clone(),
+            authorization_details: None,
         })?;
         if !answer.token_type.eq_ignore_ascii_case("bearer")
             || !permguard_host::authz::access_tokens::is_access_token(&answer.access_token)

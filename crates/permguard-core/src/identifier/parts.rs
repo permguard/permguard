@@ -156,7 +156,9 @@ pub enum Tenant {
 }
 
 impl Tenant {
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    /// Reads a tenant in its canonical form: `administration`, `application` or a UUID in lower
+    /// case; whether it exists is the tenant directory's.
+    pub fn parse(text: &str) -> Option<Self> {
         match text {
             "administration" => Some(Self::Administration),
             "application" => Some(Self::Application),

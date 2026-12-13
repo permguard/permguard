@@ -3167,25 +3167,22 @@ Examples:\n  permguard host backup prepare --token-out backup.token\n  permguard
     List,
 }
 
-/// `permguard authority …`: the Authority Plane's service accounts, keys and tokens.
+/// `permguard authority …`: the Authority Plane's service accounts, keys, tokens and trusted
+/// authorities.
 #[derive(Debug, Subcommand)]
 pub enum AuthorityAction {
-    /// The service accounts: list, show, create, update, suspend, resume, delete.
+    /// The service accounts of each tenant: list, show, create, update, suspend, resume, delete.
     ServiceAccounts {
         #[command(subcommand)]
         action: ServiceAccountsAction,
-    },
-    /// An account's scopes, replaced whole.
-    Scopes {
-        #[command(subcommand)]
-        action: ScopesAction,
     },
     /// An account's access keys: a secret is written once to a new file, never printed.
     Keys {
         #[command(subcommand)]
         action: KeysOfAccountAction,
     },
-    /// The token in use: its account, access key, scopes, `jti` and expiry, never the token.
+    /// The token in use: its subject, tenant, access key, elements, `jti` and expiry, never the
+    /// token.
     #[command(
         after_help = "Examples:\n  permguard authority whoami\n  permguard authority whoami -o json"
     )]
@@ -3196,12 +3193,15 @@ pub enum AuthorityAction {
         subcommand_negates_reqs = true,
         after_help = "A new token is written to a new file only its owner reads.
 
-Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard authority token --scope decision.evaluate --lifetime 600 --out token.jwt\n  permguard authority token forget\n  permguard authority token revoke"
+Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard authority token --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --scope decision.evaluate --lifetime 600 --out token.jwt\n  permguard authority token forget\n  permguard authority token revoke"
     )]
     Token {
         #[command(subcommand)]
         action: Option<TokenAction>,
-        /// The operations asked, comma or space separated, narrowing the account's.
+        /// The destination's identifier, a Plane's or a Host's; the Authority Plane when absent.
+        #[arg(long, value_name = "IDENTIFIER")]
+        resource: Option<String>,
+        /// The operations asked, comma or space separated, narrowing what the rights give.
         #[arg(long)]
         scope: Option<String>,
         /// Seconds, within the profile's maximum; an hour when absent.
@@ -3215,6 +3215,12 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
     Tokens {
         #[command(subcommand)]
         action: TokensAction,
+    },
+    /// The authorities trusted to attest identifiers: list, show, set, disable, enable, retire,
+    /// export, apply.
+    Attestations {
+        #[command(subcommand)]
+        action: AttestationsAction,
     },
     /// A new access key for `admin`, offline, the server stopped: the way in when every key is
     /// lost.
@@ -3231,95 +3237,87 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
 /// `permguard authority service-accounts …`.
 #[derive(Debug, Subcommand)]
 pub enum ServiceAccountsAction {
-    /// List the accounts with their status, keys and scopes.
+    /// List the accounts with their status and keys, every tenant's the caller reads unless
+    /// `--tenant` names one.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts list\n  permguard authority service-accounts list -o json"
+        after_help = "Examples:\n  permguard authority service-accounts list\n  permguard authority service-accounts list --tenant application -o json"
     )]
-    List,
+    List {
+        /// Only this tenant's accounts.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
     /// Show one account.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts get billing\n  permguard authority service-accounts get admin -o json"
+        after_help = "Examples:\n  permguard authority service-accounts get billing --tenant application\n  permguard authority service-accounts get admin --tenant administration -o json"
     )]
     Get {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
     },
-    /// Create an account, with its first scopes.
+    /// Create an account in a tenant, whose rights the rights table gives.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts create billing --scope decision.evaluate,event.submit@plane/data/*\n  permguard authority service-accounts create pusher --description \"CI policy push\" --scope policy.push@plane/control/tenant/application/profile/native/zone/<zone-id>/*"
+        after_help = "Examples:\n  permguard authority service-accounts create billing --tenant application\n  permguard authority service-accounts create pusher --tenant application --description \"CI policy push\""
     )]
     Create {
-        /// The account's name: lower case letters, digits and `-`, unique.
+        /// The account's name: lower case letters, digits and `-`, unique within its tenant.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
         /// What the account is for, in a few words.
         #[arg(long, default_value = "")]
         description: String,
-        /// `<operations>@<selector>`, the operations comma separated; repeated for each scope.
-        #[arg(long = "scope", value_name = "OPS@SELECTOR")]
-        scopes: Vec<String>,
     },
     /// Change an account's description.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts update billing --description \"billing service\"\n  permguard authority service-accounts update billing --description batch -o json"
+        after_help = "Examples:\n  permguard authority service-accounts update billing --tenant application --description \"billing service\"\n  permguard authority service-accounts update billing --tenant application --description batch -o json"
     )]
     Update {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
         /// Its new description.
         #[arg(long)]
         description: String,
     },
     /// Suspend an account: it obtains no token, and every token it holds is refused.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts suspend billing\n  permguard authority service-accounts suspend billing -o json"
+        after_help = "Examples:\n  permguard authority service-accounts suspend billing --tenant application\n  permguard authority service-accounts suspend billing --tenant application -o json"
     )]
     Suspend {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
     },
     /// Resume a suspended account.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts resume billing\n  permguard authority service-accounts resume billing -o json"
+        after_help = "Examples:\n  permguard authority service-accounts resume billing --tenant application\n  permguard authority service-accounts resume billing --tenant application -o json"
     )]
     Resume {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
     },
     /// Delete an account, its keys and every token of it.
     #[command(after_help = "`admin` is never deleted.
 
-Examples:\n  permguard authority service-accounts delete billing\n  permguard authority service-accounts delete billing -o json")]
+Examples:\n  permguard authority service-accounts delete billing --tenant application\n  permguard authority service-accounts delete billing --tenant application -o json")]
     Delete {
         /// The account's name.
         name: String,
-    },
-}
-
-/// `permguard authority scopes …`.
-#[derive(Debug, Subcommand)]
-pub enum ScopesAction {
-    /// An account's scopes.
-    #[command(
-        after_help = "Examples:\n  permguard authority scopes get billing\n  permguard authority scopes get billing -o json"
-    )]
-    Get {
-        /// The account's name.
-        name: String,
-    },
-    /// Set an account's scopes, replaced whole.
-    #[command(
-        after_help = "Examples:\n  permguard authority scopes set billing --scope decision.evaluate@plane/data/*\n  permguard authority scopes set billing --scope decision.evaluate@plane/data/tenant/application/profile/native/zone/<zone-id>/* --revoke-tokens"
-    )]
-    Set {
-        /// The account's name.
-        name: String,
-        /// `<operations>@<selector>`, the operations comma separated; repeated for each scope.
-        #[arg(long = "scope", value_name = "OPS@SELECTOR")]
-        scopes: Vec<String>,
-        /// Revoke every live token of the account; those holding a scope the change removes are
-        /// revoked without it.
+        /// The account's tenant.
         #[arg(long)]
-        revoke_tokens: bool,
+        tenant: String,
     },
 }
 
@@ -3328,19 +3326,25 @@ pub enum ScopesAction {
 pub enum KeysOfAccountAction {
     /// An account's access keys, never a secret.
     #[command(
-        after_help = "Examples:\n  permguard authority keys list billing\n  permguard authority keys list billing -o json"
+        after_help = "Examples:\n  permguard authority keys list billing --tenant application\n  permguard authority keys list billing --tenant application -o json"
     )]
     List {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
     },
     /// Create an access key, its secret written once to a new owner-only file.
     #[command(
-        after_help = "Examples:\n  permguard authority keys create billing --secret-out billing.key\n  permguard authority keys create billing --secret-out billing.key --expires 2027-01-01T00:00:00Z"
+        after_help = "Examples:\n  permguard authority keys create billing --tenant application --secret-out billing.key\n  permguard authority keys create billing --tenant application --secret-out billing.key --expires 2027-01-01T00:00:00Z"
     )]
     Create {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
         /// The new file the access key and its secret key are written to, owner-only.
         #[arg(long, value_name = "FILE")]
         secret_out: PathBuf,
@@ -3350,7 +3354,7 @@ pub enum KeysOfAccountAction {
     },
     /// Delete an access key, and every token it obtained.
     #[command(
-        after_help = "Examples:\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST -o json"
+        after_help = "Examples:\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST --tenant application\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST --tenant application -o json"
     )]
     Delete {
         /// The account's name.
@@ -3358,6 +3362,133 @@ pub enum KeysOfAccountAction {
         /// The access key, `pgak_…`.
         #[arg(value_name = "ACCESS_KEY")]
         key: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
+    },
+}
+
+/// `permguard authority attestations …`: the authorities, the platform's or one tenant's.
+#[derive(Debug, Subcommand)]
+pub enum AttestationsAction {
+    /// The authorities of one owner, or every owner's for a platform caller naming none.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations list\n  permguard authority attestations list --tenant application -o json"
+    )]
+    List {
+        /// The tenant owning them; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// One authority, with its owner's revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations get acme-ca\n  permguard authority attestations get corporate-ca --tenant application -o json"
+    )]
+    Get {
+        /// The authority's `id`.
+        id: String,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// Set one authority, new or replaced, from a file whose anchor and CRL files are sent.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations set --file acme-ca.yml\n  permguard authority attestations set --file acme-ca.yml --expected-revision 6 --allow-widen"
+    )]
+    Set {
+        /// The authority: `id`, `format`, `anchor: { file }`, optional `crl`, `prefixes`.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// The owner's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Let a shorter authority attest what a prefix taken away covered.
+        #[arg(long)]
+        allow_widen: bool,
+    },
+    /// Disable an authority: it attests nothing and keeps its prefixes.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations disable acme-ca\n  permguard authority attestations disable acme-ca --expected-revision 7 -o json"
+    )]
+    Disable {
+        /// The authority's `id`.
+        id: String,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// The owner's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    /// Make a disabled authority active again.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations enable acme-ca\n  permguard authority attestations enable acme-ca --expected-revision 8 -o json"
+    )]
+    Enable {
+        /// The authority's `id`.
+        id: String,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// The owner's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    /// Retire an authority for good: its `id` is never used again.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations retire legacy-ca\n  permguard authority attestations retire legacy-ca --release --allow-widen"
+    )]
+    Retire {
+        /// The authority's `id`.
+        id: String,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// Release its prefixes, so a shorter authority may attest what they covered.
+        #[arg(long)]
+        release: bool,
+        /// Let a shorter authority attest what a released prefix covered.
+        #[arg(long)]
+        allow_widen: bool,
+        /// The owner's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    /// Write one owner's authorities, their certificates whole, to a new file.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations export --out platform-authorities.yaml\n  permguard authority attestations export --out application.yaml --tenant application"
+    )]
+    Export {
+        /// The new file the authorities are written to.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// The tenant owning them; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// Set every authority of an exported file, against its revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations apply --file platform-authorities.yaml --dry-run\n  permguard authority attestations apply --file platform-authorities.yaml --prune"
+    )]
+    Apply {
+        /// The file `export` wrote.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// The tenant owning them; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// Retire, never delete, an authority of the owner the file lacks.
+        #[arg(long)]
+        prune: bool,
+        /// Answer what would change, changing nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Let a shorter authority attest what a prefix taken away covered.
+        #[arg(long)]
+        allow_widen: bool,
     },
 }
 
@@ -3384,12 +3515,15 @@ Examples:\n  permguard authority token revoke\n  permguard authority token revok
 pub enum TokensAction {
     /// The tokens issued, never a token.
     #[command(
-        after_help = "Examples:\n  permguard authority tokens list --account billing\n  permguard authority tokens list --status invalid -o json"
+        after_help = "Examples:\n  permguard authority tokens list --tenant application --account billing\n  permguard authority tokens list --status invalid -o json"
     )]
     List {
-        /// Only the tokens of this account.
-        #[arg(long)]
+        /// Only the tokens of this account, with `--tenant`.
+        #[arg(long, requires = "tenant")]
         account: Option<String>,
+        /// The account's tenant.
+        #[arg(long, requires = "account")]
+        tenant: Option<String>,
         /// Only the tokens in this status: `valid`, `invalid` or `suspended`.
         #[arg(long)]
         status: Option<String>,

@@ -134,7 +134,7 @@ impl Identifier {
     }
 
     /// The segments after the partition, as the canonical form writes them.
-    fn path(&self) -> Vec<String> {
+    pub fn path(&self) -> Vec<String> {
         let mut path = vec![self.region.to_string(), self.kind.to_string()];
         if let Some(tenant) = self.tenant {
             path.extend([TENANTS.to_owned(), tenant.to_string()]);
@@ -231,6 +231,19 @@ impl Prefix {
                 .iter()
                 .zip(&path)
                 .all(|(segment, part)| segment.as_str() == part.as_str())
+    }
+
+    /// Whether `other` lies below this prefix: the same org and partition, then each of this
+    /// prefix's segments equal to `other`'s, which has more.
+    pub fn covers_prefix(&self, other: &Prefix) -> bool {
+        self.org == other.org
+            && self.partition == other.partition
+            && other.segments.len() > self.segments.len()
+            && self
+                .segments
+                .iter()
+                .zip(&other.segments)
+                .all(|(segment, part)| segment == part)
     }
 }
 

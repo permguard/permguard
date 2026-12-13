@@ -325,8 +325,9 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
         assert!(read.len() >= 3, "{}: {read:?}", plane.name());
         endpoints.insert(plane.name(), grpc);
     }
-    // A token issued over gRPC, with the administrator's key, admits an operation over gRPC: the
-    // whole chain with HTTP off, from the Authority Plane to a Plane that verifies its tokens.
+    // A token issued over gRPC, with the administrator's key and for the Control Plane, admits an
+    // operation over gRPC: the whole chain with HTTP off, from the Authority Plane to a Plane that
+    // verifies its tokens.
     let text = std::fs::read_to_string(running.dir.join("planes/authority/admin.key"))
         .expect("the administrator's key is written");
     let field = |name: &str| {
@@ -342,10 +343,11 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     .expect("the Authority Plane's client");
     let token = authority
         .issue_token(&permguard_client::authority::TokenAsk {
-            access_key: field("access_key:"),
+            client_id: field("access_key:"),
             secret_key: zeroize::Zeroizing::new(field("secret_key:")),
-            scope: None,
-            lifetime: None,
+            // The token is asked for the Plane it is sent to.
+            resource: Some("permguard://localhost/global/local/control-plane/local".to_owned()),
+            ..permguard_client::authority::TokenAsk::default()
         })
         .unwrap_or_else(|failure| panic!("a token over gRPC: {}", failure.detail))
         .access_token;
@@ -356,13 +358,12 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     let catalog =
         permguard_client::catalog::client(&endpoints["control-plane"], &tls, Box::new(Silent))
             .expect("the catalog's client");
-    let zone = catalog
-        .create_zone("over-grpc")
-        .unwrap_or_else(|failure| panic!("a zone created over gRPC: {}", failure.detail));
+    // The built-in `admin` entry gives `platform-admin`, which reads the catalog and writes no
+    // ledger: the zones it reads are the volume's, none made yet.
     let zones = catalog
         .list_zones(None, None)
         .unwrap_or_else(|failure| panic!("the zones over gRPC: {}", failure.detail));
-    assert!(zones.iter().any(|listed| listed.id == zone.id), "{zones:?}");
+    assert!(zones.is_empty(), "{zones:?}");
 }
 
 #[test]

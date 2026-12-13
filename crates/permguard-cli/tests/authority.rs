@@ -3,9 +3,11 @@
 
 //! `permguard authority …` against a real Authority Plane, composed on a Host as a Server composes
 //! it and served over TLS, REST and gRPC on one port: the administrator made at the first start
-//! manages a service account and its access key over either transport, the secret going to a
-//! private file and never to the output; the account obtains its token, which the Host verifies
-//! until the token is revoked; and an account without the scope is refused the administration.
+//! manages a service account of a tenant and its access key over either transport, the secret
+//! going to a private file and never to the output; the account obtains a token for the
+//! destination it asks, carrying what its entry in the rights gives there, which the Host verifies
+//! until the token is revoked; and an account the rights do not give the administration is
+//! refused it.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -28,6 +30,72 @@ use serde_json::Value;
 
 /// The issuer every token names: where a Host would reach the Authority Plane.
 const ISSUER: &str = "https://localhost:8443";
+/// The Authority Plane's identifier, the one URI SAN of its attestation.
+const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+/// The Data Plane the accounts' tokens are asked for.
+const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+
+/// The identifier of the account `name` of `administration`.
+fn account_identifier(name: &str) -> String {
+    format!("{AUTHORITY_PLANE}/tenants/administration/service-account/{name}")
+}
+
+/// The Authority Plane's attestation under `dir`: a certificate whose one URI SAN is
+/// [`AUTHORITY_PLANE`], and its key.
+fn attestation(dir: &Path) -> (PathBuf, PathBuf) {
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    params.subject_alt_names = vec![rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(AUTHORITY_PLANE).expect("a URI"),
+    )];
+    let key = rcgen::KeyPair::generate().expect("a key");
+    let certificate = params.self_signed(&key).expect("self-signed");
+    let (cert, key_file) = (
+        dir.join("authority-plane.pem"),
+        dir.join("authority-plane.key"),
+    );
+    std::fs::write(&cert, certificate.pem()).expect("written");
+    std::fs::write(&key_file, key.serialize_pem()).expect("written");
+    (cert, key_file)
+}
+
+/// The entries of the accounts the tests make, written offline as `authority rights bootstrap`
+/// writes one: the audit trail of the Authority Plane toward it, which is not its administration,
+/// and evaluation toward the Data Planes.
+fn seed_rights(volume: &Volume, root: &Path) {
+    use permguard_authority_plane::rights::{self, Entry, Rights};
+    let plane = permguard_host::storage::Dir::create_root(
+        &root
+            .join(permguard_host::composition::PLANES)
+            .join(permguard_authority_plane::PLANE),
+    )
+    .expect("the Authority Plane's directory");
+    let (table, _) = permguard_authority_plane::state::files::FileTable::<Entry>::open(
+        &plane,
+        rights::DIRECTORY,
+        volume.journal_options(permguard_host::storage::journal::Options::default()),
+    )
+    .expect("the rights open");
+    let rights = Rights::new(
+        table as Arc<_>,
+        permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
+    );
+    for scheme in ["https", "grpcs"] {
+        let entry: Entry = serde_json::from_value(serde_json::json!({
+            "identifier": account_identifier(&format!("billing-{scheme}")),
+            "grants": [
+                { "resource": AUTHORITY_PLANE, "scopes": ["auditor@plane/authority"] },
+                {
+                    "resource": "permguard://localhost/global/local/data-plane/",
+                    "scopes": ["evaluator@plane/data/*"],
+                },
+            ],
+        }))
+        .expect("an entry");
+        rights
+            .seed(entry, "test", permguard_core::time::unix_now())
+            .expect("seeded");
+    }
+}
 
 fn scratch(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -76,6 +144,9 @@ fn serve(
 ) -> (std::net::SocketAddr, Arc<AuthorityTrust>) {
     let root = dir.join("volume");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    seed_rights(&volume, &root);
+    let (attested, attested_key) = attestation(dir);
+    let keys = permguard_core::planes::settings::AUTHORITY_ATTESTATION;
     let identity = Arc::new(
         permguard_host::identity::Identity::provision(
             &volume,
@@ -123,7 +194,11 @@ fn serve(
             ),
             permguard_server::plane::AUTHORITY_SETTINGS
                 .into_iter()
-                .chain([permguard_server::plane::SETTING_AUTHORITY_HTTP_ADDR]),
+                .chain([
+                    permguard_server::plane::SETTING_AUTHORITY_HTTP_ADDR,
+                    keys.cert,
+                    keys.key,
+                ]),
             permguard_core::config::Layers::new().with_environment(vec![
                 (
                     SETTING_WORKING_DIR.to_owned(),
@@ -135,6 +210,14 @@ fn serve(
                 (
                     permguard_server::plane::SETTING_AUTHORITY_HTTP_ADDR.to_owned(),
                     "127.0.0.1:8443".to_owned(),
+                ),
+                (
+                    keys.cert.to_owned(),
+                    attested.to_string_lossy().into_owned(),
+                ),
+                (
+                    keys.key.to_owned(),
+                    attested_key.to_string_lossy().into_owned(),
                 ),
             ]),
         )
@@ -418,11 +501,23 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             "service-accounts",
             "create",
             &account,
-            "--scope",
-            "decision.evaluate@plane/data/*",
+            "--tenant",
+            "administration",
         ]);
         assert_eq!(created["name"], account.as_str(), "{created}");
-        admins.push(as_admin(&["authority", "service-accounts", "get", "admin"]));
+        assert_eq!(
+            created["identifier"],
+            account_identifier(&account).as_str(),
+            "{created}"
+        );
+        admins.push(as_admin(&[
+            "authority",
+            "service-accounts",
+            "get",
+            "admin",
+            "--tenant",
+            "administration",
+        ]));
 
         let secret = dir.join(format!("{account}.key"));
         let key_created = as_admin(&[
@@ -430,6 +525,8 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             "keys",
             "create",
             &account,
+            "--tenant",
+            "administration",
             "--secret-out",
             secret.to_str().expect("a UTF-8 path"),
         ]);
@@ -448,7 +545,8 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             assert_eq!(mode & 0o077, 0, "{scheme}: the secret is its owner's alone");
         }
 
-        // The account obtains its token, and the Host verifies it within its scope.
+        // The account obtains its token for a Data Plane, and the Host verifies it within what
+        // the rights give there.
         let token_file = dir.join(format!("{account}.jwt"));
         let issued = run(
             &access_key,
@@ -456,6 +554,8 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             &[
                 "authority",
                 "token",
+                "--resource",
+                DATA_PLANE,
                 "--out",
                 token_file.to_str().expect("a UTF-8 path"),
             ],
@@ -470,7 +570,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         };
         assert_eq!(
             context.authorization_principal().to_string(),
-            format!("sa:{account}")
+            account_identifier(&account)
         );
         let grant = context.token().expect("a token's bearer");
         assert!(grant.permits(
@@ -484,7 +584,8 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         ));
         assert!(!grant.permits("catalog.read", &Resource::plane("control")));
 
-        // Without the administration's scope, the account is refused it.
+        // The rights give it no administration, so its token for the Authority Plane is refused
+        // it.
         let refused = run(
             &access_key,
             &secret,
@@ -522,8 +623,8 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         assert_eq!(
             denied["message"],
             format!(
-                "the token of `sa:{account}` carries no scope for `accounts.read` on the \
-                 resource asked"
+                "the token of `{}` carries no scope for `accounts.read` on the resource asked",
+                account_identifier(&account)
             ),
             "{denied}"
         );
@@ -574,10 +675,19 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             serde_json::from_slice::<Value>(&output.stdout).expect("JSON")
         };
         let kept = whoami(&secret);
-        assert_eq!(kept["account"], format!("sa:{account}"), "{kept}");
-        assert_eq!(kept["access_key"], access_key.as_str(), "{kept}");
+        assert_eq!(
+            kept["subject"],
+            account_identifier(&account).as_str(),
+            "{kept}"
+        );
+        assert_eq!(kept["tenant"]["id"], "administration", "{kept}");
+        assert_eq!(kept["client_id"], access_key.as_str(), "{kept}");
+        assert_eq!(kept["resource"], AUTHORITY_PLANE, "{kept}");
         assert_eq!(kept["source"], "client", "{kept}");
-        assert_eq!(kept["scopes"][0]["selector"], "plane/data/*", "{kept}");
+        assert_eq!(
+            kept["authorization_details"][0]["selector"], "plane/authority",
+            "{kept}"
+        );
         assert!(
             kept["expires_in"].as_u64().is_some_and(|left| left > 60),
             "{kept}"
@@ -644,7 +754,15 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         // Listed by its account, never shown; revoked by its `jti`, and the Host refuses it.
         // Five: the one written to the file, the one the refused call obtained and its own bearer
         // revoked, the one forgotten, the one revoked elsewhere and the one obtained after.
-        let listed = as_admin(&["authority", "tokens", "list", "--account", &account]);
+        let listed = as_admin(&[
+            "authority",
+            "tokens",
+            "list",
+            "--tenant",
+            "administration",
+            "--account",
+            &account,
+        ]);
         let tokens = listed.as_array().expect("a list of tokens");
         assert_eq!(tokens.len(), 5, "{listed}");
         let jti = jti_of(token.trim());
@@ -668,6 +786,8 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
                 &[
                     "authority",
                     "token",
+                    "--resource",
+                    DATA_PLANE,
                     "--out",
                     file.to_str().expect("a UTF-8 path"),
                 ],
@@ -680,42 +800,27 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         };
         let verifies = |token: &str| verifier.authenticate(None, Some(token)).is_ok();
 
-        // Setting the scopes it already holds takes nothing away and revokes nothing; a narrowing
-        // revokes, without being asked, every live token holding what it removes (BUG-0339).
-        let held = obtain("held");
-        let same = as_admin(&[
-            "authority",
-            "scopes",
-            "set",
-            &account,
-            "--scope",
-            "decision.evaluate@plane/data/*",
-        ]);
-        assert_eq!(same["tokens_revoked"], 0, "{scheme}: {same}");
-        assert!(verifies(&held), "{scheme}: a token within the scopes stays");
-        let narrowed = as_admin(&[
-            "authority",
-            "scopes",
-            "set",
-            &account,
-            "--scope",
-            "decision.evaluate@plane/data/tenant/application/profile/native/zone/z/*",
-        ]);
-        assert!(
-            narrowed["tokens_revoked"]
-                .as_u64()
-                .is_some_and(|count| count >= 1),
-            "{scheme}: {narrowed}"
-        );
-        assert!(!verifies(&held), "{scheme}: a narrowing holds at once");
-
         // A suspension's tokens end for good: resuming obtains new ones and never brings the
         // old back (BUG-0340).
         let before = obtain("before-suspension");
         assert!(verifies(&before), "{scheme}");
-        as_admin(&["authority", "service-accounts", "suspend", &account]);
+        as_admin(&[
+            "authority",
+            "service-accounts",
+            "suspend",
+            &account,
+            "--tenant",
+            "administration",
+        ]);
         assert!(!verifies(&before), "{scheme}: suspended");
-        as_admin(&["authority", "service-accounts", "resume", &account]);
+        as_admin(&[
+            "authority",
+            "service-accounts",
+            "resume",
+            &account,
+            "--tenant",
+            "administration",
+        ]);
         assert!(
             !verifies(&before),
             "{scheme}: still refused after the resume"
@@ -726,11 +831,25 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         );
 
         // The account goes with its keys.
-        as_admin(&["authority", "service-accounts", "delete", &account]);
+        as_admin(&[
+            "authority",
+            "service-accounts",
+            "delete",
+            &account,
+            "--tenant",
+            "administration",
+        ]);
         let gone = run(
             &admin_access_key,
             &admin_key,
-            &["authority", "service-accounts", "get", &account],
+            &[
+                "authority",
+                "service-accounts",
+                "get",
+                &account,
+                "--tenant",
+                "administration",
+            ],
         );
         assert!(!gone.status.success(), "{scheme}: {gone:?}");
     }

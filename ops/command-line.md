@@ -141,7 +141,7 @@ The **State** cell is one of:
 
 ## Service accounts and access tokens (`authority`)
 
-The Authority Plane's service accounts, their scopes and access keys, and the tokens it issued, over REST or gRPC as `--authority-endpoint` says; the client a command line acts as obtains its tokens as `2-security/7` says.
+The Authority Plane's service accounts of each tenant and their access keys, the tokens it issued and the authorities it trusts, over REST or gRPC as `--authority-endpoint` says; the client a command line acts as obtains its tokens as `2-security/7` says.
 A secret key is written once to a new file only its owner reads, and never printed.
 
 | Command                              | Grant                       | State   | Why |
@@ -153,8 +153,6 @@ A secret key is written once to a new file only its owner reads, and never print
 | `authority service-accounts suspend` | `accounts.write`            | present |     |
 | `authority service-accounts resume`  | `accounts.write`            | present |     |
 | `authority service-accounts delete`  | `accounts.write`            | present |     |
-| `authority scopes get`               | `accounts.read`             | present |     |
-| `authority scopes set`               | `accounts.write`            | present |     |
 | `authority keys list`                | `accounts.read`             | present |     |
 | `authority keys create`              | `accounts.write`            | present |     |
 | `authority keys delete`              | `accounts.write`            | present |     |
@@ -164,6 +162,14 @@ A secret key is written once to a new file only its owner reads, and never print
 | `authority token forget`             | none                        | present |     |
 | `authority token revoke`             | its own token               | present |     |
 | `authority whoami`                   | none                        | present |     |
+| `authority attestations list`        | `attestations.read`         | present |     |
+| `authority attestations get`         | `attestations.read`         | present |     |
+| `authority attestations set`         | `attestations.write`        | present |     |
+| `authority attestations disable`     | `attestations.write`        | present |     |
+| `authority attestations enable`      | `attestations.write`        | present |     |
+| `authority attestations retire`      | `attestations.write`        | present |     |
+| `authority attestations export`      | `attestations.read`         | present |     |
+| `authority attestations apply`       | `attestations.write`        | present |     |
 | `authority admin-key`                | offline                     | present |     |
 
 ## Offline provisioning

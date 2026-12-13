@@ -217,6 +217,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "x509_chain"
+path = "fuzz_targets/x509_chain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "token_transition"
 path = "fuzz_targets/token_transition.rs"
 test = false

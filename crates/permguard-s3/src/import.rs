@@ -425,7 +425,8 @@ fn control_plane(
     Ok(())
 }
 
-/// The Authority Plane's accounts, tokens and marks, from its directory of the volume. The
+/// The Authority Plane's accounts, tokens, marks, rights and authorities, from its directory of
+/// the volume. The
 /// administrator's first secret and an offline mark stay where they are: files of the instance,
 /// beside its configuration (decision X105).
 fn authority_plane(
@@ -442,6 +443,8 @@ fn authority_plane(
     if !directory.is_dir() {
         imported.carried("service accounts", 0);
         imported.carried("tokens", 0);
+        imported.carried("rights entries", 0);
+        imported.carried("authorities", 0);
         return Ok(());
     }
     let dir = Dir::open(&directory)?;
@@ -471,6 +474,29 @@ fn authority_plane(
         .map_err(said)
         .context("importing the status lists' marks")?;
     imported.carried("status list marks", marks.len());
+    use permguard_authority_plane::state::files::FileTable;
+    use permguard_authority_plane::state::postgres::PostgresTable;
+    use permguard_authority_plane::{authorities, rights};
+    let dir = Dir::open(&directory)?;
+    let (entries, _) = FileTable::<rights::Entry>::open(&dir, rights::DIRECTORY, options)
+        .map_err(said)
+        .context("opening the rights table")?;
+    let entries = entries.export();
+    PostgresTable::<rights::Entry>::new(database.clone(), rights::STORE)
+        .import(&entries)
+        .map_err(said)
+        .context("importing the rights table")?;
+    imported.carried("rights entries", entries.items.len());
+    let (trusted, _) =
+        FileTable::<authorities::Trusted>::open(&dir, authorities::DIRECTORY, options)
+            .map_err(said)
+            .context("opening the authorities")?;
+    let trusted = trusted.export();
+    PostgresTable::<authorities::Trusted>::new(database.clone(), authorities::STORE)
+        .import(&trusted)
+        .map_err(said)
+        .context("importing the authorities")?;
+    imported.carried("authorities", trusted.items.len());
     Ok(())
 }
 

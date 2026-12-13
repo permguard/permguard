@@ -18,6 +18,9 @@ use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use super::access_tokens::{TokenAuthenticator, Trust};
 use super::authority::{AuthorityTrust, DEFAULT_AUDIENCE};
 
+/// The destination the test tokens are for: one identifier, as the Authority Plane writes `aud`.
+pub const AUDIENCE: &str = "permguard://acme.com/global/eu-west-1/data-plane/test";
+
 /// The issuer every test token names.
 pub const ISSUER: &str = "https://authority.test:8443";
 /// The one status list's id, as the index names it.
@@ -172,22 +175,26 @@ impl TestAuthority {
         }
     }
 
-    /// A token for `sa:<account>` holding `scopes`, each operations on a selector; its list index
-    /// beside it, for [`Self::revoke`].
+    /// A token for `sa:<account>` holding `scopes`, each operations on a selector, as one
+    /// element each; its list index beside it, for [`Self::revoke`].
     pub fn token_with_index(&self, account: &str, scopes: &[(&[&str], &str)]) -> (String, u64) {
         let index = self.next.fetch_add(1, Ordering::SeqCst);
         let issued = permguard_core::time::unix_now();
-        let scopes: Vec<serde_json::Value> = scopes
+        let details: Vec<serde_json::Value> = scopes
             .iter()
             .map(|(operations, selector)| {
-                serde_json::json!({"operations": operations, "selector": selector})
+                serde_json::json!({
+                    "type": permguard_core::authz::SCOPE_TYPE,
+                    "selector": selector,
+                    "actions": operations,
+                })
             })
             .collect();
         let token = self.sign(
             permguard_core::domains::jwt::ACCESS_TOKEN,
             &serde_json::json!({
                 "iss": ISSUER, "sub": format!("sa:{account}"), "client_id": "pgak_TESTTESTTESTTESTTEST",
-                "aud": DEFAULT_AUDIENCE, "scope": "", "permguard_scopes": scopes,
+                "aud": AUDIENCE, "scope": "", "authorization_details": details,
                 "iat": issued, "nbf": issued, "exp": issued + 3_600,
                 "jti": format!("test-{index}"),
                 "status": {"status_list": {"idx": index, "uri": Self::uri()}},

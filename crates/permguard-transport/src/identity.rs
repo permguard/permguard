@@ -128,13 +128,19 @@ where
 
             // `peer_certificates` is populated only when the verifier demanded one, so a surface
             // without mutual TLS produces no identity and pays for no parsing.
-            let identity = stream
-                .get_ref()
-                .1
-                .peer_certificates()
-                .and_then(<[CertificateDer<'_>]>::first)
-                .and_then(identity_of)
-                .map(Arc::new);
+            let identity = stream.get_ref().1.peer_certificates().and_then(|chain| {
+                let first = <[CertificateDer<'_>]>::first(chain)?;
+                identity_of(first).map(|identity| {
+                    Arc::new(
+                        identity.with_chain(
+                            chain
+                                .iter()
+                                .map(|certificate| certificate.as_ref().to_vec())
+                                .collect(),
+                        ),
+                    )
+                })
+            });
             // Computed once, here, where the connection is: a request handler never sees the TLS
             // state, so the binding a peer session signs cannot come from anywhere else (WP-2.3).
             let binding = channel_binding(stream.get_ref().1).map(Arc::new);

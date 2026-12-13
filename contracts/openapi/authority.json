@@ -4,7 +4,7 @@
   "info": {
     "title": "Permguard Authority Plane API",
     "version": "1",
-    "description": "The Authority Plane (`2-security/8`): `/authority/v1` and `permguard.authority.v1` on the Authority Plane's own listener, one facade behind both. Service accounts with access keys and scopes, the token endpoint, the keys and the status lists every Plane verifies tokens with. Every administration route decides by the caller's access token, its scopes on `plane/authority`; the keys, the lists and the metadata are open to every caller."
+    "description": "The Authority Plane (`req1-iam-community.md` Authority Plane): `/authority/v1` and `permguard.authority.v1` on the Authority Plane's own listener, one facade behind both. The service accounts of each tenant with their access keys, the token endpoint, which issues a token for one destination from the rights table, the trusted authorities, and the keys and the status lists every Plane verifies tokens with. Every administration route decides by the caller's access token, its `authorization_details` on `plane/authority`; the keys, the lists and the metadata are open to every caller."
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -36,10 +36,10 @@
       "post": {
         "operationId": "issueAccessToken",
         "summary": "Issue an access token",
-        "description": "RFC 6749 `client_credentials` with the profile of RFC 9068: the access key and its secret key prove a service account, and the token carries its scopes, narrowed to `scope` when asked, signed by `authority.tokens`, with its entry in a status list. `Authorization: Basic` is read here and nowhere else; every answer is `Cache-Control: no-store`. The secret key travels only over TLS outside `development`.",
+        "description": "RFC 6749 `client_credentials` with the profile of RFC 9068, for one destination (RFC 8707): an access key and its secret key prove a service account, or a client certificate on the connection attests an identifier (`tls_client_auth`, RFC 8705), verified again against the trusted authorities in the token's own transaction. The token carries what the rights table gives the identifier for the destination, one element per selector in `authorization_details` (RFC 9396), narrowed by `scope` or `authorization_details` when asked; a token obtained with a certificate is bound to it (`cnf.x5t#S256`) and lives at most ten minutes, never past the certificate. Signed by `authority.tokens`, with its entry in a status list. `Authorization: Basic` is read here and nowhere else; every answer is `Cache-Control: no-store`. The secret key travels only over TLS outside `development`.",
         "requestBody": {
           "required": true,
-          "description": "`grant_type=client_credentials`, the client's proof and, optionally, the scope asked and the lifetime. The proof is `Authorization: Basic` (`client_secret_basic`), or `client_id` and `client_secret` in the form (`client_secret_post`), never both.",
+          "description": "`grant_type=client_credentials`, the client's proof and, optionally, the destination, what is asked and the lifetime. The proof is `Authorization: Basic` (`client_secret_basic`), `client_id` and `client_secret` in the form (`client_secret_post`), never both, or the certificate the connection presented with its identifier as `client_id` (`tls_client_auth`).",
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
@@ -53,7 +53,7 @@
                   },
                   "client_id": {
                     "type": "string",
-                    "description": "The access key, beside `client_secret`, or the Basic user."
+                    "description": "The access key, beside `client_secret` or as the Basic user; with `tls_client_auth`, the identifier the certificate attests."
                   },
                   "client_secret": {
                     "type": "string",
@@ -61,11 +61,19 @@
                   },
                   "scope": {
                     "type": "string",
-                    "description": "The operations asked, space separated, narrowing the account's; the account's whole when absent."
+                    "description": "The operations asked, space separated, narrowing what the rights give for the destination."
                   },
                   "requested_lifetime": {
                     "type": "string",
                     "description": "Seconds, within the profile's maximum; an hour when absent."
+                  },
+                  "resource": {
+                    "type": "string",
+                    "description": "The destination, the identifier of a Plane or a Host (RFC 8707); the Authority Plane itself when absent."
+                  },
+                  "authorization_details": {
+                    "type": "string",
+                    "description": "A JSON array of elements of the scope type (RFC 9396), narrowing what the rights give for the destination."
                   }
                 },
                 "required": [
@@ -88,7 +96,7 @@
             }
           },
           "400": {
-            "description": "`invalid_request`, `invalid_scope` or `unsupported_grant_type`.",
+            "description": "`invalid_request`, `invalid_scope`, `invalid_target` (a destination the rights do not give, outside the partition, or a shared Plane the platform record does not name), `invalid_authorization_details`, `tenant_unknown` or `unsupported_grant_type`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -98,7 +106,7 @@
             }
           },
           "401": {
-            "description": "`invalid_client`: the access key and secret key prove no live account. Carries `WWW-Authenticate: Basic realm=\"permguard\"`.",
+            "description": "`invalid_client`: the access key and secret key prove no live account, or the certificate attests no identifier under an active authority. Carries `WWW-Authenticate: Basic realm=\"permguard\"`.",
             "headers": {
               "WWW-Authenticate": {
                 "schema": {
@@ -106,6 +114,16 @@
                 }
               }
             },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`tenant_forbidden`: an element outside the caller's tenant or a role its policy refuses; `tenant_fenced`: the tenant is suspended or being deleted; `access_denied`: refused by the admission.",
             "content": {
               "application/json": {
                 "schema": {
@@ -148,7 +166,9 @@
           "client_id": "client_id",
           "client_secret": "client_secret",
           "scope": "scope",
-          "requested_lifetime": "requested_lifetime"
+          "requested_lifetime": "requested_lifetime",
+          "resource": "resource",
+          "authorization_details": "authorization_details"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -279,18 +299,8 @@
       "get": {
         "operationId": "listAccessTokens",
         "summary": "The tokens issued",
-        "description": "Under `tokens.read` on `plane/authority`. Never a token: each by its `jti`, its account, key, scopes, times and status.",
+        "description": "Under `tokens.read` on `plane/authority`: every token issued, never a token itself; one account's are listed under its tenant.",
         "parameters": [
-          {
-            "name": "account",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Only the tokens of this account.",
-            "x-grpc-field": "account"
-          },
           {
             "name": "status",
             "in": "query",
@@ -358,7 +368,12 @@
           "credential": "access token",
           "operation": "tokens.read",
           "target": "plane/authority"
-        }
+        },
+        "x-grpc-only": [
+          "account",
+          "tenant"
+        ],
+        "x-grpc-note": "`account` and `tenant` are left empty: every token."
       }
     },
     "/authority/v1/tokens/{jti}/revoke": {
@@ -472,8 +487,8 @@
     "/authority/v1/service-accounts": {
       "get": {
         "operationId": "listServiceAccounts",
-        "summary": "The service accounts",
-        "description": "Under `accounts.read` on `plane/authority`. Never a secret.",
+        "summary": "Every tenant's service accounts",
+        "description": "Under `accounts.read` on `plane/authority`: the accounts of every tenant. Never a secret.",
         "responses": {
           "200": {
             "description": "Every account.",
@@ -520,15 +535,95 @@
           "credential": "access token",
           "operation": "accounts.read",
           "target": "plane/authority"
-        }
+        },
+        "x-grpc-only": [
+          "tenant"
+        ],
+        "x-grpc-note": "`tenant` is left empty: every tenant."
+      }
+    },
+    "/authority/v1/tenants/{tenant}/service-accounts": {
+      "get": {
+        "operationId": "listTenantServiceAccounts",
+        "summary": "One tenant's service accounts",
+        "description": "Under `accounts.read` on `plane/authority/tenant/<tenant>` or `plane/authority`. Never a secret.",
+        "responses": {
+          "200": {
+            "description": "The tenant's accounts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `accounts.read` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.ServiceAccountService/ListServiceAccounts",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "service accounts",
+          "credential": "access token",
+          "operation": "accounts.read",
+          "target": "plane/authority/tenant/<tenant>"
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       },
       "post": {
         "operationId": "createServiceAccount",
         "summary": "Create a service account",
-        "description": "Under `accounts.write` on `plane/authority`. Audited `authority.account.created`; a retry under the same request id answers the stored result.",
+        "description": "Under `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: an account of the tenant, its identifier `…/authority-plane/tenants/<tenant>/service-account/<name>`; what it may do is given by the rights. Audited `authority.account.created`; a retry under the same request id answers the stored result.",
         "requestBody": {
           "required": true,
-          "description": "The account's name, description and first scopes.",
+          "description": "The account's name and description.",
           "content": {
             "application/json": {
               "schema": {
@@ -549,7 +644,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -576,7 +671,7 @@
             }
           },
           "403": {
-            "description": "A token without `accounts.write` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token without `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -612,16 +707,38 @@
           "category": "service accounts",
           "credential": "access token",
           "operation": "accounts.write",
-          "target": "plane/authority"
-        }
+          "target": "plane/authority/tenant/<tenant>"
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       }
     },
-    "/authority/v1/service-accounts/{name}": {
+    "/authority/v1/tenants/{tenant}/service-accounts/{name}": {
       "get": {
         "operationId": "getServiceAccount",
         "summary": "A service account",
-        "description": "Under `accounts.read` on `plane/authority`.",
+        "description": "Under `accounts.read` on `plane/authority/tenant/<tenant>` or `plane/authority`.",
         "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          },
           {
             "name": "name",
             "in": "path",
@@ -662,7 +779,7 @@
             }
           },
           "403": {
-            "description": "A token without `accounts.read` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token without `accounts.read` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -672,7 +789,17 @@
             }
           },
           "404": {
-            "description": "No account of that name (`not_found`).",
+            "description": "No account of that name in the tenant (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -688,14 +815,24 @@
           "category": "service accounts",
           "credential": "access token",
           "operation": "accounts.read",
-          "target": "plane/authority"
+          "target": "plane/authority/tenant/<tenant>"
         }
       },
       "patch": {
         "operationId": "updateServiceAccount",
         "summary": "Change a service account's description",
-        "description": "Under `accounts.write` on `plane/authority`.",
+        "description": "Under `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`.",
         "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          },
           {
             "name": "name",
             "in": "path",
@@ -730,7 +867,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -757,7 +894,7 @@
             }
           },
           "403": {
-            "description": "A token without `accounts.write` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token without `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -767,7 +904,7 @@
             }
           },
           "404": {
-            "description": "No account of that name (`not_found`).",
+            "description": "No account of that name in the tenant (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -803,14 +940,24 @@
           "category": "service accounts",
           "credential": "access token",
           "operation": "accounts.write",
-          "target": "plane/authority"
+          "target": "plane/authority/tenant/<tenant>"
         }
       },
       "delete": {
         "operationId": "deleteServiceAccount",
         "summary": "Delete a service account",
-        "description": "Under `accounts.write` on `plane/authority`: the account, its keys, and every live token of it marked `INVALID`. `admin` is never deleted.",
+        "description": "Under `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: the account, its keys, and every live token of it marked `INVALID`. `admin` is never deleted.",
         "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          },
           {
             "name": "name",
             "in": "path",
@@ -845,7 +992,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -872,7 +1019,7 @@
             }
           },
           "403": {
-            "description": "A token without `accounts.write` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token without `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -882,7 +1029,7 @@
             }
           },
           "404": {
-            "description": "No account of that name (`not_found`).",
+            "description": "No account of that name in the tenant (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -918,16 +1065,26 @@
           "category": "service accounts",
           "credential": "access token",
           "operation": "accounts.write",
-          "target": "plane/authority"
+          "target": "plane/authority/tenant/<tenant>"
         }
       }
     },
-    "/authority/v1/service-accounts/{name}/suspend": {
+    "/authority/v1/tenants/{tenant}/service-accounts/{name}/suspend": {
       "post": {
         "operationId": "suspendServiceAccount",
         "summary": "Suspend a service account",
-        "description": "Under `accounts.write` on `plane/authority`. Suspend a service account: it obtains no token, and its live tokens are `SUSPENDED`.",
+        "description": "Under `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Suspend a service account: it obtains no token, and its live tokens are `SUSPENDED`.",
         "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          },
           {
             "name": "name",
             "in": "path",
@@ -962,7 +1119,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -989,7 +1146,7 @@
             }
           },
           "403": {
-            "description": "A token without `accounts.write` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token without `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -999,7 +1156,7 @@
             }
           },
           "404": {
-            "description": "No account of that name (`not_found`).",
+            "description": "No account of that name in the tenant (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1035,16 +1192,26 @@
           "category": "service accounts",
           "credential": "access token",
           "operation": "accounts.write",
-          "target": "plane/authority"
+          "target": "plane/authority/tenant/<tenant>"
         }
       }
     },
-    "/authority/v1/service-accounts/{name}/resume": {
+    "/authority/v1/tenants/{tenant}/service-accounts/{name}/resume": {
       "post": {
         "operationId": "resumeServiceAccount",
         "summary": "Resume a suspended service account",
-        "description": "Under `accounts.write` on `plane/authority`. Resume a suspended service account: it obtains tokens again, and the tokens it held when suspended are `INVALID`, never `VALID` again.",
+        "description": "Under `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Resume a suspended service account: it obtains tokens again, and the tokens it held when suspended are `INVALID`, never `VALID` again.",
         "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          },
           {
             "name": "name",
             "in": "path",
@@ -1079,7 +1246,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1106,7 +1273,7 @@
             }
           },
           "403": {
-            "description": "A token without `accounts.write` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token without `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1116,7 +1283,7 @@
             }
           },
           "404": {
-            "description": "No account of that name (`not_found`).",
+            "description": "No account of that name in the tenant (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1152,207 +1319,26 @@
           "category": "service accounts",
           "credential": "access token",
           "operation": "accounts.write",
-          "target": "plane/authority"
+          "target": "plane/authority/tenant/<tenant>"
         }
       }
     },
-    "/authority/v1/service-accounts/{name}/scopes": {
-      "get": {
-        "operationId": "getServiceAccountScopes",
-        "summary": "A service account's scopes",
-        "description": "Under `accounts.read` on `plane/authority`.",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The account's name.",
-            "x-grpc-field": "name"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Its scopes.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Scopes"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A token without `accounts.read` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No account of that name (`not_found`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.authority.v1.ServiceAccountService/GetScopes",
-        "x-permguard-endpoint": {
-          "plane": "authority",
-          "category": "scopes",
-          "credential": "access token",
-          "operation": "accounts.read",
-          "target": "plane/authority"
-        }
-      },
-      "put": {
-        "operationId": "setServiceAccountScopes",
-        "summary": "Set a service account's scopes",
-        "description": "Under `accounts.write` on `plane/authority`: replaced whole, at most 64, each coherent (every operation applies under its selector). A narrowing holds at once: every live token holding an operation the new scopes do not grant where it holds it is revoked, and `revoke_tokens` revokes every live token of the account.",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The account's name.",
-            "x-grpc-field": "name"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "The request id, the scopes and, optionally, the revision expected and `revoke_tokens`.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetScopesBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The scopes set.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Scopes"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A token without `accounts.write` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No account of that name (`not_found`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.authority.v1.ServiceAccountService/SetScopes",
-        "x-permguard-endpoint": {
-          "plane": "authority",
-          "category": "scopes",
-          "credential": "access token",
-          "operation": "accounts.write",
-          "target": "plane/authority"
-        }
-      }
-    },
-    "/authority/v1/service-accounts/{name}/keys": {
+    "/authority/v1/tenants/{tenant}/service-accounts/{name}/keys": {
       "get": {
         "operationId": "listAccessKeys",
         "summary": "A service account's access keys",
-        "description": "Under `accounts.read` on `plane/authority`. Never a secret.",
+        "description": "Under `accounts.read` on `plane/authority/tenant/<tenant>` or `plane/authority`. Never a secret.",
         "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          },
           {
             "name": "name",
             "in": "path",
@@ -1393,7 +1379,7 @@
             }
           },
           "403": {
-            "description": "A token without `accounts.read` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token without `accounts.read` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1403,7 +1389,17 @@
             }
           },
           "404": {
-            "description": "No account of that name (`not_found`).",
+            "description": "No account of that name in the tenant (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1419,14 +1415,24 @@
           "category": "access keys",
           "credential": "access token",
           "operation": "accounts.read",
-          "target": "plane/authority"
+          "target": "plane/authority/tenant/<tenant>"
         }
       },
       "post": {
         "operationId": "createAccessKey",
         "summary": "Make an access key",
-        "description": "Under `accounts.write` on `plane/authority`: at most two live keys per account. The secret key is answered here, once, and kept only as its Argon2id hash.",
+        "description": "Under `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: at most two live keys per account. The secret key is answered here, once, and kept only as its Argon2id hash.",
         "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          },
           {
             "name": "name",
             "in": "path",
@@ -1461,7 +1467,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1488,7 +1494,7 @@
             }
           },
           "403": {
-            "description": "A token without `accounts.write` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token without `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1498,7 +1504,7 @@
             }
           },
           "404": {
-            "description": "No account of that name (`not_found`).",
+            "description": "No account of that name in the tenant (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1534,16 +1540,26 @@
           "category": "access keys",
           "credential": "access token",
           "operation": "accounts.write",
-          "target": "plane/authority"
+          "target": "plane/authority/tenant/<tenant>"
         }
       }
     },
-    "/authority/v1/service-accounts/{name}/keys/{access_key}": {
+    "/authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key}": {
       "delete": {
         "operationId": "deleteAccessKey",
         "summary": "Delete an access key",
-        "description": "Under `accounts.write` on `plane/authority`: the key, and every live token it obtained marked `INVALID`. `admin`'s last live key is never deleted.",
+        "description": "Under `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: the key, and every live token it obtained marked `INVALID`. `admin`'s last live key is never deleted.",
         "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          },
           {
             "name": "name",
             "in": "path",
@@ -1588,7 +1604,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1615,7 +1631,7 @@
             }
           },
           "403": {
-            "description": "A token without `accounts.write` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token without `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1625,7 +1641,7 @@
             }
           },
           "404": {
-            "description": "No account or key of that name (`not_found`).",
+            "description": "No account of that name in the tenant (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1661,38 +1677,961 @@
           "category": "access keys",
           "credential": "access token",
           "operation": "accounts.write",
-          "target": "plane/authority"
+          "target": "plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/tenants/{tenant}/service-accounts/{name}/tokens": {
+      "get": {
+        "operationId": "listAccountTokens",
+        "summary": "One account's tokens",
+        "description": "Under `tokens.read` on `plane/authority/tenant/<tenant>` or `plane/authority`: the tokens the account obtained, never a token itself.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The account's name.",
+            "x-grpc-field": "account"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only the tokens in this status: `valid`, `invalid` or `suspended`.",
+            "x-grpc-field": "status"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tokens asked for.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `tokens.read` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.TokenService/ListTokens",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "tokens",
+          "credential": "access token",
+          "operation": "tokens.read",
+          "target": "plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/attestations": {
+      "get": {
+        "operationId": "listAuthorities",
+        "summary": "The trusted authorities",
+        "description": "Under `attestations.read` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: one owner's authorities, or, for a platform caller naming no tenant, every owner's.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant owning them; the platform's when absent.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "At most this many, 1 to 1000; 100 when absent.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the previous page ended.",
+            "x-grpc-field": "page_token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of authorities.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorityList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `attestations.read` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.AttestationService/ListAuthorities",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "attestations.read",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/attestations:export": {
+      "get": {
+        "operationId": "exportAuthorities",
+        "summary": "One owner's authorities, as a file",
+        "description": "Under `attestations.read` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: every authority of the owner, its certificates whole, with the owner's revision, as `apply` reads it.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant owning them; the platform's when absent.",
+            "x-grpc-field": "tenant"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthoritiesDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `attestations.read` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.AttestationService/ExportAuthorities",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "attestations.read",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/attestations:apply": {
+      "post": {
+        "operationId": "applyAuthorities",
+        "summary": "Set one owner's authorities from a file",
+        "description": "Under `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: sets each authority of the document, its state included, against its revision; never brings a retired one back, refuses a document of another owner, and with `prune` retires, never deletes, an authority of the owner the document lacks. A security mutation, audited with the whole authority before and after.",
+        "requestBody": {
+          "required": true,
+          "description": "The document `export` wrote, and how it applies.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyAuthoritiesBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What changed, or would change for a dry run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyAuthoritiesAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's, or a tenant's authority with a prefix outside its tenant (`authority_forbidden`). Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The owner's revision is not the one stated (`revision_conflict`), a prefix another authority holds or a retired `id` (`conflict`), a prefix passing to a shorter authority without `allow_widen` (`trust_widening`), or no administrator left attested with `rights.write` on `plane/authority` (`rights_lockout`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.AttestationService/ApplyAuthorities",
+        "x-grpc-body": {
+          "document": "document",
+          "tenant": "tenant",
+          "prune": "prune",
+          "dry_run": "dry_run",
+          "allow_widen": "allow_widen",
+          "idempotency_key": "idempotency_key"
+        },
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "attestations.write",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/attestations/{id}": {
+      "get": {
+        "operationId": "getAuthority",
+        "summary": "One authority",
+        "description": "Under `attestations.read` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: the authority, its certificates whole, with its owner's revision.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "x-grpc-field": "id"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant owning them; the platform's when absent.",
+            "x-grpc-field": "tenant"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The authority.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorityGot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `attestations.read` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No authority of that `id` for its owner (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.AttestationService/GetAuthority",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "attestations.read",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      },
+      "put": {
+        "operationId": "setAuthority",
+        "summary": "Set an authority",
+        "description": "Under `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: an authority new or replaced, `active`, its owner the one the right names, never the body. A security mutation: it raises the authorities' revision and its owner's, revokes the tokens of every identifier whose authority it moves or whose anchor it removes, and is audited with the whole authority before and after.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "x-grpc-field": "id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The authority with its certificates, and how it is set.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAuthorityBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The authority set, and every prefix whose authority changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorityAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's, or a tenant's authority with a prefix outside its tenant (`authority_forbidden`). Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The owner's revision is not the one stated (`revision_conflict`), a prefix another authority holds or a retired `id` (`conflict`), a prefix passing to a shorter authority without `allow_widen` (`trust_widening`), or no administrator left attested with `rights.write` on `plane/authority` (`rights_lockout`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.AttestationService/SetAuthority",
+        "x-grpc-body": {
+          "authority": "authority",
+          "tenant": "tenant",
+          "expected_revision": "expected_revision",
+          "allow_widen": "allow_widen",
+          "idempotency_key": "idempotency_key"
+        },
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "attestations.write",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/attestations/{id}:disable": {
+      "post": {
+        "operationId": "disableAuthority",
+        "summary": "Disable an authority",
+        "description": "Under `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: it attests nothing and keeps its prefixes, so what they cover is refused, never attested by a shorter authority. A security mutation: it revokes the tokens of every identifier the authority attested, and is audited with the whole authority before and after.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "x-grpc-field": "id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The owner and the revision the change is made against.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorityStateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The authority changed, and every prefix whose authority changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorityAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's, or a tenant's authority with a prefix outside its tenant (`authority_forbidden`). Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No authority of that `id` for its owner (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The owner's revision is not the one stated (`revision_conflict`), a prefix another authority holds or a retired `id` (`conflict`), a prefix passing to a shorter authority without `allow_widen` (`trust_widening`), or no administrator left attested with `rights.write` on `plane/authority` (`rights_lockout`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.AttestationService/DisableAuthority",
+        "x-grpc-body": {
+          "tenant": "tenant",
+          "expected_revision": "expected_revision",
+          "idempotency_key": "idempotency_key"
+        },
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "attestations.write",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/attestations/{id}:enable": {
+      "post": {
+        "operationId": "enableAuthority",
+        "summary": "Enable an authority",
+        "description": "Under `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: a disabled authority is `active` again. A security mutation: it revokes the tokens of every identifier the authority attested, and is audited with the whole authority before and after.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "x-grpc-field": "id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The owner and the revision the change is made against.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorityStateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The authority changed, and every prefix whose authority changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorityAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's, or a tenant's authority with a prefix outside its tenant (`authority_forbidden`). Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No authority of that `id` for its owner (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The owner's revision is not the one stated (`revision_conflict`), a prefix another authority holds or a retired `id` (`conflict`), a prefix passing to a shorter authority without `allow_widen` (`trust_widening`), or no administrator left attested with `rights.write` on `plane/authority` (`rights_lockout`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.AttestationService/EnableAuthority",
+        "x-grpc-body": {
+          "tenant": "tenant",
+          "expected_revision": "expected_revision",
+          "idempotency_key": "idempotency_key"
+        },
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "attestations.write",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/attestations/{id}:retire": {
+      "post": {
+        "operationId": "retireAuthority",
+        "summary": "Retire an authority",
+        "description": "Under `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's: disabled for good, its `id` never used again by its owner; with `release` its prefixes pass to a shorter authority, refused (`trust_widening`) unless `allow_widen`. A security mutation: it revokes the tokens of every identifier the authority attested, and is audited with the whole authority before and after.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "x-grpc-field": "id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The owner and the revision the change is made against.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetireAuthorityBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The authority changed, and every prefix whose authority changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorityAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `attestations.write` on `plane/authority` for the platform's, `plane/authority/tenant/<tenant>` for a tenant's, or a tenant's authority with a prefix outside its tenant (`authority_forbidden`). Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No authority of that `id` for its owner (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The owner's revision is not the one stated (`revision_conflict`), a prefix another authority holds or a retired `id` (`conflict`), a prefix passing to a shorter authority without `allow_widen` (`trust_widening`), or no administrator left attested with `rights.write` on `plane/authority` (`rights_lockout`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.AttestationService/RetireAuthority",
+        "x-grpc-body": {
+          "tenant": "tenant",
+          "expected_revision": "expected_revision",
+          "idempotency_key": "idempotency_key",
+          "release": "release",
+          "allow_widen": "allow_widen"
+        },
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "attestations",
+          "credential": "access token",
+          "operation": "attestations.write",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
         }
       }
     }
   },
   "components": {
     "schemas": {
-      "Scope": {
-        "type": "object",
-        "properties": {
-          "operations": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The operations, each a registered one that applies under the selector.",
-            "x-grpc-field": "operations"
-          },
-          "selector": {
-            "type": "string",
-            "description": "Where they apply: `host`, `plane/<plane>` or below, `/*` for the subtree.",
-            "x-grpc-field": "selector"
-          }
-        },
-        "required": [
-          "operations",
-          "selector"
-        ],
-        "additionalProperties": false,
-        "description": "One scope: operations on a selector.",
-        "x-grpc-message": "permguard.authority.v1.Scope"
-      },
       "AccessKey": {
         "type": "object",
         "properties": {
@@ -1738,10 +2677,20 @@
       "ServiceAccount": {
         "type": "object",
         "properties": {
+          "tenant": {
+            "type": "string",
+            "description": "The tenant it belongs to.",
+            "x-grpc-field": "tenant"
+          },
           "name": {
             "type": "string",
-            "description": "The account's name; its subject is `sa:<name>`.",
+            "description": "The account's name, unique within its tenant.",
             "x-grpc-field": "name"
+          },
+          "identifier": {
+            "type": "string",
+            "description": "`…/authority-plane/tenants/<tenant>/service-account/<name>`: the `sub` of its tokens, and the key of its entry in the rights.",
+            "x-grpc-field": "identifier"
           },
           "description": {
             "type": "string",
@@ -1756,14 +2705,6 @@
               "suspended"
             ],
             "x-grpc-field": "status"
-          },
-          "scopes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Scope"
-            },
-            "description": "Everything its tokens may carry.",
-            "x-grpc-field": "scopes"
           },
           "keys": {
             "type": "array",
@@ -1796,10 +2737,11 @@
           }
         },
         "required": [
+          "tenant",
           "name",
+          "identifier",
           "description",
           "status",
-          "scopes",
           "keys",
           "administrator",
           "created_at",
@@ -1807,7 +2749,7 @@
           "revision"
         ],
         "additionalProperties": false,
-        "description": "One service account, never a secret.",
+        "description": "One service account of one tenant, never a secret; what it may do is given by the rights.",
         "x-grpc-message": "permguard.authority.v1.ServiceAccount"
       },
       "ServiceAccountList": {
@@ -1840,21 +2782,13 @@
           },
           "name": {
             "type": "string",
-            "description": "Lower case letters, digits and `-`, unique; `admin` is taken.",
+            "description": "An identifier segment, unique within the tenant; `admin` is taken in `administration`.",
             "x-grpc-field": "name"
           },
           "description": {
             "type": "string",
             "description": "What it is for.",
             "x-grpc-field": "description"
-          },
-          "scopes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Scope"
-            },
-            "description": "Its first scopes, at most 64, each coherent.",
-            "x-grpc-field": "scopes"
           }
         },
         "required": [
@@ -1863,7 +2797,10 @@
         ],
         "additionalProperties": false,
         "description": "A new account.",
-        "x-grpc-message": "permguard.authority.v1.CreateServiceAccountRequest"
+        "x-grpc-message": "permguard.authority.v1.CreateServiceAccountRequest",
+        "x-grpc-only": [
+          "tenant"
+        ]
       },
       "UpdateServiceAccountBody": {
         "type": "object",
@@ -1894,6 +2831,7 @@
         "description": "A changed description.",
         "x-grpc-message": "permguard.authority.v1.UpdateServiceAccountRequest",
         "x-grpc-only": [
+          "tenant",
           "name"
         ]
       },
@@ -1920,6 +2858,7 @@
         "description": "An account's deletion.",
         "x-grpc-message": "permguard.authority.v1.DeleteServiceAccountRequest",
         "x-grpc-only": [
+          "tenant",
           "name"
         ]
       },
@@ -1946,6 +2885,7 @@
         "description": "A suspension or a resumption.",
         "x-grpc-message": "permguard.authority.v1.ServiceAccountStatusRequest",
         "x-grpc-only": [
+          "tenant",
           "name"
         ]
       },
@@ -1971,85 +2911,6 @@
         "additionalProperties": false,
         "description": "What a deletion answers.",
         "x-grpc-message": "permguard.authority.v1.DeleteServiceAccountResponse"
-      },
-      "SetScopesBody": {
-        "type": "object",
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The envelope's request id: a retry under it answers the stored result.",
-            "minLength": 1,
-            "x-grpc-field": "request_id"
-          },
-          "scopes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Scope"
-            },
-            "description": "The account's scopes, replaced whole.",
-            "x-grpc-field": "scopes"
-          },
-          "expected_revision": {
-            "type": "integer",
-            "description": "The account's revision the change expects; a stale one is a `conflict`.",
-            "minimum": 0,
-            "x-grpc-field": "expected_revision"
-          },
-          "revoke_tokens": {
-            "type": "boolean",
-            "description": "Revoke every live token of the account; those holding a scope the change removes are revoked without it.",
-            "x-grpc-field": "revoke_tokens"
-          }
-        },
-        "required": [
-          "request_id",
-          "scopes"
-        ],
-        "additionalProperties": false,
-        "description": "An account's scopes, replaced whole.",
-        "x-grpc-message": "permguard.authority.v1.SetScopesRequest",
-        "x-grpc-only": [
-          "name"
-        ]
-      },
-      "Scopes": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "description": "The account.",
-            "x-grpc-field": "name"
-          },
-          "scopes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Scope"
-            },
-            "description": "Its scopes.",
-            "x-grpc-field": "scopes"
-          },
-          "revision": {
-            "type": "integer",
-            "description": "The account's revision.",
-            "minimum": 0,
-            "x-grpc-field": "revision"
-          },
-          "tokens_revoked": {
-            "type": "integer",
-            "description": "The live tokens a change revoked; 0 on a read.",
-            "minimum": 0,
-            "x-grpc-field": "tokens_revoked"
-          }
-        },
-        "required": [
-          "name",
-          "scopes",
-          "revision",
-          "tokens_revoked"
-        ],
-        "additionalProperties": false,
-        "description": "An account's scopes.",
-        "x-grpc-message": "permguard.authority.v1.ScopesResponse"
       },
       "AccessKeyList": {
         "type": "object",
@@ -2092,6 +2953,7 @@
         "description": "A new access key.",
         "x-grpc-message": "permguard.authority.v1.CreateAccessKeyRequest",
         "x-grpc-only": [
+          "tenant",
           "name"
         ]
       },
@@ -2140,6 +3002,7 @@
         "description": "An access key's deletion.",
         "x-grpc-message": "permguard.authority.v1.DeleteAccessKeyRequest",
         "x-grpc-only": [
+          "tenant",
           "name",
           "access_key"
         ]
@@ -2177,26 +3040,36 @@
           },
           "subject": {
             "type": "string",
-            "description": "`sa:<name>`.",
+            "description": "Its `sub`: the identifier it was issued to.",
             "x-grpc-field": "subject"
           },
-          "account": {
+          "tenant": {
             "type": "string",
-            "description": "The account.",
-            "x-grpc-field": "account"
+            "description": "The tenant its `sub` names, when it names one.",
+            "x-grpc-field": "tenant"
           },
           "access_key": {
             "type": "string",
-            "description": "The key it was obtained with.",
+            "description": "The key it was obtained with; empty for an attestation.",
             "x-grpc-field": "access_key"
           },
-          "scopes": {
+          "audience": {
+            "type": "string",
+            "description": "Its `aud`: the one destination it is for.",
+            "x-grpc-field": "audience"
+          },
+          "authorization_details": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Scope"
+              "$ref": "#/components/schemas/AuthorizationDetail"
             },
             "description": "What it carries.",
-            "x-grpc-field": "scopes"
+            "x-grpc-field": "authorization_details"
+          },
+          "authority": {
+            "type": "string",
+            "description": "The authority that attested its credential, `<owner>/<id>`; absent for an access key.",
+            "x-grpc-field": "authority"
           },
           "issued_at": {
             "type": "string",
@@ -2233,9 +3106,9 @@
         "required": [
           "jti",
           "subject",
-          "account",
           "access_key",
-          "scopes",
+          "audience",
+          "authorization_details",
           "issued_at",
           "expires_at",
           "status",
@@ -2311,13 +3184,22 @@
             "type": "string",
             "description": "The operations it carries, space separated.",
             "x-grpc-field": "scope"
+          },
+          "authorization_details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuthorizationDetail"
+            },
+            "description": "What it carries: one element per selector, the scope type its `type`.",
+            "x-grpc-field": "authorization_details"
           }
         },
         "required": [
           "access_token",
           "token_type",
           "expires_in",
-          "scope"
+          "scope",
+          "authorization_details"
         ],
         "additionalProperties": false,
         "description": "RFC 6749 §5.1.",
@@ -2332,17 +3214,23 @@
               "invalid_request",
               "invalid_client",
               "invalid_scope",
+              "invalid_target",
+              "invalid_authorization_details",
               "unsupported_grant_type",
+              "tenant_unknown",
+              "tenant_forbidden",
+              "tenant_fenced",
+              "access_denied",
               "slow_down",
               "temporarily_unavailable"
             ],
-            "description": "RFC 6749 §5.2's code.",
+            "description": "RFC 6749 §5.2's code, RFC 8707's `invalid_target`, RFC 9396's `invalid_authorization_details`, or a tenant's refusal.",
             "x-grpc-field": null,
-            "x-grpc-note": "gRPC answers the matching status: `INVALID_ARGUMENT`, `UNAUTHENTICATED`, `RESOURCE_EXHAUSTED` or `UNAVAILABLE`, the code in `permguard-error-code`."
+            "x-grpc-note": "gRPC answers the matching status: `INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED` or `UNAVAILABLE`, the code in `permguard-error-code`."
           },
           "error_description": {
             "type": "string",
-            "description": "Which rule failed, never which key, account or secret.",
+            "description": "Which rule failed, never which key, account, secret or authority.",
             "x-grpc-field": null,
             "x-grpc-note": "The gRPC status message."
           }
@@ -2377,10 +3265,551 @@
       },
       "AuthorizationServerMetadata": {
         "type": "object",
-        "description": "RFC 8414's metadata: `issuer`, `token_endpoint`, `jwks_uri`, `grant_types_supported` (`client_credentials`), `token_endpoint_auth_methods_supported` (`client_secret_basic`, `client_secret_post`), `scopes_supported`, and `permguard_edition`, `permguard_audience`, `permguard_status_lists`.",
+        "description": "RFC 8414's metadata: `issuer`, `token_endpoint`, `jwks_uri`, `grant_types_supported` (`client_credentials`), `token_endpoint_auth_methods_supported` (`client_secret_basic`, `client_secret_post`, `tls_client_auth`), `tls_client_certificate_bound_access_tokens`, `authorization_details_types_supported` (the scope type), `scopes_supported`, and `permguard_edition`, `permguard_authority_plane` (its identifier), `permguard_status_lists`.",
         "additionalProperties": true,
         "x-grpc-message": null,
         "x-grpc-note": "gRPC carries the document as JSON text, `GetMetadataResponse.document_json`."
+      },
+      "AuthorizationDetail": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://permguard.com/authorization-details/scope"
+            ],
+            "description": "The scope type, the only one Permguard defines.",
+            "x-grpc-field": "type"
+          },
+          "selector": {
+            "type": "string",
+            "description": "Where the actions apply: `host`, `plane/<plane>` or below, `/*` for the subtree.",
+            "x-grpc-field": "selector"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The operations, each a registered one that applies under the selector.",
+            "x-grpc-field": "actions"
+          }
+        },
+        "required": [
+          "type",
+          "selector",
+          "actions"
+        ],
+        "additionalProperties": false,
+        "description": "One element of `authorization_details` (RFC 9396): operations on one selector.",
+        "x-grpc-message": "permguard.authority.v1.AuthorizationDetail"
+      },
+      "AuthorityAnchor": {
+        "type": "object",
+        "properties": {
+          "pem": {
+            "type": "string",
+            "description": "One or more CA certificates, PEM: a CA rotates by adding its new one first.",
+            "x-grpc-field": "pem"
+          }
+        },
+        "required": [
+          "pem"
+        ],
+        "additionalProperties": false,
+        "description": "An authority's certificates.",
+        "x-grpc-message": "permguard.authority.v1.AuthorityAnchor"
+      },
+      "AuthorityCrl": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Where the fetcher reads the CRL.",
+            "x-grpc-field": "url"
+          },
+          "pem": {
+            "type": "string",
+            "description": "The CRL itself, PEM.",
+            "x-grpc-field": "pem"
+          }
+        },
+        "additionalProperties": false,
+        "description": "An authority's CRL: one of `url` and `pem`.",
+        "x-grpc-message": "permguard.authority.v1.AuthorityCrl"
+      },
+      "Authority": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "`[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
+            "x-grpc-field": "id"
+          },
+          "owner": {
+            "type": "string",
+            "description": "`platform` or the tenant: answered, never read from a request.",
+            "x-grpc-field": "owner"
+          },
+          "state": {
+            "type": "string",
+            "description": "`active`, `disabled` or `retired`: answered, and read by `apply`.",
+            "x-grpc-field": "state",
+            "enum": [
+              "active",
+              "disabled",
+              "retired"
+            ]
+          },
+          "format": {
+            "type": "string",
+            "description": "`x509`.",
+            "x-grpc-field": "format",
+            "enum": [
+              "x509"
+            ]
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/AuthorityAnchor",
+            "description": "Its certificates.",
+            "x-grpc-field": "anchor"
+          },
+          "crl": {
+            "$ref": "#/components/schemas/AuthorityCrl",
+            "description": "Its CRL; without one, only the Authority Plane revokes.",
+            "x-grpc-field": "crl"
+          },
+          "prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What it attests: an identifier, or with a trailing `/` everything under it; `*` is refused.",
+            "x-grpc-field": "prefixes"
+          }
+        },
+        "required": [
+          "id",
+          "format",
+          "anchor",
+          "prefixes"
+        ],
+        "additionalProperties": false,
+        "description": "One trusted authority.",
+        "x-grpc-message": "permguard.authority.v1.Authority",
+        "x-grpc-only": [
+          "trust_domain",
+          "bundle",
+          "mappings"
+        ],
+        "x-grpc-note": "the members of a `spiffe` authority, served with SPIFFE (WP-20)"
+      },
+      "AuthorityList": {
+        "type": "object",
+        "properties": {
+          "authorities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Authority"
+            },
+            "description": "One page.",
+            "x-grpc-field": "authorities"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The authorities' revision.",
+            "x-grpc-field": "revision",
+            "minimum": 0
+          },
+          "next_page_token": {
+            "type": "string",
+            "description": "Where the next page starts; empty after the last.",
+            "x-grpc-field": "next_page_token"
+          }
+        },
+        "required": [
+          "authorities",
+          "revision",
+          "next_page_token"
+        ],
+        "additionalProperties": false,
+        "description": "One page of authorities.",
+        "x-grpc-message": "permguard.authority.v1.ListAuthoritiesResponse"
+      },
+      "AuthorityGot": {
+        "type": "object",
+        "properties": {
+          "authority": {
+            "$ref": "#/components/schemas/Authority",
+            "description": "The authority.",
+            "x-grpc-field": "authority"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The revision of its owner.",
+            "x-grpc-field": "revision",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "authority",
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "One authority.",
+        "x-grpc-message": "permguard.authority.v1.GetAuthorityResponse"
+      },
+      "SetAuthorityBody": {
+        "type": "object",
+        "properties": {
+          "authority": {
+            "$ref": "#/components/schemas/Authority",
+            "description": "The authority, its `id` the path's.",
+            "x-grpc-field": "authority"
+          },
+          "tenant": {
+            "type": "string",
+            "description": "The tenant owning it; the platform's when absent.",
+            "x-grpc-field": "tenant"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "description": "The owner's revision the change is made against; another is `revision_conflict`.",
+            "x-grpc-field": "expected_revision",
+            "minimum": 0
+          },
+          "allow_widen": {
+            "type": "boolean",
+            "description": "Let a shorter authority attest what a prefix taken away covered.",
+            "x-grpc-field": "allow_widen"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "A retry under the same key answers the stored result.",
+            "x-grpc-field": "idempotency_key"
+          }
+        },
+        "required": [
+          "authority"
+        ],
+        "additionalProperties": false,
+        "description": "An authority set.",
+        "x-grpc-message": "permguard.authority.v1.SetAuthorityRequest",
+        "x-grpc-only": [
+          "id"
+        ]
+      },
+      "AuthorityStateBody": {
+        "type": "object",
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "description": "The tenant owning it; the platform's when absent.",
+            "x-grpc-field": "tenant"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "description": "The owner's revision the change is made against; another is `revision_conflict`.",
+            "x-grpc-field": "expected_revision",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "A retry under the same key answers the stored result.",
+            "x-grpc-field": "idempotency_key"
+          }
+        },
+        "additionalProperties": false,
+        "description": "An authority disabled or enabled.",
+        "x-grpc-message": "permguard.authority.v1.AuthorityStateRequest",
+        "x-grpc-only": [
+          "id"
+        ]
+      },
+      "RetireAuthorityBody": {
+        "type": "object",
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "description": "The tenant owning it; the platform's when absent.",
+            "x-grpc-field": "tenant"
+          },
+          "release": {
+            "type": "boolean",
+            "description": "Release its prefixes to a shorter authority.",
+            "x-grpc-field": "release"
+          },
+          "allow_widen": {
+            "type": "boolean",
+            "description": "Let a shorter authority attest what a released prefix covered.",
+            "x-grpc-field": "allow_widen"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "description": "The owner's revision the change is made against; another is `revision_conflict`.",
+            "x-grpc-field": "expected_revision",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "A retry under the same key answers the stored result.",
+            "x-grpc-field": "idempotency_key"
+          }
+        },
+        "additionalProperties": false,
+        "description": "An authority retired.",
+        "x-grpc-message": "permguard.authority.v1.RetireAuthorityRequest",
+        "x-grpc-only": [
+          "id"
+        ]
+      },
+      "ManagementAnswer": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "description": "The security mutation that made the change.",
+            "x-grpc-field": "operation_id"
+          },
+          "state": {
+            "type": "string",
+            "description": "`committed`, or `dry_run`.",
+            "x-grpc-field": "state"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The owner's revision the change left; the one held, for a dry run.",
+            "x-grpc-field": "revision",
+            "minimum": 0
+          },
+          "tokens_revoked": {
+            "type": "integer",
+            "description": "The live tokens the change revoked.",
+            "x-grpc-field": "tokens_revoked",
+            "minimum": 0
+          },
+          "propagation": {
+            "type": "string",
+            "description": "`bounded`: in force everywhere by `bounded_at`.",
+            "x-grpc-field": "propagation"
+          },
+          "bounded_at": {
+            "type": "string",
+            "description": "RFC 3339: when every Plane holds the change at the latest.",
+            "x-grpc-field": "bounded_at"
+          },
+          "witnessed": {
+            "type": "boolean",
+            "description": "Whether a witness acknowledged it.",
+            "x-grpc-field": "witnessed"
+          }
+        },
+        "required": [
+          "operation_id",
+          "state",
+          "revision",
+          "tokens_revoked",
+          "propagation",
+          "witnessed"
+        ],
+        "additionalProperties": false,
+        "description": "What every change of a management API answers.",
+        "x-grpc-message": "permguard.authority.v1.ManagementAnswer"
+      },
+      "PrefixChange": {
+        "type": "object",
+        "properties": {
+          "prefix": {
+            "type": "string",
+            "description": "The prefix.",
+            "x-grpc-field": "prefix"
+          },
+          "before": {
+            "type": "string",
+            "description": "The authority that attested it, `<owner>/<id>`; empty for none.",
+            "x-grpc-field": "before"
+          },
+          "after": {
+            "type": "string",
+            "description": "The authority that attests it now, `<owner>/<id>`; empty for none.",
+            "x-grpc-field": "after"
+          }
+        },
+        "required": [
+          "prefix",
+          "before",
+          "after"
+        ],
+        "additionalProperties": false,
+        "description": "A prefix whose authority a change moves.",
+        "x-grpc-message": "permguard.authority.v1.PrefixChange"
+      },
+      "AuthorityAnswer": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "The change.",
+            "x-grpc-field": "answer"
+          },
+          "authority": {
+            "$ref": "#/components/schemas/Authority",
+            "description": "The authority as it stands.",
+            "x-grpc-field": "authority"
+          },
+          "prefixes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrefixChange"
+            },
+            "description": "Every prefix whose authority changed.",
+            "x-grpc-field": "prefixes"
+          }
+        },
+        "required": [
+          "answer",
+          "authority",
+          "prefixes"
+        ],
+        "additionalProperties": false,
+        "description": "What a change of one authority answers.",
+        "x-grpc-message": "permguard.authority.v1.AuthorityResponse"
+      },
+      "AuthoritiesDocument": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "description": "`1`.",
+            "x-grpc-field": "version",
+            "minimum": 1
+          },
+          "owner": {
+            "type": "string",
+            "description": "`platform` or the tenant.",
+            "x-grpc-field": "owner"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The owner's revision it was exported at.",
+            "x-grpc-field": "revision",
+            "minimum": 0
+          },
+          "authorities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Authority"
+            },
+            "description": "Every authority of the owner.",
+            "x-grpc-field": "authorities"
+          }
+        },
+        "required": [
+          "version",
+          "owner",
+          "revision",
+          "authorities"
+        ],
+        "additionalProperties": false,
+        "description": "One owner's authorities, as `export` writes them and `apply` reads them.",
+        "x-grpc-message": "permguard.authority.v1.AuthoritiesDocument"
+      },
+      "ApplyAuthoritiesBody": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/AuthoritiesDocument",
+            "description": "The document.",
+            "x-grpc-field": "document"
+          },
+          "tenant": {
+            "type": "string",
+            "description": "The tenant owning it; the platform's when absent.",
+            "x-grpc-field": "tenant"
+          },
+          "prune": {
+            "type": "boolean",
+            "description": "Retire an authority of the owner the document lacks.",
+            "x-grpc-field": "prune"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Answer what would change, changing nothing.",
+            "x-grpc-field": "dry_run"
+          },
+          "allow_widen": {
+            "type": "boolean",
+            "description": "Let a shorter authority attest what a prefix taken away covered.",
+            "x-grpc-field": "allow_widen"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "A retry under the same key answers the stored result.",
+            "x-grpc-field": "idempotency_key"
+          }
+        },
+        "required": [
+          "document"
+        ],
+        "additionalProperties": false,
+        "description": "One owner's authorities applied.",
+        "x-grpc-message": "permguard.authority.v1.ApplyAuthoritiesRequest"
+      },
+      "AuthorityChange": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The authority's `id`.",
+            "x-grpc-field": "id"
+          },
+          "action": {
+            "type": "string",
+            "description": "`added`, `changed` or `retired`.",
+            "x-grpc-field": "action"
+          }
+        },
+        "required": [
+          "id",
+          "action"
+        ],
+        "additionalProperties": false,
+        "description": "One authority an apply adds, changes or retires.",
+        "x-grpc-message": "permguard.authority.v1.AuthorityChange"
+      },
+      "ApplyAuthoritiesAnswer": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "The change.",
+            "x-grpc-field": "answer"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuthorityChange"
+            },
+            "description": "Every authority added, changed or retired.",
+            "x-grpc-field": "changes"
+          },
+          "prefixes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrefixChange"
+            },
+            "description": "Every prefix whose authority changed.",
+            "x-grpc-field": "prefixes"
+          }
+        },
+        "required": [
+          "answer",
+          "changes",
+          "prefixes"
+        ],
+        "additionalProperties": false,
+        "description": "What an apply answers.",
+        "x-grpc-message": "permguard.authority.v1.ApplyAuthoritiesResponse"
       }
     }
   },
@@ -2558,19 +3987,6 @@
       ]
     },
     {
-      "message": "permguard.authority.v1.ManagementAnswer",
-      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
-      "fields": [
-        "operation_id",
-        "state",
-        "revision",
-        "tokens_revoked",
-        "propagation",
-        "bounded_at",
-        "witnessed"
-      ]
-    },
-    {
       "message": "permguard.authority.v1.DeleteGrantRequest",
       "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
       "fields": [
@@ -2618,15 +4034,6 @@
         "scopes",
         "authorization_details",
         "alternatives"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.AuthorizationDetail",
-      "note": "its REST schema enters this document with the route that carries it (WP-08), member for field",
-      "fields": [
-        "type",
-        "selector",
-        "actions"
       ]
     },
     {
@@ -2710,57 +4117,8 @@
       ]
     },
     {
-      "message": "permguard.authority.v1.ListAuthoritiesRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "tenant",
-        "page_size",
-        "page_token"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.ListAuthoritiesResponse",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "authorities",
-        "revision",
-        "next_page_token"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.Authority",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "id",
-        "owner",
-        "state",
-        "format",
-        "anchor",
-        "crl",
-        "trust_domain",
-        "bundle",
-        "prefixes",
-        "mappings"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.AuthorityAnchor",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "pem"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.AuthorityCrl",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "url",
-        "pem"
-      ]
-    },
-    {
       "message": "permguard.authority.v1.AuthorityBundle",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "note": "a member of a `spiffe` authority, served with SPIFFE (WP-20)",
       "fields": [
         "url",
         "profile",
@@ -2771,124 +4129,10 @@
     },
     {
       "message": "permguard.authority.v1.SpiffeMapping",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
+      "note": "a member of a `spiffe` authority, served with SPIFFE (WP-20)",
       "fields": [
         "spiffe",
         "permguard"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.GetAuthorityRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "id",
-        "tenant"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.GetAuthorityResponse",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "authority",
-        "revision"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.SetAuthorityRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "id",
-        "authority",
-        "tenant",
-        "expected_revision",
-        "allow_widen",
-        "idempotency_key"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.AuthorityResponse",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "answer",
-        "authority",
-        "prefixes"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.PrefixChange",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "prefix",
-        "before",
-        "after"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.AuthorityStateRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "id",
-        "tenant",
-        "expected_revision",
-        "idempotency_key"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.RetireAuthorityRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "id",
-        "tenant",
-        "release",
-        "allow_widen",
-        "expected_revision",
-        "idempotency_key"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.ExportAuthoritiesRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "tenant"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.AuthoritiesDocument",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "version",
-        "owner",
-        "revision",
-        "authorities"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.ApplyAuthoritiesRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "document",
-        "tenant",
-        "prune",
-        "dry_run",
-        "allow_widen",
-        "idempotency_key"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.ApplyAuthoritiesResponse",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "answer",
-        "changes",
-        "prefixes"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.AuthorityChange",
-      "note": "its REST schema enters this document with the route that carries it (WP-05), member for field",
-      "fields": [
-        "id",
-        "action"
       ]
     }
   ],
@@ -2940,38 +4184,6 @@
     {
       "rpc": "permguard.authority.v1.RolesService/GetRole",
       "note": "`GET /authority/v1/roles/{role}`, under `rights.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-08), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.authority.v1.AttestationService/ListAuthorities",
-      "note": "`GET /authority/v1/attestations`, under `attestations.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.authority.v1.AttestationService/GetAuthority",
-      "note": "`GET /authority/v1/attestations/{id}`, under `attestations.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.authority.v1.AttestationService/SetAuthority",
-      "note": "`PUT /authority/v1/attestations/{id}`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.authority.v1.AttestationService/DisableAuthority",
-      "note": "`POST /authority/v1/attestations/{id}:disable`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.authority.v1.AttestationService/EnableAuthority",
-      "note": "`POST /authority/v1/attestations/{id}:enable`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.authority.v1.AttestationService/RetireAuthority",
-      "note": "`POST /authority/v1/attestations/{id}:retire`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.authority.v1.AttestationService/ExportAuthorities",
-      "note": "`GET /authority/v1/attestations:export`, under `attestations.read` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.authority.v1.AttestationService/ApplyAuthorities",
-      "note": "`POST /authority/v1/attestations:apply`, under `attestations.write` on `plane/authority` or `plane/authority/tenant/<tenant>`: its REST route enters this document with its handler (WP-05), the fields of its messages as the members of its body and answer"
     }
   ]
 }

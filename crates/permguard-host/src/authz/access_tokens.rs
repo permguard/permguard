@@ -10,22 +10,21 @@
 //! | 1   | a compact JWS of at most 8 KiB, strictly decoded                                    |
 //! | 2   | `typ` `at+jwt`; `alg` the suite of `kid`; `kid` in the held `authority.tokens` set  |
 //! | 3   | the signature verifies                                                              |
-//! | 4   | `iss` the issuer, `aud` the audience, `sub` a `sa:` principal, `permguard_crit` names   |
-//! |     | only claims the token holds and the Plane enforces, `permguard_scopes` read            |
+//! | 4   | `iss` the issuer, `aud` one identifier, `sub` a principal, `permguard_crit` names only  |
+//! |     | claims the token holds and the Plane enforces, `authorization_details` read            |
 //! | 5   | `nbf` and `iat` not in the future, `exp` not passed, within 60 s of skew            |
 //! | 6   | `status` present; the held list current; the index in range and `VALID`            |
 //!
 //! Step 7, the route's operation on its resource within the token's scopes, is the
 //! authorization's: the verified token becomes an actor carrying its grant.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::{
-    AuthorizationDetail, CRIT, Confirmation, CritError, MAX_TOKEN_SCOPES, Principal, Selector,
-    TokenGrant, check_crit,
+    AuthorizationDetail, CRIT, Confirmation, CritError, MAX_TOKEN_SCOPES, Principal, TokenGrant,
+    check_crit,
 };
 
 use super::status_lists::{HeldList, HeldLists, PinnedKey};
@@ -36,16 +35,12 @@ pub const MAX_TOKEN_BYTES: usize = 8 * 1024;
 pub const CLOCK_SKEW: u64 = 60;
 /// A list's status for a token that may be used.
 const VALID: u8 = 0;
-/// The only principal form a token's `sub` takes in the community edition.
-pub const SUBJECT_PREFIX: &str = "sa:";
 
 /// What a Host trusts tokens from: the one Authority Plane of its cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Anchor {
     /// The Authority Plane's issuer URL, as `iss` names it.
     pub issuer: String,
-    /// The cluster's audience, as `aud` must name it.
-    pub audience: String,
     /// The held `authority.tokens` set: the current keys, and those retiring while they overlap.
     pub keys: Vec<PinnedKey>,
     /// Whether only tokens bound to a certificate are admitted: `regulated` (iteration 06, D17).
@@ -235,39 +230,17 @@ fn said_of(token: &str) -> Said {
     }
 }
 
-/// Reads `permguard_scopes`: at most [`MAX_TOKEN_SCOPES`] entries, each operations on a selector,
-/// as the token's elements. An operation outside the registry is kept: it matches no route, so it
-/// allows nothing.
-pub fn scopes_of(value: Option<&serde_json::Value>) -> Option<Vec<AuthorizationDetail>> {
+/// Reads `authorization_details` (RFC 9396): at most [`MAX_TOKEN_SCOPES`] elements, each of the
+/// scope type with exactly `type`, `selector` and `actions`, as the token's elements. An operation
+/// outside the registry is kept: it matches no route, so it allows nothing.
+pub fn details_of(value: Option<&serde_json::Value>) -> Option<Vec<AuthorizationDetail>> {
     let entries = value?.as_array()?;
     if entries.is_empty() || entries.len() > MAX_TOKEN_SCOPES {
         return None;
     }
     entries
         .iter()
-        .map(|entry| {
-            let entry = entry.as_object()?;
-            if entry
-                .keys()
-                .any(|key| key != "operations" && key != "selector")
-            {
-                return None;
-            }
-            let operations: BTreeSet<String> = entry
-                .get("operations")?
-                .as_array()?
-                .iter()
-                .map(|operation| operation.as_str().map(str::to_owned))
-                .collect::<Option<_>>()?;
-            if operations.is_empty() {
-                return None;
-            }
-            let selector = Selector::parse(entry.get("selector")?.as_str()?).ok()?;
-            Some(AuthorizationDetail {
-                selector,
-                actions: operations,
-            })
-        })
+        .map(|entry| serde_json::from_value::<AuthorizationDetail>(entry.clone()).ok())
         .collect()
 }
 
@@ -361,23 +334,21 @@ pub fn verify_presented(
     if text(&claims, "iss").as_deref() != Some(anchor.issuer.as_str()) {
         return Err(refused(4, "another issuer"));
     }
-    let addressed = match claims.get("aud") {
-        Some(serde_json::Value::String(one)) => *one == anchor.audience,
-        Some(serde_json::Value::Array(many)) => many
-            .iter()
-            .any(|one| one.as_str() == Some(anchor.audience.as_str())),
-        _ => false,
-    };
-    if !addressed {
-        return Err(refused(4, "another audience"));
+    // One destination: the identifier the token was issued for (RFC 8707).
+    let audience = match claims.get("aud") {
+        Some(serde_json::Value::String(one)) => Some(one.as_str()),
+        Some(serde_json::Value::Array(many)) if many.len() == 1 => many[0].as_str(),
+        _ => None,
     }
+    .filter(|aud| permguard_core::identifier::Identifier::parse(aud).is_ok())
+    .ok_or_else(|| refused(4, "no identifier as its audience"))?
+    .to_owned();
     let subject = text(&claims, "sub")
-        .filter(|sub| sub.starts_with(SUBJECT_PREFIX))
         .and_then(|sub| Principal::of_subject(anchor.issuer.clone(), &sub).ok())
-        .ok_or_else(|| refused(4, "no service account as its subject"))?;
+        .ok_or_else(|| refused(4, "no principal as its subject"))?;
     critical(&claims).map_err(|error| refused(4, error.sentence()))?;
-    let details = scopes_of(claims.get("permguard_scopes"))
-        .ok_or_else(|| refused(4, "its permguard_scopes do not read"))?;
+    let details = details_of(claims.get(permguard_core::authz::AUTHORIZATION_DETAILS))
+        .ok_or_else(|| refused(4, "its authorization_details do not read"))?;
     // 5. Time, each claim an integer when present.
     let number = |name: &str| -> Result<Option<u64>, Refused> {
         match claims.get(name) {
@@ -458,7 +429,7 @@ pub fn verify_presented(
         client_id: text(&claims, "client_id").unwrap_or_default(),
         grant: TokenGrant {
             details,
-            audience: anchor.audience.clone(),
+            audience,
             confirmation,
             jti: text(&claims, "jti").unwrap_or_default(),
             list_uri: uri.to_owned(),
@@ -617,6 +588,8 @@ mod tests {
     const ISSUER: &str = "https://authority.example:8443";
     const URI: &str = "https://authority.example:8443/authority/v1/status-lists/0198f2aa-0000-7000-8000-000000000003";
     const NOW: u64 = 1_800_000_000;
+    const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+    const AUD: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
 
     fn pair() -> Ed25519KeyPair {
         Ed25519KeyPair::from_seed_unchecked(&[5; 32]).expect("a key")
@@ -625,7 +598,6 @@ mod tests {
     fn anchor(pair: &Ed25519KeyPair) -> Anchor {
         Anchor {
             issuer: ISSUER.to_owned(),
-            audience: "permguard".to_owned(),
             keys: vec![PinnedKey {
                 kid: "authority.tokens:k1".to_owned(),
                 algorithm: "EdDSA",
@@ -750,11 +722,13 @@ mod tests {
 
     fn claims(changes: serde_json::Value) -> serde_json::Value {
         let mut claims = json!({
-            "iss": ISSUER, "sub": "sa:billing", "client_id": "pgak_AAAAAAAAAAAAAAAAAAAA",
-            "aud": "permguard", "scope": "decision.evaluate",
-            "permguard_scopes": [
-                {"operations": ["decision.evaluate"], "selector": "plane/data/tenant/application/profile/native/zone/billing/*"}
-            ],
+            "iss": ISSUER, "sub": SUB, "client_id": "pgak_AAAAAAAAAAAAAAAAAAAA",
+            "aud": AUD, "scope": "decision.evaluate",
+            "authorization_details": [{
+                "type": permguard_core::authz::SCOPE_TYPE,
+                "selector": "plane/data/tenant/application/profile/native/zone/billing/*",
+                "actions": ["decision.evaluate"],
+            }],
             "iat": NOW, "nbf": NOW, "exp": NOW + 3_600, "jti": "j",
             "status": {"status_list": {"idx": 0, "uri": URI}},
         });
@@ -772,8 +746,8 @@ mod tests {
         json!({"alg": "EdDSA", "kid": "authority.tokens:k1", "typ": "at+jwt"})
     }
 
-    /// A token of the Authority Plane, for the cluster's audience, current and `VALID`, becomes
-    /// its subject acting within its scopes, the list version with it.
+    /// A token of the Authority Plane, for one destination, current and `VALID`, becomes its
+    /// subject acting within its elements, the list version with it.
     #[test]
     fn a_valid_token_verifies_into_its_scopes() {
         let pair = pair();
@@ -781,13 +755,13 @@ mod tests {
         assert!(is_access_token(&token));
         assert_eq!(
             claims_of(&token).and_then(|claims| claims["sub"].as_str().map(str::to_owned)),
-            Some("sa:billing".to_owned())
+            Some(SUB.to_owned())
         );
         assert_eq!(claims_of("not.a.token"), None);
         assert_eq!(claims_of(&"x".repeat(MAX_TOKEN_BYTES + 1)), None);
         assert_eq!(key_id_of(&token).as_deref(), Some("authority.tokens:k1"));
         let verified = verify(&token, &anchor(&pair), &lists(NOW + 60), NOW).expect("verified");
-        assert_eq!(verified.subject.to_string(), "sa:billing");
+        assert_eq!(verified.subject.to_string(), SUB);
         assert_eq!(verified.client_id, "pgak_AAAAAAAAAAAAAAAAAAAA");
         let billing = Resource::ledger(
             "data",
@@ -814,16 +788,12 @@ mod tests {
             (verified.grant.list_iat, verified.grant.list_digest),
             (NOW - 10, [7; 32])
         );
-        // An audience given as an array names it too.
-        let token = sign(
-            &pair,
-            header(),
-            claims(json!({"aud": ["other", "permguard"]})),
-        );
+        // An audience given as an array of one names it too.
+        let token = sign(&pair, header(), claims(json!({ "aud": [AUD] })));
         verify(&token, &anchor(&pair), &lists(NOW + 60), NOW).expect("addressed");
         // The subject is the pair (`iss`, `sub`), and the token says how it is bound.
         assert_eq!(verified.subject.issuer(), Some(ISSUER));
-        assert_eq!(verified.grant.audience, "permguard");
+        assert_eq!(verified.grant.audience, AUD);
         assert_eq!(
             verified.grant.confirmation,
             permguard_core::authz::Confirmation::Bearer
@@ -842,7 +812,7 @@ mod tests {
         let enforced = sign(
             &pair,
             header(),
-            claims(json!({"permguard_crit": ["aud", "permguard_scopes"]})),
+            claims(json!({"permguard_crit": ["aud", "authorization_details"]})),
         );
         verify(&enforced, &anchor(&pair), &held, NOW).expect("claims the Plane enforces");
         for (crit, reason) in [
@@ -925,15 +895,18 @@ mod tests {
         // 4.
         for changes in [
             json!({"iss": "https://another.example"}),
-            json!({"aud": "another"}),
+            json!({"aud": "permguard"}),
+            json!({"aud": [AUD, AUD]}),
             json!({"aud": null}),
             json!({"sub": "user:alice"}),
             json!({"sub": null}),
-            json!({"permguard_scopes": null}),
-            json!({"permguard_scopes": []}),
-            json!({"permguard_scopes": [{"operations": [], "selector": "plane/data/*"}]}),
-            json!({"permguard_scopes": [{"operations": ["x"], "selector": "nowhere/*"}]}),
-            json!({"permguard_scopes": [{"operations": ["x"], "selector": "host", "y": 1}]}),
+            json!({"authorization_details": null}),
+            json!({"authorization_details": []}),
+            json!({"permguard_scopes": [{"operations": ["x"], "selector": "host"}], "authorization_details": null}),
+            json!({"authorization_details": [{"type": permguard_core::authz::SCOPE_TYPE, "selector": "plane/data/*", "actions": []}]}),
+            json!({"authorization_details": [{"type": permguard_core::authz::SCOPE_TYPE, "selector": "nowhere/*", "actions": ["x"]}]}),
+            json!({"authorization_details": [{"type": permguard_core::authz::SCOPE_TYPE, "selector": "host", "actions": ["x"], "y": 1}]}),
+            json!({"authorization_details": [{"type": "payment_initiation", "selector": "host", "actions": ["x"]}]}),
         ] {
             assert_eq!(
                 step(&sign(&pair, header(), claims(changes.clone()))),
@@ -941,16 +914,25 @@ mod tests {
                 "{changes}"
             );
         }
+        // More elements than a token carries: past the size bound already, so refused at step 1,
+        // and refused by the reading of step 4 on its own.
         let many: Vec<serde_json::Value> = (0..=MAX_TOKEN_SCOPES)
-            .map(|_| json!({"operations": ["x"], "selector": "host"}))
+            .map(|_| {
+                json!({"type": permguard_core::authz::SCOPE_TYPE, "selector": "host", "actions": ["x"]})
+            })
             .collect();
         assert_eq!(
             step(&sign(
                 &pair,
                 header(),
-                claims(json!({ "permguard_scopes": many }))
+                claims(json!({ "authorization_details": many.clone() }))
             )),
-            4
+            1
+        );
+        assert!(details_of(Some(&json!(many))).is_none());
+        assert_eq!(
+            details_of(Some(&json!(many[..MAX_TOKEN_SCOPES]))).map(|details| details.len()),
+            Some(MAX_TOKEN_SCOPES)
         );
         // 5.
         for changes in [
@@ -1059,10 +1041,7 @@ mod tests {
         let actor = authenticator
             .authenticate(None, Some(&token))
             .expect("verified");
-        assert_eq!(
-            actor.principal().expect("a principal").to_string(),
-            "sa:billing"
-        );
+        assert_eq!(actor.principal().expect("a principal").to_string(), SUB);
         assert_eq!(
             authenticator.authenticate(None, None).expect("the inner's"),
             Actor::Anonymous

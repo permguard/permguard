@@ -16,7 +16,6 @@ fn anchor() -> &'static Anchor {
     static ANCHOR: OnceLock<Anchor> = OnceLock::new();
     ANCHOR.get_or_init(|| Anchor {
         issuer: ISSUER.to_owned(),
-        audience: "permguard".to_owned(),
         keys: vec![PinnedKey {
             kid: "authority.tokens:k1".to_owned(),
             algorithm: "EdDSA",

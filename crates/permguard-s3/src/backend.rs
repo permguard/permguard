@@ -716,6 +716,18 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                         database.clone(),
                     ),
                 ),
+                rights: Arc::new(
+                    permguard_authority_plane::state::postgres::PostgresTable::new(
+                        database.clone(),
+                        permguard_authority_plane::rights::STORE,
+                    ),
+                ),
+                authorities: Arc::new(
+                    permguard_authority_plane::state::postgres::PostgresTable::new(
+                        database.clone(),
+                        permguard_authority_plane::authorities::STORE,
+                    ),
+                ),
                 database: database.clone(),
                 outage: outage.clone(),
             }),

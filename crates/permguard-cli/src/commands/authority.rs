@@ -1,52 +1,31 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard authority …` (`2-security/7`): the Authority Plane's service accounts, their scopes
-//! and access keys, and its tokens, over REST or gRPC as `--authority-endpoint`'s scheme says;
-//! offline, a new key for `admin` on a stopped server's volume. A secret key is written once to a
-//! new file only its owner reads, and never printed.
+//! `permguard authority …` (`req1-iam-community.md` Authority Plane): the Authority Plane's
+//! service accounts by tenant and their access keys, its tokens and its trusted authorities, over
+//! REST or gRPC as `--authority-endpoint`'s scheme says; offline, a new key for `admin` on a
+//! stopped server's volume. A secret key is written once to a new file only its owner reads, and
+//! never printed.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use permguard_client::authority::{Authority, Scope, TokenAsk};
+use permguard_client::authority::{
+    Anchor, AuthoritiesDocument, Authority, AuthorityTerms, Crl, TokenAsk, TrustedAuthority,
+};
 use permguard_client::tls::Credential;
+use serde::Deserialize;
 
 use super::host::{Reserved, render_json, request_id, rooted_file, volume_of};
 use crate::args::{
-    AuthorityAction, Globals, KeysOfAccountAction, ScopesAction, ServiceAccountsAction,
+    AttestationsAction, AuthorityAction, Globals, KeysOfAccountAction, ServiceAccountsAction,
     TokenAction, TokensAction,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::trace::Trace;
 
-/// Reads `<operations>@<selector>`, the operations comma separated.
-pub fn scope_of(text: &str) -> Result<Scope, Failure> {
-    let (operations, selector) = text.rsplit_once('@').ok_or_else(|| {
-        Failure::usage(format!(
-            "`{text}` is not a scope: `<operations>@<selector>`, the operations comma separated"
-        ))
-    })?;
-    let operations: Vec<String> = operations
-        .split(',')
-        .map(str::trim)
-        .filter(|operation| !operation.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if operations.is_empty() || selector.trim().is_empty() {
-        return Err(Failure::usage(format!(
-            "`{text}` names no operation or no selector"
-        )));
-    }
-    Ok(Scope {
-        operations,
-        selector: selector.trim().to_owned(),
-    })
-}
-
-fn scopes_of(texts: &[String]) -> Result<Vec<Scope>, Failure> {
-    texts.iter().map(|text| scope_of(text)).collect()
-}
+/// The largest authority file, anchor or CRL the CLI reads.
+const MOST_READ: usize = 1024 * 1024;
 
 /// The Authority Plane, as the configured client: its own connection, and the client's token.
 fn authority(
@@ -124,12 +103,14 @@ fn whoami(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
     let expires_in = claims["exp"].as_u64().map(|exp| exp.saturating_sub(now));
     render_json(
         &serde_json::json!({
-            "account": claims["sub"],
-            "access_key": claims["client_id"],
-            "scopes": claims["permguard_scopes"],
+            "subject": claims["sub"],
+            "tenant": claims[permguard_core::authz::TENANT],
+            "attestation": claims[permguard_core::authz::ATTESTATION],
+            "client_id": claims["client_id"],
+            "resource": claims["aud"],
+            "authorization_details": claims[permguard_core::authz::AUTHORIZATION_DETAILS],
             "jti": claims["jti"],
             "issuer": claims["iss"],
-            "audience": claims["aud"],
             "issued_at": time_of(&claims, "iat"),
             "expires_at": time_of(&claims, "exp"),
             "expires_in": expires_in,
@@ -217,9 +198,9 @@ pub fn authority_command(
 ) -> Result<ExitCode, Failure> {
     match action {
         AuthorityAction::ServiceAccounts { action } => accounts(globals, action, trace),
-        AuthorityAction::Scopes { action } => scopes(globals, action, trace),
         AuthorityAction::Keys { action } => keys(globals, action, trace),
         AuthorityAction::Tokens { action } => tokens(globals, action, trace),
+        AuthorityAction::Attestations { action } => attestations(globals, action, trace),
         AuthorityAction::Whoami => whoami(globals, trace),
         AuthorityAction::Token {
             action: Some(TokenAction::Forget),
@@ -231,12 +212,13 @@ pub fn authority_command(
         } => revoke_in_use(globals, trace),
         AuthorityAction::Token {
             action: None,
+            resource,
             scope,
             lifetime,
             out,
         } => {
             let out = out.ok_or_else(|| Failure::usage("the token is written to --out <file>"))?;
-            token(globals, scope, lifetime, &out, trace)
+            token(globals, resource, scope, lifetime, &out, trace)
         }
         AuthorityAction::AdminKey { secret_out } => admin_key(globals, &secret_out, trace),
     }
@@ -249,75 +231,59 @@ fn accounts(
 ) -> Result<ExitCode, Failure> {
     let authority = authority(globals, trace)?;
     match action {
-        ServiceAccountsAction::List => {
+        ServiceAccountsAction::List { tenant } => {
             render_json(
-                &authority.service_accounts().map_err(failed)?,
+                &authority
+                    .service_accounts(tenant.as_deref())
+                    .map_err(failed)?,
                 globals,
                 trace,
             )?;
         }
-        ServiceAccountsAction::Get { name } => {
+        ServiceAccountsAction::Get { name, tenant } => {
             render_json(
-                &authority.service_account(&name).map_err(failed)?,
+                &authority.service_account(&tenant, &name).map_err(failed)?,
                 globals,
                 trace,
             )?;
         }
         ServiceAccountsAction::Create {
             name,
+            tenant,
             description,
-            scopes,
         } => {
-            let scopes = scopes_of(&scopes)?;
             let created = authority
-                .create_service_account(&request_id(), &name, &description, &scopes)
+                .create_service_account(&request_id(), &tenant, &name, &description)
                 .map_err(failed)?;
             render_json(&created, globals, trace)?;
         }
-        ServiceAccountsAction::Update { name, description } => {
+        ServiceAccountsAction::Update {
+            name,
+            tenant,
+            description,
+        } => {
             let updated = authority
-                .update_service_account(&request_id(), &name, &description)
+                .update_service_account(&request_id(), &tenant, &name, &description)
                 .map_err(failed)?;
             render_json(&updated, globals, trace)?;
         }
-        ServiceAccountsAction::Suspend { name } => {
+        ServiceAccountsAction::Suspend { name, tenant } => {
             let changed = authority
-                .set_suspended(&request_id(), &name, true)
+                .set_suspended(&request_id(), &tenant, &name, true)
                 .map_err(failed)?;
             render_json(&changed, globals, trace)?;
         }
-        ServiceAccountsAction::Resume { name } => {
+        ServiceAccountsAction::Resume { name, tenant } => {
             let changed = authority
-                .set_suspended(&request_id(), &name, false)
+                .set_suspended(&request_id(), &tenant, &name, false)
                 .map_err(failed)?;
             render_json(&changed, globals, trace)?;
         }
-        ServiceAccountsAction::Delete { name } => {
+        ServiceAccountsAction::Delete { name, tenant } => {
             let deleted = authority
-                .delete_service_account(&request_id(), &name)
+                .delete_service_account(&request_id(), &tenant, &name)
                 .map_err(failed)?;
             render_json(&deleted, globals, trace)?;
-        }
-    }
-    Ok(ExitCode::from(EXIT_READY))
-}
-
-fn scopes(globals: &Globals, action: ScopesAction, trace: &Trace) -> Result<ExitCode, Failure> {
-    let authority = authority(globals, trace)?;
-    match action {
-        ScopesAction::Get { name } => {
-            render_json(&authority.scopes(&name).map_err(failed)?, globals, trace)?;
-        }
-        ScopesAction::Set {
-            name,
-            scopes,
-            revoke_tokens,
-        } => {
-            let scopes = scopes_of(&scopes)?;
-            let set = authority
-                .set_scopes(&request_id(), &name, &scopes, revoke_tokens)
-                .map_err(failed)?;
-            render_json(&set, globals, trace)?;
         }
     }
     Ok(ExitCode::from(EXIT_READY))
@@ -337,22 +303,23 @@ fn keys(
 ) -> Result<ExitCode, Failure> {
     let authority = authority(globals, trace)?;
     match action {
-        KeysOfAccountAction::List { name } => {
+        KeysOfAccountAction::List { name, tenant } => {
             render_json(
-                &authority.access_keys(&name).map_err(failed)?,
+                &authority.access_keys(&tenant, &name).map_err(failed)?,
                 globals,
                 trace,
             )?;
         }
         KeysOfAccountAction::Create {
             name,
+            tenant,
             secret_out,
             expires,
         } => {
             // The file first: a secret the Authority Plane answered has somewhere to go.
             let reserved = Reserved::claim(&rooted_file(globals, &secret_out))?;
             let created = authority
-                .create_access_key(&request_id(), &name, expires.as_deref())
+                .create_access_key(&request_id(), &tenant, &name, expires.as_deref())
                 .map_err(failed)?;
             if created.secret_key.is_empty() {
                 return Err(Failure::internal(
@@ -366,9 +333,9 @@ fn keys(
             ));
             render_json(&created.key, globals, trace)?;
         }
-        KeysOfAccountAction::Delete { name, key } => {
+        KeysOfAccountAction::Delete { name, key, tenant } => {
             let deleted = authority
-                .delete_access_key(&request_id(), &name, &key)
+                .delete_access_key(&request_id(), &tenant, &name, &key)
                 .map_err(failed)?;
             render_json(&deleted, globals, trace)?;
         }
@@ -379,9 +346,14 @@ fn keys(
 fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<ExitCode, Failure> {
     let authority = authority(globals, trace)?;
     match action {
-        TokensAction::List { account, status } => {
+        TokensAction::List {
+            account,
+            tenant,
+            status,
+        } => {
+            let account = tenant.as_deref().zip(account.as_deref());
             let tokens = authority
-                .tokens(account.as_deref(), status.as_deref())
+                .tokens(account, status.as_deref())
                 .map_err(failed)?;
             render_json(&tokens, globals, trace)?;
         }
@@ -398,6 +370,7 @@ fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<Exit
 /// `authority token`: a token for the configured client, written to a new owner-only file.
 fn token(
     globals: &Globals,
+    resource: Option<String>,
     scope: Option<String>,
     lifetime: Option<u64>,
     out: &Path,
@@ -421,10 +394,12 @@ fn token(
             .map_err(Failure::usage)?;
     let answer = authority
         .issue_token(&TokenAsk {
-            access_key,
+            client_id: access_key,
             secret_key,
             scope: scope.map(|scope| scope.replace(',', " ")),
             lifetime,
+            resource,
+            authorization_details: None,
         })
         .map_err(failed)?;
     reserved.fill(answer.access_token.as_bytes())?;
@@ -433,6 +408,7 @@ fn token(
             "token_file": out.display().to_string(),
             "expires_in": answer.expires_in,
             "scope": answer.scope,
+            "authorization_details": answer.authorization_details,
         }),
         globals,
         trace,
@@ -482,17 +458,278 @@ fn admin_key(globals: &Globals, secret_out: &Path, trace: &Trace) -> Result<Exit
     Ok(ExitCode::from(EXIT_READY))
 }
 
+/// An anchor or a CRL as an authority file names it: a file the CLI reads and sends, its `pem`
+/// as `export` wrote it, or, for a CRL, the `url` the fetcher reads.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Material {
+    #[serde(default)]
+    file: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pem: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+/// One authority, as `attestations set` reads it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthorityFile {
+    id: String,
+    format: String,
+    anchor: Material,
+    #[serde(default)]
+    crl: Option<Material>,
+    prefixes: Vec<String>,
+}
+
+/// The PEM text of `file`, named relative to the authority file's folder `base`; a CRL in DER is
+/// sent as PEM.
+fn pem_of(base: &Path, file: &Path, label: &str) -> Result<String, Failure> {
+    let path = if file.is_absolute() {
+        file.to_owned()
+    } else {
+        base.join(file)
+    };
+    let bytes = crate::confirm::read_named(&path, "--file", label, MOST_READ)?;
+    if bytes.starts_with(b"-----BEGIN ") {
+        return String::from_utf8(bytes)
+            .map_err(|_| Failure::usage(format!("{}: not UTF-8 PEM", path.display())));
+    }
+    if label != "CRL" {
+        return Err(Failure::usage(format!(
+            "{}: the anchor is PEM certificates",
+            path.display()
+        )));
+    }
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let lines: Vec<&str> = text
+        .as_bytes()
+        .chunks(64)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or_default())
+        .collect();
+    Ok(format!(
+        "-----BEGIN X509 CRL-----\n{}\n-----END X509 CRL-----\n",
+        lines.join("\n")
+    ))
+}
+
+/// The authority `path` holds, its anchor and CRL files read.
+fn authority_file(globals: &Globals, path: &Path) -> Result<TrustedAuthority, Failure> {
+    let path = rooted_file(globals, path);
+    let bytes = crate::confirm::read_named(&path, "--file", "authority", MOST_READ)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
+    let file: AuthorityFile = serde_norway::from_str(text)
+        .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let anchor = match (&file.anchor.file, &file.anchor.pem, &file.anchor.url) {
+        (Some(anchor), None, None) => pem_of(base, anchor, "anchor")?,
+        (None, Some(pem), None) => pem.clone(),
+        _ => {
+            return Err(Failure::usage(format!(
+                "{}: `anchor` is `{{ file }}` or `{{ pem }}`",
+                path.display()
+            )));
+        }
+    };
+    let crl = match file.crl {
+        None => None,
+        Some(Material {
+            file: Some(crl),
+            pem: None,
+            url: None,
+        }) => Some(Crl {
+            url: None,
+            pem: Some(pem_of(base, &crl, "CRL")?),
+        }),
+        Some(Material {
+            file: None,
+            pem,
+            url,
+        }) if pem.is_some() != url.is_some() => Some(Crl { url, pem }),
+        Some(_) => {
+            return Err(Failure::usage(format!(
+                "{}: `crl` is one of `{{ url }}`, `{{ file }}` or `{{ pem }}`",
+                path.display()
+            )));
+        }
+    };
+    Ok(TrustedAuthority {
+        id: file.id,
+        owner: None,
+        state: None,
+        format: file.format,
+        anchor: Anchor { pem: anchor },
+        crl,
+        prefixes: file.prefixes,
+    })
+}
+
+/// `authority attestations …`.
+fn attestations(
+    globals: &Globals,
+    action: AttestationsAction,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
+    let authority = authority(globals, trace)?;
+    let terms = |tenant: Option<String>, expected_revision: Option<u64>, allow_widen: bool| {
+        AuthorityTerms {
+            tenant,
+            expected_revision,
+            allow_widen,
+        }
+    };
+    match action {
+        AttestationsAction::List { tenant } => {
+            let listed = authority
+                .authorities(tenant.as_deref(), None)
+                .map_err(failed)?;
+            render_json(&listed, globals, trace)?;
+        }
+        AttestationsAction::Get { id, tenant } => {
+            let got = authority
+                .authority(&id, tenant.as_deref())
+                .map_err(failed)?;
+            render_json(&got, globals, trace)?;
+        }
+        AttestationsAction::Set {
+            file,
+            tenant,
+            expected_revision,
+            allow_widen,
+        } => {
+            let set = authority_file(globals, &file)?;
+            let answer = authority
+                .set_authority(&set, &terms(tenant, expected_revision, allow_widen))
+                .map_err(failed)?;
+            render_json(&answer, globals, trace)?;
+        }
+        AttestationsAction::Disable {
+            id,
+            tenant,
+            expected_revision,
+        } => {
+            let answer = authority
+                .set_authority_state(&id, false, &terms(tenant, expected_revision, false))
+                .map_err(failed)?;
+            render_json(&answer, globals, trace)?;
+        }
+        AttestationsAction::Enable {
+            id,
+            tenant,
+            expected_revision,
+        } => {
+            let answer = authority
+                .set_authority_state(&id, true, &terms(tenant, expected_revision, false))
+                .map_err(failed)?;
+            render_json(&answer, globals, trace)?;
+        }
+        AttestationsAction::Retire {
+            id,
+            tenant,
+            release,
+            allow_widen,
+            expected_revision,
+        } => {
+            let answer = authority
+                .retire_authority(&id, release, &terms(tenant, expected_revision, allow_widen))
+                .map_err(failed)?;
+            render_json(&answer, globals, trace)?;
+        }
+        AttestationsAction::Export { out, tenant } => {
+            // The file first: what the Authority Plane answers has somewhere to go.
+            let reserved = Reserved::claim(&rooted_file(globals, &out))?;
+            let document = authority
+                .export_authorities(tenant.as_deref())
+                .map_err(failed)?;
+            let text = serde_norway::to_string(&document).map_err(Failure::internal)?;
+            reserved.fill(text.as_bytes())?;
+            render_json(
+                &serde_json::json!({
+                    "owner": document.owner,
+                    "revision": document.revision,
+                    "authorities": document.authorities.len(),
+                    "file": out.display().to_string(),
+                }),
+                globals,
+                trace,
+            )?;
+        }
+        AttestationsAction::Apply {
+            file,
+            tenant,
+            prune,
+            dry_run,
+            allow_widen,
+        } => {
+            let path = rooted_file(globals, &file);
+            let bytes = crate::confirm::read_named(&path, "--file", "authorities", MOST_READ)?;
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
+            let document: AuthoritiesDocument = serde_norway::from_str(text)
+                .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
+            let answer = authority
+                .apply_authorities(&document, &terms(tenant, None, allow_widen), prune, dry_run)
+                .map_err(failed)?;
+            render_json(&answer, globals, trace)?;
+        }
+    }
+    Ok(ExitCode::from(EXIT_READY))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn globals_in(dir: &Path) -> Globals {
+        use clap::Parser as _;
+        let mut cli = crate::args::Cli::parse_from(["permguard", "authority", "whoami"]);
+        cli.globals.workdir = dir.to_owned();
+        cli.globals
+    }
+
     #[test]
-    fn a_scope_reads_its_operations_and_its_selector() {
-        let scope = scope_of("decision.evaluate, event.submit@plane/data/*")
-            .unwrap_or_else(|_| unreachable!("a scope"));
-        assert_eq!(scope.operations, vec!["decision.evaluate", "event.submit"]);
-        assert_eq!(scope.selector, "plane/data/*");
-        assert!(scope_of("decision.evaluate").is_err());
-        assert!(scope_of("@plane/data/*").is_err());
+    fn an_authority_file_sends_its_anchor_and_its_crl_never_their_paths() {
+        let dir =
+            std::env::temp_dir().join(format!("permguard-cli-authority-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        std::fs::write(
+            dir.join("acme-ca.pem"),
+            "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n",
+        )
+        .expect("written");
+        std::fs::write(dir.join("acme-ca.crl"), [0x30, 0x03, 0x02, 0x01, 0x01]).expect("written");
+        std::fs::write(
+            dir.join("acme-ca.yml"),
+            "id: acme-ca\nformat: x509\nanchor: { file: ./acme-ca.pem }\ncrl: { file: acme-ca.crl }\n\
+             prefixes:\n  - permguard://acme.com/global/eu-west-1/\n",
+        )
+        .expect("written");
+        let read = authority_file(&globals_in(&dir), Path::new("acme-ca.yml"))
+            .unwrap_or_else(|_| unreachable!("the file reads"));
+        assert!(read.anchor.pem.starts_with("-----BEGIN CERTIFICATE-----"));
+        let crl = read.crl.unwrap_or_else(|| unreachable!("a CRL"));
+        assert_eq!(crl.url, None);
+        assert!(crl.pem.is_some_and(|pem| pem.contains("BEGIN X509 CRL")));
+        assert_eq!(
+            read.prefixes,
+            vec!["permguard://acme.com/global/eu-west-1/"]
+        );
+
+        std::fs::write(
+            dir.join("both.yml"),
+            "id: acme-ca\nformat: x509\nanchor: { file: acme-ca.pem, pem: x }\nprefixes: []\n",
+        )
+        .expect("written");
+        assert!(authority_file(&globals_in(&dir), Path::new("both.yml")).is_err());
+        std::fs::write(
+            dir.join("unknown.yml"),
+            "id: acme-ca\nformat: x509\nanchor: { pem: x }\nprefixes: []\nowner: platform\n",
+        )
+        .expect("written");
+        assert!(authority_file(&globals_in(&dir), Path::new("unknown.yml")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

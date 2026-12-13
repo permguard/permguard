@@ -29,6 +29,10 @@
       "reason": "the Authority Plane's composition: opens its file stores on the volume the process claimed"
     },
     {
+      "path": "crates/permguard-authority-plane/src/state/files.rs",
+      "reason": "the file implementation of `state::Table`: the rights and the trusted authorities"
+    },
+    {
       "path": "crates/permguard-authority-plane/src/tokens/files.rs",
       "reason": "the file implementation of `tokens::TokenStore`"
     },

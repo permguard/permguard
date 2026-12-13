@@ -180,7 +180,7 @@ fn the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret()
         )
         .expect("the accounts open");
         let keys: Vec<String> = held
-            .get(accounts::ADMIN)
+            .get(&admin::admin_key())
             .expect("the accounts read")
             .expect("admin")
             .keys

@@ -187,6 +187,9 @@ pub const AUDIT_AUTHZ_BOOTSTRAP: &str = "host.authz.bootstrap";
 
 /// never the token.
 pub const AUTHZ_TOKEN: &str = "host.authz.token";
+/// An authority of the Authority Plane, whole, as a change left it.
+pub const AUDIT_AUTHORITY_RECORDED: &str = "authority.attestation.recorded";
+
 /// A trail the volume's index names, found gone when the Host started (BUG-0156).
 pub const AUDIT_TRAIL_LOST: &str = "host.audit.trail_lost";
 
@@ -202,11 +205,10 @@ pub const REGISTRY: &[ActionSchema] = &[
     action("host.clock_restored", Class::Security, HOST),
     // The recovery principal's commitment, offline (`2-security/8` Authorization).
     mutation("host.bootstrap.committed", HOST),
-    // The Authority Plane's service accounts, their scopes and access keys; a secret, its hash
-    // or a token is never a fact.
+    // The Authority Plane's service accounts and access keys; a secret, its hash or a token is
+    // never a fact.
     mutation("authority.service_account.created", AUTHORITY),
     mutation("authority.service_account.updated", AUTHORITY),
-    mutation("authority.service_account.scopes_set", AUTHORITY),
     mutation("authority.service_account.suspended", AUTHORITY),
     mutation("authority.service_account.resumed", AUTHORITY),
     mutation("authority.service_account.deleted", AUTHORITY),
@@ -214,6 +216,26 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("authority.access_key.deleted", AUTHORITY),
     // An access token an administrator revoked.
     mutation("authority.token.revoked", AUTHORITY),
+    // The authorities that attest identifiers at `/token`, changed at runtime: each a security
+    // mutation, and the whole authority after it beside it, its certificates whole, so a replay
+    // rebuilds it (`req1-iam-community.md` Trust the CA at the Authority Plane, Audit).
+    mutation("authority.attestation.set", AUTHORITY),
+    mutation("authority.attestation.disabled", AUTHORITY),
+    mutation("authority.attestation.enabled", AUTHORITY),
+    mutation("authority.attestation.retired", AUTHORITY),
+    mutation("authority.attestation.applied", AUTHORITY),
+    ActionSchema {
+        action: AUDIT_AUTHORITY_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("owner", FactType::Text(64)),
+            ("id", FactType::Text(64)),
+            ("after", FactType::Text(60 * 1024)),
+        ],
+        max_bytes: 64 * 1024,
+        phases: false,
+    },
     // The token endpoint: every token issued and every request refused. Never a token or a
     // secret: who, for what, and why not.
     ActionSchema {
@@ -221,7 +243,7 @@ pub const REGISTRY: &[ActionSchema] = &[
         class: Class::Security,
         root: AUTHORITY,
         facts: &[
-            ("client_id", FactType::Text(64)),
+            ("client_id", FactType::Text(2048)),
             ("scope", FactType::Text(4096)),
             ("jti", FactType::Text(64)),
             ("expires_at", FactType::Uint),
@@ -234,7 +256,7 @@ pub const REGISTRY: &[ActionSchema] = &[
         class: Class::Security,
         root: AUTHORITY,
         facts: &[
-            ("client_id", FactType::Text(64)),
+            ("client_id", FactType::Text(2048)),
             ("reason", FactType::Text(64)),
         ],
         max_bytes: 4 * 1024,

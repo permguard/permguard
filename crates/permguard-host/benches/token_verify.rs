@@ -47,7 +47,6 @@ fn main() {
     let now = 1_800_000_000_u64;
     let anchor = Anchor {
         issuer: ISSUER.to_owned(),
-        audience: "permguard".to_owned(),
         keys: vec![PinnedKey {
             kid: "authority.tokens:k1".to_owned(),
             algorithm: "EdDSA",
@@ -71,10 +70,15 @@ fn main() {
         .expect("held");
     let header = serde_json::json!({"alg": "EdDSA", "kid": "authority.tokens:k1", "typ": "at+jwt"});
     let claims = serde_json::json!({
-        "iss": ISSUER, "sub": "sa:billing", "client_id": "pgak_BILLINGBILLINGBILLI",
-        "aud": "permguard", "scope": "decision.evaluate event.submit",
-        "permguard_scopes": [{
-            "operations": ["decision.evaluate", "event.submit"],
+        "iss": ISSUER,
+        "sub": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
+        "client_id": "pgak_BILLINGBILLINGBILLI",
+        "aud": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "scope": "decision.evaluate event.submit",
+        "permguard_tenant": "application",
+        "authorization_details": [{
+            "type": permguard_core::authz::SCOPE_TYPE,
+            "actions": ["decision.evaluate", "event.submit"],
             "selector": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
         }],
         "iat": now, "nbf": now, "exp": now + 3_600,

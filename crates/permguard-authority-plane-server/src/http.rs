@@ -20,8 +20,8 @@ use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
 use permguard_transport::ActorOf;
 
 use crate::authority::{
-    Authority, Change, CreateAccount, CreateKey, Refusal, RevokeToken, SetScopes, TokenRefusal,
-    TokenRequest, UpdateAccount,
+    ApplyAuthorities, Authority, Change, CreateAccount, CreateKey, Refusal, RetireAuthority,
+    RevokeToken, SetAuthority, StateChange, TokenRefusal, TokenRequest, UpdateAccount,
 };
 use crate::wire;
 
@@ -31,6 +31,8 @@ pub const TOKEN_PATH: &str = "/authority/v1/token";
 pub const KEYS_PATH: &str = "/authority/v1/keys";
 /// The index of the status lists; each list is under it.
 pub const STATUS_LISTS_PATH: &str = "/authority/v1/status-lists";
+/// The trusted authorities, `AttestationService`'s REST side.
+pub const ATTESTATIONS_PATH: &str = "/authority/v1/attestations";
 /// The most bytes a token request's form takes.
 const MAX_TOKEN_FORM_BYTES: usize = 16 * 1024;
 
@@ -50,35 +52,49 @@ pub(crate) fn routes(served: Served) -> Router {
         .route(&format!("{STATUS_LISTS_PATH}/{{id}}"), get(status_list))
         .route("/authority/v1/tokens", get(list_tokens))
         .route("/authority/v1/tokens/{jti}/revoke", post(revoke_token))
+        .route("/authority/v1/service-accounts", get(list_accounts))
         .route(
-            "/authority/v1/service-accounts",
-            get(list_accounts).post(create_account),
+            "/authority/v1/tenants/{tenant}/service-accounts",
+            get(list_tenant_accounts).post(create_account),
         )
         .route(
-            "/authority/v1/service-accounts/{name}",
+            "/authority/v1/tenants/{tenant}/service-accounts/{name}",
             get(get_account)
                 .patch(update_account)
                 .delete(delete_account),
         )
         .route(
-            "/authority/v1/service-accounts/{name}/suspend",
+            "/authority/v1/tenants/{tenant}/service-accounts/{name}/suspend",
             post(suspend_account),
         )
         .route(
-            "/authority/v1/service-accounts/{name}/resume",
+            "/authority/v1/tenants/{tenant}/service-accounts/{name}/resume",
             post(resume_account),
         )
         .route(
-            "/authority/v1/service-accounts/{name}/scopes",
-            get(get_scopes).put(set_scopes),
-        )
-        .route(
-            "/authority/v1/service-accounts/{name}/keys",
+            "/authority/v1/tenants/{tenant}/service-accounts/{name}/keys",
             get(list_keys).post(create_key),
         )
         .route(
-            "/authority/v1/service-accounts/{name}/keys/{access_key}",
+            "/authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key}",
             axum::routing::delete(delete_key),
+        )
+        .route(
+            "/authority/v1/tenants/{tenant}/service-accounts/{name}/tokens",
+            get(list_account_tokens),
+        )
+        .route(ATTESTATIONS_PATH, get(list_authorities))
+        .route(
+            &format!("{ATTESTATIONS_PATH}:export"),
+            get(export_authorities),
+        )
+        .route(
+            &format!("{ATTESTATIONS_PATH}:apply"),
+            post(apply_authorities),
+        )
+        .route(
+            &format!("{ATTESTATIONS_PATH}/{{id}}"),
+            get(get_authority).put(set_authority).post(authority_action),
         )
         .with_state(served)
 }
@@ -235,7 +251,13 @@ pub(crate) fn token_request(
     for (name, value) in pairs {
         if matches!(
             name.as_str(),
-            "grant_type" | "client_id" | "client_secret" | "scope" | "requested_lifetime"
+            "grant_type"
+                | "client_id"
+                | "client_secret"
+                | "scope"
+                | "requested_lifetime"
+                | "resource"
+                | "authorization_details"
         ) && !seen.insert(name.clone())
         {
             return Err(TokenRefusal::InvalidRequest(format!(
@@ -247,6 +269,8 @@ pub(crate) fn token_request(
             "client_id" => request.client_id = value,
             "client_secret" => request.client_secret = Zeroizing::new(value),
             "scope" => request.scope = Some(value),
+            "resource" => request.resource = Some(value),
+            "authorization_details" => request.authorization_details = Some(value),
             "requested_lifetime" => {
                 request.requested_lifetime = Some(value.trim().parse().map_err(|_| {
                     TokenRefusal::InvalidRequest(
@@ -271,8 +295,10 @@ pub(crate) fn token_request(
         }
         request.client_id = id;
         request.client_secret = Zeroizing::new(secret);
+        request.basic = true;
     }
-    if request.client_id.is_empty() || request.client_secret.is_empty() {
+    // A secret, or an attestation the connection presents: which, the endpoint decides.
+    if request.client_id.is_empty() && !request.client_secret.is_empty() {
         return Err(TokenRefusal::InvalidClient);
     }
     Ok(request)
@@ -302,7 +328,7 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
         .extensions()
         .get::<Arc<permguard_transport::PeerAddress>>()
         .map_or_else(|| "unknown".to_owned(), |address| address.0.to_string());
-    let certificate = presented(
+    let chain = presented(
         request
             .extensions()
             .get::<Arc<permguard_core::PeerIdentity>>(),
@@ -326,10 +352,7 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
         })
         .collect();
     let parsed = match token_request(pairs, basic) {
-        Ok(parsed) => TokenRequest {
-            certificate,
-            ..parsed
-        },
+        Ok(parsed) => TokenRequest { chain, ..parsed },
         Err(refusal) => {
             served.authority.record_refused("", &source, &refusal).await;
             return token_refused(&refusal);
@@ -341,11 +364,11 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
     }
 }
 
-/// The `x5t#S256` thumbprint of the client certificate the connection's TLS handshake verified,
-/// on either transport: what a token is bound to (D16). A certificate a proxy asserted in a header
-/// is never read: behind `terminated_upstream` a token is unbound.
-pub(crate) fn presented(peer: Option<&Arc<permguard_core::PeerIdentity>>) -> Option<String> {
-    peer.and_then(|peer| permguard_host::authz::access_tokens::thumbprint_of(peer))
+/// The chain of the client certificate the connection's TLS handshake proved the key of, on either
+/// transport: the attestation `tls_client_auth` verifies (RFC 8705). A certificate a proxy
+/// asserted in a header is never read: behind `terminated_upstream` there is none.
+pub(crate) fn presented(peer: Option<&Arc<permguard_core::PeerIdentity>>) -> Vec<Vec<u8>> {
+    peer.map(|peer| peer.chain().to_vec()).unwrap_or_default()
 }
 
 /// Issues a token off the async workers, within the bound every Argon2id verification shares:
@@ -429,14 +452,33 @@ async fn list_tokens(
     ActorOf(actor): ActorOf,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let found = query_members(query.as_deref(), &["account", "status"]);
+    let found = query_members(query.as_deref(), &["status"]);
     answer(
         &served,
         StatusCode::OK,
         served
             .authority
-            .list_tokens(&actor, found[0].as_deref(), found[1].as_deref())
+            .list_tokens(&actor, None, found[0].as_deref())
             .map(|tokens| serde_json::json!({ "tokens": tokens })),
+    )
+}
+
+async fn list_account_tokens(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, name)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["status"]);
+    let result = served.authority.tenant(&tenant).and_then(|tenant| {
+        served
+            .authority
+            .list_tokens(&actor, Some((tenant, &name)), found[0].as_deref())
+    });
+    answer(
+        &served,
+        StatusCode::OK,
+        result.map(|tokens| serde_json::json!({ "tokens": tokens })),
     )
 }
 
@@ -469,15 +511,33 @@ async fn list_accounts(State(served): State<Served>, ActorOf(actor): ActorOf) ->
     )
 }
 
+async fn list_tenant_accounts(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(tenant): Path<String>,
+) -> Response {
+    let result = served
+        .authority
+        .tenant(&tenant)
+        .and_then(|tenant| served.authority.list_tenant_accounts(&actor, tenant));
+    answer(
+        &served,
+        StatusCode::OK,
+        result.map(|accounts| serde_json::json!({ "accounts": accounts })),
+    )
+}
+
 async fn create_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
+    Path(tenant): Path<String>,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<CreateAccount>(&bytes) {
         Ok(create) => {
             blocking(&served, move |authority| {
-                authority.create_account(&actor, create)
+                let tenant = authority.tenant(&tenant)?;
+                authority.create_account(&actor, tenant, create)
             })
             .await
         }
@@ -489,25 +549,26 @@ async fn create_account(
 async fn get_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
+    Path((tenant, name)): Path<(String, String)>,
 ) -> Response {
-    answer(
-        &served,
-        StatusCode::OK,
-        served.authority.get_account(&actor, &name),
-    )
+    let result = served
+        .authority
+        .tenant(&tenant)
+        .and_then(|tenant| served.authority.get_account(&actor, tenant, &name));
+    answer(&served, StatusCode::OK, result)
 }
 
 async fn update_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
+    Path((tenant, name)): Path<(String, String)>,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<UpdateAccount>(&bytes) {
         Ok(update) => {
             blocking(&served, move |authority| {
-                authority.update_account(&actor, &name, update)
+                let tenant = authority.tenant(&tenant)?;
+                authority.update_account(&actor, tenant, &name, update)
             })
             .await
         }
@@ -519,13 +580,14 @@ async fn update_account(
 async fn delete_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
+    Path((tenant, name)): Path<(String, String)>,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<Change>(&bytes) {
         Ok(change) => {
             blocking(&served, move |authority| {
-                authority.delete_account(&actor, &name, change)
+                let tenant = authority.tenant(&tenant)?;
+                authority.delete_account(&actor, tenant, &name, change)
             })
             .await
         }
@@ -537,24 +599,25 @@ async fn delete_account(
 async fn suspend_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
+    Path((tenant, name)): Path<(String, String)>,
     bytes: Bytes,
 ) -> Response {
-    status_change(served, actor, name, true, bytes).await
+    status_change(served, actor, tenant, name, true, bytes).await
 }
 
 async fn resume_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
+    Path((tenant, name)): Path<(String, String)>,
     bytes: Bytes,
 ) -> Response {
-    status_change(served, actor, name, false, bytes).await
+    status_change(served, actor, tenant, name, false, bytes).await
 }
 
 async fn status_change(
     served: Served,
     actor: Arc<permguard_core::authz::Actor>,
+    tenant: String,
     name: String,
     suspended: bool,
     bytes: Bytes,
@@ -562,37 +625,8 @@ async fn status_change(
     let result = match body::<Change>(&bytes) {
         Ok(change) => {
             blocking(&served, move |authority| {
-                authority.set_account_status(&actor, &name, suspended, change)
-            })
-            .await
-        }
-        Err(refusal) => Err(refusal),
-    };
-    answer(&served, StatusCode::OK, result)
-}
-
-async fn get_scopes(
-    State(served): State<Served>,
-    ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
-) -> Response {
-    answer(
-        &served,
-        StatusCode::OK,
-        served.authority.get_scopes(&actor, &name),
-    )
-}
-
-async fn set_scopes(
-    State(served): State<Served>,
-    ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
-    bytes: Bytes,
-) -> Response {
-    let result = match body::<SetScopes>(&bytes) {
-        Ok(set) => {
-            blocking(&served, move |authority| {
-                authority.set_scopes(&actor, &name, set)
+                let tenant = authority.tenant(&tenant)?;
+                authority.set_account_status(&actor, tenant, &name, suspended, change)
             })
             .await
         }
@@ -604,28 +638,30 @@ async fn set_scopes(
 async fn list_keys(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
+    Path((tenant, name)): Path<(String, String)>,
 ) -> Response {
+    let result = served
+        .authority
+        .tenant(&tenant)
+        .and_then(|tenant| served.authority.list_keys(&actor, tenant, &name));
     answer(
         &served,
         StatusCode::OK,
-        served
-            .authority
-            .list_keys(&actor, &name)
-            .map(|keys| serde_json::json!({ "keys": keys })),
+        result.map(|keys| serde_json::json!({ "keys": keys })),
     )
 }
 
 async fn create_key(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
+    Path((tenant, name)): Path<(String, String)>,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<CreateKey>(&bytes) {
         Ok(create) => {
             blocking(&served, move |authority| {
-                authority.create_key(&actor, &name, create)
+                let tenant = authority.tenant(&tenant)?;
+                authority.create_key(&actor, tenant, &name, create)
             })
             .await
         }
@@ -640,19 +676,157 @@ async fn create_key(
 async fn delete_key(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path((name, access_key)): Path<(String, String)>,
+    Path((tenant, name, access_key)): Path<(String, String, String)>,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<Change>(&bytes) {
         Ok(change) => {
             blocking(&served, move |authority| {
-                authority.delete_key(&actor, &name, &access_key, change)
+                let tenant = authority.tenant(&tenant)?;
+                authority.delete_key(&actor, tenant, &name, &access_key, change)
             })
             .await
         }
         Err(refusal) => Err(refusal),
     };
     answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/attestations[?tenant=…&page_size=…&page_token=…]`.
+async fn list_authorities(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["tenant", "page_size", "page_token"]);
+    let result = match found[1].as_deref().map(str::parse::<usize>).transpose() {
+        Ok(size) => served.authority.list_authorities(
+            &actor,
+            found[0].as_deref(),
+            size,
+            found[2].as_deref(),
+        ),
+        Err(_) => Err(invalid_argument("`page_size` is a number")),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/attestations/{id}[?tenant=…]`.
+async fn get_authority(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["tenant"]);
+    answer(
+        &served,
+        StatusCode::OK,
+        served
+            .authority
+            .get_authority(&actor, &id, found[0].as_deref()),
+    )
+}
+
+/// `PUT /authority/v1/attestations/{id}`.
+async fn set_authority(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> Response {
+    let result = match body::<SetAuthority>(&bytes) {
+        Ok(set) => {
+            blocking(&served, move |authority| {
+                authority.set_authority(&actor, &id, set)
+            })
+            .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `POST /authority/v1/attestations/{id}:disable`, `:enable` and `:retire`.
+async fn authority_action(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(named): Path<String>,
+    bytes: Bytes,
+) -> Response {
+    let Some((id, action)) = named.rsplit_once(':') else {
+        return wire::http_refusal(
+            &invalid_argument("POST `{id}:disable`, `{id}:enable` or `{id}:retire`"),
+            served.disclosure,
+        );
+    };
+    let (id, action) = (id.to_owned(), action.to_owned());
+    let result = match action.as_str() {
+        "disable" | "enable" => match body::<StateChange>(&bytes) {
+            Ok(change) => {
+                blocking(&served, move |authority| {
+                    authority.set_authority_state(&actor, &id, action == "enable", change)
+                })
+                .await
+            }
+            Err(refusal) => Err(refusal),
+        },
+        "retire" => match body::<RetireAuthority>(&bytes) {
+            Ok(retire) => {
+                blocking(&served, move |authority| {
+                    authority.retire_authority(&actor, &id, retire)
+                })
+                .await
+            }
+            Err(refusal) => Err(refusal),
+        },
+        other => Err(invalid_argument(format!(
+            "`{other}` is not an action on an authority: `disable`, `enable` or `retire`"
+        ))),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/attestations:export[?tenant=…]`.
+async fn export_authorities(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["tenant"]);
+    answer(
+        &served,
+        StatusCode::OK,
+        served
+            .authority
+            .export_authorities(&actor, found[0].as_deref()),
+    )
+}
+
+/// `POST /authority/v1/attestations:apply`.
+async fn apply_authorities(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    bytes: Bytes,
+) -> Response {
+    let result = match body::<ApplyAuthorities>(&bytes) {
+        Ok(apply) => {
+            blocking(&served, move |authority| {
+                authority.apply_authorities(&actor, apply)
+            })
+            .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+fn invalid_argument(message: impl Into<String>) -> Refusal {
+    Refusal::Api(ApiError::new(
+        ErrorClass::Validation,
+        codes::common::INVALID_ARGUMENT,
+        message,
+    ))
 }
 
 #[cfg(test)]
@@ -694,8 +868,32 @@ mod tests {
         )
         .unwrap_or_else(|_| unreachable!("read"));
         assert_eq!(basic.client_secret.as_str(), "pgsk_B");
+        assert!(basic.basic, "the secret came in the header");
+        let attested = token_request(
+            pairs(&[
+                ("grant_type", "client_credentials"),
+                (
+                    "client_id",
+                    "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+                ),
+                (
+                    "resource",
+                    "permguard://acme.com/global/eu-west-1/control-plane/billing",
+                ),
+            ]),
+            None,
+        )
+        .unwrap_or_else(|_| unreachable!("read"));
+        assert!(
+            attested.client_secret.is_empty(),
+            "an attestation carries no secret"
+        );
+        assert_eq!(
+            attested.resource.as_deref(),
+            Some("permguard://acme.com/global/eu-west-1/control-plane/billing")
+        );
         assert!(matches!(
-            token_request(pairs(&[("grant_type", "client_credentials")]), None),
+            token_request(pairs(&[("client_secret", "pgsk_B")]), None),
             Err(TokenRefusal::InvalidClient)
         ));
         assert_eq!(percent_decode("a%2Fb+c%zz"), "a/b c%zz");

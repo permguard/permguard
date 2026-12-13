@@ -38,8 +38,17 @@ impl PlaneInfo {
             "token_endpoint": format!("{issuer}/authority/v1/token"),
             "status_lists_endpoint": format!("{issuer}/authority/v1/status-lists"),
             "service_accounts_endpoint": format!("{issuer}/authority/v1/service-accounts"),
+            "attestations_endpoint": format!("{issuer}/authority/v1/attestations"),
             "authorization_server_metadata": format!("{issuer}/.well-known/oauth-authorization-server"),
-            "capabilities": ["service_accounts", "access_keys", "tokens", "status_lists"],
+            "capabilities": [
+                "service_accounts",
+                "access_keys",
+                "tokens",
+                "status_lists",
+                "attestations",
+                "tls_client_auth",
+                "authorization_details",
+            ],
             "transports": {"http": true, "grpc": true},
         })
         .to_string();
@@ -150,9 +159,9 @@ impl PlaneModule for AuthorityPlaneModule {
         domain::dormant(config)
     }
 
-    /// The token endpoint on both transports: the caller authenticates in the request itself, so
-    /// a listener that refuses anonymous callers (optional mutual TLS) still lets it ask, with a
-    /// certificate to bind its token to or without one (iteration 06, D16).
+    /// The token endpoint on both transports: the caller authenticates in the request itself, or
+    /// with the attestation its connection presents, so a listener that refuses anonymous callers
+    /// (optional mutual TLS) still lets it ask.
     fn client_authentication_paths(&self) -> Vec<String> {
         vec![
             crate::http::TOKEN_PATH.to_owned(),
@@ -216,7 +225,12 @@ impl PlaneModule for AuthorityPlaneModule {
             served.clone(),
         ));
         grpc.add_service(
-            crate::v1::service_account_service_server::ServiceAccountServiceServer::new(served),
+            crate::v1::service_account_service_server::ServiceAccountServiceServer::new(
+                served.clone(),
+            ),
+        );
+        grpc.add_service(
+            crate::v1::attestation_service_server::AttestationServiceServer::new(served),
         );
         grpc.routes().into_axum_router()
     }

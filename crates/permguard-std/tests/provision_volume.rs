@@ -124,8 +124,34 @@ fn test_what_is_already_there_is_never_overwritten() {
 
 #[test]
 fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
+    // No listener asks for TLS, and no Authority Plane runs here to need an attestation.
     let without = volume("no-tls");
-    prepare(&generating(&without, &[])).expect("the volume is prepared");
+    let pairs = [
+        (
+            "PERMGUARD_WORKING_DIR",
+            without.to_str().expect("a UTF-8 path"),
+        ),
+        ("PERMGUARD_AUTOGENERATE", "true"),
+        ("PERMGUARD_SECRETS_PROVIDER", "directory"),
+        ("PERMGUARD_AUDIT_PSEUDONYM_ENABLED", "true"),
+        ("PERMGUARD_AUDIT_PSEUDONYM_KEY_REF", "audit-pseudonym"),
+        (
+            permguard_core::config::SETTING_RUNTIME_PLANES,
+            "control,data",
+        ),
+    ];
+    let planes = Config::from_layers(
+        BuildSettings::new("9.9.9", "2026", "Test Holder"),
+        vec![permguard_core::config::SETTING_RUNTIME_PLANES.to_owned()],
+        Layers::new().with_file(
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect::<Vec<_>>(),
+        ),
+    )
+    .expect("the config builds");
+    prepare(&planes).expect("the volume is prepared");
     assert!(
         !without.join("tls/server.pem").exists(),
         "nothing asked for TLS"
@@ -149,6 +175,28 @@ fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
     ] {
         assert!(with.join(file).is_file(), "{file} was not generated");
     }
+}
+
+#[test]
+fn test_the_authority_plane_run_here_is_given_an_attestation_by_the_local_authority() {
+    // No listener asks for TLS, but the Authority Plane runs here with no attestation configured:
+    // the local authority is made, and signs one naming the development identifier.
+    let root = volume("attestation");
+    prepare(&generating(&root, &[])).expect("the volume is prepared");
+    for file in [
+        "tls/ca.pem",
+        "tls/authority-plane.pem",
+        "tls/authority-plane.key",
+    ] {
+        assert!(root.join(file).is_file(), "{file} was not generated");
+    }
+    let made = fs::read(root.join("tls/authority-plane.pem")).expect("the attestation reads");
+    prepare(&generating(&root, &[])).expect("prepared again");
+    assert_eq!(
+        fs::read(root.join("tls/authority-plane.pem")).expect("the attestation reads"),
+        made,
+        "an attestation the volume holds is kept"
+    );
 }
 
 #[test]

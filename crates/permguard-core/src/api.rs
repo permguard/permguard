@@ -260,6 +260,11 @@ impl ApiError {
         self.code
     }
 
+    /// The sentence safe for any wire, without the internal detail.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     /// The HTTP status of this refusal.
     pub fn http_status(&self) -> u16 {
         self.class.http_status()

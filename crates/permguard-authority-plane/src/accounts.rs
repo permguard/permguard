@@ -1,16 +1,18 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The service accounts (`2-security/8` Service accounts): their scopes and access keys, and the
-//! contract their store keeps (`1-architecture/8` Store contracts).
+//! The service accounts (`req1-iam-community.md` Every caller has an identifier): each of one
+//! tenant, named within it, proving itself with its access keys, and the contract their store
+//! keeps (`1-architecture/8` Store contracts). What an account may do is the rights table's, never
+//! the account's: an account holds no scope.
 //!
 //! | Here               | What                                                                       |
 //! | ------------------ | -------------------------------------------------------------------------- |
 //! | [`Account`]        | one service account as it stands, its keys as Argon2id hashes only         |
-//! | [`validate`]       | what no store ever writes: a name, a description, scopes, more live keys   |
+//! | [`validate`]       | what no store ever writes: a name, a description, more live keys           |
 //! | [`AccountStore`]   | the contract: every way the Authority Plane reads and changes its accounts |
 //! | [`files`]          | the file backend: one journal on the volume                                |
-//! | [`postgres`]       | the PostgreSQL backend: a row an account, its keys and scopes beside it    |
+//! | [`postgres`]       | the PostgreSQL backend: a row an account, its keys beside it               |
 //! | [`suite`]          | the conformance suite every backend of the contract passes                 |
 //!
 //! | Rule of the contract                         | Where                                              |
@@ -23,9 +25,7 @@
 //! | an operation changes the accounts once       | every change                                       |
 //! | the revision rises by one with every change  | [`AccountStore::revision`]                         |
 
-use permguard_core::authz::{
-    AuthorizationDetail, MAX_TOKEN_SCOPES, Resource, Selector, operation_fits, operations,
-};
+use permguard_core::identifier::{Identifier, Tenant};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
 
@@ -36,7 +36,8 @@ pub mod suite;
 
 /// The domain the accounts' mutations run in.
 pub const DOMAIN: &str = "authority.accounts";
-/// The administrator every Authority Plane makes at its first start.
+/// The administrator every Authority Plane makes at its first start, in the tenant
+/// `administration`.
 pub const ADMIN: &str = "admin";
 /// The most accounts one Authority Plane holds.
 pub const MAX_ACCOUNTS: usize = 10_000;
@@ -44,9 +45,17 @@ pub const MAX_ACCOUNTS: usize = 10_000;
 pub const MAX_LIVE_KEYS: usize = 2;
 /// The longest description, in bytes.
 pub const MAX_DESCRIPTION: usize = 1_024;
-/// The principal of the account `name`.
-pub fn principal_of(name: &str) -> String {
-    format!("sa:{name}")
+/// The key an account is held under: its tenant and its name, `<tenant>/<name>`; a name is
+/// unique within its tenant only.
+pub fn key_of(tenant: Tenant, name: &str) -> String {
+    format!("{tenant}/{name}")
+}
+
+/// The identifier of the account `name` of `tenant`, under the Authority Plane `own`:
+/// `<own>/tenants/<tenant>/service-account/<name>`, its `sub`.
+pub fn identifier_of(own: &Identifier, tenant: Tenant, name: &str) -> Result<Identifier, String> {
+    Identifier::parse(&format!("{own}/tenants/{tenant}/service-account/{name}"))
+        .map_err(|error| error.to_string())
 }
 
 /// Whether an account may obtain tokens.
@@ -94,10 +103,10 @@ impl AccessKey {
 /// One service account, as it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
+    pub tenant: Tenant,
     pub name: String,
     pub description: String,
     pub status: Status,
-    pub scopes: Vec<AuthorizationDetail>,
     pub keys: Vec<AccessKey>,
     pub created_at: u64,
     pub updated_at: u64,
@@ -106,13 +115,13 @@ pub struct Account {
 }
 
 impl Account {
-    /// A new active account with no key.
-    pub fn new(name: &str, description: &str, scopes: Vec<AuthorizationDetail>, now: u64) -> Self {
+    /// A new active account of `tenant` with no key.
+    pub fn new(tenant: Tenant, name: &str, description: &str, now: u64) -> Self {
         Self {
+            tenant,
             name: name.to_owned(),
             description: description.to_owned(),
             status: Status::Active,
-            scopes,
             keys: Vec::new(),
             created_at: now,
             updated_at: now,
@@ -120,9 +129,14 @@ impl Account {
         }
     }
 
-    /// Whether it is the administrator: never deleted, suspended or narrowed.
+    /// The key it is held under, [`key_of`].
+    pub fn held_as(&self) -> String {
+        key_of(self.tenant, &self.name)
+    }
+
+    /// Whether it is the administrator, `administration`'s `admin`: never deleted or suspended.
     pub fn is_admin(&self) -> bool {
-        self.name == ADMIN
+        self.tenant == Tenant::Administration && self.name == ADMIN
     }
 
     /// Its keys live at `now`.
@@ -144,49 +158,22 @@ impl Account {
     }
 }
 
-/// The administrator's scopes: every registered operation on every resource, one scope per
-/// resource kind so each stays coherent.
-pub fn admin_scopes() -> Vec<AuthorizationDetail> {
-    [
-        Resource::host(),
-        Resource::plane("authority"),
-        Resource::plane("control"),
-        Resource::plane("data"),
-        Resource::plane("audit"),
-        Resource::plane("inventory"),
-    ]
-    .into_iter()
-    .map(|resource| {
-        let selector = Selector::under(resource);
-        AuthorizationDetail {
-            actions: operations::ALL
-                .iter()
-                .filter(|operation| operation_fits(operation, &selector))
-                .map(|operation| (*operation).to_owned())
-                .collect(),
-            selector,
-        }
-    })
-    .collect()
-}
-
-/// Checks an account name: 1 to 63 lowercase letters, digits, `-`, `_`, `.`, starting with a
-/// letter or a digit.
+/// Checks an account name: a segment of an identifier, 1 to 63 of a-z, 0-9 and `-`, not
+/// starting with `-`, and never `tenants`, since it is the last segment of the account's
+/// identifier.
 pub fn check_name(name: &str) -> Result<(), String> {
     let valid = (1..=63).contains(&name.len())
-        && name.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
-        })
         && name
             .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !name.starts_with('-')
+        && name != "tenants";
     if valid {
         Ok(())
     } else {
         Err(format!(
-            "`{name}` is not an account name: 1 to 63 of a-z, 0-9, `-`, `_` and `.`, starting \
-             with a letter or a digit"
+            "`{name}` is not an account name: 1 to 63 of a-z, 0-9 and `-`, not starting with \
+             `-`, the last segment of the account's identifier"
         ))
     }
 }
@@ -204,38 +191,6 @@ pub fn check_description(description: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks a set of scopes: at most [`MAX_TOKEN_SCOPES`], each naming registered operations or
-/// operations of a Plane's own (HX-6), every one of which fits its selector (`2-security/6` Scope
-/// coherence). Whether the Authority knows a Plane's operation is the facade's to decide: a store
-/// checks the shape alone, so an account written while the Plane was known still reads.
-pub fn check_scopes(scopes: &[AuthorizationDetail]) -> Result<(), String> {
-    if scopes.len() > MAX_TOKEN_SCOPES {
-        return Err(format!(
-            "an account holds at most {MAX_TOKEN_SCOPES} scopes"
-        ));
-    }
-    for (position, scope) in scopes.iter().enumerate() {
-        if scope.actions.is_empty() {
-            return Err(format!("scope {position} names no operation"));
-        }
-        for operation in &scope.actions {
-            if !operations::is_registered(operation) && operations::plane_of(operation).is_none() {
-                return Err(format!(
-                    "scope {position} names `{operation}`, which is not a registered operation or \
-                     one of a Plane's own"
-                ));
-            }
-            if !operation_fits(operation, &scope.selector) {
-                return Err(format!(
-                    "scope {position}: `{operation}` never applies under `{}`",
-                    scope.selector
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// What a store refuses, and what it could not do.
 #[derive(Debug)]
 pub enum AccountsError {
@@ -247,6 +202,11 @@ pub enum AccountsError {
     Conflict(String),
     /// The store did not answer, or what it holds does not read: nothing is known of the change.
     Unavailable(String),
+    /// A rule of the facade refused the change, with its stable code: what a change judged again
+    /// on the state it applies to answers.
+    Refused(permguard_core::ApiError),
+    /// A rule of the facade denied the change: what a change judged on the state answers `403`.
+    Denied(permguard_core::AccessDenial),
 }
 
 impl std::fmt::Display for AccountsError {
@@ -256,6 +216,8 @@ impl std::fmt::Display for AccountsError {
             | Self::NotFound(detail)
             | Self::Conflict(detail)
             | Self::Unavailable(detail) => f.write_str(detail),
+            Self::Refused(error) => f.write_str(error.message()),
+            Self::Denied(denial) => f.write_str(denial.message()),
         }
     }
 }
@@ -263,12 +225,11 @@ impl std::fmt::Display for AccountsError {
 impl std::error::Error for AccountsError {}
 
 /// Refuses what no store writes, in the order the refusals are answered: the name, the
-/// description, the scopes, then more than [`MAX_LIVE_KEYS`] keys live at `now`. Every backend
-/// calls it on what it is about to write.
+/// description, then more than [`MAX_LIVE_KEYS`] keys live at `now`. Every backend calls it on
+/// what it is about to write.
 pub fn validate(account: &Account, now: u64) -> Result<(), AccountsError> {
     check_name(&account.name).map_err(AccountsError::Invalid)?;
     check_description(&account.description).map_err(AccountsError::Invalid)?;
-    check_scopes(&account.scopes).map_err(AccountsError::Invalid)?;
     if account.live_keys(now).count() > MAX_LIVE_KEYS {
         return Err(AccountsError::Conflict(format!(
             "an account holds at most {MAX_LIVE_KEYS} live access keys: delete one first"
@@ -298,10 +259,10 @@ pub trait AccountStore: Send + Sync + std::fmt::Debug {
     /// never otherwise.
     fn revision(&self) -> Result<u64, AccountsError>;
 
-    /// The account `name`, while held.
-    fn get(&self, name: &str) -> Result<Option<Account>, AccountsError>;
+    /// The account held under `key`, [`key_of`], while held.
+    fn get(&self, key: &str) -> Result<Option<Account>, AccountsError>;
 
-    /// Every account, by name.
+    /// Every account, by key.
     fn list(&self) -> Result<Vec<Account>, AccountsError>;
 
     /// How many accounts are held.
@@ -313,14 +274,16 @@ pub trait AccountStore: Send + Sync + std::fmt::Debug {
         access_key: &str,
     ) -> Result<Option<(Account, AccessKey)>, AccountsError>;
 
-    /// The revision `operation_id` produced and the account it named, when the store holds it:
+    /// The revision `operation_id` produced and the key of the account it named, when the store
+    /// holds it:
     /// what recovery of the mutation journal reads.
     fn operation(&self, operation_id: &OperationId)
     -> Result<Option<(u64, String)>, AccountsError>;
 
     /// Writes the new account `account` at `now`, inside the operation `applying` names when
     /// one does; the offline commands and the first start write with none. No account of its
-    /// name is held, or it is a [`AccountsError::Conflict`]. Answers the account as written.
+    /// tenant and name is held, or it is a [`AccountsError::Conflict`]. Answers the account as
+    /// written.
     fn create(
         &self,
         applying: Option<&Applying<'_>>,
@@ -329,30 +292,31 @@ pub trait AccountStore: Send + Sync + std::fmt::Debug {
         now: u64,
     ) -> Result<Account, AccountsError>;
 
-    /// Changes the account `name` at `now`: `change` is given the account as it stands and
-    /// answers it as it shall be, or why not. The account `change` reads is the one its answer
-    /// replaces: nothing changes the account between the two, so a change never undoes one it
-    /// did not see, and what `change` refuses is refused of the account as it is. The name and
-    /// the time it was made are the account's and are kept. Answers the account as written.
+    /// Changes the account held under `key` at `now`: `change` is given the account as it
+    /// stands and answers it as it shall be, or why not. The account `change` reads is the one
+    /// its answer replaces: nothing changes the account between the two, so a change never undoes
+    /// one it did not see, and what `change` refuses is refused of the account as it is. The
+    /// tenant, the name and the time it was made are the account's and are kept. Answers the
+    /// account as written.
     ///
     /// `change` runs inside the store, while it holds the account: it decides from the account
     /// it is given and never calls the store, which would wait on itself.
     fn update(
         &self,
         applying: Option<&Applying<'_>>,
-        name: &str,
+        key: &str,
         change: &dyn Fn(&Account) -> Result<Account, AccountsError>,
         by: &str,
         now: u64,
     ) -> Result<Account, AccountsError>;
 
-    /// Deletes the account `name`, its keys with it, once `allow` has seen it as it stands and
-    /// let it go; `admin` is never deleted. `allow` runs inside the store, as the change of
+    /// Deletes the account held under `key`, its keys with it, once `allow` has seen it as it
+    /// stands and let it go; `admin` is never deleted. `allow` runs inside the store, as the change of
     /// [`AccountStore::update`] does, and never calls it.
     fn delete(
         &self,
         applying: Option<&Applying<'_>>,
-        name: &str,
+        key: &str,
         allow: &dyn Fn(&Account) -> Result<(), AccountsError>,
         by: &str,
         now: u64,
@@ -392,44 +356,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_administrators_scopes_are_coherent_and_reach_every_plane() {
-        let scopes = admin_scopes();
-        check_scopes(&scopes).expect("coherent");
-        let reaches = |operation: &str, resource: &Resource| {
-            scopes
-                .iter()
-                .any(|scope| scope.actions.contains(operation) && scope.selector.contains(resource))
-        };
-        assert!(reaches(
-            operations::ACCOUNTS_WRITE,
-            &Resource::plane("authority")
-        ));
-        assert!(reaches(
-            operations::DECISION_EVALUATE,
-            &Resource::ledger(
-                "data",
-                permguard_core::identifier::Tenant::Application,
-                "z",
-                "l"
-            )
-        ));
-        assert!(reaches(
-            operations::CATALOG_WRITE,
-            &Resource::zone(
-                "control",
-                permguard_core::identifier::Tenant::Application,
-                "z"
-            )
-        ));
-        assert!(reaches(operations::MEMBERSHIP_ADMIN, &Resource::host()));
-        for operation in operations::ALL {
-            assert!(
-                scopes
-                    .iter()
-                    .any(|scope| scope.actions.contains(*operation)),
-                "{operation}"
-            );
+    fn an_account_is_named_within_its_tenant_and_identified_under_its_authority_plane() {
+        let own = Identifier::parse("permguard://acme.com/global/eu-west-1/authority-plane")
+            .expect("an identifier");
+        assert_eq!(
+            identifier_of(&own, Tenant::Application, "billing")
+                .expect("an identifier")
+                .to_string(),
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+        );
+        for refused in ["Billing", "-billing", "billing.svc", "tenants", ""] {
+            assert!(check_name(refused).is_err(), "{refused}");
         }
+        assert_ne!(
+            key_of(Tenant::Application, "billing"),
+            key_of(Tenant::Administration, "billing"),
+            "a name is unique within its tenant only"
+        );
+        assert!(Account::new(Tenant::Administration, ADMIN, "", 1).is_admin());
+        assert!(!Account::new(Tenant::Application, ADMIN, "", 1).is_admin());
     }
 
     #[test]
@@ -440,7 +385,7 @@ mod tests {
             created_at: 1,
             expires_at,
         };
-        let mut admin = Account::new(ADMIN, "", admin_scopes(), 1);
+        let mut admin = Account::new(Tenant::Administration, ADMIN, "", 1);
         admin.keys = vec![key("lasting", None), key("expiring", Some(100))];
         assert!(admin.keeps_a_lasting_key_without("expiring", 10));
         assert!(

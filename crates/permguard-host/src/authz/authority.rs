@@ -169,7 +169,8 @@ impl AuthorityTrust {
             .clone()
     }
 
-    /// The audience every token must name.
+    /// The cluster's audience, as a membership records the Authority Plane it trusts: no longer
+    /// what a token's `aud` names, which is its one destination.
     pub fn audience(&self) -> &str {
         &self.audience
     }
@@ -323,9 +324,8 @@ impl Trust for AuthorityTrust {
     fn anchor(&self) -> Option<Anchor> {
         let issuer = self.issuer()?;
         let keys = self.keys();
-        (!keys.is_empty()).then(|| Anchor {
+        (!keys.is_empty()).then_some(Anchor {
             issuer,
-            audience: self.audience.clone(),
             keys,
             bound_only: self.bound_only,
         })

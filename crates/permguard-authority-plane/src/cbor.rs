@@ -149,6 +149,14 @@ impl Labelled {
         }
     }
 
+    pub fn optional_bytes(&mut self, label: i64) -> Result<Option<Vec<u8>>, RecordError> {
+        match self.pairs.remove(&label) {
+            None => Ok(None),
+            Some(Value::Bytes(bytes)) => Ok(Some(bytes)),
+            Some(_) => Err(RecordError::Malformed(format!("label {label} is bytes"))),
+        }
+    }
+
     pub fn optional_id(&mut self, label: i64) -> Result<Option<[u8; 16]>, RecordError> {
         match self.pairs.remove(&label) {
             None => Ok(None),

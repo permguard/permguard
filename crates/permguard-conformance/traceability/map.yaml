@@ -4785,7 +4785,7 @@ sections:
       - crates/permguard-server/src/app.rs
     tests:
       - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
-      - crates/permguard-authority-plane/src/authority.rs::a_token_narrows_to_what_is_asked_and_never_widens
+      - crates/permguard-authority-plane/src/authority/token.rs::a_request_narrows_by_operation_or_by_element_and_never_widens
       - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_its_administrator_once_and_its_key_administers
   "2-security/1-security-overview.md#documents":
     informative: "the folder's document map, stating no rule of its own"
@@ -4863,7 +4863,7 @@ sections:
       - crates/permguard-cli/src/commands/authority.rs
     tests:
       - crates/permguard-authority-plane/src/admin.rs::the_first_start_makes_admin_once_and_writes_its_key_owner_only
-      - crates/permguard-authority-plane/src/accounts.rs::the_administrators_scopes_are_coherent_and_reach_every_plane
+      - crates/permguard-authority-plane/src/rights.rs::the_builtin_admin_entry_gives_platform_admin_toward_the_partition
       - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_its_administrator_once_and_its_key_administers
       - crates/permguard-cli/tests/first_administrator.rs::the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret
   "2-security/8-security-authority.md#access-tokens":
@@ -4871,7 +4871,7 @@ sections:
       - crates/permguard-authority-plane/src/authority.rs
       - crates/permguard-authority-plane/src/tokens.rs
     tests:
-      - crates/permguard-authority-plane/src/authority.rs::a_token_narrows_to_what_is_asked_and_never_widens
+      - crates/permguard-authority-plane/src/authority/token.rs::a_request_narrows_by_operation_or_by_element_and_never_widens
       - crates/permguard-authority-plane/src/tokens/files.rs::a_token_draws_an_entry_its_status_changes_and_both_survive_a_reopen
       - crates/permguard-host/src/authz/access_tokens.rs::a_valid_token_verifies_into_its_scopes
   "2-security/8-security-authority.md#token-endpoint":
@@ -4929,15 +4929,15 @@ sections:
       - crates/permguard-authority-plane/src/accounts/postgres.rs::the_accounts_keep_their_contract_on_postgresql
       - crates/permguard-authority-plane/src/tokens/postgres.rs::the_tokens_keep_their_contract_on_postgresql
       - crates/permguard-authority-plane/src/tokens/postgres.rs::the_marks_are_every_instances_and_only_rise_on_postgresql
-      - crates/permguard-authority-plane/src/tokens/postgres.rs::a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql
+      - crates/permguard-authority-plane/src/tokens/postgres.rs::sec_044_a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql
       - crates/permguard-authority-plane/src/accounts/files.rs::the_file_backend_keeps_the_contract
       - crates/permguard-authority-plane/src/tokens/files.rs::the_file_backend_keeps_the_contract
       - crates/permguard-authority-plane/src/completion.rs::tokens_that_are_as_their_accounts_say_are_left
       - crates/permguard-authority-plane/src/completion.rs::a_deleted_accounts_tokens_are_invalid
       - crates/permguard-authority-plane/src/completion.rs::a_suspension_and_a_resumption_reach_the_tokens
       - crates/permguard-authority-plane/src/completion.rs::a_deleted_keys_tokens_are_invalid_and_no_others
-      - crates/permguard-authority-plane/src/completion.rs::a_narrowing_ends_the_tokens_that_hold_more
-      - crates/permguard-authority-plane/src/authority.rs::what_a_token_is_issued_with_is_within_its_accounts_scopes
+      - crates/permguard-authority-plane/src/completion.rs::an_attested_token_rests_on_no_account
+      - crates/permguard-authority-plane/src/bench.rs::a_service_account_gets_a_token_of_its_identifier_for_one_destination
       - crates/permguard-authority-plane/src/authority.rs::a_restarted_authority_signs_past_every_list_it_signed_before
     gaps:
       - "open (code): where the administrator's first key is handed over on a backend with no volume is not decided (iteration 03, WP-27.2)"
@@ -4948,7 +4948,7 @@ sections:
       - crates/permguard-client/src/token_source.rs
     tests:
       - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
-      - crates/permguard-authority-plane/src/authority.rs::a_token_narrows_to_what_is_asked_and_never_widens
+      - crates/permguard-authority-plane/src/authority/token.rs::a_request_narrows_by_operation_or_by_element_and_never_widens
   "2-security/8-security-authority.md#editions":
     informative: "what each edition carries, a product statement with no rule a build checks"
   "2-security/8-security-authority.md#audit":
@@ -5041,7 +5041,7 @@ sections:
     tests:
       - crates/permguard-core/src/authz.rs::a_grant_fits_only_where_its_operation_applies
       - crates/permguard-core/src/authz.rs::the_authority_operations_fit_the_authority_plane_alone
-      - crates/permguard-authority-plane/src/accounts.rs::the_administrators_scopes_are_coherent_and_reach_every_plane
+      - crates/permguard-authority-plane/src/rights.rs::the_builtin_admin_entry_gives_platform_admin_toward_the_partition
   "2-security/5-security-management-api.md#tokens":
     paths:
       - crates/permguard-authority-plane-server/src/http.rs
@@ -5072,7 +5072,7 @@ sections:
       - crates/permguard-cli/src/args.rs
     tests:
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
-      - crates/permguard-cli/src/commands/authority.rs::a_scope_reads_its_operations_and_its_selector
+      - crates/permguard-cli/src/commands/authority.rs::an_authority_file_sends_its_anchor_and_its_crl_never_their_paths
   "2-security/7-security-command-line.md#the-client":
     paths:
       - crates/permguard-cli/src/client_token.rs

@@ -248,19 +248,26 @@ mod tests {
         let authority = routes_of("authority");
         assert_eq!(
             authority.len(),
-            14 * 2,
-            "14 routes, each with its gRPC twin"
+            22 * 2,
+            "22 routes, each with its gRPC twin"
         );
         let create = authority
             .iter()
             .find(|route| {
-                route.method == Some(Method::POST) && route.path == "/authority/v1/service-accounts"
+                route.method == Some(Method::POST)
+                    && route.path == "/authority/v1/tenants/{tenant}/service-accounts"
             })
             .expect("the create route");
         assert_eq!(create.requires, Requirement::of("accounts.write"));
         assert_eq!(create.scopes, vec![Resource::plane("authority")]);
         assert!(authority.iter().any(|route| route.method.is_none()
             && route.path == "/permguard.authority.v1.ServiceAccountService/CreateServiceAccount"));
+        let disable = authority
+            .iter()
+            .find(|route| route.path == "/authority/v1/attestations/{id}:disable")
+            .expect("an action on an authority");
+        assert_eq!(disable.requires, Requirement::of("attestations.write"));
+        assert_eq!(disable.scopes, vec![Resource::plane("authority")]);
         let host = routes_of("host");
         let streams = host
             .iter()

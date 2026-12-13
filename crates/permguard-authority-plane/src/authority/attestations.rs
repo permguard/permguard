@@ -1,0 +1,1121 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The authorities at runtime (`req1-iam-community.md` Trust the CA at the Authority Plane):
+//! `AttestationService` and `/authority/v1/attestations`, under `attestations.read` and
+//! `attestations.write`, on `plane/authority` for the platform's and on
+//! `plane/authority/tenant/<t>` for t's.
+//!
+//! | Rule                 | Where                                                             |
+//! | -------------------- | ----------------------------------------------------------------- |
+//! | Owner's scope        | every call acts on the authorities of one owner, named by `tenant` |
+//! | What a tenant's attests | [`authorities::check`]: `authority_forbidden`                  |
+//! | One prefix, one authority | [`Authority::judge`]: `conflict`, naming no owner             |
+//! | No fallback          | [`Authority::judge`]: `trust_widening` unless `allow_widen` and the caller manages the authority that takes the prefix over |
+//! | Never locked out     | [`Authority::judge`]: `rights_lockout`                             |
+//! | Revision             | the owner's, against `expected_revision`; the table's rises too    |
+//! | Revocation           | every token whose identifier's authority the change moves, or whose anchor it removes |
+//! | Audit                | a security mutation, with the whole authority before and after in the trail |
+
+use std::collections::BTreeMap;
+
+use permguard_core::authz::{Actor, operations};
+use permguard_core::extension::Owner;
+use permguard_core::identifier::{Identifier, Principal, Tenant};
+use permguard_core::{ApiError, ErrorClass, Fact, Subject, codes};
+use permguard_host::operations::mutation::{Applied, Failure};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Authority, Refusal, actions, conflict, failure, invalid, not_found, resource, tenant_resource,
+    token_failure, unavailable,
+};
+use crate::accounts::AccountsError;
+use crate::authorities::{self, Crl, State, Trusted};
+use crate::key::Key;
+use crate::state::{Item, Written};
+use crate::tokens::{IssuedToken, status};
+use crate::x509;
+
+/// The most authorities a page lists, and the page when none is asked.
+const MAX_PAGE: usize = 1_000;
+const DEFAULT_PAGE: usize = 100;
+
+/// An authority's certificates, as the API carries them: one PEM text, one or more CA
+/// certificates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnchorBody {
+    pub pem: String,
+}
+
+/// One authority, as the API carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorityBody {
+    pub id: String,
+    /// `platform` or the tenant: answered, never read from a request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// `active`, `disabled` or `retired`: answered, and read by `apply`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    pub format: String,
+    pub anchor: AnchorBody,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crl: Option<Crl>,
+    pub prefixes: Vec<String>,
+}
+
+impl AuthorityBody {
+    fn of(authority: &Trusted) -> Self {
+        Self {
+            id: authority.id.clone(),
+            owner: Some(authority.owner.clone()),
+            state: Some(authority.state.as_str().to_owned()),
+            format: authority.format.clone(),
+            anchor: AnchorBody {
+                pem: authority.anchors.concat(),
+            },
+            crl: authority.crl.clone(),
+            prefixes: authority.prefixes.iter().map(Key::to_string).collect(),
+        }
+    }
+
+    /// The authority this body states, of `owner`, in `state`: its certificates read one by
+    /// one, its prefixes in their canonical form.
+    fn read(&self, owner: &str, state: State) -> Result<Trusted, Refusal> {
+        let anchors = x509::pem_certificates(&self.anchor.pem)
+            .map_err(|why| invalid(format!("the anchor of `{}`: {why}", self.id)))?
+            .iter()
+            .map(|der| pem_of(der))
+            .collect();
+        let prefixes = self
+            .prefixes
+            .iter()
+            .map(|prefix| {
+                Key::parse(prefix.trim())
+                    .map_err(|why| invalid(format!("`{prefix}` is not a prefix: {why}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Trusted {
+            owner: owner.to_owned(),
+            id: self.id.trim().to_owned(),
+            state,
+            format: self.format.trim().to_owned(),
+            anchors,
+            crl: self.crl.clone(),
+            prefixes,
+        })
+    }
+}
+
+/// A certificate's DER, as one PEM block.
+fn pem_of(der: &[u8]) -> String {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in text.as_bytes().chunks(64) {
+        pem.push_str(&String::from_utf8_lossy(line));
+        pem.push('\n');
+    }
+    pem.push_str("-----END CERTIFICATE-----\n");
+    pem
+}
+
+/// `GET /authority/v1/attestations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorityList {
+    pub authorities: Vec<AuthorityBody>,
+    /// The authorities' revision.
+    pub revision: u64,
+    pub next_page_token: String,
+}
+
+/// `GET /authority/v1/attestations/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorityGot {
+    pub authority: AuthorityBody,
+    /// The revision of its owner.
+    pub revision: u64,
+}
+
+/// `PUT /authority/v1/attestations/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetAuthority {
+    pub authority: AuthorityBody,
+    #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+    #[serde(default)]
+    pub allow_widen: bool,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// `POST /authority/v1/attestations/{id}:disable` and `:enable`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateChange {
+    #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// `POST /authority/v1/attestations/{id}:retire`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetireAuthority {
+    #[serde(default)]
+    pub tenant: Option<String>,
+    /// Whether its prefixes are released to a shorter authority.
+    #[serde(default)]
+    pub release: bool,
+    #[serde(default)]
+    pub allow_widen: bool,
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// A prefix and the authority that attests it, before and after: `<owner>/<id>`, empty for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrefixChange {
+    pub prefix: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// What every change answers (Management APIs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagementAnswer {
+    pub operation_id: String,
+    /// `committed`, or `dry_run`.
+    pub state: String,
+    /// The owner's revision the change left; the one held, for a dry run.
+    pub revision: u64,
+    pub tokens_revoked: u64,
+    /// `bounded`: no Plane acknowledges an authority.
+    pub propagation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounded_at: Option<String>,
+    pub witnessed: bool,
+}
+
+/// What a change of one authority answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorityAnswer {
+    pub answer: ManagementAnswer,
+    pub authority: AuthorityBody,
+    pub prefixes: Vec<PrefixChange>,
+}
+
+/// One owner's authorities as `export` writes them and `apply` reads them: version 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoritiesDocument {
+    pub version: u64,
+    pub owner: String,
+    pub revision: u64,
+    pub authorities: Vec<AuthorityBody>,
+}
+
+/// `POST /authority/v1/attestations:apply`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyAuthorities {
+    pub document: AuthoritiesDocument,
+    #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
+    pub prune: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub allow_widen: bool,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// One authority an apply adds, changes or retires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorityChange {
+    pub id: String,
+    /// `added`, `changed` or `retired`.
+    pub action: String,
+}
+
+/// What an apply answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyAnswer {
+    pub answer: ManagementAnswer,
+    pub changes: Vec<AuthorityChange>,
+    pub prefixes: Vec<PrefixChange>,
+}
+
+fn coded(class: ErrorClass, code: &'static str, message: impl Into<String>) -> AccountsError {
+    AccountsError::Refused(ApiError::new(class, code, message))
+}
+
+/// The authority attesting `key`'s identifiers, as `<owner>/<id>`, among `authorities`: the
+/// holder of the longest prefix that covers all of it.
+fn holder(authorities: &[Trusted], key: &Key) -> String {
+    authorities
+        .iter()
+        .flat_map(|authority| authority.prefixes.iter().map(move |held| (authority, held)))
+        .filter(|(_, held)| held.covers_key(key))
+        .max_by_key(|(_, held)| held.depth())
+        .map(|(authority, _)| authority.key())
+        .unwrap_or_default()
+}
+
+impl Authority {
+    /// The owner `tenant` names: the platform when absent.
+    fn owner_of_request(&self, tenant: Option<&str>) -> Result<Owner, Refusal> {
+        match tenant.map(str::trim).filter(|tenant| !tenant.is_empty()) {
+            None => Ok(Owner::Platform),
+            Some(name) => self.tenant(name).map(Owner::Tenant),
+        }
+    }
+
+    fn owner_resource(owner: Owner) -> permguard_core::authz::Resource {
+        match owner {
+            Owner::Platform => resource(),
+            Owner::Tenant(tenant) => tenant_resource(tenant),
+        }
+    }
+
+    /// Whether `actor` may change the authorities of `owner`.
+    fn manages(&self, actor: &Actor, owner: Owner) -> bool {
+        self.authorization
+            .authorize(
+                actor,
+                operations::ATTESTATIONS_WRITE,
+                &Self::owner_resource(owner),
+            )
+            .is_ok()
+    }
+
+    fn held_authorities(&self) -> Result<Vec<Trusted>, Refusal> {
+        self.authorities.all().map_err(unavailable)
+    }
+
+    /// `GET /authority/v1/attestations[?tenant=…]`: one owner's, or, for a platform caller that
+    /// names none, every owner's.
+    pub fn list_authorities(
+        &self,
+        actor: &Actor,
+        tenant: Option<&str>,
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<AuthorityList, Refusal> {
+        let owner = self.owner_of_request(tenant)?;
+        self.admit_on(
+            actor,
+            operations::ATTESTATIONS_READ,
+            &Self::owner_resource(owner),
+        )?;
+        let every_owner = tenant.is_none_or(|tenant| tenant.trim().is_empty());
+        let size = page_size.unwrap_or(DEFAULT_PAGE);
+        if size == 0 || size > MAX_PAGE {
+            return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
+        }
+        let owner_name = authorities::owner_name(owner);
+        let mut listed: Vec<Trusted> = self
+            .held_authorities()?
+            .into_iter()
+            .filter(|authority| every_owner || authority.owner == owner_name)
+            .filter(|authority| {
+                page_token.is_none_or(|after| after.is_empty() || authority.key().as_str() > after)
+            })
+            .collect();
+        listed.sort_by_key(Item::key);
+        let next_page_token = if listed.len() > size {
+            listed.truncate(size);
+            listed.last().map(Item::key).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok(AuthorityList {
+            authorities: listed.iter().map(AuthorityBody::of).collect(),
+            revision: self.authorities.revision().map_err(unavailable)?,
+            next_page_token,
+        })
+    }
+
+    /// `GET /authority/v1/attestations/{id}[?tenant=…]`.
+    pub fn get_authority(
+        &self,
+        actor: &Actor,
+        id: &str,
+        tenant: Option<&str>,
+    ) -> Result<AuthorityGot, Refusal> {
+        let owner = self.owner_of_request(tenant)?;
+        self.admit_on(
+            actor,
+            operations::ATTESTATIONS_READ,
+            &Self::owner_resource(owner),
+        )?;
+        let owner_name = authorities::owner_name(owner);
+        let authority = self
+            .authorities
+            .get(&format!("{owner_name}/{id}"))
+            .map_err(unavailable)?
+            .ok_or_else(|| not_found(format!("no authority `{id}` of `{owner_name}`")))?;
+        Ok(AuthorityGot {
+            authority: AuthorityBody::of(&authority),
+            revision: self
+                .authorities
+                .owner_revision(&owner_name)
+                .map_err(unavailable)?,
+        })
+    }
+
+    /// `GET /authority/v1/attestations:export[?tenant=…]`: one owner's authorities, in the
+    /// format `apply` reads.
+    pub fn export_authorities(
+        &self,
+        actor: &Actor,
+        tenant: Option<&str>,
+    ) -> Result<AuthoritiesDocument, Refusal> {
+        let owner = self.owner_of_request(tenant)?;
+        self.admit_on(
+            actor,
+            operations::ATTESTATIONS_READ,
+            &Self::owner_resource(owner),
+        )?;
+        let owner_name = authorities::owner_name(owner);
+        Ok(AuthoritiesDocument {
+            version: 1,
+            owner: owner_name.clone(),
+            revision: self
+                .authorities
+                .owner_revision(&owner_name)
+                .map_err(unavailable)?,
+            authorities: self
+                .held_authorities()?
+                .iter()
+                .filter(|authority| authority.owner == owner_name)
+                .map(AuthorityBody::of)
+                .collect(),
+        })
+    }
+
+    /// `PUT /authority/v1/attestations/{id}`: the authority of the caller's owner, new or
+    /// replaced; a new one is `active`, a replaced one keeps its state.
+    pub fn set_authority(
+        &self,
+        actor: &Actor,
+        id: &str,
+        set: SetAuthority,
+    ) -> Result<AuthorityAnswer, Refusal> {
+        if set.authority.id.trim() != id {
+            return Err(invalid(format!(
+                "the body names the authority `{}`, the path `{id}`",
+                set.authority.id
+            )));
+        }
+        let owner = self.owner_of_request(set.tenant.as_deref())?;
+        let owner_name = authorities::owner_name(owner);
+        let proposed = set.authority.read(&owner_name, State::Active)?;
+        self.change_one(
+            actor,
+            owner,
+            id,
+            actions::AUTHORITY_SET,
+            "authority.attestations.set",
+            set.idempotency_key.as_deref(),
+            &set,
+            set.expected_revision,
+            set.allow_widen,
+            &|held: Option<&Trusted>| match held {
+                Some(held) if held.state == State::Retired => Err(coded(
+                    ErrorClass::Conflict,
+                    codes::common::CONFLICT,
+                    format!("`{id}` is retired: its owner never uses the id again"),
+                )),
+                Some(held) => Ok(Trusted {
+                    state: held.state,
+                    ..proposed.clone()
+                }),
+                None => Ok(proposed.clone()),
+            },
+        )
+    }
+
+    /// `POST /authority/v1/attestations/{id}:disable` or `:enable`.
+    pub fn set_authority_state(
+        &self,
+        actor: &Actor,
+        id: &str,
+        enable: bool,
+        change: StateChange,
+    ) -> Result<AuthorityAnswer, Refusal> {
+        let owner = self.owner_of_request(change.tenant.as_deref())?;
+        let (action, operation) = if enable {
+            (actions::AUTHORITY_ENABLED, "authority.attestations.enable")
+        } else {
+            (
+                actions::AUTHORITY_DISABLED,
+                "authority.attestations.disable",
+            )
+        };
+        self.change_one(
+            actor,
+            owner,
+            id,
+            action,
+            operation,
+            change.idempotency_key.as_deref(),
+            &(enable, &change),
+            change.expected_revision,
+            false,
+            &|held: Option<&Trusted>| {
+                let held =
+                    held.ok_or_else(|| AccountsError::NotFound(format!("no authority `{id}`")))?;
+                if held.state == State::Retired {
+                    return Err(coded(
+                        ErrorClass::Conflict,
+                        codes::common::CONFLICT,
+                        format!("`{id}` is retired, for good"),
+                    ));
+                }
+                Ok(Trusted {
+                    state: if enable {
+                        State::Active
+                    } else {
+                        State::Disabled
+                    },
+                    ..held.clone()
+                })
+            },
+        )
+    }
+
+    /// `POST /authority/v1/attestations/{id}:retire`: disabled for good; with `release`, its
+    /// prefixes go too, which may pass them to a shorter authority.
+    pub fn retire_authority(
+        &self,
+        actor: &Actor,
+        id: &str,
+        retire: RetireAuthority,
+    ) -> Result<AuthorityAnswer, Refusal> {
+        let owner = self.owner_of_request(retire.tenant.as_deref())?;
+        self.change_one(
+            actor,
+            owner,
+            id,
+            actions::AUTHORITY_RETIRED,
+            "authority.attestations.retire",
+            retire.idempotency_key.as_deref(),
+            &retire,
+            retire.expected_revision,
+            retire.allow_widen,
+            &|held: Option<&Trusted>| {
+                let held =
+                    held.ok_or_else(|| AccountsError::NotFound(format!("no authority `{id}`")))?;
+                Ok(Trusted {
+                    state: State::Retired,
+                    prefixes: if retire.release {
+                        Vec::new()
+                    } else {
+                        held.prefixes.clone()
+                    },
+                    ..held.clone()
+                })
+            },
+        )
+    }
+
+    /// One authority's change, decided by `next` on the authority as it stands when the change
+    /// applies, under the tokens' revision row.
+    #[allow(clippy::too_many_arguments)]
+    fn change_one<R: Serialize>(
+        &self,
+        actor: &Actor,
+        owner: Owner,
+        id: &str,
+        action: &'static str,
+        operation: &'static str,
+        idempotency_key: Option<&str>,
+        request: &R,
+        expected_revision: Option<u64>,
+        allow_widen: bool,
+        next: &dyn Fn(Option<&Trusted>) -> Result<Trusted, AccountsError>,
+    ) -> Result<AuthorityAnswer, Refusal> {
+        let principal = self.admit_on(
+            actor,
+            operations::ATTESTATIONS_WRITE,
+            &Self::owner_resource(owner),
+        )?;
+        self.admitted(
+            actor,
+            match owner {
+                Owner::Tenant(tenant) => Some(tenant),
+                Owner::Platform => None,
+            },
+            operations::ATTESTATIONS_WRITE,
+        )?;
+        let owner_name = authorities::owner_name(owner);
+        let key = format!("{owner_name}/{id}");
+        let now = self.now();
+        let (answer, _) = self.transact(
+            &principal,
+            authorities::DOMAIN,
+            operation,
+            action,
+            idempotency_key,
+            request,
+            &key,
+            || Ok(()),
+            |applying| {
+                let held = self.authorities.all().map_err(state_failure)?;
+                let before = held
+                    .iter()
+                    .find(|authority| authority.key() == key)
+                    .cloned();
+                let after = next(before.as_ref()).map_err(failure)?;
+                let judged = self
+                    .judge(
+                        actor,
+                        &owner_name,
+                        expected_revision,
+                        allow_widen,
+                        &held,
+                        std::slice::from_ref(&after),
+                    )
+                    .map_err(failure)?;
+                let revision = self
+                    .authorities
+                    .change(
+                        Some(applying),
+                        vec![Written::put(after.clone())],
+                        &principal,
+                        now,
+                    )
+                    .map_err(state_failure)?;
+                let revoked = self.revoke_moved(&judged.after, &principal, now)?;
+                Ok(Applied {
+                    revision: revision.revision,
+                    target: Some(key.clone()),
+                    value: AuthorityAnswer {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            judged.owner_revision + 1,
+                            revoked,
+                            now,
+                            false,
+                        ),
+                        authority: AuthorityBody::of(&after),
+                        prefixes: judged.prefixes,
+                    },
+                })
+            },
+            || {
+                Err(conflict(
+                    "the change was made before a restart: read the authority again",
+                ))
+            },
+        )?;
+        self.record_authority(&principal, &owner_name, id).ok();
+        Ok(answer)
+    }
+
+    /// `POST /authority/v1/attestations:apply`: one owner's document in one change, all of it or
+    /// nothing; `prune` retires, never deletes, an authority of that owner the document lacks.
+    pub fn apply_authorities(
+        &self,
+        actor: &Actor,
+        apply: ApplyAuthorities,
+    ) -> Result<ApplyAnswer, Refusal> {
+        let owner = self.owner_of_request(apply.tenant.as_deref())?;
+        let owner_name = authorities::owner_name(owner);
+        if apply.document.version != 1 {
+            return Err(invalid("the document is version 1"));
+        }
+        if apply.document.owner != owner_name {
+            return Err(invalid(format!(
+                "the document is `{}`'s, the call `{owner_name}`'s: a file of another owner is \
+                 never applied",
+                apply.document.owner
+            )));
+        }
+        let principal = self.admit_on(
+            actor,
+            operations::ATTESTATIONS_WRITE,
+            &Self::owner_resource(owner),
+        )?;
+        let mut proposed = Vec::new();
+        for body in &apply.document.authorities {
+            let state = match body.state.as_deref() {
+                None => State::Active,
+                Some(state) => State::parse(state)
+                    .ok_or_else(|| invalid(format!("`{state}` is not an authority's state")))?,
+            };
+            proposed.push(body.read(&owner_name, state)?);
+        }
+        let now = self.now();
+        let plan =
+            |held: &[Trusted]| -> Result<(Vec<Trusted>, Vec<AuthorityChange>), AccountsError> {
+                let mut written = Vec::new();
+                let mut changes = Vec::new();
+                for authority in &proposed {
+                    let before = held.iter().find(|held| held.key() == authority.key());
+                    match before {
+                        Some(before)
+                            if before.state == State::Retired
+                                && authority.state != State::Retired =>
+                        {
+                            return Err(coded(
+                                ErrorClass::Conflict,
+                                codes::common::CONFLICT,
+                                format!(
+                                    "`{}` is retired: apply never brings it back",
+                                    authority.id
+                                ),
+                            ));
+                        }
+                        Some(before) if before.same(authority) => {}
+                        Some(_) => {
+                            changes.push(AuthorityChange {
+                                id: authority.id.clone(),
+                                action: if authority.state == State::Retired {
+                                    "retired"
+                                } else {
+                                    "changed"
+                                }
+                                .to_owned(),
+                            });
+                            written.push(authority.clone());
+                        }
+                        None => {
+                            changes.push(AuthorityChange {
+                                id: authority.id.clone(),
+                                action: "added".to_owned(),
+                            });
+                            written.push(authority.clone());
+                        }
+                    }
+                }
+                if apply.prune {
+                    for held in held.iter().filter(|held| {
+                        held.owner == owner_name
+                            && held.state != State::Retired
+                            && !proposed.iter().any(|kept| kept.key() == held.key())
+                    }) {
+                        changes.push(AuthorityChange {
+                            id: held.id.clone(),
+                            action: "retired".to_owned(),
+                        });
+                        written.push(Trusted {
+                            state: State::Retired,
+                            ..held.clone()
+                        });
+                    }
+                }
+                Ok((written, changes))
+            };
+        let held = self.held_authorities()?;
+        let (written, changes) = plan(&held).map_err(super::refusal_of)?;
+        if apply.dry_run {
+            let judged = self
+                .judge(
+                    actor,
+                    &owner_name,
+                    Some(apply.document.revision),
+                    apply.allow_widen,
+                    &held,
+                    &written,
+                )
+                .map_err(super::refusal_of)?;
+            return Ok(ApplyAnswer {
+                answer: self.answer(String::new(), judged.owner_revision, 0, now, true),
+                changes,
+                prefixes: judged.prefixes,
+            });
+        }
+        self.admitted(
+            actor,
+            match owner {
+                Owner::Tenant(tenant) => Some(tenant),
+                Owner::Platform => None,
+            },
+            operations::ATTESTATIONS_WRITE,
+        )?;
+        if written.is_empty() {
+            return Ok(ApplyAnswer {
+                answer: self.answer(
+                    String::new(),
+                    self.authorities
+                        .owner_revision(&owner_name)
+                        .map_err(unavailable)?,
+                    0,
+                    now,
+                    false,
+                ),
+                changes,
+                prefixes: Vec::new(),
+            });
+        }
+        let (answer, _) = self.transact(
+            &principal,
+            authorities::DOMAIN,
+            "authority.attestations.apply",
+            actions::AUTHORITIES_APPLIED,
+            apply.idempotency_key.as_deref(),
+            &apply,
+            &owner_name,
+            || Ok(()),
+            |applying| {
+                let held = self.authorities.all().map_err(state_failure)?;
+                let (written, changes) = plan(&held).map_err(failure)?;
+                let judged = self
+                    .judge(
+                        actor,
+                        &owner_name,
+                        Some(apply.document.revision),
+                        apply.allow_widen,
+                        &held,
+                        &written,
+                    )
+                    .map_err(failure)?;
+                let revision = self
+                    .authorities
+                    .change(
+                        Some(applying),
+                        written.into_iter().map(Written::put).collect(),
+                        &principal,
+                        now,
+                    )
+                    .map_err(state_failure)?;
+                let revoked = self.revoke_moved(&judged.after, &principal, now)?;
+                Ok(Applied {
+                    revision: revision.revision,
+                    target: Some(owner_name.clone()),
+                    value: ApplyAnswer {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            judged.owner_revision + 1,
+                            revoked,
+                            now,
+                            false,
+                        ),
+                        changes,
+                        prefixes: judged.prefixes,
+                    },
+                })
+            },
+            || {
+                Err(conflict(
+                    "the change was made before a restart: export again",
+                ))
+            },
+        )?;
+        for change in &answer.changes {
+            self.record_authority(&principal, &owner_name, &change.id)
+                .ok();
+        }
+        Ok(answer)
+    }
+
+    /// Judges `written`, the authorities a change writes, against `held`, the authorities as
+    /// they stand: each well formed and inside its owner, no prefix held twice, no prefix taken
+    /// from one passing to a shorter one unless `allow_widen` and the caller manages that one,
+    /// the owner's revision the one expected, and an attested administrator left when there was
+    /// one.
+    fn judge(
+        &self,
+        actor: &Actor,
+        owner: &str,
+        expected_revision: Option<u64>,
+        allow_widen: bool,
+        held: &[Trusted],
+        written: &[Trusted],
+    ) -> Result<Judged, AccountsError> {
+        let owner_revision = self
+            .authorities
+            .owner_revision(owner)
+            .map_err(|error| AccountsError::Unavailable(error.to_string()))?;
+        if let Some(expected) = expected_revision
+            && expected != owner_revision
+        {
+            return Err(coded(
+                ErrorClass::Conflict,
+                codes::catalog::REVISION_CONFLICT,
+                format!("the change expected revision {expected}, the owner's is {owner_revision}"),
+            ));
+        }
+        let mut after: BTreeMap<String, Trusted> = held
+            .iter()
+            .map(|authority| (authority.key(), authority.clone()))
+            .collect();
+        for authority in written {
+            let retired_released =
+                authority.state == State::Retired && authority.prefixes.is_empty();
+            if !retired_released {
+                authorities::check(authority, &self.own).map_err(|invalid| match invalid {
+                    authorities::Invalid::Argument(why) => {
+                        coded(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
+                    }
+                    authorities::Invalid::Forbidden(why) => {
+                        AccountsError::Denied(permguard_core::AccessDenial::Forbidden {
+                            code: codes::iam::AUTHORITY_FORBIDDEN,
+                            message: why,
+                        })
+                    }
+                })?;
+            }
+            after.insert(authority.key(), authority.clone());
+        }
+        let after: Vec<Trusted> = after.into_values().collect();
+        // One prefix, one authority: the answer names no owner.
+        for authority in written {
+            for prefix in &authority.prefixes {
+                if authorities::holder_of(&after, prefix, &authority.key()).is_some() {
+                    return Err(coded(
+                        ErrorClass::Conflict,
+                        codes::common::CONFLICT,
+                        format!("the prefix `{prefix}` is held by another authority"),
+                    ));
+                }
+            }
+        }
+        // No fallback: a prefix taken away passes to a shorter authority only when allowed.
+        let mut prefixes = Vec::new();
+        for authority in written {
+            let Some(before) = held.iter().find(|held| held.key() == authority.key()) else {
+                continue;
+            };
+            for taken in before
+                .prefixes
+                .iter()
+                .filter(|prefix| !authority.prefixes.contains(prefix))
+            {
+                let Some(shorter) = authorities::shorter_holder(&after, taken, &authority.key())
+                else {
+                    continue;
+                };
+                prefixes.push(PrefixChange {
+                    prefix: taken.to_string(),
+                    before: before.key(),
+                    after: shorter.key(),
+                });
+                if !allow_widen {
+                    return Err(coded(
+                        ErrorClass::Conflict,
+                        codes::iam::TRUST_WIDENING,
+                        format!(
+                            "taking `{taken}` away lets a shorter authority attest what it covered: \
+                             give allow_widen to apply it"
+                        ),
+                    ));
+                }
+                if !self.manages(actor, shorter.owner_ref()) {
+                    return Err(coded(
+                        ErrorClass::Conflict,
+                        codes::iam::TRUST_WIDENING,
+                        format!(
+                            "taking `{taken}` away passes it to an authority the caller may not \
+                             manage"
+                        ),
+                    ));
+                }
+            }
+            for added in authority
+                .prefixes
+                .iter()
+                .filter(|prefix| !before.prefixes.contains(prefix))
+            {
+                let was = holder(held, added);
+                if was != authority.key() {
+                    prefixes.push(PrefixChange {
+                        prefix: added.to_string(),
+                        before: was,
+                        after: authority.key(),
+                    });
+                }
+            }
+        }
+        // Never locked out.
+        let before = self
+            .attested_administrators(held)
+            .map_err(|error| AccountsError::Unavailable(error.to_string()))?;
+        let left = self
+            .attested_administrators(&after)
+            .map_err(|error| AccountsError::Unavailable(error.to_string()))?;
+        if before > 0 && left == 0 {
+            return Err(coded(
+                ErrorClass::Conflict,
+                codes::iam::RIGHTS_LOCKOUT,
+                "no administrator identity with rights.write on plane/authority would be \
+                 attested: the way back is `permguard authority rights bootstrap --authority`",
+            ));
+        }
+        Ok(Judged {
+            after,
+            owner_revision,
+            prefixes,
+        })
+    }
+
+    /// How many identities of `administration` hold `rights.write` on `plane/authority` toward
+    /// this Authority Plane and are attested by an `active` authority among `authorities`.
+    pub fn attested_administrators(
+        &self,
+        authorities: &[Trusted],
+    ) -> Result<usize, crate::state::StateError> {
+        let authority = permguard_core::authz::Resource::plane(crate::PLANE);
+        Ok(self
+            .rights
+            .entries()?
+            .iter()
+            .filter(|entry| {
+                let Key::Identifier(identifier) = &entry.identifier else {
+                    return false;
+                };
+                identifier.tenant() == Some(Tenant::Administration)
+                    && identifier.principal() == Some(Principal::Identity)
+                    && entry.destination(&self.own).is_some_and(|grant| {
+                        crate::rights::effective(
+                            &grant.scopes,
+                            permguard_core::identifier::Kind::AuthorityPlane,
+                            |_, _| true,
+                        )
+                        .iter()
+                        .any(|detail| detail.covers(operations::RIGHTS_WRITE, &authority))
+                    })
+                    && authorities::attesting(authorities, identifier)
+                        .is_some_and(|(held, _)| held.state == State::Active)
+            })
+            .count())
+    }
+
+    /// Revokes every live token whose credential `after` no longer attests as it did: its
+    /// identifier's authority moved to another, or is no longer `active`, or its anchor is out.
+    fn revoke_moved(
+        &self,
+        after: &[Trusted],
+        by: &str,
+        now: u64,
+    ) -> Result<u64, Failure<AccountsError>> {
+        let moved = |token: &IssuedToken| {
+            let Some(was) = &token.authority else {
+                return false;
+            };
+            let Ok(identifier) = Identifier::parse(&token.subject) else {
+                return true;
+            };
+            match authorities::attesting(after, &identifier) {
+                Some((now, _)) => {
+                    now.key() != *was
+                        || now.state != State::Active
+                        || !token.anchor.as_ref().is_some_and(|anchor| {
+                            now.anchors_der()
+                                .unwrap_or_default()
+                                .iter()
+                                .any(|der| x509::sha256_hex(der) == *anchor)
+                        })
+                }
+                None => true,
+            }
+        };
+        self.registry
+            .set_status(None, &moved, status::INVALID, by, now)
+            .map(|revoked| revoked as u64)
+            .map_err(token_failure)
+    }
+
+    /// The answer of a change: `bounded`, since no Plane acknowledges an authority, by the commit
+    /// plus `revocation.max_staleness`.
+    fn answer(
+        &self,
+        operation_id: String,
+        revision: u64,
+        tokens_revoked: u64,
+        now: u64,
+        dry_run: bool,
+    ) -> ManagementAnswer {
+        ManagementAnswer {
+            operation_id,
+            state: if dry_run { "dry_run" } else { "committed" }.to_owned(),
+            revision,
+            tokens_revoked,
+            propagation: "bounded".to_owned(),
+            bounded_at: (!dry_run).then(|| super::rfc3339(now.saturating_add(self.max_staleness))),
+            witnessed: false,
+        }
+    }
+
+    /// Records the authority `id` of `owner`, whole, as it stands after a change: a replay
+    /// rebuilds it from the trail.
+    fn record_authority(&self, principal: &str, owner: &str, id: &str) -> Result<(), String> {
+        let Some(audit) = self.audit.clone() else {
+            return Ok(());
+        };
+        let held = self
+            .authorities
+            .get(&format!("{owner}/{id}"))
+            .map_err(|error| error.to_string())?;
+        let after = serde_json::to_string(&held).map_err(|error| error.to_string())?;
+        let (principal, owner, id) = (principal.to_owned(), owner.to_owned(), id.to_owned());
+        let record = async move {
+            let facts = [
+                ("owner", Fact::Text(&owner)),
+                ("id", Fact::Text(&id)),
+                ("after", Fact::Text(&after)),
+            ];
+            let event = permguard_core::AuditEvent::new(
+                actions::AUTHORITY_RECORDED,
+                Subject::Principal(&principal),
+            )
+            .on("attestations")
+            .with_facts(&facts);
+            if let Err(error) = audit.record_event(&event).await {
+                tracing::warn!(
+                    event.name = "authority.attestation_unrecorded",
+                    component = crate::COMPONENT,
+                    error = %error,
+                    "an authority's change could not be recorded whole in the audit trail"
+                );
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(record);
+            }
+            Err(_) => tracing::warn!(
+                event.name = "authority.attestation_unrecorded",
+                component = crate::COMPONENT,
+                "an authority's change was made with no runtime to record it whole"
+            ),
+        }
+        Ok(())
+    }
+}
+
+/// What judging a change found.
+struct Judged {
+    /// The authorities once it applies.
+    after: Vec<Trusted>,
+    /// The owner's revision before it.
+    owner_revision: u64,
+    /// Every prefix whose authority it moves.
+    prefixes: Vec<PrefixChange>,
+}
+
+fn state_failure(error: crate::state::StateError) -> Failure<AccountsError> {
+    match error {
+        crate::state::StateError::Invalid(detail) => {
+            Failure::Refused(AccountsError::Invalid(detail))
+        }
+        crate::state::StateError::Unavailable(detail) => {
+            Failure::Indeterminate(AccountsError::Unavailable(detail))
+        }
+    }
+}

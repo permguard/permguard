@@ -73,8 +73,8 @@ pub const CRIT: &str = "permguard_crit";
 
 /// The claims a Community Plane verifies and enforces today, and so the only ones `permguard_crit`
 /// may name: the issuer, the subject and the audience, the times, the status, the confirmation,
-/// and the operations and selectors of `permguard_scopes`. An informational claim, `scope`,
-/// `jti`, `client_id`, `permguard_attestation`, is never named there.
+/// and the elements of `authorization_details`. An informational claim, `scope`, `jti`,
+/// `client_id`, `permguard_attestation`, is never named there.
 pub const ENFORCED_CLAIMS: &[&str] = &[
     "iss",
     "sub",
@@ -84,7 +84,7 @@ pub const ENFORCED_CLAIMS: &[&str] = &[
     "iat",
     "status",
     "cnf",
-    "permguard_scopes",
+    AUTHORIZATION_DETAILS,
 ];
 
 /// Why a token's `permguard_crit` refuses it: always `invalid_token`.
@@ -174,11 +174,11 @@ mod tests {
             "sub",
             "aud",
             "exp",
-            "permguard_scopes",
+            AUTHORIZATION_DETAILS,
             "permguard_plan",
         ];
         let holds = |name: &str| held.contains(&name);
-        assert_eq!(check_crit(&["aud", "permguard_scopes"], holds), Ok(()));
+        assert_eq!(check_crit(&["aud", AUTHORIZATION_DETAILS], holds), Ok(()));
         assert_eq!(
             check_crit(&["permguard_plan"], holds),
             Err(CritError::Unknown("permguard_plan".to_owned()))

@@ -2,20 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A whole Authority in a test: its stores on a scratch volume, the mutation engine, a ring
-//! that signs, and an actor every operation admits (iteration 03, decision E30).
+//! that signs, a CA whose attestations it may trust, and its rights table seeded through the
+//! store, as bootstrap seeds it (iteration 03, decision E30).
 //!
-//! What it proves is what no store proves alone: that an account's change and the tokens it
-//! ends are one step for every token being issued (decision E26).
+//! What it proves is what no store proves alone: the token endpoint end to end, from the
+//! credential to the claims, and that a change of what `/token` issues and the tokens it ends are
+//! one step for every token being issued.
 
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{
-    Actor, ActorContext, AuthorizationDetail, Credential, Principal, Selector,
+    Actor, ActorContext, AuthorizationDetail, Confirmation, Credential, Principal, Scope, Selector,
+    TokenGrant,
 };
+use permguard_core::codes;
+use permguard_core::identifier::{Identifier, Tenant};
 use permguard_core::keys::PublicSet;
 use permguard_host::authz::Authorization;
 use permguard_host::composition::MutationHandle;
@@ -30,17 +35,37 @@ use zeroize::Zeroizing;
 
 use crate::accounts::files::FileAccounts;
 use crate::accounts::{self, AccessKey, Account, AccountStore, Status};
-use crate::authority::{Authority, CLIENT_CREDENTIALS, Change, Parts, TokenRefusal, TokenRequest};
+use crate::authorities::{self, State, Trusted};
+use crate::authority::{
+    AnchorBody, ApplyAuthorities, AuthoritiesDocument, Authority, AuthorityBody,
+    CLIENT_CREDENTIALS, Change, Parts, Refusal, RetireAuthority, SetAuthority, StateChange,
+    TokenRefusal, TokenRequest,
+};
 use crate::completion::complete_tokens;
+use crate::issuing::Issuing;
+use crate::key::Key;
+use crate::rights::{self, Entry, Grant, Written};
+use crate::state::files::FileTable;
+use crate::state::{self, Table};
 use crate::tokens::files::FileTokens;
-use crate::tokens::{self, TokenStore, status};
+use crate::tokens::{TokenStore, status};
+use crate::x509::testing::Ca;
 use crate::{PLANE, access_keys};
 
 type Ring = Arc<dyn permguard_core::KeyManager>;
 
 /// The operations a Plane `edge` beside the bench's Authority declares (HX-6).
 const EDGE_READ: &str = "edge.rules.read";
-const EDGE_WRITE: &str = "edge.rules.write";
+
+const AP: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+const DP: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+const CP: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
+const LUCIA: &str =
+    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia";
+const MARIO: &str =
+    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario";
+const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
 
 /// A ring at its first epoch: what a signer reads of a key set.
 struct EpochOne(Ring);
@@ -80,13 +105,13 @@ impl permguard_core::KeyManager for EpochOne {
 }
 
 /// The accounts as the Authority reads them, with one read a test may hold: the read a token's
-/// issue makes of its account, so a test places a change of the account exactly between that
-/// read and the token written from it.
+/// issue makes of its account under the tokens' revision row, so a test places a change of the
+/// account exactly between that read and the token written from it.
 #[derive(Debug)]
 struct Pausing {
     inner: Arc<FileAccounts>,
-    /// Whether the next read of an account is held.
-    armed: AtomicBool,
+    /// How many reads by access key go on before the one held; none held at zero.
+    armed: AtomicUsize,
     /// Set once the held read was made.
     reached: (Mutex<bool>, Condvar),
     /// Set to let the held read go on.
@@ -94,22 +119,23 @@ struct Pausing {
 }
 
 impl Pausing {
-    /// How long a held read waits to be let go before it goes on by itself: under the gate the
+    /// How long a held read waits to be let go before it goes on by itself: under the row the
     /// change that would let it go waits for the issue, so the issue goes on alone.
     const HELD_FOR: std::time::Duration = std::time::Duration::from_millis(400);
 
     fn new(inner: Arc<FileAccounts>) -> Self {
         Self {
             inner,
-            armed: AtomicBool::new(false),
+            armed: AtomicUsize::new(0),
             reached: (Mutex::new(false), Condvar::new()),
             released: (Mutex::new(false), Condvar::new()),
         }
     }
 
-    /// Holds the next read of an account.
+    /// Holds the second read by access key: the first proves the secret, before the row; the
+    /// second is the issue's, under it.
     fn arm(&self) {
-        self.armed.store(true, Ordering::SeqCst);
+        self.armed.store(2, Ordering::SeqCst);
     }
 
     /// Waits until the held read was made.
@@ -134,21 +160,8 @@ impl AccountStore for Pausing {
         self.inner.revision()
     }
 
-    fn get(&self, name: &str) -> Result<Option<Account>, accounts::AccountsError> {
-        let read = self.inner.get(name);
-        if self.armed.swap(false, Ordering::SeqCst) {
-            {
-                let (lock, signal) = &self.reached;
-                *lock.lock().expect("lock") = true;
-                signal.notify_all();
-            }
-            let (lock, signal) = &self.released;
-            let released = lock.lock().expect("lock");
-            let _ = signal
-                .wait_timeout_while(released, Self::HELD_FOR, |released| !*released)
-                .expect("lock");
-        }
-        read
+    fn get(&self, key: &str) -> Result<Option<Account>, accounts::AccountsError> {
+        self.inner.get(key)
     }
 
     fn list(&self) -> Result<Vec<Account>, accounts::AccountsError> {
@@ -163,7 +176,26 @@ impl AccountStore for Pausing {
         &self,
         access_key: &str,
     ) -> Result<Option<(Account, AccessKey)>, accounts::AccountsError> {
-        self.inner.by_access_key(access_key)
+        let read = self.inner.by_access_key(access_key);
+        let held = self
+            .armed
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok_and(|left| left == 1);
+        if held {
+            {
+                let (lock, signal) = &self.reached;
+                *lock.lock().expect("lock") = true;
+                signal.notify_all();
+            }
+            let (lock, signal) = &self.released;
+            let released = lock.lock().expect("lock");
+            let _ = signal
+                .wait_timeout_while(released, Self::HELD_FOR, |released| !*released)
+                .expect("lock");
+        }
+        read
     }
 
     fn operation(
@@ -186,23 +218,23 @@ impl AccountStore for Pausing {
     fn update(
         &self,
         applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
-        name: &str,
+        key: &str,
         change: &dyn Fn(&Account) -> Result<Account, accounts::AccountsError>,
         by: &str,
         now: u64,
     ) -> Result<Account, accounts::AccountsError> {
-        self.inner.update(applying, name, change, by, now)
+        self.inner.update(applying, key, change, by, now)
     }
 
     fn delete(
         &self,
         applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
-        name: &str,
+        key: &str,
         allow: &dyn Fn(&Account) -> Result<(), accounts::AccountsError>,
         by: &str,
         now: u64,
     ) -> Result<(), accounts::AccountsError> {
-        self.inner.delete(applying, name, allow, by, now)
+        self.inner.delete(applying, key, allow, by, now)
     }
 }
 
@@ -265,10 +297,12 @@ impl Drop for Operating {
 }
 
 /// The Authority and what a test reads behind it.
-struct Bench {
+pub(crate) struct Bench {
     authority: Authority,
     accounts: Arc<Pausing>,
     tokens: Arc<FileTokens>,
+    /// The CA the platform's authority `acme-ca` holds.
+    ca: Ca,
     /// Held while the backend does not answer, as the composition holds it (BUG-0383).
     outage: permguard_host::backend::Outage,
     root: std::path::PathBuf,
@@ -281,11 +315,15 @@ impl Drop for Bench {
 }
 
 fn bench(tag: &str) -> Bench {
-    bench_under(tag, AssuranceProfile::Development)
+    bench_with(
+        tag,
+        AssuranceProfile::Development,
+        Authorization::permissive(),
+    )
 }
 
-/// A bench whose Authority Plane runs under `profile`.
-fn bench_under(tag: &str, profile: AssuranceProfile) -> Bench {
+/// A bench whose Authority Plane runs under `profile`, authorizing as `authorization` does.
+fn bench_with(tag: &str, profile: AssuranceProfile, authorization: Authorization) -> Bench {
     let root =
         std::env::temp_dir().join(format!("pg-authority-bench-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -299,6 +337,11 @@ fn bench_under(tag: &str, profile: AssuranceProfile) -> Bench {
     let (accounts, _) = FileAccounts::open(&dir, Options::default()).expect("accounts open");
     let accounts = Arc::new(Pausing::new(accounts));
     let (tokens, _) = FileTokens::open(&dir, Options::default()).expect("tokens open");
+    let (rights_table, _) =
+        FileTable::<Entry>::open(&dir, rights::DIRECTORY, Options::default()).expect("rights");
+    let (authorities_table, _) =
+        FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, Options::default())
+            .expect("authorities");
 
     let keys: Ring = Arc::new(permguard_std::keys::DirectoryKeyManager::new(
         root.join("keys"),
@@ -322,32 +365,132 @@ fn bench_under(tag: &str, profile: AssuranceProfile) -> Bench {
         .expect("the ring is composed");
 
     let authority = Authority::new(Parts {
+        own: identifier(AP),
         accounts: Arc::clone(&accounts) as Arc<dyn AccountStore>,
         registry: Arc::clone(&tokens) as Arc<dyn TokenStore>,
+        rights: rights_table,
+        authorities: authorities_table,
+        issuing: Issuing::volume(),
         tokens: Some(signer),
         lists: None,
         issuer: "https://authority.example:8443".to_owned(),
-        audience: "permguard".to_owned(),
         profile,
-        authorization: Arc::new(Authorization::permissive()),
-        // As the plane composes it: both domains in one subsystem.
+        authorization: Arc::new(authorization),
         mutations: Some(MutationHandle::new(engine, accounts::DOMAIN).in_subsystem(PLANE)),
         audit: None,
         trust: None,
         time: Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
         marks: None,
-        // As a Plane `edge` beside it declares them (HX-6).
-        plane_operations: [EDGE_READ, EDGE_WRITE].map(str::to_owned).into(),
+        plane_operations: [EDGE_READ].map(str::to_owned).into(),
+        directory: Arc::new(permguard_core::extension::FixedTenants),
+        policy: Arc::new(permguard_core::extension::TenantBound),
+        admission: Arc::new(permguard_core::extension::AdmitAll),
+        platform: None,
+        max_staleness: 300,
     })
     .expect("the Authority is made");
     let outage = permguard_host::backend::Outage::default();
-    Bench {
+    let bench = Bench {
         authority: authority.with_outage(outage.clone()),
         accounts,
         tokens,
+        ca: Ca::new("acme CA", None),
         outage,
         root,
+    };
+    bench.trust(&trusted(
+        "platform",
+        "acme-ca",
+        &bench.ca,
+        &["permguard://acme.com/global/eu-west-1/"],
+    ));
+    bench
+}
+
+fn identifier(text: &str) -> Identifier {
+    Identifier::parse(text).expect("an identifier")
+}
+
+fn now() -> u64 {
+    permguard_core::time::unix_now()
+}
+
+/// An authority of `owner` holding `ca`, with `prefixes`.
+fn trusted(owner: &str, id: &str, ca: &Ca, prefixes: &[&str]) -> Trusted {
+    Trusted {
+        owner: owner.to_owned(),
+        id: id.to_owned(),
+        state: State::Active,
+        format: authorities::X509.to_owned(),
+        anchors: vec![ca.pem()],
+        crl: None,
+        prefixes: prefixes
+            .iter()
+            .map(|prefix| Key::parse(prefix).expect("a prefix"))
+            .collect(),
     }
+}
+
+/// An entry of the rights table, `(destination, scopes)` each.
+fn entry(key: &str, grants: &[(&str, &[&str])]) -> Entry {
+    Entry {
+        identifier: Key::parse(key).expect("a key"),
+        grants: grants
+            .iter()
+            .map(|(resource, scopes)| Grant {
+                resource: Key::parse(resource).expect("a destination"),
+                scopes: scopes
+                    .iter()
+                    .map(|scope| Written(Scope::parse(scope).expect("a scope")))
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+impl Bench {
+    /// Seeds `entry` in the rights table, as bootstrap does.
+    fn seed(&self, entry: Entry) {
+        self.authority
+            .rights()
+            .seed(entry, "bench", now())
+            .expect("seeded");
+    }
+
+    /// Writes `authority` in the state, as bootstrap does.
+    fn trust(&self, authority: &Trusted) {
+        self.authority
+            .authorities()
+            .change(
+                None,
+                vec![state::Written::put(authority.clone())],
+                "bench",
+                now(),
+            )
+            .expect("trusted");
+    }
+
+    /// A token request with an attestation `ca` signed for `uri`, toward `resource`.
+    fn attested(ca: &Ca, uri: &str, resource: Option<&str>) -> TokenRequest {
+        let (certificate, _) = ca.attest(uri);
+        TokenRequest {
+            grant_type: CLIENT_CREDENTIALS.to_owned(),
+            client_id: uri.to_owned(),
+            resource: resource.map(str::to_owned),
+            chain: vec![certificate],
+            ..TokenRequest::default()
+        }
+    }
+
+    fn issue(&self, request: &TokenRequest) -> Result<serde_json::Value, TokenRefusal> {
+        self.authority
+            .issue_token(request, "192.0.2.1")
+            .map(|issued| claims(&issued.answer.access_token))
+    }
+}
+
+fn claims(token: &str) -> serde_json::Value {
+    permguard_host::authz::access_tokens::claims_of(token).expect("the claims read")
 }
 
 fn operator() -> Actor {
@@ -358,19 +501,39 @@ fn operator() -> Actor {
     ))
 }
 
-/// An account with one key, and the key's secret.
-fn account_with_key(bench: &Bench, name: &str, now: u64) -> (String, Zeroizing<String>) {
+/// A caller whose token holds `details`, as a Plane verified it.
+fn bearer(subject: &str, details: &[(&[&str], &str)]) -> Actor {
+    Actor::Authenticated(ActorContext::of_token(
+        Principal::of_subject("https://authority.example:8443", subject).expect("a principal"),
+        TokenGrant {
+            audience: AP.to_owned(),
+            confirmation: Confirmation::Bearer,
+            details: details
+                .iter()
+                .map(|(actions, selector)| AuthorizationDetail {
+                    actions: actions.iter().map(|action| (*action).to_owned()).collect(),
+                    selector: Selector::parse(selector).expect("a selector"),
+                })
+                .collect(),
+            jti: "0198f2aa-0000-7000-8000-000000000001".to_owned(),
+            list_uri: String::new(),
+            list_iat: 0,
+            list_digest: [0; 32],
+            list_index: 0,
+        },
+    ))
+}
+
+/// An account of `tenant` with one key, and the key's secret.
+fn account_with_key(
+    bench: &Bench,
+    tenant: Tenant,
+    name: &str,
+    now: u64,
+) -> (String, Zeroizing<String>) {
     let access_key = access_keys::draw_access_key().expect("an access key");
     let secret = access_keys::draw_secret_key().expect("a secret");
-    let mut account = Account::new(
-        name,
-        "",
-        vec![AuthorizationDetail {
-            actions: std::iter::once("decision.evaluate".to_owned()).collect(),
-            selector: Selector::parse("plane/data/*").expect("a selector"),
-        }],
-        now,
-    );
+    let mut account = Account::new(tenant, name, "", now);
     account.keys = vec![AccessKey {
         access_key: access_key.clone(),
         secret_hash: access_keys::hash(&secret).expect("hashed"),
@@ -389,9 +552,7 @@ fn request(access_key: &str, secret: &Zeroizing<String>) -> TokenRequest {
         grant_type: CLIENT_CREDENTIALS.to_owned(),
         client_id: access_key.to_owned(),
         client_secret: secret.clone(),
-        scope: None,
-        requested_lifetime: None,
-        certificate: None,
+        ..TokenRequest::default()
     }
 }
 
@@ -402,161 +563,906 @@ fn change(at: usize) -> Change {
     }
 }
 
-/// The tokens of `account` that are neither expired nor ended, by status.
-fn valid_tokens(bench: &Bench, account: &str) -> usize {
+/// The tokens issued to `subject` that are neither expired nor ended.
+fn valid_tokens(bench: &Bench, subject: &str) -> usize {
     bench
         .tokens
         .live_tokens(0)
         .expect("the tokens read")
         .iter()
-        .filter(|token| token.account == account && token.status == status::VALID)
+        .filter(|token| token.subject == subject && token.status == status::VALID)
         .count()
 }
 
-/// HX-6: an account's scopes name the operations of a Plane the Authority knows, under that
-/// Plane alone, and a token issued from them carries them; an operation of a Plane it does not
-/// know is refused, at creation and at a change of the scopes alike.
+/// The billing account's entry: `evaluator` on one zone, toward every Data Plane.
+fn billing_entry() -> Entry {
+    entry(
+        BILLING,
+        &[(
+            "permguard://acme.com/global/eu-west-1/data-plane/",
+            &[&format!(
+                "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+            )],
+        )],
+    )
+}
+
+/// A service account's token: its identifier as `sub`, its tenant in `permguard_tenant`, the
+/// elements of the destination asked and no role, unbound, an hour.
 #[test]
-fn a_scope_names_the_operations_of_a_plane_the_authority_knows_under_that_plane() {
-    use crate::authority::{CreateAccount, ScopeView, SetScopes};
-
-    let bench = bench("plane-operations");
-    let scope = |operations: &[&str], selector: &str| ScopeView {
-        operations: operations
-            .iter()
-            .map(|operation| (*operation).to_owned())
-            .collect(),
-        selector: selector.to_owned(),
-    };
-    let create = |name: &str, scopes: Vec<ScopeView>| CreateAccount {
-        request_id: format!("create-{name}"),
-        name: name.to_owned(),
-        description: String::new(),
-        scopes,
-    };
-    bench
+fn a_service_account_gets_a_token_of_its_identifier_for_one_destination() {
+    let bench = bench("account");
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    let mut asked = request(&access_key, &secret);
+    asked.resource = Some(DP.to_owned());
+    let issued = bench
         .authority
-        .create_account(
-            &operator(),
-            create("edge-writer", vec![scope(&[EDGE_WRITE], "plane/edge/*")]),
-        )
-        .expect("an operation the Authority knows, under its Plane");
-    let refused = bench
-        .authority
-        .create_account(
-            &operator(),
-            create(
-                "stranger",
-                vec![scope(&["reme.rules.write"], "plane/reme/*")],
-            ),
-        )
-        .expect_err("a Plane the Authority does not know");
-    assert!(
-        format!("{refused:?}").contains("authority.operations"),
-        "{refused:?}"
-    );
-    let asked = AtomicUsize::new(0);
-    let set = |scopes: Vec<ScopeView>| SetScopes {
-        request_id: format!("scopes-{}", asked.fetch_add(1, Ordering::SeqCst)),
-        scopes,
-        expected_revision: None,
-        revoke_tokens: false,
-    };
-    assert!(
-        bench
-            .authority
-            .set_scopes(
-                &operator(),
-                "edge-writer",
-                set(vec![scope(&[EDGE_WRITE], "plane/data/*")])
-            )
-            .is_err(),
-        "never under another Plane"
-    );
-    assert!(
-        bench
-            .authority
-            .set_scopes(
-                &operator(),
-                "edge-writer",
-                set(vec![scope(&[EDGE_WRITE], "host")])
-            )
-            .is_err(),
-        "never on the Host"
-    );
-    bench
-        .authority
-        .set_scopes(
-            &operator(),
-            "edge-writer",
-            set(vec![scope(&[EDGE_READ, EDGE_WRITE], "plane/edge/*")]),
-        )
-        .expect("a widening under its Plane");
-
-    let (access_key, secret) = account_with_key(&bench, "edge-caller", 1);
-    bench
-        .authority
-        .set_scopes(
-            &operator(),
-            "edge-caller",
-            set(vec![scope(&[EDGE_READ], "plane/edge")]),
-        )
-        .expect("its own Plane");
-    bench
-        .authority
-        .issue_token(&request(&access_key, &secret), "192.0.2.1")
+        .issue_token(&asked, "192.0.2.1")
         .expect("issued");
-    let issued = bench.tokens.live_tokens(0).expect("the tokens read");
-    let carried = issued
-        .iter()
-        .find(|token| token.account == "edge-caller")
-        .expect("the token is recorded");
-    assert!(
-        carried
-            .scopes
-            .iter()
-            .any(|scope| scope.actions.contains(EDGE_READ)),
-        "{:?}",
-        carried.scopes
+    let token = claims(&issued.answer.access_token);
+    assert_eq!(token["sub"], BILLING);
+    assert_eq!(token["aud"], DP);
+    assert_eq!(token["client_id"], access_key.as_str());
+    assert_eq!(
+        token["permguard_tenant"],
+        serde_json::json!({"id": "application", "type": "application"})
     );
-    let supported = bench.authority.metadata()["scopes_supported"].clone();
+    assert_eq!(
+        token["permguard_attestation"],
+        serde_json::json!({"method": "client_secret_post"})
+    );
+    assert_eq!(
+        token["authorization_details"],
+        serde_json::json!([{
+            "type": permguard_core::authz::SCOPE_TYPE,
+            "selector": format!("plane/data/tenant/application/profile/native/zone/{ZONE}/*"),
+            "actions": ["decision.evaluate"],
+        }])
+    );
+    assert_eq!(token["scope"], "decision.evaluate");
     assert!(
-        supported
-            .as_array()
-            .expect("a list")
-            .iter()
-            .any(|operation| operation == EDGE_WRITE),
-        "{supported}"
+        token.get("cnf").is_none(),
+        "an access key's token is a bearer"
+    );
+    assert!(token.get("permguard_scopes").is_none());
+    assert_eq!(
+        token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat"),
+        3_600
+    );
+    assert_eq!(
+        serde_json::to_value(&issued.answer.authorization_details).expect("JSON"),
+        token["authorization_details"],
+        "the response returns the elements the token carries (RFC 9396 §7)"
+    );
+    // Toward a destination its entry does not name.
+    asked.resource = Some(CP.to_owned());
+    assert!(matches!(
+        bench.authority.issue_token(&asked, "192.0.2.1"),
+        Err(TokenRefusal::InvalidTarget(_))
+    ));
+    // The Authority Plane itself, when no resource is named: not among its destinations.
+    asked.resource = None;
+    assert!(matches!(
+        bench.authority.issue_token(&asked, "192.0.2.1"),
+        Err(TokenRefusal::InvalidTarget(_))
+    ));
+}
+
+/// The built-in `admin`: `platform-admin` toward the Authority Plane when it names none, no zone
+/// role anywhere.
+#[test]
+fn admin_gets_platform_admin_toward_the_plane_it_asks() {
+    let bench = bench("admin");
+    let mut admin = Account::new(Tenant::Administration, accounts::ADMIN, "", 1);
+    let secret = access_keys::draw_secret_key().expect("a secret");
+    let access_key = access_keys::draw_access_key().expect("an access key");
+    admin.keys = vec![AccessKey {
+        access_key: access_key.clone(),
+        secret_hash: access_keys::hash(&secret).expect("hashed"),
+        created_at: 1,
+        expires_at: None,
+    }];
+    bench
+        .accounts
+        .create(None, admin, "bench", 1)
+        .expect("written");
+    let token = bench.issue(&request(&access_key, &secret)).expect("issued");
+    assert_eq!(token["aud"], AP);
+    assert_eq!(
+        token["authorization_details"][0]["selector"],
+        "plane/authority"
+    );
+    let actions = token["authorization_details"][0]["actions"].to_string();
+    assert!(actions.contains("rights.write") && actions.contains("attestations.write"));
+    let mut toward = request(&access_key, &secret);
+    toward.resource = Some(CP.to_owned());
+    let token = bench.issue(&toward).expect("issued");
+    assert_eq!(token["aud"], CP);
+    let actions = token["authorization_details"][0]["actions"].to_string();
+    assert!(actions.contains("zones.write"), "{actions}");
+    assert!(
+        !actions.contains("catalog.write"),
+        "no zone role: {actions}"
     );
 }
 
-/// The bench works: a token is issued, and a suspension ends it.
+/// A workload's attestation at `/token` (RFC 8705): its URI SAN its `sub`, ten minutes, bound to
+/// its certificate, the authority that attested it named by owner and `id`, no tenant.
 #[test]
-fn the_bench_issues_a_token_and_a_suspension_suspends_it() {
-    let bench = bench("works");
-    let (access_key, secret) = account_with_key(&bench, "billing", 1);
-    let issued = bench
-        .authority
-        .issue_token(&request(&access_key, &secret), "192.0.2.1")
-        .expect("issued");
-    assert_eq!(issued.account, "billing");
-    assert_eq!(valid_tokens(&bench, "billing"), 1);
-
-    let view = bench
-        .authority
-        .set_account_status(&operator(), "billing", true, change(0))
-        .expect("suspended");
-    assert_eq!(view.status, "suspended");
-    assert_eq!(valid_tokens(&bench, "billing"), 0);
+fn a_workload_gets_a_token_bound_to_its_certificate() {
+    let bench = bench("workload");
+    bench.seed(entry(
+        DP,
+        &[(
+            CP,
+            &[&format!(
+                "data-plane-member@plane/control/tenant/application/profile/native/zone/{ZONE}/*"
+            )],
+        )],
+    ));
+    let asked = Bench::attested(&bench.ca, DP, Some(CP));
+    let token = bench.issue(&asked).expect("issued");
+    assert_eq!(token["sub"], DP);
+    assert_eq!(token["client_id"], DP);
+    assert_eq!(token["aud"], CP);
+    assert!(
+        token.get("permguard_tenant").is_none(),
+        "a workload's carries none"
+    );
+    assert_eq!(
+        token["permguard_attestation"],
+        serde_json::json!({"authority": "acme-ca", "owner": "platform", "method": "tls_client_auth"})
+    );
+    let x5t = {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(sha2::Sha256::digest(&asked.chain[0]))
+    };
+    assert_eq!(token["cnf"], serde_json::json!({"x5t#S256": x5t}));
+    assert_eq!(
+        token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat"),
+        600
+    );
+    let recorded = bench.tokens.live_tokens(0).expect("read");
+    let recorded = recorded.first().expect("recorded");
+    assert_eq!(recorded.authority.as_deref(), Some("platform/acme-ca"));
+    assert_eq!(
+        recorded.anchor.as_deref(),
+        Some(crate::x509::sha256_hex(&bench.ca.der()).as_str())
+    );
+    assert!(recorded.key.is_some(), "the key's thumbprint is kept");
+    // The URI SAN is not `client_id`: no token.
+    let mut other = asked.clone();
+    other.client_id = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02".to_owned();
     assert!(matches!(
-        bench
-            .authority
-            .issue_token(&request(&access_key, &secret), "192.0.2.1"),
+        bench.issue(&other),
         Err(TokenRefusal::InvalidClient)
     ));
-    let held = bench.accounts.get("billing").expect("read").expect("held");
+}
+
+/// SEC-030: an identifier is attested only by the authority whose prefix is the longest that
+/// covers it, never a shorter one when it is disabled, and never a service account.
+#[test]
+fn sec_030_only_the_longest_prefix_attests_and_never_a_service_account() {
+    let bench = bench("sec-030");
+    let spire_ca = Ca::new("acme spire", None);
+    let payments = "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01";
+    bench.trust(&trusted("platform", "acme-spire", &spire_ca, &[payments]));
+    bench.seed(entry(
+        "permguard://acme.com/global/eu-west-1/data-plane/",
+        &[(
+            "permguard://acme.com/global/eu-west-1/control-plane/",
+            &["data-plane-member@plane/control/*"],
+        )],
+    ));
+    let asked = |ca: &Ca, uri: &str| Bench::attested(ca, uri, Some(CP));
+    bench
+        .issue(&asked(&spire_ca, payments))
+        .expect("its longest prefix's authority");
+    assert!(
+        matches!(
+            bench.issue(&asked(&bench.ca, payments)),
+            Err(TokenRefusal::InvalidClient)
+        ),
+        "a certificate of the shorter authority is refused"
+    );
+    bench
+        .issue(&asked(&bench.ca, DP))
+        .expect("the shorter one attests the rest");
+    let mut disabled = trusted("platform", "acme-spire", &spire_ca, &[payments]);
+    disabled.state = State::Disabled;
+    bench.trust(&disabled);
+    for ca in [&spire_ca, &bench.ca] {
+        assert!(
+            matches!(
+                bench.issue(&asked(ca, payments)),
+                Err(TokenRefusal::InvalidClient)
+            ),
+            "a disabled authority's prefix attests nothing, and passes nothing to a shorter one"
+        );
+    }
+    bench.seed(entry(
+        BILLING,
+        &[(AP, &["accounts.read@plane/authority/tenant/application"])],
+    ));
+    assert!(
+        matches!(
+            bench.issue(&Bench::attested(&bench.ca, BILLING, None)),
+            Err(TokenRefusal::InvalidClient)
+        ),
+        "a service account proves itself with its key only"
+    );
+}
+
+/// SEC-032: the credential is verified again in the token's transaction, against the
+/// authorities in force there: an anchor taken out, or a CRL that revokes it, refuses it,
+/// whatever connection carried it.
+#[test]
+fn sec_032_no_token_on_a_credential_the_authorities_in_force_refuse() {
+    let bench = bench("sec-032");
+    bench.seed(entry(
+        "permguard://acme.com/global/eu-west-1/data-plane/",
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    let asked = Bench::attested(&bench.ca, DP, Some(CP));
+    bench.issue(&asked).expect("issued under acme-ca");
+    let rotated = Ca::new("acme CA, next", None);
+    bench.trust(&trusted(
+        "platform",
+        "acme-ca",
+        &rotated,
+        &["permguard://acme.com/global/eu-west-1/"],
+    ));
+    assert!(
+        matches!(bench.issue(&asked), Err(TokenRefusal::InvalidClient)),
+        "an anchor taken out attests nothing"
+    );
+    // A CRL to fetch that no fetcher has read: nothing under it.
+    let mut fetched = trusted(
+        "platform",
+        "acme-ca",
+        &bench.ca,
+        &["permguard://acme.com/global/eu-west-1/"],
+    );
+    fetched.crl = Some(authorities::Crl {
+        url: Some("https://pki.acme.com/acme-ca.crl".to_owned()),
+        pem: None,
+    });
+    bench.trust(&fetched);
+    assert!(matches!(
+        bench.issue(&asked),
+        Err(TokenRefusal::InvalidClient)
+    ));
+}
+
+/// SEC-033 and SEC-030: disabling, retiring or narrowing an authority never lets a shorter one
+/// attest what it covered without `allow_widen`, by a caller who may manage the shorter one.
+#[test]
+fn sec_033_taking_a_prefix_away_never_widens_without_allow_widen() {
+    let bench = bench("sec-033");
+    let narrow = Ca::new("payments CA", None);
+    let payments = "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01";
+    let set = |prefixes: &[&str], allow_widen: bool| SetAuthority {
+        authority: AuthorityBody {
+            id: "payments".to_owned(),
+            owner: None,
+            state: None,
+            format: "x509".to_owned(),
+            anchor: AnchorBody { pem: narrow.pem() },
+            crl: None,
+            prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
+        },
+        tenant: None,
+        expected_revision: None,
+        allow_widen,
+        idempotency_key: None,
+    };
+    bench
+        .authority
+        .set_authority(
+            &operator(),
+            "payments",
+            set(
+                &[payments, "permguard://acme.com/global/eu-west-1/host/"],
+                false,
+            ),
+        )
+        .expect("set");
+    let refused = bench
+        .authority
+        .set_authority(&operator(), "payments", set(&[payments], false))
+        .expect_err("narrowing passes a prefix to acme-ca");
+    assert!(
+        format!("{refused:?}").contains(codes::iam::TRUST_WIDENING),
+        "{refused:?}"
+    );
+    let answer = bench
+        .authority
+        .set_authority(&operator(), "payments", set(&[payments], true))
+        .expect("allowed");
+    assert_eq!(answer.prefixes.len(), 1);
+    assert_eq!(answer.prefixes[0].after, "platform/acme-ca");
+    // Disabling widens nothing: its prefixes stay and refuse.
+    bench
+        .authority
+        .set_authority_state(&operator(), "payments", false, StateChange::default())
+        .expect("disabled");
+    let refused = bench
+        .authority
+        .retire_authority(
+            &operator(),
+            "payments",
+            RetireAuthority {
+                release: true,
+                ..RetireAuthority::default()
+            },
+        )
+        .expect_err("releasing passes its prefixes on");
+    assert!(
+        format!("{refused:?}").contains(codes::iam::TRUST_WIDENING),
+        "{refused:?}"
+    );
+    bench
+        .authority
+        .retire_authority(&operator(), "payments", RetireAuthority::default())
+        .expect("retired, its prefixes kept");
+    assert!(
+        bench
+            .authority
+            .set_authority_state(&operator(), "payments", true, StateChange::default())
+            .is_err(),
+        "a retired authority is never enabled again"
+    );
+    assert!(
+        bench
+            .authority
+            .set_authority(&operator(), "payments", set(&[payments], true))
+            .is_err(),
+        "nor its id used again"
+    );
+}
+
+/// SEC-031 and SEC-037: a tenant manages only its own authorities, each inside its tenant; it
+/// never reads, changes, replaces or removes the platform's.
+#[test]
+fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tenant() {
+    let bench = bench_with(
+        "sec-031",
+        AssuranceProfile::Development,
+        Authorization::closed(),
+    );
+    let tenant_admin = bearer(
+        LUCIA,
+        &[(
+            &["attestations.read", "attestations.write"],
+            "plane/authority/tenant/application",
+        )],
+    );
+    let corporate = Ca::new("corporate CA", None);
+    let body = |prefixes: &[&str]| AuthorityBody {
+        id: "corporate-ca".to_owned(),
+        owner: None,
+        state: None,
+        format: "x509".to_owned(),
+        anchor: AnchorBody {
+            pem: corporate.pem(),
+        },
+        crl: None,
+        prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
+    };
+    let set = |tenant: Option<&str>, prefixes: &[&str]| SetAuthority {
+        authority: body(prefixes),
+        tenant: tenant.map(str::to_owned),
+        expected_revision: None,
+        allow_widen: false,
+        idempotency_key: None,
+    };
+    let inside =
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/";
+    bench
+        .authority
+        .set_authority(
+            &tenant_admin,
+            "corporate-ca",
+            set(Some("application"), &[inside]),
+        )
+        .expect("its own, inside its tenant");
+    for outside in [
+        "permguard://acme.com/global/eu-west-1/data-plane/",
+        "permguard://acme.com/global/eu-west-1/host/",
+        "permguard://acme.com/global/eu-west-1/application/orders",
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/",
+    ] {
+        let refused = bench
+            .authority
+            .set_authority(
+                &tenant_admin,
+                "corporate-ca",
+                set(Some("application"), &[inside, outside]),
+            )
+            .expect_err("outside its tenant");
+        let Refusal::Denied(denial) = refused else {
+            panic!("{outside}: denied, not {refused:?}");
+        };
+        assert_eq!(denial.code(), codes::iam::AUTHORITY_FORBIDDEN, "{outside}");
+    }
+    for refused in [
+        bench
+            .authority
+            .get_authority(&tenant_admin, "acme-ca", None)
+            .map(|_| ()),
+        bench
+            .authority
+            .list_authorities(&tenant_admin, None, None, None)
+            .map(|_| ()),
+        bench
+            .authority
+            .export_authorities(&tenant_admin, None)
+            .map(|_| ()),
+        bench
+            .authority
+            .set_authority_state(&tenant_admin, "acme-ca", false, StateChange::default())
+            .map(|_| ()),
+        bench
+            .authority
+            .retire_authority(&tenant_admin, "acme-ca", RetireAuthority::default())
+            .map(|_| ()),
+        bench
+            .authority
+            .set_authority(&tenant_admin, "corporate-ca", set(None, &[inside]))
+            .map(|_| ()),
+    ] {
+        assert!(matches!(refused, Err(Refusal::Denied(_))), "{refused:?}");
+    }
+    let listed = bench
+        .authority
+        .list_authorities(&tenant_admin, Some("application"), None, None)
+        .expect("its own");
+    assert_eq!(listed.authorities.len(), 1);
+    assert_eq!(listed.authorities[0].owner.as_deref(), Some("application"));
+    // A person of the tenant, attested by its own authority.
+    bench.seed(entry(
+        LUCIA,
+        &[(
+            CP,
+            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+        )],
+    ));
+    let token = bench
+        .issue(&Bench::attested(&corporate, LUCIA, Some(CP)))
+        .expect("issued");
+    assert_eq!(
+        token["permguard_attestation"],
+        serde_json::json!({"authority": "corporate-ca", "owner": "application", "method": "tls_client_auth"})
+    );
+    assert_eq!(
+        token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat"),
+        3_600,
+        "a person's token: an hour"
+    );
+}
+
+/// SEC-046: an element outside the caller's tenant refuses the token, never narrows it, and the
+/// tenant directory holds the tenant or the token is refused `tenant_unknown`.
+#[test]
+fn sec_046_an_element_outside_the_tenant_refuses_the_token() {
+    let bench = bench("sec-046");
+    bench.seed(entry(
+        LUCIA,
+        &[(
+            CP,
+            &[
+                "ledger-reader@plane/control/tenant/application/profile/native/*",
+                "zone-manager@plane/control/*",
+            ],
+        )],
+    ));
+    let refused = bench.issue(&Bench::attested(&bench.ca, LUCIA, Some(CP)));
+    assert!(
+        matches!(refused, Err(TokenRefusal::TenantForbidden(_))),
+        "{refused:?}"
+    );
+    bench.seed(entry(
+        LUCIA,
+        &[(CP, &["ledger-reader@plane/control/tenant/00000000-0000-7000-8000-000000000001/profile/native/*"])],
+    ));
+    let refused = bench.issue(&Bench::attested(&bench.ca, LUCIA, Some(CP)));
+    assert!(
+        matches!(refused, Err(TokenRefusal::TenantForbidden(_))),
+        "another tenant: {refused:?}"
+    );
+    bench.seed(entry(
+        LUCIA,
+        &[(
+            CP,
+            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+        )],
+    ));
+    let token = bench
+        .issue(&Bench::attested(&bench.ca, LUCIA, Some(CP)))
+        .expect("inside");
+    assert_eq!(
+        token["permguard_tenant"],
+        serde_json::json!({"id": "application", "type": "application"})
+    );
+    // The administration's people reach every tenant.
+    bench.seed(entry(MARIO, &[(CP, &["zone-manager@plane/control/*"])]));
+    let token = bench
+        .issue(&Bench::attested(&bench.ca, MARIO, Some(CP)))
+        .expect("administration");
+    assert_eq!(
+        token["permguard_tenant"],
+        serde_json::json!({"id": "administration", "type": "administration"})
+    );
+    // A tenant the directory does not hold.
+    let stranger = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/00000000-0000-7000-8000-000000000001/identity/x";
+    assert!(matches!(
+        bench.issue(&Bench::attested(&bench.ca, stranger, Some(CP))),
+        Err(TokenRefusal::TenantUnknown(_))
+    ));
+    // A tenant's application takes its rights only from an entry under its tenant's branch.
+    let invoices = "permguard://acme.com/global/eu-west-1/application/tenants/application/invoices";
+    bench.seed(entry(
+        "permguard://acme.com/global/eu-west-1/application/",
+        &[(
+            "permguard://acme.com/global/eu-west-1/data-plane/",
+            &["evaluator@plane/data/*"],
+        )],
+    ));
+    assert!(matches!(
+        bench.issue(&Bench::attested(&bench.ca, invoices, Some(DP))),
+        Err(TokenRefusal::TenantForbidden(_))
+    ));
+}
+
+/// SEC-047: no token toward an Audit or Inventory Plane the platform record does not name; the
+/// Authority Plane holds none yet, so none at all.
+#[test]
+fn sec_047_no_token_toward_a_shared_plane_without_the_platform_record() {
+    let bench = bench("sec-047");
+    let audit = "permguard://acme.com/global/eu-west-1/audit-plane";
+    bench.seed(entry(DP, &[(audit, &["audit-member@plane/audit/*"])]));
+    assert!(matches!(
+        bench.issue(&Bench::attested(&bench.ca, DP, Some(audit))),
+        Err(TokenRefusal::InvalidTarget(_))
+    ));
+    assert!(matches!(
+        bench.issue(&Bench::attested(
+            &bench.ca,
+            DP,
+            Some("permguard://pluto.com/global/eu-west-1/control-plane/x")
+        )),
+        Err(TokenRefusal::InvalidTarget(_))
+    ));
+}
+
+/// ARCH-008 and SEC-048: no token carries a role; its elements are native selectors, and a
+/// request asking another profile is refused `invalid_authorization_details`.
+#[test]
+fn arch_008_and_sec_048_no_role_travels_and_elements_are_native() {
+    let bench = bench("arch-008");
+    bench.seed(entry(
+        DP,
+        &[(
+            CP,
+            &[
+                &format!("data-plane-member@plane/control/tenant/application/profile/native/zone/{ZONE}/*"),
+                &format!("data-plane-member@plane/data/tenant/application/profile/native/zone/{ZONE}/*"),
+            ],
+        )],
+    ));
+    let token = bench
+        .issue(&Bench::attested(&bench.ca, DP, Some(CP)))
+        .expect("issued");
+    let elements = token["authorization_details"].as_array().expect("elements");
+    assert_eq!(elements.len(), 2, "one element per selector");
+    for element in elements {
+        let fields: std::collections::BTreeSet<&str> = element
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(fields, ["actions", "selector", "type"].into());
+        assert!(
+            !element.to_string().contains("data-plane-member"),
+            "no role: {element}"
+        );
+        assert!(
+            element["selector"]
+                .as_str()
+                .expect("text")
+                .contains("/profile/native/")
+        );
+    }
+    let mut asked = Bench::attested(&bench.ca, DP, Some(CP));
+    asked.authorization_details = Some(
+        serde_json::json!([{
+            "type": permguard_core::authz::SCOPE_TYPE,
+            "selector": format!("plane/control/tenant/application/profile/iam/zone/{ZONE}/*"),
+            "actions": ["policy.mirror"],
+        }])
+        .to_string(),
+    );
+    assert!(matches!(
+        bench.issue(&asked),
+        Err(TokenRefusal::InvalidAuthorizationDetails(_))
+    ));
+    asked.authorization_details = Some(
+        serde_json::json!([{
+            "type": permguard_core::authz::SCOPE_TYPE,
+            "selector": format!("plane/control/tenant/application/profile/native/zone/{ZONE}/*"),
+            "actions": ["policy.mirror"],
+        }])
+        .to_string(),
+    );
+    let token = bench.issue(&asked).expect("narrowed");
+    assert_eq!(
+        token["authorization_details"]
+            .as_array()
+            .expect("elements")
+            .len(),
+        1
+    );
+    assert_eq!(token["scope"], "policy.mirror");
+}
+
+/// ARCH-005 and SEC-011: an authority changes through the API and takes effect at once, with no
+/// file and no restart; its tokens are revoked, and a restart over the same state gives nothing
+/// back.
+#[test]
+fn arch_005_and_sec_011_an_authority_changes_at_runtime_and_stays_changed() {
+    let bench = bench("arch-005");
+    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    bench
+        .issue(&Bench::attested(&bench.ca, DP, Some(CP)))
+        .expect("issued");
+    assert_eq!(valid_tokens(&bench, DP), 1);
+    let answer = bench
+        .authority
+        .set_authority_state(&operator(), "acme-ca", false, StateChange::default())
+        .expect("disabled");
+    assert_eq!(answer.answer.tokens_revoked, 1, "its tokens revoked");
+    assert_eq!(answer.answer.propagation, "bounded");
+    assert!(answer.answer.bounded_at.is_some());
+    assert_eq!(valid_tokens(&bench, DP), 0);
+    assert!(matches!(
+        bench.issue(&Bench::attested(&bench.ca, DP, Some(CP))),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    let revision = bench.authority.authorities().revision().expect("read");
+    // The state again, as a restart reads it: the authority stays disabled.
+    let dir = Dir::open(&bench.root.join("plane")).expect("the plane's directory");
+    let (reopened, _) =
+        FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, Options::default())
+            .expect("reopened");
+    assert_eq!(reopened.revision().expect("read"), revision);
+    assert_eq!(
+        reopened
+            .get("platform/acme-ca")
+            .expect("read")
+            .expect("held")
+            .state,
+        State::Disabled
+    );
+}
+
+/// SEC-013 for the authorities: their revision only rises, and an apply exported at an older
+/// revision of its owner is refused; export and apply round trip.
+#[test]
+fn sec_013_authorities_never_go_back_to_an_older_revision() {
+    let bench = bench("sec-013");
+    let exported = bench
+        .authority
+        .export_authorities(&operator(), None)
+        .expect("exported");
+    assert_eq!(exported.version, 1);
+    assert_eq!(exported.owner, "platform");
+    let before = bench.authority.authorities().revision().expect("read");
+    let answer = bench
+        .authority
+        .apply_authorities(
+            &operator(),
+            ApplyAuthorities {
+                document: exported.clone(),
+                tenant: None,
+                prune: false,
+                dry_run: false,
+                allow_widen: false,
+                idempotency_key: None,
+            },
+        )
+        .expect("the same document changes nothing");
+    assert!(answer.changes.is_empty());
+    let mut changed = exported.clone();
+    changed.authorities[0].state = Some("disabled".to_owned());
+    bench
+        .authority
+        .apply_authorities(
+            &operator(),
+            ApplyAuthorities {
+                document: changed.clone(),
+                tenant: None,
+                prune: false,
+                dry_run: false,
+                allow_widen: false,
+                idempotency_key: None,
+            },
+        )
+        .expect("applied");
+    assert!(bench.authority.authorities().revision().expect("read") > before);
+    let stale = bench.authority.apply_authorities(
+        &operator(),
+        ApplyAuthorities {
+            document: exported,
+            tenant: None,
+            prune: false,
+            dry_run: false,
+            allow_widen: false,
+            idempotency_key: None,
+        },
+    );
+    assert!(
+        format!("{stale:?}").contains(codes::catalog::REVISION_CONFLICT),
+        "{stale:?}"
+    );
+    let other_owner = AuthoritiesDocument {
+        owner: "application".to_owned(),
+        ..changed
+    };
+    assert!(
+        bench
+            .authority
+            .apply_authorities(
+                &operator(),
+                ApplyAuthorities {
+                    document: other_owner,
+                    tenant: None,
+                    prune: true,
+                    dry_run: false,
+                    allow_widen: false,
+                    idempotency_key: None,
+                },
+            )
+            .is_err(),
+        "a file of another owner is never applied"
+    );
+}
+
+/// Never locked out: a change of the authorities that would leave no administrator identity with
+/// `rights.write` attested is refused `rights_lockout`.
+#[test]
+fn a_change_that_leaves_no_attested_administrator_is_refused() {
+    let bench = bench("lockout");
+    bench.seed(entry(MARIO, &[(AP, &["authority-admin@plane/authority"])]));
+    let refused = bench
+        .authority
+        .set_authority_state(&operator(), "acme-ca", false, StateChange::default())
+        .expect_err("mario would no longer be attested");
+    assert!(
+        format!("{refused:?}").contains(codes::iam::RIGHTS_LOCKOUT),
+        "{refused:?}"
+    );
+    let other = Ca::new("mario's CA", None);
+    bench
+        .authority
+        .set_authority(
+            &operator(),
+            "people",
+            SetAuthority {
+                authority: AuthorityBody {
+                    id: "people".to_owned(),
+                    owner: None,
+                    state: None,
+                    format: "x509".to_owned(),
+                    anchor: AnchorBody { pem: other.pem() },
+                    crl: None,
+                    prefixes: vec![MARIO.to_owned()],
+                },
+                tenant: None,
+                expected_revision: None,
+                allow_widen: false,
+                idempotency_key: None,
+            },
+        )
+        .expect("another authority attests mario");
+    bench
+        .authority
+        .set_authority_state(&operator(), "acme-ca", false, StateChange::default())
+        .expect("mario stays attested");
+}
+
+/// SEC-044, and an account's change and its tokens as one step: a token's issue reads its
+/// account under the tokens' revision row, and before the token is written the account is
+/// suspended. The suspension takes the row exclusively, so it waits for the issue, then suspends
+/// the token it wrote: no token of a suspended account is left valid.
+#[test]
+fn sec_044_a_token_issued_across_a_suspension_does_not_stay_valid() {
+    let bench = bench("gate");
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    let mut asked = request(&access_key, &secret);
+    asked.resource = Some(DP.to_owned());
+
+    std::thread::scope(|scope| {
+        bench.accounts.arm();
+        let issuing = scope.spawn(|| bench.authority.issue_token(&asked, "192.0.2.1"));
+        // The issue has read the account, active, under the row, and holds there.
+        bench.accounts.wait_reached();
+        let suspending = scope.spawn(|| {
+            bench.authority.set_account_status(
+                &operator(),
+                Tenant::Application,
+                "billing",
+                true,
+                change(0),
+            )
+        });
+        bench.accounts.release();
+        let _ = issuing.join().expect("the issue ended");
+        suspending
+            .join()
+            .expect("the suspension ended")
+            .expect("suspended");
+    });
+
+    let held = bench
+        .accounts
+        .get(&accounts::key_of(Tenant::Application, "billing"))
+        .expect("read")
+        .expect("held");
     assert_eq!(held.status, Status::Suspended);
-    assert_eq!(tokens::DOMAIN, "authority.tokens");
+    assert_eq!(
+        valid_tokens(&bench, BILLING),
+        0,
+        "a token issued from a read made before the suspension stayed valid"
+    );
+    let completed = complete_tokens(&*bench.accounts, &*bench.tokens, 2).expect("completed");
+    assert!(
+        completed.is_empty(),
+        "left for a start to complete: {completed:?}"
+    );
+}
+
+/// SEC-044: tokens are issued side by side, each drawing its list entry from a counter of one of
+/// several open lists, never by raising the tokens' revision.
+#[test]
+fn sec_044_tokens_are_issued_side_by_side() {
+    let bench = bench("side-by-side");
+    bench.seed(entry(
+        "permguard://acme.com/global/eu-west-1/data-plane/",
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    std::thread::scope(|scope| {
+        let issues: Vec<_> = (0..8)
+            .map(|at| {
+                let bench = &bench;
+                scope.spawn(move || {
+                    bench.issue(&Bench::attested(
+                        &bench.ca,
+                        &format!("permguard://acme.com/global/eu-west-1/data-plane/dp-{at}"),
+                        Some(CP),
+                    ))
+                })
+            })
+            .collect();
+        for issue in issues {
+            issue.join().expect("an issue ends").expect("issued");
+        }
+    });
+    let issued = bench.tokens.live_tokens(0).expect("read");
+    assert_eq!(issued.len(), 8);
+    let lists: std::collections::BTreeSet<_> = issued.iter().map(|token| token.list_id).collect();
+    assert!(lists.len() > 1, "several lists open at once");
+    let mut entries: Vec<_> = issued
+        .iter()
+        .map(|token| (token.list_id, token.index))
+        .collect();
+    entries.sort();
+    entries.dedup();
+    assert_eq!(entries.len(), 8, "no entry drawn twice");
 }
 
 /// BUG-0383: while the database or the bucket does not answer, no token is issued, refused
@@ -564,108 +1470,76 @@ fn the_bench_issues_a_token_and_a_suspension_suspends_it() {
 #[test]
 fn no_token_is_issued_while_the_backend_does_not_answer() {
     let bench = bench("outage");
-    let (access_key, secret) = account_with_key(&bench, "billing", 1);
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    let mut asked = request(&access_key, &secret);
+    asked.resource = Some(DP.to_owned());
     bench.outage.hold("S3: connection refused".to_owned());
-    let refused = bench
-        .authority
-        .issue_token(&request(&access_key, &secret), "192.0.2.1");
+    let refused = bench.authority.issue_token(&asked, "192.0.2.1");
     let Err(TokenRefusal::Unavailable(detail)) = refused else {
         panic!("refused as unavailable, not {refused:?}");
     };
     assert!(detail.contains("S3: connection refused"), "{detail}");
-    assert_eq!(valid_tokens(&bench, "billing"), 0);
-
+    assert_eq!(valid_tokens(&bench, BILLING), 0);
     bench.outage.release();
     bench
         .authority
-        .issue_token(&request(&access_key, &secret), "192.0.2.1")
+        .issue_token(&asked, "192.0.2.1")
         .expect("issued once the backend answers");
-    assert_eq!(valid_tokens(&bench, "billing"), 1);
+    assert_eq!(valid_tokens(&bench, BILLING), 1);
 }
 
-/// Iteration 06, D16 and D17: a token asked over a connection presenting a client certificate is
-/// bound to it, `cnf.x5t#S256`; one asked without is unbound under `development` and
-/// `production`, and refused `invalid_client` under `regulated`, which binds every token.
+/// Iteration 06, D15 and D17: an access key's token is at most an hour from `production` up, 24
+/// hours under `development`; under `regulated`, which binds every token, an access key gets none.
 #[test]
-fn a_token_is_bound_to_the_certificate_it_was_asked_with() {
-    let cnf = |issued: &crate::authority::Issued| {
-        permguard_host::authz::access_tokens::claims_of(&issued.answer.access_token)
-            .expect("the claims read")
-            .get("cnf")
-            .cloned()
-    };
-    for profile in [
-        AssuranceProfile::Development,
-        AssuranceProfile::Production,
-        AssuranceProfile::Regulated,
-    ] {
-        let bench = bench_under(&format!("bound-{}", profile.as_str()), profile);
-        let (access_key, secret) = account_with_key(&bench, "billing", 1);
-        let mut asked = request(&access_key, &secret);
-        let unbound = bench.authority.issue_token(&asked, "192.0.2.1");
-        if profile == AssuranceProfile::Regulated {
-            assert!(
-                matches!(unbound, Err(TokenRefusal::InvalidClient)),
-                "regulated refuses a request without a certificate"
-            );
-        } else {
-            let issued = unbound.expect("an unbound token");
-            assert_eq!(cnf(&issued), None, "{profile:?}");
-        }
-        asked.certificate = Some("q83vEjRWeJA".to_owned());
-        let issued = bench
-            .authority
-            .issue_token(&asked, "192.0.2.1")
-            .expect("a bound token");
-        assert_eq!(
-            cnf(&issued),
-            Some(serde_json::json!({"x5t#S256": "q83vEjRWeJA"})),
-            "{profile:?}"
-        );
-    }
-}
-
-/// Iteration 06, D15: the longest lifetime a token is issued for is one hour under `production`
-/// as under `regulated`, and 24 hours under `development`; an hour is issued under each.
-#[test]
-fn a_token_longer_than_an_hour_is_refused_from_production_up() {
+fn an_access_keys_token_is_bounded_by_the_profile() {
     for (profile, admitted) in [
-        (AssuranceProfile::Development, true),
-        (AssuranceProfile::Production, false),
-        (AssuranceProfile::Regulated, false),
+        (AssuranceProfile::Development, Some(true)),
+        (AssuranceProfile::Production, Some(false)),
+        (AssuranceProfile::Regulated, None),
     ] {
-        let bench = bench_under(&format!("lifetime-{}", profile.as_str()), profile);
-        let (access_key, secret) = account_with_key(&bench, "billing", 1);
+        let bench = bench_with(
+            &format!("lifetime-{}", profile.as_str()),
+            profile,
+            Authorization::permissive(),
+        );
+        let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+        bench.seed(billing_entry());
         let mut asked = request(&access_key, &secret);
-        // `regulated` binds every token: the request presents a certificate (D17).
-        asked.certificate = Some("q83vEjRWeJA".to_owned());
+        asked.resource = Some(DP.to_owned());
         asked.requested_lifetime = Some(3_601);
         let answer = bench.authority.issue_token(&asked, "192.0.2.1");
-        if admitted {
-            answer.expect("24 hours are the bound under development");
-        } else {
-            let Err(TokenRefusal::InvalidRequest(detail)) = answer else {
-                panic!("{profile:?}: a 3601-second token is refused");
-            };
-            assert!(detail.contains("at most 3600 seconds"), "{detail}");
+        match admitted {
+            None => {
+                assert!(
+                    matches!(answer, Err(TokenRefusal::InvalidClient)),
+                    "{profile:?}"
+                );
+                continue;
+            }
+            Some(true) => {
+                answer.expect("24 hours are the bound under development");
+            }
+            Some(false) => {
+                let Err(TokenRefusal::InvalidRequest(detail)) = answer else {
+                    panic!("{profile:?}: a 3601-second token is refused");
+                };
+                assert!(detail.contains("at most 3600 seconds"), "{detail}");
+            }
         }
         asked.requested_lifetime = Some(3_600);
         bench
             .authority
             .issue_token(&asked, "192.0.2.1")
-            .expect("an hour is issued under every profile");
+            .expect("an hour is issued");
     }
 }
 
-/// `2-security/8` Token endpoint: an access key the Authority Plane does not hold is refused
-/// before any hashing, so a caller without a held key cannot make the endpoint spend Argon2id
-/// work. Both refusals read `invalid_client`; the unknown key's costs no hash, which shows as a
-/// refusal at least ten times quicker than a held key's with a wrong secret, each timed at its
-/// quickest of three.
+/// An access key the Authority Plane does not hold is refused before any hashing.
 #[test]
 fn an_unknown_access_key_is_refused_without_hashing() {
     let bench = bench("unknown-key");
-    let (access_key, _) = account_with_key(&bench, "billing", 1);
+    let (access_key, _) = account_with_key(&bench, Tenant::Application, "billing", 1);
     let wrong = access_keys::draw_secret_key().expect("a secret");
     let stranger = access_keys::draw_access_key().expect("an access key");
     let quickest = |access_key: &str| {
@@ -720,13 +1594,13 @@ fn logged(work: impl FnOnce()) -> String {
     String::from_utf8(bytes).expect("text")
 }
 
-/// `2-security/8` Token endpoint: every refusal is logged as `authority.token_refused` with its
-/// reason class, the access key it names and the source address, so a refusing source can be
-/// found and blocked at the network; never the secret it was sent with.
+/// Every refusal is logged as `authority.token_refused` with its reason, the client it names and
+/// the source address; never the secret it was sent with. A tenant containment refusal is
+/// recorded the same way.
 #[test]
 fn a_refused_token_request_is_logged_with_its_source() {
     let bench = bench("refused-log");
-    let (access_key, _) = account_with_key(&bench, "billing", 1);
+    let (access_key, _) = account_with_key(&bench, Tenant::Application, "billing", 1);
     let wrong = access_keys::draw_secret_key().expect("a secret");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -746,17 +1620,23 @@ fn a_refused_token_request_is_logged_with_its_source() {
             "2001:db8::1",
             &TokenRefusal::InvalidClient,
         ));
+        runtime.block_on(bench.authority.record_refused(
+            LUCIA,
+            "2001:db8::2",
+            &TokenRefusal::TenantForbidden("outside".to_owned()),
+        ));
     });
     let lines: Vec<&str> = said
         .lines()
         .filter(|line| line.contains("authority.token_refused"))
         .collect();
-    assert_eq!(lines.len(), 2, "{said}");
-    for (line, (client, source)) in lines.iter().zip([
-        (access_key.as_str(), "198.51.100.7"),
-        ("unknown", "2001:db8::1"),
+    assert_eq!(lines.len(), 3, "{said}");
+    for (line, (reason, client, source)) in lines.iter().zip([
+        ("invalid_client", access_key.as_str(), "198.51.100.7"),
+        ("invalid_client", "unknown", "2001:db8::1"),
+        (codes::iam::TENANT_FORBIDDEN, LUCIA, "2001:db8::2"),
     ]) {
-        assert!(line.contains("reason=\"invalid_client\""), "{line}");
+        assert!(line.contains(&format!("reason=\"{reason}\"")), "{line}");
         assert!(line.contains(&format!("client_id=\"{client}\"")), "{line}");
         assert!(line.contains(&format!("source=\"{source}\"")), "{line}");
     }
@@ -764,47 +1644,19 @@ fn a_refused_token_request_is_logged_with_its_source() {
     assert!(!said.contains("not-a-key"), "{said}");
 }
 
-/// A token's issue reads its account, and before the token is written the account is
-/// suspended: the read is held, and the suspension is asked for while it is. Under the gate the
-/// suspension waits for the issue, then suspends the token it wrote; without it the suspension
-/// would answer first, find no token to suspend, and the issue would then write a valid token
-/// of a suspended account from the account it read before. Either way the test ends the same
-/// way when the Authority is right: the account suspended, no token of it valid, and nothing
-/// for a start to complete.
+/// The metadata names the methods, the element type and the operations a token may carry.
 #[test]
-fn a_token_issued_across_a_suspension_does_not_stay_valid() {
-    let bench = bench("gate");
-    let (access_key, secret) = account_with_key(&bench, "billing", 1);
-
-    std::thread::scope(|scope| {
-        bench.accounts.arm();
-        let issuing = scope.spawn(|| {
-            bench
-                .authority
-                .issue_token(&request(&access_key, &secret), "192.0.2.1")
-        });
-        // The issue has read the account, active, and holds there.
-        bench.accounts.wait_reached();
-        bench
-            .authority
-            .set_account_status(&operator(), "billing", true, change(0))
-            .expect("suspended");
-        // Whatever the order was, the held read may go on now.
-        bench.accounts.release();
-        // The issue answers a token, or a refusal: both are right, what is checked is the state.
-        let _ = issuing.join().expect("the issue ended");
-    });
-
-    let held = bench.accounts.get("billing").expect("read").expect("held");
-    assert_eq!(held.status, Status::Suspended);
+fn the_metadata_publishes_the_authorization_details_type() {
+    let bench = bench("metadata");
+    let metadata = bench.authority.metadata();
     assert_eq!(
-        valid_tokens(&bench, "billing"),
-        0,
-        "a token issued from a read made before the suspension stayed valid"
+        metadata["authorization_details_types_supported"],
+        serde_json::json!([permguard_core::authz::SCOPE_TYPE])
     );
-    let completed = complete_tokens(&*bench.accounts, &*bench.tokens, 2).expect("completed");
     assert!(
-        completed.is_empty(),
-        "left for a start to complete: {completed:?}"
+        metadata["token_endpoint_auth_methods_supported"]
+            .to_string()
+            .contains("tls_client_auth")
     );
+    assert!(metadata["scopes_supported"].to_string().contains(EDGE_READ));
 }

@@ -69,7 +69,8 @@ impl Requirement {
 pub struct AdmittedRoute {
     /// The HTTP method, or `None` for a gRPC method, whose path is the whole route.
     pub method: Option<Method>,
-    /// The path template, `{name}` standing for one segment; for gRPC, `/package.Service/Method`.
+    /// The path template, `{name}` standing for one segment and `{name}:verb` for one segment
+    /// ending in `:verb`, a custom method (AIP-136); for gRPC, `/package.Service/Method`.
     pub path: String,
     pub requires: Requirement,
     pub scopes: Vec<Resource>,
@@ -95,6 +96,17 @@ impl AdmittedRoute {
                     if template.starts_with('{') && template.ends_with('}') =>
                 {
                     if segment.is_empty() {
+                        return false;
+                    }
+                }
+                (Some(segment), Some(template)) if template.starts_with('{') => {
+                    let Some((_, verb)) = template.split_once("}:") else {
+                        return false;
+                    };
+                    let named = segment
+                        .strip_suffix(verb)
+                        .and_then(|head| head.strip_suffix(':'));
+                    if named.is_none_or(str::is_empty) {
                         return false;
                     }
                 }
@@ -542,6 +554,17 @@ mod tests {
         assert!(!route.matches(&Method::GET, "/catalog/v1/zones/"));
         assert!(!route.matches(&Method::GET, "/catalog/v1/zones/z/ledgers"));
         assert!(!route.matches(&Method::POST, "/catalog/v1/zones/z"));
+        let verb = AdmittedRoute {
+            method: Some(Method::POST),
+            path: "/authority/v1/attestations/{id}:disable".to_owned(),
+            requires: Requirement::of("attestations.write"),
+            scopes: vec![Resource::plane("authority")],
+            own_token: false,
+        };
+        assert!(verb.matches(&Method::POST, "/authority/v1/attestations/acme-ca:disable"));
+        assert!(!verb.matches(&Method::POST, "/authority/v1/attestations/:disable"));
+        assert!(!verb.matches(&Method::POST, "/authority/v1/attestations/acme-ca:enable"));
+        assert!(!verb.matches(&Method::POST, "/authority/v1/attestations/acme-ca"));
         let certificate = Actor::Authenticated(ActorContext::new(
             Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
             Credential::Certificate,

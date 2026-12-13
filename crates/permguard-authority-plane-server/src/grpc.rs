@@ -11,11 +11,14 @@ use tonic::{Request, Response, Status};
 use permguard_core::Disclosure;
 
 use crate::authority::{
-    AccountView, Authority, Change, CreateAccount, CreateKey, KeyView, Refusal, RevokeToken,
-    ScopeView, ScopesView, SetScopes, TokenRefusal, TokenView, UpdateAccount,
+    AccountView, AnchorBody, ApplyAuthorities, AuthoritiesDocument, Authority, AuthorityAnswer,
+    AuthorityBody, Change, CreateAccount, CreateKey, KeyView, Refusal, RetireAuthority,
+    RevokeToken, SetAuthority, StateChange, TokenRefusal, TokenView, UpdateAccount,
 };
 use crate::v1;
 use crate::wire;
+use permguard_authority_plane::authorities::Crl;
+use permguard_core::authz::AuthorizationDetail;
 
 /// The gRPC path of the token endpoint, which a caller asks without being authenticated first.
 pub(crate) const ISSUE_TOKEN_PATH: &str = "/permguard.authority.v1.TokenService/IssueToken";
@@ -54,17 +57,11 @@ impl Served {
     }
 }
 
-fn scope_out(scope: ScopeView) -> v1::Scope {
-    v1::Scope {
-        operations: scope.operations,
-        selector: scope.selector,
-    }
-}
-
-fn scope_in(scope: v1::Scope) -> ScopeView {
-    ScopeView {
-        operations: scope.operations,
-        selector: scope.selector,
+fn detail_out(detail: AuthorizationDetail) -> v1::AuthorizationDetail {
+    v1::AuthorizationDetail {
+        r#type: permguard_core::authz::SCOPE_TYPE.to_owned(),
+        selector: detail.selector.to_string(),
+        actions: detail.actions.into_iter().collect(),
     }
 }
 
@@ -80,10 +77,11 @@ fn key_out(key: KeyView) -> v1::AccessKey {
 
 fn account_out(account: AccountView) -> v1::ServiceAccount {
     v1::ServiceAccount {
+        tenant: account.tenant,
         name: account.name,
+        identifier: account.identifier,
         description: account.description,
         status: account.status,
-        scopes: account.scopes.into_iter().map(scope_out).collect(),
         keys: account.keys.into_iter().map(key_out).collect(),
         administrator: account.administrator,
         created_at: account.created_at,
@@ -96,9 +94,15 @@ fn token_out(token: TokenView) -> v1::TokenSummary {
     v1::TokenSummary {
         jti: token.jti,
         subject: token.subject,
-        account: token.account,
+        tenant: token.tenant.unwrap_or_default(),
         access_key: token.access_key,
-        scopes: token.scopes.into_iter().map(scope_out).collect(),
+        audience: token.audience,
+        authorization_details: token
+            .authorization_details
+            .into_iter()
+            .map(detail_out)
+            .collect(),
+        authority: token.authority.unwrap_or_default(),
         issued_at: token.issued_at,
         expires_at: token.expires_at,
         status: token.status,
@@ -107,13 +111,106 @@ fn token_out(token: TokenView) -> v1::TokenSummary {
     }
 }
 
-fn scopes_out(scopes: ScopesView) -> v1::ScopesResponse {
-    v1::ScopesResponse {
-        name: scopes.name,
-        scopes: scopes.scopes.into_iter().map(scope_out).collect(),
-        revision: scopes.revision,
-        tokens_revoked: scopes.tokens_revoked,
+fn authority_out(authority: AuthorityBody) -> v1::Authority {
+    v1::Authority {
+        id: authority.id,
+        owner: authority.owner.unwrap_or_default(),
+        state: authority.state.unwrap_or_default(),
+        format: authority.format,
+        anchor: Some(v1::AuthorityAnchor {
+            pem: authority.anchor.pem,
+        }),
+        crl: authority.crl.map(|crl| v1::AuthorityCrl {
+            url: crl.url,
+            pem: crl.pem,
+        }),
+        trust_domain: None,
+        bundle: None,
+        prefixes: authority.prefixes,
+        mappings: Vec::new(),
     }
+}
+
+/// The authority a request carries; a SPIFFE trust domain, bundle or mapping is not served here.
+fn authority_in(authority: Option<v1::Authority>) -> Result<AuthorityBody, Status> {
+    let authority =
+        authority.ok_or_else(|| Status::invalid_argument("the request names no authority"))?;
+    if authority.trust_domain.is_some()
+        || authority.bundle.is_some()
+        || !authority.mappings.is_empty()
+    {
+        return Err(Status::invalid_argument(
+            "a SPIFFE authority is not served by this Authority Plane: `x509` only",
+        ));
+    }
+    Ok(AuthorityBody {
+        id: authority.id,
+        owner: None,
+        state: (!authority.state.is_empty()).then_some(authority.state),
+        format: authority.format,
+        anchor: AnchorBody {
+            pem: authority
+                .anchor
+                .map(|anchor| anchor.pem)
+                .unwrap_or_default(),
+        },
+        crl: authority.crl.map(|crl| Crl {
+            url: crl.url,
+            pem: crl.pem,
+        }),
+        prefixes: authority.prefixes,
+    })
+}
+
+fn answer_out(answer: crate::authority::ManagementAnswer) -> v1::ManagementAnswer {
+    v1::ManagementAnswer {
+        operation_id: answer.operation_id,
+        state: answer.state,
+        revision: answer.revision,
+        tokens_revoked: answer.tokens_revoked,
+        propagation: answer.propagation,
+        bounded_at: answer.bounded_at,
+        witnessed: answer.witnessed,
+    }
+}
+
+fn prefix_out(change: crate::authority::PrefixChange) -> v1::PrefixChange {
+    v1::PrefixChange {
+        prefix: change.prefix,
+        before: change.before,
+        after: change.after,
+    }
+}
+
+fn authority_answer(answer: AuthorityAnswer) -> Response<v1::AuthorityResponse> {
+    Response::new(v1::AuthorityResponse {
+        answer: Some(answer_out(answer.answer)),
+        authority: Some(authority_out(answer.authority)),
+        prefixes: answer.prefixes.into_iter().map(prefix_out).collect(),
+    })
+}
+
+fn document_out(document: AuthoritiesDocument) -> v1::AuthoritiesDocument {
+    v1::AuthoritiesDocument {
+        version: document.version,
+        owner: document.owner,
+        revision: document.revision,
+        authorities: document
+            .authorities
+            .into_iter()
+            .map(authority_out)
+            .collect(),
+    }
+}
+
+/// The tenant a request names: empty is none.
+fn tenant_of(tenant: String) -> Option<String> {
+    (!tenant.trim().is_empty()).then_some(tenant)
+}
+
+/// The idempotency key a request names: empty is none.
+fn key_of(key: String) -> Option<String> {
+    (!key.trim().is_empty()).then_some(key)
 }
 
 /// A token endpoint refusal over gRPC: the same `error` in the message, the class of its status.
@@ -121,6 +218,9 @@ fn token_status(refusal: &TokenRefusal) -> Status {
     let message = format!("{}: {}", refusal.error(), refusal.description());
     match refusal {
         TokenRefusal::InvalidClient => Status::unauthenticated(message),
+        TokenRefusal::TenantForbidden(_)
+        | TokenRefusal::TenantFenced
+        | TokenRefusal::Admission(_) => Status::permission_denied(message),
         TokenRefusal::SlowDown(_) => Status::resource_exhausted(message),
         TokenRefusal::Unavailable(_) => Status::unavailable(message),
         _ => Status::invalid_argument(message),
@@ -202,19 +302,23 @@ impl v1::token_service_server::TokenService for Served {
             .extensions()
             .get::<Arc<permguard_transport::PeerAddress>>()
             .map_or_else(|| "unknown".to_owned(), |address| address.0.to_string());
-        let certificate = crate::http::presented(
+        let chain = crate::http::presented(
             request
                 .extensions()
                 .get::<Arc<permguard_core::PeerIdentity>>(),
         );
         let asked = request.into_inner();
+        let given = |text: String| (!text.trim().is_empty()).then_some(text);
         let parsed = crate::authority::TokenRequest {
             grant_type: asked.grant_type,
             client_id: asked.client_id,
             client_secret: zeroize::Zeroizing::new(asked.client_secret),
-            scope: (!asked.scope.trim().is_empty()).then_some(asked.scope),
+            basic: false,
+            scope: given(asked.scope),
+            authorization_details: given(asked.authorization_details),
+            resource: given(asked.resource),
             requested_lifetime: asked.requested_lifetime,
-            certificate,
+            chain,
         };
         match crate::http::issue(&self.authority, parsed, source).await {
             Ok(answer) => Ok(Response::new(v1::IssueTokenResponse {
@@ -222,6 +326,11 @@ impl v1::token_service_server::TokenService for Served {
                 token_type: answer.token_type,
                 expires_in: answer.expires_in,
                 scope: answer.scope,
+                authorization_details: answer
+                    .authorization_details
+                    .into_iter()
+                    .map(detail_out)
+                    .collect(),
             })),
             Err(refusal) => Err(token_status(&refusal)),
         }
@@ -264,8 +373,23 @@ impl v1::token_service_server::TokenService for Served {
     ) -> Answer<v1::ListTokensResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
+        let account = match tenant_of(asked.tenant) {
+            Some(tenant) => Some((
+                self.authority
+                    .tenant(&tenant)
+                    .map_err(|refusal| self.refuse(&refusal))?,
+                asked.account,
+            )),
+            None => None,
+        };
         self.authority
-            .list_tokens(&actor, Some(&asked.account), Some(&asked.status))
+            .list_tokens(
+                &actor,
+                account
+                    .as_ref()
+                    .map(|(tenant, name)| (*tenant, name.as_str())),
+                Some(&asked.status),
+            )
             .map(|tokens| {
                 Response::new(v1::ListTokensResponse {
                     tokens: tokens.into_iter().map(token_out).collect(),
@@ -310,8 +434,14 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         request: Request<v1::ListServiceAccountsRequest>,
     ) -> Answer<v1::ListServiceAccountsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        self.authority
-            .list_accounts(&actor)
+        let listed = match tenant_of(request.into_inner().tenant) {
+            Some(tenant) => self
+                .authority
+                .tenant(&tenant)
+                .and_then(|tenant| self.authority.list_tenant_accounts(&actor, tenant)),
+            None => self.authority.list_accounts(&actor),
+        };
+        listed
             .map(|accounts| {
                 Response::new(v1::ListServiceAccountsResponse {
                     accounts: accounts.into_iter().map(account_out).collect(),
@@ -325,8 +455,10 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         request: Request<v1::GetServiceAccountRequest>,
     ) -> Answer<v1::ServiceAccountResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
         self.authority
-            .get_account(&actor, &request.into_inner().name)
+            .tenant(&asked.tenant)
+            .and_then(|tenant| self.authority.get_account(&actor, tenant, &asked.name))
             .map(account_response)
             .map_err(|refusal| self.refuse(&refusal))
     }
@@ -337,15 +469,18 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
     ) -> Answer<v1::ServiceAccountResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
+        let tenant = asked.tenant;
         let create = CreateAccount {
             request_id: asked.request_id,
             name: asked.name,
             description: asked.description,
-            scopes: asked.scopes.into_iter().map(scope_in).collect(),
         };
-        self.blocking(move |authority| authority.create_account(&actor, create))
-            .await
-            .map(account_response)
+        self.blocking(move |authority| {
+            let tenant = authority.tenant(&tenant)?;
+            authority.create_account(&actor, tenant, create)
+        })
+        .await
+        .map(account_response)
     }
 
     async fn update_service_account(
@@ -354,15 +489,18 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
     ) -> Answer<v1::ServiceAccountResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let name = asked.name;
+        let (tenant, name) = (asked.tenant, asked.name);
         let update = UpdateAccount {
             request_id: asked.request_id,
             description: asked.description,
             expected_revision: asked.expected_revision,
         };
-        self.blocking(move |authority| authority.update_account(&actor, &name, update))
-            .await
-            .map(account_response)
+        self.blocking(move |authority| {
+            let tenant = authority.tenant(&tenant)?;
+            authority.update_account(&actor, tenant, &name, update)
+        })
+        .await
+        .map(account_response)
     }
 
     async fn delete_service_account(
@@ -371,13 +509,16 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
     ) -> Answer<v1::DeleteServiceAccountResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let name = asked.name;
+        let (tenant, name) = (asked.tenant, asked.name);
         let change = Change {
             request_id: asked.request_id,
             expected_revision: asked.expected_revision,
         };
         let deleted = self
-            .blocking(move |authority| authority.delete_account(&actor, &name, change))
+            .blocking(move |authority| {
+                let tenant = authority.tenant(&tenant)?;
+                authority.delete_account(&actor, tenant, &name, change)
+            })
             .await?;
         Ok(Response::new(v1::DeleteServiceAccountResponse {
             name: deleted.name,
@@ -399,42 +540,15 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         self.status_change(request, false).await
     }
 
-    async fn get_scopes(
-        &self,
-        request: Request<v1::GetScopesRequest>,
-    ) -> Answer<v1::ScopesResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        self.authority
-            .get_scopes(&actor, &request.into_inner().name)
-            .map(|scopes| Response::new(scopes_out(scopes)))
-            .map_err(|refusal| self.refuse(&refusal))
-    }
-
-    async fn set_scopes(
-        &self,
-        request: Request<v1::SetScopesRequest>,
-    ) -> Answer<v1::ScopesResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let asked = request.into_inner();
-        let name = asked.name;
-        let set = SetScopes {
-            request_id: asked.request_id,
-            scopes: asked.scopes.into_iter().map(scope_in).collect(),
-            expected_revision: asked.expected_revision,
-            revoke_tokens: asked.revoke_tokens,
-        };
-        self.blocking(move |authority| authority.set_scopes(&actor, &name, set))
-            .await
-            .map(|scopes| Response::new(scopes_out(scopes)))
-    }
-
     async fn list_access_keys(
         &self,
         request: Request<v1::ListAccessKeysRequest>,
     ) -> Answer<v1::ListAccessKeysResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
         self.authority
-            .list_keys(&actor, &request.into_inner().name)
+            .tenant(&asked.tenant)
+            .and_then(|tenant| self.authority.list_keys(&actor, tenant, &asked.name))
             .map(|keys| {
                 Response::new(v1::ListAccessKeysResponse {
                     keys: keys.into_iter().map(key_out).collect(),
@@ -449,13 +563,16 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
     ) -> Answer<v1::CreateAccessKeyResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let name = asked.name;
+        let (tenant, name) = (asked.tenant, asked.name);
         let create = CreateKey {
             request_id: asked.request_id,
             expires_at: asked.expires_at,
         };
         let created = self
-            .blocking(move |authority| authority.create_key(&actor, &name, create))
+            .blocking(move |authority| {
+                let tenant = authority.tenant(&tenant)?;
+                authority.create_key(&actor, tenant, &name, create)
+            })
             .await?;
         Ok(Response::new(v1::CreateAccessKeyResponse {
             key: Some(key_out(created.key.clone())),
@@ -469,13 +586,16 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
     ) -> Answer<v1::DeleteAccessKeyResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let (name, access_key) = (asked.name, asked.access_key);
+        let (tenant, name, access_key) = (asked.tenant, asked.name, asked.access_key);
         let change = Change {
             request_id: asked.request_id,
             expected_revision: asked.expected_revision,
         };
         let deleted = self
-            .blocking(move |authority| authority.delete_key(&actor, &name, &access_key, change))
+            .blocking(move |authority| {
+                let tenant = authority.tenant(&tenant)?;
+                authority.delete_key(&actor, tenant, &name, &access_key, change)
+            })
             .await?;
         Ok(Response::new(v1::DeleteAccessKeyResponse {
             access_key: deleted.access_key,
@@ -492,15 +612,187 @@ impl Served {
     ) -> Answer<v1::ServiceAccountResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let name = asked.name;
+        let (tenant, name) = (asked.tenant, asked.name);
         let change = Change {
             request_id: asked.request_id,
             expected_revision: asked.expected_revision,
         };
         self.blocking(move |authority| {
-            authority.set_account_status(&actor, &name, suspended, change)
+            let tenant = authority.tenant(&tenant)?;
+            authority.set_account_status(&actor, tenant, &name, suspended, change)
         })
         .await
         .map(account_response)
+    }
+}
+
+#[tonic::async_trait]
+impl v1::attestation_service_server::AttestationService for Served {
+    async fn list_authorities(
+        &self,
+        request: Request<v1::ListAuthoritiesRequest>,
+    ) -> Answer<v1::ListAuthoritiesResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let size = (asked.page_size > 0).then_some(asked.page_size as usize);
+        self.authority
+            .list_authorities(
+                &actor,
+                tenant_of(asked.tenant).as_deref(),
+                size,
+                Some(&asked.page_token),
+            )
+            .map(|listed| {
+                Response::new(v1::ListAuthoritiesResponse {
+                    authorities: listed.authorities.into_iter().map(authority_out).collect(),
+                    revision: listed.revision,
+                    next_page_token: listed.next_page_token,
+                })
+            })
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn get_authority(
+        &self,
+        request: Request<v1::GetAuthorityRequest>,
+    ) -> Answer<v1::GetAuthorityResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        self.authority
+            .get_authority(&actor, &asked.id, tenant_of(asked.tenant).as_deref())
+            .map(|got| {
+                Response::new(v1::GetAuthorityResponse {
+                    authority: Some(authority_out(got.authority)),
+                    revision: got.revision,
+                })
+            })
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn set_authority(
+        &self,
+        request: Request<v1::SetAuthorityRequest>,
+    ) -> Answer<v1::AuthorityResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let id = asked.id;
+        let set = SetAuthority {
+            authority: authority_in(asked.authority)?,
+            tenant: tenant_of(asked.tenant),
+            expected_revision: asked.expected_revision,
+            allow_widen: asked.allow_widen,
+            idempotency_key: key_of(asked.idempotency_key),
+        };
+        self.blocking(move |authority| authority.set_authority(&actor, &id, set))
+            .await
+            .map(authority_answer)
+    }
+
+    async fn disable_authority(
+        &self,
+        request: Request<v1::AuthorityStateRequest>,
+    ) -> Answer<v1::AuthorityResponse> {
+        self.authority_state(request, false).await
+    }
+
+    async fn enable_authority(
+        &self,
+        request: Request<v1::AuthorityStateRequest>,
+    ) -> Answer<v1::AuthorityResponse> {
+        self.authority_state(request, true).await
+    }
+
+    async fn retire_authority(
+        &self,
+        request: Request<v1::RetireAuthorityRequest>,
+    ) -> Answer<v1::AuthorityResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let id = asked.id;
+        let retire = RetireAuthority {
+            tenant: tenant_of(asked.tenant),
+            release: asked.release,
+            allow_widen: asked.allow_widen,
+            expected_revision: asked.expected_revision,
+            idempotency_key: key_of(asked.idempotency_key),
+        };
+        self.blocking(move |authority| authority.retire_authority(&actor, &id, retire))
+            .await
+            .map(authority_answer)
+    }
+
+    async fn export_authorities(
+        &self,
+        request: Request<v1::ExportAuthoritiesRequest>,
+    ) -> Answer<v1::AuthoritiesDocument> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let tenant = tenant_of(request.into_inner().tenant);
+        self.authority
+            .export_authorities(&actor, tenant.as_deref())
+            .map(|document| Response::new(document_out(document)))
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn apply_authorities(
+        &self,
+        request: Request<v1::ApplyAuthoritiesRequest>,
+    ) -> Answer<v1::ApplyAuthoritiesResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let document = asked
+            .document
+            .ok_or_else(|| Status::invalid_argument("the request carries no document"))?;
+        let apply = ApplyAuthorities {
+            document: AuthoritiesDocument {
+                version: document.version,
+                owner: document.owner,
+                revision: document.revision,
+                authorities: document
+                    .authorities
+                    .into_iter()
+                    .map(|authority| authority_in(Some(authority)))
+                    .collect::<Result<_, _>>()?,
+            },
+            tenant: tenant_of(asked.tenant),
+            prune: asked.prune,
+            dry_run: asked.dry_run,
+            allow_widen: asked.allow_widen,
+            idempotency_key: key_of(asked.idempotency_key),
+        };
+        let applied = self
+            .blocking(move |authority| authority.apply_authorities(&actor, apply))
+            .await?;
+        Ok(Response::new(v1::ApplyAuthoritiesResponse {
+            answer: Some(answer_out(applied.answer)),
+            changes: applied
+                .changes
+                .into_iter()
+                .map(|change| v1::AuthorityChange {
+                    id: change.id,
+                    action: change.action,
+                })
+                .collect(),
+            prefixes: applied.prefixes.into_iter().map(prefix_out).collect(),
+        }))
+    }
+}
+
+impl Served {
+    async fn authority_state(
+        &self,
+        request: Request<v1::AuthorityStateRequest>,
+        enable: bool,
+    ) -> Answer<v1::AuthorityResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let id = asked.id;
+        let change = StateChange {
+            tenant: tenant_of(asked.tenant),
+            expected_revision: asked.expected_revision,
+            idempotency_key: key_of(asked.idempotency_key),
+        };
+        self.blocking(move |authority| authority.set_authority_state(&actor, &id, enable, change))
+            .await
+            .map(authority_answer)
     }
 }

@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-authority-plane"
-description = "The Permguard authority plane: service accounts, access keys and the tokens every Plane verifies."
+description = "The Permguard authority plane: trusted authorities, the rights table, service accounts and the tokens every Plane verifies."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -37,9 +37,14 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
+# The attestations at `/token`: chains, name constraints and CRLs verified by the Authority Plane
+# itself, with the `ring` rustls already links (`verify`).
+x509-parser = { workspace = true, features = ["verify"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+# Certificate authorities and attestations made for the tests.
+rcgen.workspace = true
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # A ring that signs, for the whole Authority the tests compose.

@@ -50,6 +50,8 @@ base64.workspace = true
 permguard-core.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
 # Certificate-bound tokens (iteration 06, D16): a PKI of the test's own, and the certificate's
-# thumbprint the token must name.
+# thumbprint the token must name; the rights table the attested workload's entry is seeded in,
+# offline, as `authority rights bootstrap` writes one.
+permguard-authority-plane.workspace = true
 rcgen.workspace = true
 ring.workspace = true

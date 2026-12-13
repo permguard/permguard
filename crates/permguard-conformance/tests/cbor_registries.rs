@@ -633,19 +633,21 @@ fn head_statement_samples() -> Vec<Sample> {
 fn authority_samples() -> Vec<Sample> {
     use permguard_authority_plane::accounts::files::AccountRecord;
     use permguard_authority_plane::accounts::{AccessKey, Account, Status};
+    use permguard_authority_plane::state::files::Change;
     use permguard_authority_plane::tokens::files::{TokenTransition, kinds};
     use permguard_core::authz::{AuthorizationDetail, Selector};
+    use permguard_core::identifier::Tenant;
     use permguard_host::operations::journal::OperationId;
 
-    let scope = AuthorizationDetail {
+    let detail = AuthorizationDetail {
         actions: ["decision.evaluate".to_owned()].into_iter().collect(),
         selector: Selector::parse("plane/data/*").expect("a selector"),
     };
     let account = Account {
+        tenant: Tenant::Application,
         name: "billing".to_owned(),
         description: "the billing service".to_owned(),
         status: Status::Active,
-        scopes: vec![scope.clone()],
         keys: vec![
             AccessKey {
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
@@ -665,6 +667,7 @@ fn authority_samples() -> Vec<Sample> {
         revision: 1,
     };
     let held = AccountRecord {
+        tenant: Tenant::Application,
         name: "billing".to_owned(),
         revision: 1,
         at: 1_800_000_000,
@@ -673,6 +676,7 @@ fn authority_samples() -> Vec<Sample> {
         account: Some(account),
     };
     let deleted = AccountRecord {
+        tenant: Tenant::Application,
         name: "billing".to_owned(),
         revision: 2,
         at: 1_800_000_100,
@@ -697,10 +701,28 @@ fn authority_samples() -> Vec<Sample> {
     issued.list_id = Some(ZONE_ID);
     issued.index = Some(424_242);
     issued.jti = Some(SCOPE_ID);
-    issued.account = Some("billing".to_owned());
+    issued.subject = Some(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+            .to_owned(),
+    );
     issued.access_key = Some("pgak_AAAAAAAAAAAAAAAAAAAA".to_owned());
-    issued.scopes = Some(vec![scope]);
+    issued.details = Some(vec![detail.clone()]);
     issued.expires_at = Some(1_800_003_600);
+    issued.audience =
+        Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
+    let mut attested = at(TokenTransition::new(kinds::TOKEN_ISSUE), 3);
+    attested.list_id = Some(ZONE_ID);
+    attested.index = Some(7);
+    attested.jti = Some(HOST_ID);
+    attested.subject = Some("permguard://acme.com/global/eu-west-1/application/orders".to_owned());
+    attested.details = Some(vec![detail]);
+    attested.expires_at = Some(1_800_000_600);
+    attested.audience =
+        Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
+    attested.authority = Some("platform/acme-ca".to_owned());
+    attested.anchor = Some("4f1c".repeat(16));
+    attested.certificate = Some(THUMBPRINT_A.to_owned());
+    attested.key = Some(THUMBPRINT_B.to_owned());
     let mut revoked = at(TokenTransition::new(kinds::TOKEN_STATUS), 3);
     revoked.jti = Some(SCOPE_ID);
     revoked.status = Some(1);
@@ -714,6 +736,8 @@ fn authority_samples() -> Vec<Sample> {
         }))
     };
     let encoded = |transition: &TokenTransition| transition.encode().expect("encodes");
+    let state_decoder =
+        || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Change::decode(bytes)))) };
     vec![
         sample(
             "account_record",
@@ -721,7 +745,6 @@ fn authority_samples() -> Vec<Sample> {
             &[
                 "account_record.operation_id",
                 "account_record.description",
-                "account_record.scopes",
                 "account_record.keys",
                 "account_record.created_at",
                 "access_key.expires_at",
@@ -747,10 +770,29 @@ fn authority_samples() -> Vec<Sample> {
                 "token_transition.list_id",
                 "token_transition.index",
                 "token_transition.jti",
-                "token_transition.account",
+                "token_transition.subject",
                 "token_transition.access_key",
-                "token_transition.scopes",
+                "token_transition.details",
                 "token_transition.expires_at",
+                "token_transition.audience",
+            ],
+            token_decoder(),
+        ),
+        sample(
+            "token_transition",
+            encoded(&attested),
+            &[
+                "token_transition.list_id",
+                "token_transition.index",
+                "token_transition.jti",
+                "token_transition.subject",
+                "token_transition.details",
+                "token_transition.expires_at",
+                "token_transition.audience",
+                "token_transition.authority",
+                "token_transition.anchor",
+                "token_transition.certificate",
+                "token_transition.key",
             ],
             token_decoder(),
         ),
@@ -771,6 +813,42 @@ fn authority_samples() -> Vec<Sample> {
             token_decoder(),
         ),
         sample("token_transition", encoded(&bare), &[], token_decoder()),
+        sample(
+            "state_change",
+            Change {
+                revision: 2,
+                at: 1_800_000_000,
+                by: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario"
+                    .to_owned(),
+                operation_id: Some(OperationId::from_bytes(HOST_ID)),
+                items: vec![
+                    (
+                        "platform/acme-ca".to_owned(),
+                        "platform".to_owned(),
+                        Some(br#"{"id":"acme-ca"}"#.to_vec()),
+                    ),
+                    ("platform/legacy-ca".to_owned(), "platform".to_owned(), None),
+                ],
+            }
+            .encode()
+            .expect("encodes"),
+            &["state_change.operation_id", "state_item.value"],
+            state_decoder(),
+        ),
+        sample(
+            "state_change",
+            Change {
+                revision: 3,
+                at: 1_800_000_100,
+                by: "admin".to_owned(),
+                operation_id: None,
+                items: Vec::new(),
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            state_decoder(),
+        ),
     ]
 }
 

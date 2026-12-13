@@ -33,7 +33,9 @@
 //! ├── tls/ca.{pem,key}                      a local authority
 //! ├── tls/ca.crl                            its revocation list, revoking nothing yet
 //! ├── tls/server.{pem,key}                  for localhost, signed by it
-//! └── tls/client.{pem,key}                  what an operator presents to the administrative surface
+//! ├── tls/client.{pem,key}                  what an operator presents to the administrative surface
+//! └── tls/authority-plane.{pem,key}         the Authority Plane's own attestation, when it runs here
+//!                                           and none is configured: URI SAN [`DEVELOPMENT_AUTHORITY_PLANE`]
 //! ```
 //!
 //! A realm hosts the same `operations/` subsystem under `realms/<name>/operations/`, and — when it
@@ -67,6 +69,14 @@ const SECRET_BYTES: usize = 32;
 /// A year: long enough not to interrupt development, short enough that one which escaped into
 /// something real expires rather than lingering.
 const CERTIFICATE_DAYS: i64 = 365;
+
+/// The identifier the Authority Plane's attestation names when provisioning makes it: the trust
+/// domain `localhost`, the partition `global`, the region `local`.
+pub const DEVELOPMENT_AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+
+/// Where provisioning writes the Authority Plane's own attestation, below the volume's `tls/`.
+pub const AUTHORITY_PLANE_ATTESTATION: (&str, &str) =
+    ("authority-plane.pem", "authority-plane.key");
 
 /// What a run needs, and where it lives.
 #[derive(Debug, Clone)]
@@ -173,9 +183,32 @@ pub fn prepare(config: &Config) -> Result<()> {
     }
 
     prepare_secrets(config, &volume)?;
-    prepare_certificates(config, &volume)?;
+    let attestation = authority_attestation_wanted(config)?;
+    prepare_certificates(config, &volume, attestation)?;
+    if attestation {
+        prepare_authority_attestation(&volume)?;
+    }
 
     Ok(())
+}
+
+/// Whether the Authority Plane runs in this process with no attestation of its own configured:
+/// provisioning then makes it one, so it knows its identifier.
+fn authority_attestation_wanted(config: &Config) -> Result<bool> {
+    let hosted = config
+        .setting(permguard_core::config::SETTING_RUNTIME_PLANES)
+        .is_none_or(|planes| {
+            planes
+                .split(',')
+                .map(str::trim)
+                .any(|plane| plane == "authority")
+        });
+    Ok(hosted
+        && permguard_core::planes::settings::plane_attestation(
+            config,
+            permguard_core::planes::settings::PlaneSettingKeys::AUTHORITY,
+        )?
+        .is_none())
 }
 
 /// Writes the secrets the configuration names and the store does not have.
@@ -283,14 +316,14 @@ fn generate_secret(path: &Path, reference: &str) -> Result<()> {
 ///
 /// Either every piece is generated together or none is: a server certificate signed by an authority
 /// that has since been regenerated verifies against nothing, and half a set is worse than none.
-fn prepare_certificates(config: &Config, volume: &Volume) -> Result<()> {
+fn prepare_certificates(config: &Config, volume: &Volume, attestation: bool) -> Result<()> {
     let wanted = [
         config.public_tls(),
         config.admin_tls(),
         config.telemetry_tls(),
     ];
 
-    if wanted.iter().all(Option::is_none) {
+    if wanted.iter().all(Option::is_none) && !attestation {
         return Ok(());
     }
 
@@ -332,6 +365,66 @@ fn prepare_certificates(config: &Config, volume: &Volume) -> Result<()> {
     Ok(())
 }
 
+/// The local authority's description: the same at every start, so its key read back signs as it
+/// did.
+fn authority_params() -> Result<rcgen::CertificateParams> {
+    let mut params = rcgen::CertificateParams::new(Vec::new())
+        .context("describing the local certificate authority")?;
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.distinguished_name.push(
+        rcgen::DnType::CommonName,
+        "permguard local development authority",
+    );
+    Ok(params)
+}
+
+/// Writes the Authority Plane's own attestation, signed by the local authority, when the volume
+/// holds none: its one URI SAN [`DEVELOPMENT_AUTHORITY_PLANE`], for client and server use.
+fn prepare_authority_attestation(volume: &Volume) -> Result<()> {
+    let tls = volume.tls();
+    let (certificate_path, key_path) = (
+        tls.join(AUTHORITY_PLANE_ATTESTATION.0),
+        tls.join(AUTHORITY_PLANE_ATTESTATION.1),
+    );
+    if certificate_path.exists() && key_path.exists() {
+        return Ok(());
+    }
+    let authority_key = rcgen::KeyPair::from_pem(
+        &fs::read_to_string(tls.join("ca.key"))
+            .with_context(|| format!("reading {}", tls.join("ca.key").display()))?,
+    )
+    .context("reading the local authority's key")?;
+    let authority_params = authority_params()?;
+    let issuer = rcgen::Issuer::from_params(&authority_params, &authority_key);
+    let mut params =
+        rcgen::CertificateParams::new(Vec::new()).context("describing the attestation")?;
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "authority-plane");
+    params.subject_alt_names = vec![rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(DEVELOPMENT_AUTHORITY_PLANE)
+            .context("the development identifier")?,
+    )];
+    params.extended_key_usages = vec![
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+    ];
+    let key = rcgen::KeyPair::generate().context("generating the attestation key")?;
+    let certificate = params
+        .signed_by(&key, &issuer)
+        .context("signing the attestation")?;
+    write_public(&certificate_path, certificate.pem().as_bytes())?;
+    write_private(&key_path, key.serialize_pem().as_bytes())?;
+    info!(
+        event.name = "provision.authority_attestation",
+        component = COMPONENT,
+        path = %certificate_path.display(),
+        identifier = DEVELOPMENT_AUTHORITY_PLANE,
+        "generated the Authority Plane's own attestation, signed by the local authority"
+    );
+    Ok(())
+}
+
 /// Issues the authority and the two certificates it signs.
 fn issue(
     authority: &(PathBuf, PathBuf),
@@ -339,13 +432,7 @@ fn issue(
     client: &(PathBuf, PathBuf),
     revocations: &Path,
 ) -> Result<()> {
-    let mut authority_params = rcgen::CertificateParams::new(Vec::new())
-        .context("describing the local certificate authority")?;
-    authority_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    authority_params.distinguished_name.push(
-        rcgen::DnType::CommonName,
-        "permguard local development authority",
-    );
+    let authority_params = authority_params()?;
 
     let authority_key = rcgen::KeyPair::generate().context("generating the authority key")?;
     let authority_certificate = authority_params

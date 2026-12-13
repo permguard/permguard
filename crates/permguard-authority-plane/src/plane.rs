@@ -10,21 +10,78 @@
 //! | signs `AccessTokenV1`              | `Signer<AccessTokenV1>`          | the token endpoint, the keys |
 //! | signs `StatusListTokenV1`          | `Signer<StatusListTokenV1>`      | the status lists            |
 //! | audit schema [`AuthorityAudit`]    | `AuditHandle<AuthorityAudit>`    | tokens issued and refused   |
-//! | mutates `authority.accounts`, `authority.tokens` | `MutationHandle`   | every change                |
+//! | mutates `authority.accounts`, `authority.tokens`, `authority.authorities` | `MutationHandle` | every change |
 //! | feeds the token trust              | `AuthorityTrust`                 | this Host's verification    |
+//!
+//! The Authority Plane knows who it is from its own attestation, `authorityPlane.attestation`:
+//! the one URI SAN of its certificate is its identifier, whose trust domain and partition are
+//! everything it governs. In development, with `autogenerate`, provisioning makes it one when none
+//! is configured.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
+use permguard_core::identifier::{Identifier, Kind};
 use permguard_core::planes::discovery::{PlaneId, plane_http_base};
 use permguard_core::planes::settings::{
-    SETTING_AUTHORITY_AUDIENCE, SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_URL,
+    PlaneSettingKeys, SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_URL, plane_attestation,
 };
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{AccessTokenV1, Declaration, StatusListTokenV1};
 
+use crate::authorities::{self, Trusted};
 use crate::authority::{Authority, AuthorityAudit, Parts};
+use crate::issuing::Issuing;
+use crate::rights::{self, Entry};
+use crate::state::{self, Table};
 use crate::{accounts, admin, tokens};
+
+/// Where provisioning writes the Authority Plane's own attestation in development, below the
+/// working directory, when none is configured.
+pub const DEVELOPMENT_ATTESTATION: &str = "tls/authority-plane.pem";
+
+/// The Authority Plane's own identifier: the one URI SAN of its attestation's certificate, of the
+/// kind `authority-plane`. Refused, naming the setting, when there is none, or it says something
+/// else.
+pub fn own_identifier(config: &permguard_core::Config) -> Result<Identifier, String> {
+    let certificate = match plane_attestation(config, PlaneSettingKeys::AUTHORITY)
+        .map_err(|error| format!("{error:#}"))?
+    {
+        Some(permguard_core::attestation::Attestation::Files { cert, .. }) => config.resolve(cert),
+        Some(permguard_core::attestation::Attestation::Spiffe { .. }) => {
+            return Err(
+                "the Authority Plane's attestation is an SVID: its identifier is what an \
+                 authority's mapping gives it, which this release does not read; give it a \
+                 certificate (authorityPlane.attestation.cert and .key)"
+                    .to_owned(),
+            );
+        }
+        None if config.autogenerate() => config.working_dir().join(DEVELOPMENT_ATTESTATION),
+        None => {
+            return Err(
+                "the Authority Plane has no attestation: give it a certificate whose one URI SAN \
+                 is its identifier, `permguard://{org}/{partition}/{region}/authority-plane` \
+                 (authorityPlane.attestation.cert and .key)"
+                    .to_owned(),
+            );
+        }
+    };
+    let pem = std::fs::read_to_string(&certificate)
+        .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
+    let der = crate::x509::pem_certificates(&pem)
+        .map_err(|why| format!("{}: {why}", certificate.display()))?;
+    let uri =
+        crate::x509::uri_of(&der[0]).map_err(|why| format!("{}: {why}", certificate.display()))?;
+    let identifier = Identifier::parse(&uri)
+        .map_err(|error| format!("{}: its URI SAN {error}", certificate.display()))?;
+    if identifier.kind() != Kind::AuthorityPlane || identifier.tenant().is_some() {
+        return Err(format!(
+            "{}: its URI SAN `{identifier}` is not an Authority Plane's identifier",
+            certificate.display()
+        ));
+    }
+    Ok(identifier)
+}
 
 /// How often the lists are signed again and handed to this Host: well within their `ttl`.
 const FEED_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -76,6 +133,8 @@ pub struct AuthorityStores {
     pub accounts: Arc<dyn accounts::AccountStore>,
     pub tokens: Arc<dyn tokens::TokenStore>,
     pub marks: Arc<dyn crate::marks::MarkStore>,
+    pub rights: Arc<dyn Table<Entry>>,
+    pub authorities: Arc<dyn Table<Trusted>>,
     /// The database the three are kept in: what a start completes of the tokens reads the
     /// accounts and writes the tokens in one of its units, so an instance that changes them
     /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
@@ -113,6 +172,13 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         );
         return None;
     };
+    let own = match own_identifier(config) {
+        Ok(own) => own,
+        Err(error) => {
+            fail("it does not know its identifier", &error);
+            return None;
+        }
+    };
     // On a shared backend the composition hands the stores over; on files they are this Plane's
     // directory of the volume. Either way the administrator's first secret and an offline mark
     // are files of this instance, beside its configuration (decision X105).
@@ -148,27 +214,51 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         .ok()
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
-    let (accounts, registry): (Arc<dyn accounts::AccountStore>, Arc<dyn tokens::TokenStore>) =
-        match &shared {
-            Some(stores) => (Arc::clone(&stores.accounts), Arc::clone(&stores.tokens)),
-            None => {
-                let accounts = match accounts::files::FileAccounts::open(&dir, options) {
-                    Ok((opened, _)) => opened,
-                    Err(error) => {
-                        fail("its accounts do not open", &error);
-                        return None;
-                    }
-                };
-                let registry = match tokens::files::FileTokens::open(&dir, options) {
-                    Ok((opened, _)) => opened,
-                    Err(error) => {
-                        fail("its tokens do not open", &error);
-                        return None;
-                    }
-                };
-                (accounts as _, registry as _)
+    let authority_mutations = registration
+        .mutations(authorities::DOMAIN)
+        .ok()
+        .flatten()
+        .map(|handle| handle.in_subsystem(crate::PLANE));
+    type Stores = (
+        Arc<dyn accounts::AccountStore>,
+        Arc<dyn tokens::TokenStore>,
+        Arc<dyn Table<Entry>>,
+        Arc<dyn Table<Trusted>>,
+    );
+    let (accounts, registry, rights_table, trusted): Stores = match &shared {
+        Some(stores) => (
+            Arc::clone(&stores.accounts),
+            Arc::clone(&stores.tokens),
+            Arc::clone(&stores.rights),
+            Arc::clone(&stores.authorities),
+        ),
+        None => {
+            let opened = (|| {
+                let accounts = accounts::files::FileAccounts::open(&dir, options)
+                    .map_err(|error| format!("its accounts do not open: {error}"))?
+                    .0;
+                let registry = tokens::files::FileTokens::open(&dir, options)
+                    .map_err(|error| format!("its tokens do not open: {error}"))?
+                    .0;
+                let rights =
+                    state::files::FileTable::<Entry>::open(&dir, rights::DIRECTORY, options)
+                        .map_err(|error| format!("its rights do not open: {error}"))?
+                        .0;
+                let trusted =
+                    state::files::FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, options)
+                        .map_err(|error| format!("its authorities do not open: {error}"))?
+                        .0;
+                Ok::<Stores, String>((accounts as _, registry as _, rights as _, trusted as _))
+            })();
+            match opened {
+                Ok(opened) => opened,
+                Err(error) => {
+                    fail("its state does not open", &error);
+                    return None;
+                }
             }
-        };
+        }
+    };
     // A change a crash left open is committed or failed before anything reads the state.
     if let Some(handle) = &accounts_mutations
         && let Err(error) = handle.recover(&accounts::Recovering(&*accounts))
@@ -184,6 +274,18 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     {
         fail(
             "the token revocations a crash left open do not resolve",
+            &error,
+        );
+        return None;
+    }
+    if let Some(handle) = &authority_mutations
+        && let Err(error) = handle.recover(&state::Recovering {
+            domain: authorities::DOMAIN,
+            table: &*trusted,
+        })
+    {
+        fail(
+            "the authorities' changes a crash left open do not resolve",
             &error,
         );
         return None;
@@ -277,18 +379,20 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     }
     let list_signer = registration.signer::<StatusListTokenV1>().ok().flatten();
     let audit = registration.audit::<AuthorityAudit>().ok().flatten();
+    let issuing = match &shared {
+        Some(stores) => Issuing::Database(stores.database.clone()),
+        None => Issuing::volume(),
+    };
     let authority = match Authority::new(Parts {
+        own,
         accounts,
         registry,
+        rights: rights_table,
+        authorities: trusted,
+        issuing,
         tokens: token_signer,
         lists: list_signer,
         issuer: issuer.clone(),
-        audience: config
-            .setting(SETTING_AUTHORITY_AUDIENCE)
-            .map(str::trim)
-            .filter(|audience| !audience.is_empty())
-            .unwrap_or(permguard_host::authz::authority::DEFAULT_AUDIENCE)
-            .to_owned(),
         profile: config.assurance().profile(),
         authorization: registration.authorization(),
         mutations: accounts_mutations,
@@ -305,6 +409,11 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                 }),
         },
         plane_operations,
+        directory: Arc::new(permguard_core::extension::FixedTenants),
+        policy: Arc::new(permguard_core::extension::TenantBound),
+        admission: Arc::new(permguard_core::extension::AdmitAll),
+        platform: None,
+        max_staleness: config.revocation_max_staleness().as_secs(),
     }) {
         Ok(authority) => Arc::new(match &shared {
             Some(stores) => authority.with_outage(stores.outage.clone()),
@@ -346,7 +455,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                 permguard_host::audit::AUDIT_ADMIN_KEY_OFFLINE,
                 permguard_core::Subject::System("offline"),
             )
-            .on("sa:admin")
+            .on("administration/admin")
             .with_facts(&facts);
             // The mark goes once its record is in the trail; a record not written is said, and
             // the next start writes it (BUG-0348).
@@ -392,6 +501,7 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
         .audits::<AuthorityAudit>()
         .mutates(accounts::DOMAIN)
         .mutates(tokens::DOMAIN)
+        .mutates(authorities::DOMAIN)
         .feeds_token_trust()
 }
 
@@ -404,8 +514,8 @@ pub fn dormant(config: &permguard_core::Config) -> bool {
     elsewhere || !listening(config)
 }
 
-/// What the Authority Plane requires of a configuration before the process starts: an issuer, and
-/// TLS for every secret key outside `development`.
+/// What the Authority Plane requires of a configuration before the process starts: an issuer, its
+/// own attestation, and TLS for every secret key outside `development`.
 pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::planes::settings::{
@@ -417,6 +527,12 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
             "the Authority Plane has no issuer: set authority.url, or give it an HTTP listener \
              (authorityPlane.public.http)"
         );
+    }
+    // Who it is, from its attestation: provisioning writes it after this check in development.
+    if !config.autogenerate()
+        && let Err(error) = own_identifier(config)
+    {
+        anyhow::bail!(error);
     }
     // A list naming what no Plane may declare is a typo, refused before anything binds (HX-6).
     permguard_core::planes::settings::authority_operations(config)?;
@@ -646,7 +762,65 @@ mod verifier_tests {
     };
 
     use super::dormancy_tests::config_with;
-    use super::startup_check;
+    use super::{own_identifier, startup_check};
+
+    /// An attestation of `uri` on disk, signed by a CA of the tests: the certificate's path and
+    /// its key's, as settings.
+    fn attestation(tag: &str, uri: &str) -> [(&'static str, String); 2] {
+        let root = std::env::temp_dir().join(format!(
+            "pg-authority-attestation-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch");
+        let ca = crate::x509::testing::Ca::new("acme CA", None);
+        let (der, key) = ca.attest(uri);
+        let pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.encode(&der)
+            }
+        );
+        std::fs::write(root.join("ap.pem"), pem).expect("written");
+        std::fs::write(root.join("ap.key"), key.serialize_pem()).expect("written");
+        let keys = permguard_core::planes::settings::AUTHORITY_ATTESTATION;
+        [
+            (keys.cert, root.join("ap.pem").display().to_string()),
+            (keys.key, root.join("ap.key").display().to_string()),
+        ]
+    }
+
+    /// The Authority Plane's identifier is the one URI SAN of its attestation, of its kind; with
+    /// none, or another kind's, it does not start.
+    #[test]
+    fn the_authority_plane_knows_its_identifier_from_its_attestation() {
+        const AP: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+        let own = attestation("own", AP);
+        let pairs: Vec<(&str, &str)> = own
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        assert_eq!(
+            own_identifier(&config_with(&pairs))
+                .expect("an identifier")
+                .to_string(),
+            AP
+        );
+        assert!(own_identifier(&config_with(&[])).is_err(), "no attestation");
+        let other = attestation(
+            "other",
+            "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        );
+        let pairs: Vec<(&str, &str)> = other
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        assert!(
+            own_identifier(&config_with(&pairs)).is_err(),
+            "another kind's"
+        );
+    }
 
     const LISTENERS: [(&str, &str); 6] = [
         (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
@@ -659,7 +833,13 @@ mod verifier_tests {
 
     #[test]
     fn a_listener_requiring_a_client_certificate_is_refused_naming_its_setting() {
-        let mut pairs = LISTENERS.to_vec();
+        let own = attestation(
+            "listener",
+            "permguard://acme.com/global/eu-west-1/authority-plane",
+        );
+        let mut listeners = LISTENERS.to_vec();
+        listeners.extend(own.iter().map(|(key, value)| (*key, value.as_str())));
+        let mut pairs = listeners.clone();
         pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA, "tls/ca.pem"));
         let refused = startup_check(&config_with(&pairs)).expect_err("required by default");
         let message = format!("{refused:#}");
@@ -671,6 +851,6 @@ mod verifier_tests {
 
         pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, "optional"));
         startup_check(&config_with(&pairs)).expect("optional keeps the key set open");
-        startup_check(&config_with(&LISTENERS)).expect("no client CA, nothing required");
+        startup_check(&config_with(&listeners)).expect("no client CA, nothing required");
     }
 }

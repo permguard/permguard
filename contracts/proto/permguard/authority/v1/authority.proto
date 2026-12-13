@@ -1,10 +1,11 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-// The Authority Plane, `permguard.authority.v1` (`2-security/8`): its service accounts, their
-// scopes and access keys, the token endpoint, the keys and status lists every Plane verifies a
-// token with, and the tokens it issued; the rights table, the built-in roles and the trusted
-// authorities (`req1-iam-community.md`, Manage the rights, Trust the CA at the Authority Plane).
+// The Authority Plane, `permguard.authority.v1` (`req1-iam-community.md` Authority Plane): the
+// service accounts of each tenant and their access keys, the token endpoint, the keys and status
+// lists every Plane verifies a token with, and the tokens it issued; the rights table, the
+// built-in roles and the trusted authorities (Manage the rights, Trust the CA at the Authority
+// Plane).
 // Every RPC has its REST route on the same listener, `/authority/v1/…`, and answers what that
 // route answers; `contracts/openapi/authority.json` is the REST side.
 //
@@ -20,8 +21,9 @@
 // A call carries its access token as `authorization` metadata, as every Plane's does: `Bearer
 // <token>` on an mTLS listener or for an access key's token, `DPoP <token>` on a TLS listener with
 // the proof of its key as `dpop` metadata (`req1-iam-community.md`, Transport; `common.json`, the
-// `DPoP` scheme); the token endpoint carries the access key and secret key in the request instead,
-// and the keys, the status lists, the metadata and the plane's info and health carry nothing.
+// `DPoP` scheme); the token endpoint carries the access key and secret key in the request, or the
+// attestation the connection's certificate presents, and the keys, the status lists, the metadata
+// and the plane's info and health carry nothing.
 
 syntax = "proto3";
 
@@ -39,7 +41,8 @@ service AuthorityPlane {
 service TokenService {
   // The authorization server metadata (RFC 8414): `/.well-known/oauth-authorization-server`.
   rpc GetMetadata(GetMetadataRequest) returns (GetMetadataResponse);
-  // `POST /authority/v1/token`: a token for an access key and its secret key.
+  // `POST /authority/v1/token`: a token for one destination, for an access key and its secret
+  // key, or for the attestation the connection's client certificate presents (RFC 8705).
   rpc IssueToken(IssueTokenRequest) returns (IssueTokenResponse);
   // `GET /authority/v1/keys`: the `authority.tokens` key set, a JWK set.
   rpc GetKeys(GetKeysRequest) returns (GetKeysResponse);
@@ -47,16 +50,22 @@ service TokenService {
   rpc ListStatusLists(ListStatusListsRequest) returns (ListStatusListsResponse);
   // `GET /authority/v1/status-lists/{id}`: one list, a signed `statuslist+jwt`.
   rpc GetStatusList(GetStatusListRequest) returns (GetStatusListResponse);
-  // `GET /authority/v1/tokens`, under `tokens.read`.
+  // `GET /authority/v1/tokens`, under `tokens.read` on `plane/authority`; or
+  // `GET /authority/v1/tenants/{tenant}/service-accounts/{name}/tokens`, one account's, on
+  // `plane/authority/tenant/<tenant>`.
   rpc ListTokens(ListTokensRequest) returns (ListTokensResponse);
-  // `POST /authority/v1/tokens/{jti}/revoke`, under `tokens.revoke`, or by the token's own
-  // bearer.
+  // `POST /authority/v1/tokens/{jti}/revoke`, under `tokens.revoke` on the tenant its subject
+  // names, or by the token's own bearer.
   rpc RevokeToken(RevokeTokenRequest) returns (RevokeTokenResponse);
 }
 
-// Service accounts, their scopes and their access keys, under `accounts.read` and
-// `accounts.write`.
+// The service accounts of each tenant and their access keys, under `accounts.read` and
+// `accounts.write` on `plane/authority/tenant/<tenant>`, which `plane/authority` covers; REST
+// under `/authority/v1/tenants/{tenant}/service-accounts`. An account holds no scope: its rights
+// are the rights table's.
 service ServiceAccountService {
+  // `GET /authority/v1/service-accounts`: every tenant's the caller reads; or
+  // `GET /authority/v1/tenants/{tenant}/service-accounts`, one tenant's.
   rpc ListServiceAccounts(ListServiceAccountsRequest) returns (ListServiceAccountsResponse);
   rpc GetServiceAccount(GetServiceAccountRequest) returns (ServiceAccountResponse);
   rpc CreateServiceAccount(CreateServiceAccountRequest) returns (ServiceAccountResponse);
@@ -64,8 +73,6 @@ service ServiceAccountService {
   rpc DeleteServiceAccount(DeleteServiceAccountRequest) returns (DeleteServiceAccountResponse);
   rpc SuspendServiceAccount(ServiceAccountStatusRequest) returns (ServiceAccountResponse);
   rpc ResumeServiceAccount(ServiceAccountStatusRequest) returns (ServiceAccountResponse);
-  rpc GetScopes(GetScopesRequest) returns (ScopesResponse);
-  rpc SetScopes(SetScopesRequest) returns (ScopesResponse);
   rpc ListAccessKeys(ListAccessKeysRequest) returns (ListAccessKeysResponse);
   rpc CreateAccessKey(CreateAccessKeyRequest) returns (CreateAccessKeyResponse);
   rpc DeleteAccessKey(DeleteAccessKeyRequest) returns (DeleteAccessKeyResponse);
@@ -195,14 +202,21 @@ message GetMetadataResponse {
 message IssueTokenRequest {
   // `client_credentials`, the only grant of the community edition.
   string grant_type = 1;
-  // The access key, `pgak_…`.
+  // The access key, `pgak_…`; or, for an attestation, the identifier its certificate attests,
+  // its one URI SAN (RFC 8705, `tls_client_auth`).
   string client_id = 2;
-  // The secret key, `pgsk_…`: never logged, never answered.
+  // The secret key, `pgsk_…`: never logged, never answered; empty for an attestation.
   string client_secret = 3;
-  // The operations asked, space separated, narrowing the account's; all of them when empty.
+  // The operations asked, space separated, narrowing what the rights give; all of them when
+  // empty.
   string scope = 4;
-  // Seconds, within the profile's maximum; one hour when absent.
+  // Seconds, within the profile's maximum; ten minutes for a workload, an hour otherwise, when
+  // absent.
   optional uint64 requested_lifetime = 5;
+  // The destination's identifier (RFC 8707): its `aud`; the Authority Plane when empty.
+  string resource = 6;
+  // Elements of the scope type, as JSON (RFC 9396), narrowing what the rights give.
+  string authorization_details = 7;
 }
 
 message IssueTokenResponse {
@@ -210,7 +224,10 @@ message IssueTokenResponse {
   // `Bearer`.
   string token_type = 2;
   uint64 expires_in = 3;
+  // The projection of the elements' actions.
   string scope = 4;
+  // The elements the token carries (RFC 9396, section 7).
+  repeated AuthorizationDetail authorization_details = 5;
 }
 
 message GetKeysRequest {}
@@ -237,29 +254,36 @@ message GetStatusListResponse {
 }
 
 message ListTokensRequest {
-  // A service account's name; every account's tokens when empty.
+  // With `tenant`, one of its service accounts' names: that account's tokens; every token when
+  // both are empty.
   string account = 1;
   // `valid`, `invalid` or `suspended`; every status when empty.
   string status = 2;
+  string tenant = 3;
 }
 
 // One token the Authority Plane issued; never the token itself.
 message TokenSummary {
   string jti = 1;
-  // `sa:<name>`.
+  // Its `sub`: the identifier it was issued to.
   string subject = 2;
-  string account = 3;
-  // The access key it was obtained with.
+  // The tenant its `sub` names; empty for a workload of no tenant.
+  string tenant = 3;
+  // The access key it was obtained with; empty for an attestation.
   string access_key = 4;
-  repeated Scope scopes = 5;
+  // Its `aud`.
+  string audience = 5;
+  repeated AuthorizationDetail authorization_details = 6;
+  // The authority that attested its credential, `<owner>/<id>`; empty for an access key.
+  string authority = 7;
   // RFC 3339.
-  string issued_at = 6;
-  string expires_at = 7;
+  string issued_at = 8;
+  string expires_at = 9;
   // `valid`, `invalid` or `suspended`.
-  string status = 8;
+  string status = 10;
   // The `uri` of the list its status is read in, and its index there.
-  string status_list = 9;
-  uint64 index = 10;
+  string status_list = 11;
+  uint64 index = 12;
 }
 
 message ListTokensResponse {
@@ -275,12 +299,6 @@ message RevokeTokenResponse {
   TokenSummary token = 1;
 }
 
-// One scope: operations on a selector.
-message Scope {
-  repeated string operations = 1;
-  string selector = 2;
-}
-
 // One access key; never its secret.
 message AccessKey {
   // `pgak_…`.
@@ -294,28 +312,35 @@ message AccessKey {
 }
 
 message ServiceAccount {
-  string name = 1;
-  string description = 2;
+  // Its tenant: a name is unique within it.
+  string tenant = 1;
+  string name = 2;
+  // `<authority-plane>/tenants/<tenant>/service-account/<name>`: the `sub` of its tokens.
+  string identifier = 3;
+  string description = 4;
   // `active` or `suspended`.
-  string status = 3;
-  repeated Scope scopes = 4;
-  repeated AccessKey keys = 5;
-  // Whether it is `admin`: never deleted, suspended, or narrowed.
-  bool administrator = 6;
+  string status = 5;
+  repeated AccessKey keys = 6;
+  // Whether it is `administration`'s `admin`: never deleted or suspended.
+  bool administrator = 7;
   // RFC 3339.
-  string created_at = 7;
-  string updated_at = 8;
-  uint64 revision = 9;
+  string created_at = 8;
+  string updated_at = 9;
+  uint64 revision = 10;
 }
 
-message ListServiceAccountsRequest {}
+message ListServiceAccountsRequest {
+  // A tenant: its accounts; every tenant's the caller reads when empty.
+  string tenant = 1;
+}
 
 message ListServiceAccountsResponse {
   repeated ServiceAccount accounts = 1;
 }
 
 message GetServiceAccountRequest {
-  string name = 1;
+  string tenant = 1;
+  string name = 2;
 }
 
 message ServiceAccountResponse {
@@ -324,22 +349,24 @@ message ServiceAccountResponse {
 
 message CreateServiceAccountRequest {
   string request_id = 1;
-  string name = 2;
-  string description = 3;
-  repeated Scope scopes = 4;
+  string tenant = 2;
+  string name = 3;
+  string description = 4;
 }
 
 message UpdateServiceAccountRequest {
   string request_id = 1;
-  string name = 2;
-  string description = 3;
-  optional uint64 expected_revision = 4;
+  string tenant = 2;
+  string name = 3;
+  string description = 4;
+  optional uint64 expected_revision = 5;
 }
 
 message DeleteServiceAccountRequest {
   string request_id = 1;
-  string name = 2;
-  optional uint64 expected_revision = 3;
+  string tenant = 2;
+  string name = 3;
+  optional uint64 expected_revision = 4;
 }
 
 message DeleteServiceAccountResponse {
@@ -350,33 +377,14 @@ message DeleteServiceAccountResponse {
 
 message ServiceAccountStatusRequest {
   string request_id = 1;
-  string name = 2;
-  optional uint64 expected_revision = 3;
-}
-
-message GetScopesRequest {
-  string name = 1;
-}
-
-message SetScopesRequest {
-  string request_id = 1;
-  string name = 2;
-  repeated Scope scopes = 3;
+  string tenant = 2;
+  string name = 3;
   optional uint64 expected_revision = 4;
-  // Whether every live token of the account is revoked; those holding a scope the change removes
-  // are revoked whether or not this is asked.
-  bool revoke_tokens = 5;
-}
-
-message ScopesResponse {
-  string name = 1;
-  repeated Scope scopes = 2;
-  uint64 revision = 3;
-  uint64 tokens_revoked = 4;
 }
 
 message ListAccessKeysRequest {
-  string name = 1;
+  string tenant = 1;
+  string name = 2;
 }
 
 message ListAccessKeysResponse {
@@ -385,9 +393,10 @@ message ListAccessKeysResponse {
 
 message CreateAccessKeyRequest {
   string request_id = 1;
-  string name = 2;
+  string tenant = 2;
+  string name = 3;
   // RFC 3339; the key never expires when absent.
-  optional string expires_at = 3;
+  optional string expires_at = 4;
 }
 
 message CreateAccessKeyResponse {
@@ -398,9 +407,10 @@ message CreateAccessKeyResponse {
 
 message DeleteAccessKeyRequest {
   string request_id = 1;
-  string name = 2;
-  string access_key = 3;
-  optional uint64 expected_revision = 4;
+  string tenant = 2;
+  string name = 3;
+  string access_key = 4;
+  optional uint64 expected_revision = 5;
 }
 
 message DeleteAccessKeyResponse {

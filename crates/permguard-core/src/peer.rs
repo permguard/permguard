@@ -46,6 +46,10 @@ pub struct PeerIdentity {
     /// The SHA-256 of the subject public key info, lowercase hex: the other identifier a mapper
     /// rule may pin, surviving a renewal that keeps the key.
     spki_sha256: Option<String>,
+    /// The chain the peer presented, its certificate first, as DER: what the Authority Plane's
+    /// token endpoint verifies an attestation from (RFC 8705). The handshake proved its first
+    /// certificate's key; whether it chains to a trusted authority is the endpoint's to decide.
+    chain: Vec<Vec<u8>>,
 }
 
 impl PeerIdentity {
@@ -67,7 +71,19 @@ impl PeerIdentity {
             serial: serial.into(),
             san_uris: Vec::new(),
             spki_sha256: None,
+            chain: Vec::new(),
         }
+    }
+
+    /// Adds the chain the peer presented, its certificate first, as DER.
+    pub fn with_chain(mut self, chain: Vec<Vec<u8>>) -> Self {
+        self.chain = chain;
+        self
+    }
+
+    /// The chain the peer presented, its certificate first, as DER; empty when not recorded.
+    pub fn chain(&self) -> &[Vec<u8>] {
+        &self.chain
     }
 
     /// Adds the URI subject alternative names the certificate carries.

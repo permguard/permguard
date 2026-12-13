@@ -4,7 +4,9 @@
 //! Every REST route of every Plane, as the contracts state it, on a running all-in-one
 //! (`2-security/8` Authorization): a route that names a credential refuses nobody `401` before it
 //! reads anything, a body it cannot parse included; a token that does not verify is refused `401`
-//! on every route, the open ones too; and the administrator is never refused for who it is. A
+//! on every route, the open ones too; and the administrator is never refused for who it is: a route
+//! whose operation the built-in `admin` entry gives (`platform-admin`) admits it, any other refuses
+//! its verified token `403`, never `401`. A
 //! route added without authorizing, or one that reads its body before it knows the caller, fails
 //! here. The Host API's routes have the same walk on both bindings in `permguard-server`.
 
@@ -170,8 +172,23 @@ struct Route {
     open: bool,
     /// The token endpoint proves a client by its key, never by a token.
     by_key: bool,
+    /// What the route requires, `a + b` or `a | b`; empty for one that takes no token.
+    operation: String,
     content_type: Option<String>,
     body: Option<String>,
+}
+
+/// Whether the built-in `admin` entry, `platform-admin`, holds what a route requires.
+fn held_by_admin(requires: &str) -> bool {
+    let role = permguard_core::authz::Role::find("platform-admin").expect("a built-in role");
+    let held = |operation: &str| role.operations.contains(&operation.trim());
+    if requires.is_empty() {
+        true
+    } else if requires.contains('|') {
+        requires.split('|').any(held)
+    } else {
+        requires.split('+').all(held)
+    }
 }
 
 fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
@@ -242,6 +259,10 @@ fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
                 plane: endpoint["plane"].as_str().unwrap_or_default().to_owned(),
                 open: endpoint["credential"] == "no",
                 by_key: endpoint["credential"] == "access key and secret key",
+                operation: endpoint["operation"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
                 content_type,
                 body,
             });
@@ -298,25 +319,47 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 .ok_or(format!("no {name} in the key file"))
         };
         let (access_key, secret_key) = (field("access_key:")?, field("secret_key:")?);
-        let issued = Command::new("curl")
-            .args(["-sS", "--max-time", "10", "-u"])
-            .arg(format!("{access_key}:{secret_key}"))
-            .args(["--data", "grant_type=client_credentials"])
-            .arg(format!("http://127.0.0.1:{authority}/authority/v1/token"))
-            .output()
-            .expect("curl runs");
-        let issued = String::from_utf8_lossy(&issued.stdout).into_owned();
-        let token = issued
-            .split_once("\"access_token\":\"")
-            .and_then(|(_, rest)| rest.split_once('"'))
-            .map(|(token, _)| token.to_owned())
-            .ok_or(format!("no token: {issued}"))?;
-        let admin = format!("authorization: Bearer {token}");
+        // One token for each destination, as every client asks it: the Authority Plane's when no
+        // `resource` is named. The Host's own listener serves open routes alone here.
+        let issue = |resource: Option<&str>| {
+            let mut form = "grant_type=client_credentials".to_owned();
+            if let Some(resource) = resource {
+                form.push_str(&format!("&resource={resource}"));
+            }
+            let issued = Command::new("curl")
+                .args(["-sS", "--max-time", "10", "-u"])
+                .arg(format!("{access_key}:{secret_key}"))
+                .args(["--data", &form])
+                .arg(format!("http://127.0.0.1:{authority}/authority/v1/token"))
+                .output()
+                .expect("curl runs");
+            let issued = String::from_utf8_lossy(&issued.stdout).into_owned();
+            issued
+                .split_once("\"access_token\":\"")
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map(|(token, _)| format!("authorization: Bearer {token}"))
+                .ok_or(format!("no token: {issued}"))
+        };
+        let own = issue(None)?;
         let listeners = [
-            ("authority", format!("http://127.0.0.1:{authority}")),
-            ("control", format!("http://127.0.0.1:{control}")),
-            ("data", format!("http://127.0.0.1:{data}")),
-            ("every surface", format!("http://127.0.0.1:{host}")),
+            (
+                "authority",
+                format!("http://127.0.0.1:{authority}"),
+                own.clone(),
+            ),
+            (
+                "control",
+                format!("http://127.0.0.1:{control}"),
+                issue(Some(
+                    "permguard://localhost/global/local/control-plane/local",
+                ))?,
+            ),
+            (
+                "data",
+                format!("http://127.0.0.1:{data}"),
+                issue(Some("permguard://localhost/global/local/data-plane/local"))?,
+            ),
+            ("every surface", format!("http://127.0.0.1:{host}"), own),
         ];
         let contracts =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/openapi");
@@ -333,12 +376,12 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 if route.plane == "host" {
                     continue;
                 }
-                let bases: Vec<&str> = listeners
+                let bases: Vec<(&str, &str)> = listeners
                     .iter()
-                    .filter(|(plane, _)| route.plane == "every surface" || *plane == route.plane)
-                    .map(|(_, base)| base.as_str())
+                    .filter(|(plane, _, _)| route.plane == "every surface" || *plane == route.plane)
+                    .map(|(_, base, admin)| (base.as_str(), admin.as_str()))
                     .collect();
-                for base in bases {
+                for (base, admin) in bases {
                     walked += 1;
                     let url = format!("{base}{}", route.path);
                     let name = format!("{} {} on {base}", route.method, route.path);
@@ -361,7 +404,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                         &["-H", "authorization: Bearer not.a.token"],
                         route.body.as_deref(),
                     );
-                    let (administrator, answered) = with(&["-H", &admin], route.body.as_deref());
+                    let (administrator, answered) = with(&["-H", admin], route.body.as_deref());
                     if forged != 401 {
                         offences.push(format!("{name}: a forged token answered {forged}"));
                     }
@@ -384,7 +427,13 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                             }
                         }
                     }
-                    if !route.by_key && matches!(administrator, 401 | 403) {
+                    if !route.by_key && !held_by_admin(&route.operation) {
+                        if administrator != 403 {
+                            offences.push(format!(
+                                "{name}: an operation the administrator does not hold answered {administrator} {answered}"
+                            ));
+                        }
+                    } else if !route.by_key && matches!(administrator, 401 | 403) {
                         offences.push(format!(
                             "{name}: the administrator answered {administrator} {answered}"
                         ));

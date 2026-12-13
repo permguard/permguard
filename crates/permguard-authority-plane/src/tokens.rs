@@ -15,19 +15,19 @@
 //!
 //! | Rule of the contract                                   | Where                                |
 //! | ------------------------------------------------------ | ------------------------------------ |
-//! | a token expires after it is issued and carries a scope | [`TokenStore::issue`]                |
-//! | an entry is drawn at random among the free ones of the open list, and never drawn again in that list | [`TokenStore::issue`] |
-//! | a list is open until [`OPEN_UNTIL`] of its entries are drawn | [`TokenStore::issue`]          |
+//! | a token expires after it is issued and carries an element | [`TokenStore::issue`]             |
+//! | an entry is drawn from the counter of one of the open lists, and never drawn again in that list | [`TokenStore::issue`] |
+//! | up to [`OPEN_LISTS`] lists are open at once, each until every entry is drawn | [`TokenStore::issue`] |
 //! | `INVALID` is terminal                                  | [`TokenStore::set_status`]           |
 //! | a token is revocable until a clock skew past its expiry | [`TokenStore::set_status`]          |
-//! | a list retires once every token it holds has expired, the open one never, and its tokens are forgotten with it | [`TokenStore::retire_expired`] |
+//! | a list retires once every entry is drawn and every token it holds has expired, an open one never, and its tokens are forgotten with it | [`TokenStore::retire_expired`] |
 //! | the revision rises with every change, never otherwise  | [`TokenStore::revision`]             |
 
 use permguard_core::authz::AuthorizationDetail;
 use permguard_host::identity::record::uuid_text;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
-use permguard_objects::status_list::{ENTRIES, StatusList};
+use permguard_objects::status_list::StatusList;
 
 pub mod files;
 pub mod postgres;
@@ -36,9 +36,9 @@ pub mod suite;
 
 /// The bits per entry of every list.
 pub const BITS: u8 = permguard_host::authz::status_lists::BITS;
-/// A list stays open until half its entries are drawn: a draw at random then takes two tries on
-/// average.
-pub const OPEN_UNTIL: usize = ENTRIES / 2;
+/// How many lists are open at once: tokens issued side by side draw from different lists, so
+/// they do not wait on one counter (`req1-iam-community.md` Rights).
+pub const OPEN_LISTS: usize = 4;
 /// The domain token revocations run in.
 pub const DOMAIN: &str = "authority.tokens";
 
@@ -106,12 +106,26 @@ impl std::fmt::Display for TokenError {
 
 impl std::error::Error for TokenError {}
 
-/// What a token is issued for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a token is issued for, and what it is kept with: what lets one event mark every token
+/// issued under it (`req1-iam-community.md` Revocation).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TokenDraft {
-    pub account: String,
+    /// Its `sub`: the identifier it was issued to.
+    pub subject: String,
+    /// The access key it was obtained with; empty for an attestation.
     pub access_key: String,
-    pub scopes: Vec<AuthorizationDetail>,
+    /// Its `aud`: the one destination it is for.
+    pub audience: String,
+    /// Its `authorization_details`.
+    pub details: Vec<AuthorizationDetail>,
+    /// The authority that attested its credential, `<owner>/<id>`; none for an access key.
+    pub authority: Option<String>,
+    /// The SHA-256 of the anchor the credential chained to, hex.
+    pub anchor: Option<String>,
+    /// The `x5t#S256` of the certificate it was obtained with.
+    pub certificate: Option<String>,
+    /// The RFC 7638 thumbprint of that certificate's key.
+    pub key: Option<String>,
     pub expires_at: u64,
 }
 
@@ -121,12 +135,39 @@ pub struct IssuedToken {
     pub jti: [u8; 16],
     pub list_id: [u8; 16],
     pub index: u64,
-    pub account: String,
+    pub subject: String,
     pub access_key: String,
-    pub scopes: Vec<AuthorizationDetail>,
+    pub audience: String,
+    pub details: Vec<AuthorizationDetail>,
+    pub authority: Option<String>,
+    pub anchor: Option<String>,
+    pub certificate: Option<String>,
+    pub key: Option<String>,
     pub issued_at: u64,
     pub expires_at: u64,
     pub status: u8,
+}
+
+impl IssuedToken {
+    /// The token `jti` of `draft`, at `index` of `list_id`, issued at `now`.
+    pub fn of(draft: TokenDraft, jti: [u8; 16], list_id: [u8; 16], index: u64, now: u64) -> Self {
+        Self {
+            jti,
+            list_id,
+            index,
+            subject: draft.subject,
+            access_key: draft.access_key,
+            audience: draft.audience,
+            details: draft.details,
+            authority: draft.authority,
+            anchor: draft.anchor,
+            certificate: draft.certificate,
+            key: draft.key,
+            issued_at: now,
+            expires_at: draft.expires_at,
+            status: status::VALID,
+        }
+    }
 }
 
 impl IssuedToken {
@@ -182,7 +223,9 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     fn revision(&self) -> Result<u64, TokenError>;
 
     /// Records a token for `draft`, issued at `now`: its `jti` and the list entry its status is
-    /// read from. The list is opened, when needed, in the same change.
+    /// read from, the next of the counter of one of the open lists. A list is opened, when fewer
+    /// than [`OPEN_LISTS`] are, in the same change. Never raises the tokens' revision: issues run
+    /// side by side.
     fn issue(&self, draft: TokenDraft, now: u64) -> Result<IssuedToken, TokenError>;
 
     /// Sets the status of every live token `matches` selects, at `now`, inside the operation
@@ -196,8 +239,8 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
         now: u64,
     ) -> Result<usize, TokenError>;
 
-    /// Retires every list but the open one whose tokens have all expired at `now`, forgetting
-    /// them. Answers the lists retired.
+    /// Retires every list whose entries are all drawn and whose tokens have all expired at
+    /// `now`, forgetting them. Answers the lists retired.
     fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError>;
 
     /// The token `jti` names, while the store holds it.

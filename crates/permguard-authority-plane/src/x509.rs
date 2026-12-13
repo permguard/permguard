@@ -1,0 +1,660 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! An X.509 attestation checked at `/token` (`req1-iam-community.md` Attestation, Exchange it
+//! for a token): the certificate chains to an anchor of the authority, within every validity, its
+//! name constraints holding, not revoked by the authority's CRL, and its one URI SAN the
+//! workload's identifier.
+//!
+//! | Check                     | Rule                                                              |
+//! | ------------------------- | ----------------------------------------------------------------- |
+//! | the end entity            | not a CA; `digitalSignature` when it states a key usage; `clientAuth` when it states an extended key usage |
+//! | the path                  | each issuer a CA, within its dates and `pathlen`, its signature verified, ending at an anchor |
+//! | name constraints          | URI and DNS subtrees, as RFC 5280 4.2.1.10 reads them; any other form refuses the chain |
+//! | critical extensions       | one this verifier does not read refuses the chain                 |
+//! | the CRL                   | signed by the anchor, its `nextUpdate` not passed, the serial not in it |
+//! | the identity              | exactly one URI SAN, an identifier in its canonical form          |
+//!
+//! The verifier is the Authority Plane's own, not `webpki`'s: `webpki` refuses every chain under a
+//! URI name constraint, which is how the domain's CA states the trust domain it attests for.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::identifier::Identifier;
+use sha2::Digest as _;
+use x509_parser::certificate::X509Certificate;
+use x509_parser::extensions::{GeneralName, ParsedExtension};
+use x509_parser::prelude::FromDer as _;
+use x509_parser::public_key::PublicKey;
+use x509_parser::revocation_list::CertificateRevocationList;
+
+/// The most intermediates between an end entity and its anchor.
+const MAX_INTERMEDIATES: usize = 4;
+/// Ed25519's OID, 1.3.101.112.
+const ED25519: &str = "1.3.101.112";
+/// The named curves a key thumbprint is computed for.
+const P256: &str = "1.2.840.10045.3.1.7";
+const P384: &str = "1.3.132.0.34";
+
+/// What a chain proved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proved {
+    /// The end entity's one URI SAN.
+    pub identifier: Identifier,
+    /// `x5t#S256`: the SHA-256 of the end entity's DER, unpadded base64url (RFC 8705).
+    pub certificate: String,
+    /// The RFC 7638 thumbprint of its public key, unpadded base64url: what `cnf.jkt` names for
+    /// the same key.
+    pub key: Option<String>,
+    /// The SHA-256 of the anchor the chain ends at, lower-case hex.
+    pub anchor: String,
+    /// The end entity's `notAfter`, seconds since the epoch.
+    pub not_after: u64,
+}
+
+/// Why a chain was refused: said in the log, never to the caller, who is told `invalid_client`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn refused(why: impl Into<String>) -> Refused {
+    Refused(why.into())
+}
+
+/// The certificates of a PEM text, as DER, in their order.
+pub fn pem_certificates(pem: &str) -> Result<Vec<Vec<u8>>, String> {
+    let mut found = Vec::new();
+    for block in x509_parser::pem::Pem::iter_from_buffer(pem.as_bytes()) {
+        let block = block.map_err(|error| format!("the PEM does not read: {error}"))?;
+        if block.label != "CERTIFICATE" {
+            return Err(format!(
+                "a `{}` block where a certificate is expected",
+                block.label
+            ));
+        }
+        X509Certificate::from_der(&block.contents)
+            .map_err(|error| format!("a certificate does not read: {error}"))?;
+        found.push(block.contents);
+    }
+    if found.is_empty() {
+        return Err("the PEM holds no certificate".to_owned());
+    }
+    Ok(found)
+}
+
+/// The DER of the one CRL a PEM text holds.
+pub fn pem_crl(pem: &str) -> Result<Vec<u8>, String> {
+    let mut blocks = x509_parser::pem::Pem::iter_from_buffer(pem.as_bytes());
+    let block = blocks
+        .next()
+        .ok_or_else(|| "the PEM holds no CRL".to_owned())?
+        .map_err(|error| format!("the PEM does not read: {error}"))?;
+    if block.label != "X509 CRL" || blocks.next().is_some() {
+        return Err("a CRL is one `X509 CRL` block".to_owned());
+    }
+    CertificateRevocationList::from_der(&block.contents)
+        .map_err(|error| format!("the CRL does not read: {error}"))?;
+    Ok(block.contents)
+}
+
+/// Checks that `der` is a CA certificate an authority may hold as its anchor.
+pub fn check_anchor(der: &[u8]) -> Result<(), String> {
+    let (_, certificate) = X509Certificate::from_der(der)
+        .map_err(|error| format!("an anchor does not read: {error}"))?;
+    if !is_ca(&certificate) {
+        return Err(format!(
+            "`{}` is not a CA certificate: an anchor is the certificate of the authority that \
+             signs the attestations",
+            certificate.subject()
+        ));
+    }
+    Ok(())
+}
+
+/// The lower-case hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    permguard_core::encoding::hex(&sha2::Sha256::digest(bytes))
+}
+
+/// The URI SAN a certificate names, when it names exactly one: what the Authority Plane's own
+/// attestation says it is.
+pub fn uri_of(der: &[u8]) -> Result<String, String> {
+    let (_, certificate) = X509Certificate::from_der(der)
+        .map_err(|error| format!("the certificate does not read: {error}"))?;
+    let uris = uris(&certificate).map_err(|refusal| refusal.0)?;
+    match uris.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(format!(
+            "the certificate holds {} URI SANs: an attestation holds exactly one, the workload's \
+             identifier",
+            uris.len()
+        )),
+    }
+}
+
+/// Verifies `chain`, the end entity first and the intermediates the client sent after it,
+/// against `anchors`, at `now`; `crl`, when the authority holds one, revokes by serial.
+pub fn verify(
+    chain: &[Vec<u8>],
+    anchors: &[Vec<u8>],
+    crl: Option<&[u8]>,
+    now: u64,
+) -> Result<Proved, Refused> {
+    let (leaf_der, rest) = chain
+        .split_first()
+        .ok_or_else(|| refused("no certificate"))?;
+    let leaf = parse(leaf_der)?;
+    within_dates(&leaf, now)?;
+    known_critical(&leaf)?;
+    if is_ca(&leaf) {
+        return Err(refused("the end entity is a CA"));
+    }
+    if let Some(usage) = leaf
+        .key_usage()
+        .map_err(|error| refused(format!("its key usage does not read: {error}")))?
+        && !usage.value.digital_signature()
+    {
+        return Err(refused("its key usage does not allow a signature"));
+    }
+    if let Some(usage) = leaf
+        .extended_key_usage()
+        .map_err(|error| refused(format!("its extended key usage does not read: {error}")))?
+        && !(usage.value.client_auth || usage.value.any)
+    {
+        return Err(refused(
+            "its extended key usage does not allow client authentication",
+        ));
+    }
+    let uris = uris(&leaf)?;
+    let [uri] = uris.as_slice() else {
+        return Err(refused(format!(
+            "{} URI SANs: an attestation holds exactly one",
+            uris.len()
+        )));
+    };
+    let identifier = Identifier::parse(uri)
+        .map_err(|error| refused(format!("its URI SAN is not an identifier: {error}")))?;
+    let intermediates = rest
+        .iter()
+        .map(|der| parse(der))
+        .collect::<Result<Vec<_>, _>>()?;
+    let anchors = anchors
+        .iter()
+        .map(|der| parse(der).map(|certificate| (der, certificate)))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // The path, from the end entity up: every certificate below a CA in it is subject to that
+    // CA's constraints.
+    let mut below: Vec<&X509Certificate<'_>> = vec![&leaf];
+    let mut current = &leaf;
+    for depth in 0..=MAX_INTERMEDIATES {
+        if let Some((anchor_der, anchor)) = anchors.iter().find(|(_, anchor)| {
+            anchor.subject().as_raw() == current.issuer().as_raw()
+                && current.verify_signature(Some(anchor.public_key())).is_ok()
+        }) {
+            issuer_holds(anchor, depth, &below, now)?;
+            if let Some(crl) = crl {
+                not_revoked(crl, anchor, &leaf, now)?;
+            }
+            return Ok(Proved {
+                identifier,
+                certificate: URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(leaf_der)),
+                key: key_thumbprint(&leaf),
+                anchor: sha256_hex(anchor_der),
+                not_after: u64::try_from(leaf.validity().not_after.timestamp()).unwrap_or(0),
+            });
+        }
+        let Some(issuer) = intermediates.iter().find(|issuer| {
+            issuer.subject().as_raw() == current.issuer().as_raw()
+                && current.verify_signature(Some(issuer.public_key())).is_ok()
+        }) else {
+            return Err(refused("it chains to no anchor of the authority"));
+        };
+        issuer_holds(issuer, depth, &below, now)?;
+        below.push(issuer);
+        current = issuer;
+    }
+    Err(refused("more intermediates than a chain may hold"))
+}
+
+fn parse(der: &[u8]) -> Result<X509Certificate<'_>, Refused> {
+    X509Certificate::from_der(der)
+        .map(|(_, certificate)| certificate)
+        .map_err(|error| refused(format!("a certificate does not read: {error}")))
+}
+
+/// The constraint `base` states for a name of the URI form when `uri`, of the DNS form otherwise.
+fn constraint_of<'a>(base: &'a GeneralName<'_>, uri: bool) -> Option<&'a str> {
+    match base {
+        GeneralName::URI(constraint) if uri => Some(constraint),
+        GeneralName::DNSName(constraint) if !uri => Some(constraint),
+        _ => None,
+    }
+}
+
+/// What an issuer in the path must be: a CA, within its dates, allowing `depth` intermediates
+/// below it, its name constraints holding for every certificate below it.
+fn issuer_holds(
+    issuer: &X509Certificate<'_>,
+    depth: usize,
+    below: &[&X509Certificate<'_>],
+    now: u64,
+) -> Result<(), Refused> {
+    within_dates(issuer, now)?;
+    known_critical(issuer)?;
+    let constraints = issuer
+        .basic_constraints()
+        .map_err(|error| {
+            refused(format!(
+                "an issuer's basic constraints do not read: {error}"
+            ))
+        })?
+        .filter(|constraints| constraints.value.ca)
+        .ok_or_else(|| refused("an issuer is not a CA"))?;
+    if let Some(limit) = constraints.value.path_len_constraint
+        && depth > limit as usize
+    {
+        return Err(refused("an issuer's path length is exceeded"));
+    }
+    if let Some(usage) = issuer
+        .key_usage()
+        .map_err(|error| refused(format!("an issuer's key usage does not read: {error}")))?
+        && !usage.value.key_cert_sign()
+    {
+        return Err(refused(
+            "an issuer's key usage does not allow signing certificates",
+        ));
+    }
+    if let Some(constraints) = issuer
+        .name_constraints()
+        .map_err(|error| refused(format!("an issuer's name constraints do not read: {error}")))?
+    {
+        let permitted = constraints
+            .value
+            .permitted_subtrees
+            .as_deref()
+            .unwrap_or(&[]);
+        let excluded = constraints
+            .value
+            .excluded_subtrees
+            .as_deref()
+            .unwrap_or(&[]);
+        for subtree in permitted.iter().chain(excluded) {
+            if !matches!(subtree.base, GeneralName::URI(_) | GeneralName::DNSName(_)) {
+                return Err(refused(
+                    "an issuer constrains a name form this verifier does not read",
+                ));
+            }
+        }
+        for certificate in below {
+            for name in names(certificate)? {
+                let (form_uri, host) = match &name {
+                    Name::Uri(host) => (true, host.as_str()),
+                    Name::Dns(host) => (false, host.as_str()),
+                };
+                if excluded
+                    .iter()
+                    .filter_map(|subtree| constraint_of(&subtree.base, form_uri))
+                    .any(|constraint| host_within(host, constraint, form_uri))
+                {
+                    return Err(refused("a name is in an excluded subtree"));
+                }
+                let mut constraining = permitted
+                    .iter()
+                    .filter_map(|subtree| constraint_of(&subtree.base, form_uri))
+                    .peekable();
+                if constraining.peek().is_some()
+                    && !constraining.any(|constraint| host_within(host, constraint, form_uri))
+                {
+                    return Err(refused("a name is outside the permitted subtrees"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// RFC 5280 4.2.1.10: a URI constraint names a host, or with a leading `.` every host below it
+/// and not the host itself; a DNS constraint names the host and every host below it.
+fn host_within(host: &str, constraint: &str, uri: bool) -> bool {
+    let host = host.to_ascii_lowercase();
+    let constraint = constraint.to_ascii_lowercase();
+    if constraint.is_empty() {
+        return true;
+    }
+    match constraint.strip_prefix('.') {
+        Some(below) => host.ends_with(&format!(".{below}")),
+        None if uri => host == constraint,
+        None => host == constraint || host.ends_with(&format!(".{constraint}")),
+    }
+}
+
+enum Name {
+    /// The host of a URI SAN.
+    Uri(String),
+    Dns(String),
+}
+
+fn san_names<'a>(
+    certificate: &'a X509Certificate<'_>,
+) -> Result<Vec<&'a GeneralName<'a>>, Refused> {
+    Ok(certificate
+        .subject_alternative_name()
+        .map_err(|error| {
+            refused(format!(
+                "the subject alternative names do not read: {error}"
+            ))
+        })?
+        .map(|extension| extension.value.general_names.iter().collect())
+        .unwrap_or_default())
+}
+
+fn uris(certificate: &X509Certificate<'_>) -> Result<Vec<String>, Refused> {
+    Ok(san_names(certificate)?
+        .into_iter()
+        .filter_map(|name| match name {
+            GeneralName::URI(uri) => Some((*uri).to_owned()),
+            _ => None,
+        })
+        .collect())
+}
+
+fn names(certificate: &X509Certificate<'_>) -> Result<Vec<Name>, Refused> {
+    san_names(certificate)?
+        .into_iter()
+        .filter_map(|name| match name {
+            GeneralName::URI(uri) => Some(uri_host(uri).map(Name::Uri)),
+            GeneralName::DNSName(dns) => Some(Ok(Name::Dns((*dns).to_owned()))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The host of `uri`, `scheme://host[:port]/…`: what a URI name constraint is compared with.
+fn uri_host(uri: &str) -> Result<String, Refused> {
+    let (_, rest) = uri
+        .split_once("://")
+        .ok_or_else(|| refused("a URI SAN without an authority"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host.split(':').next().unwrap_or_default();
+    if host.is_empty() {
+        return Err(refused("a URI SAN without a host"));
+    }
+    Ok(host.to_owned())
+}
+
+fn within_dates(certificate: &X509Certificate<'_>, now: u64) -> Result<(), Refused> {
+    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    let validity = certificate.validity();
+    if now < validity.not_before.timestamp() || now > validity.not_after.timestamp() {
+        return Err(refused("a certificate is outside its validity"));
+    }
+    Ok(())
+}
+
+fn is_ca(certificate: &X509Certificate<'_>) -> bool {
+    certificate
+        .basic_constraints()
+        .ok()
+        .flatten()
+        .is_some_and(|constraints| constraints.value.ca)
+}
+
+/// Refuses a certificate with a critical extension the verifier does not read.
+fn known_critical(certificate: &X509Certificate<'_>) -> Result<(), Refused> {
+    for extension in certificate.extensions() {
+        if extension.critical
+            && matches!(
+                extension.parsed_extension(),
+                ParsedExtension::UnsupportedExtension { .. } | ParsedExtension::ParseError { .. }
+            )
+        {
+            return Err(refused(format!(
+                "a critical extension this verifier does not read: {}",
+                extension.oid
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn not_revoked(
+    crl: &[u8],
+    anchor: &X509Certificate<'_>,
+    leaf: &X509Certificate<'_>,
+    now: u64,
+) -> Result<(), Refused> {
+    let (_, list) = CertificateRevocationList::from_der(crl)
+        .map_err(|error| refused(format!("the authority's CRL does not read: {error}")))?;
+    list.verify_signature(anchor.public_key()).map_err(|_| {
+        refused("the authority's CRL is not signed by the anchor the chain ends at")
+    })?;
+    let fresh = list
+        .next_update()
+        .is_some_and(|next| i64::try_from(now).unwrap_or(i64::MAX) < next.timestamp());
+    if !fresh {
+        return Err(refused("the authority's CRL is past its nextUpdate"));
+    }
+    if list
+        .iter_revoked_certificates()
+        .any(|revoked| revoked.raw_serial() == leaf.raw_serial())
+    {
+        return Err(refused("the certificate is revoked by the authority's CRL"));
+    }
+    Ok(())
+}
+
+/// The RFC 7638 thumbprint of `certificate`'s public key: P-256, P-384, Ed25519 and RSA.
+fn key_thumbprint(certificate: &X509Certificate<'_>) -> Option<String> {
+    let spki = certificate.public_key();
+    let encode = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
+    let jwk = if spki.algorithm.algorithm.to_id_string() == ED25519 {
+        format!(
+            r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#,
+            encode(&spki.subject_public_key.data)
+        )
+    } else {
+        match spki.parsed().ok()? {
+            PublicKey::EC(point) => {
+                let curve = spki
+                    .algorithm
+                    .parameters
+                    .as_ref()
+                    .and_then(|parameters| parameters.as_oid().ok())?
+                    .to_id_string();
+                let (name, size) = match curve.as_str() {
+                    P256 => ("P-256", 32),
+                    P384 => ("P-384", 48),
+                    _ => return None,
+                };
+                let data = point.data();
+                if data.len() != 1 + 2 * size || data[0] != 4 {
+                    return None;
+                }
+                format!(
+                    r#"{{"crv":"{name}","kty":"EC","x":"{}","y":"{}"}}"#,
+                    encode(&data[1..=size]),
+                    encode(&data[1 + size..])
+                )
+            }
+            PublicKey::RSA(rsa) => {
+                let trim = |bytes: &[u8]| {
+                    let start = bytes
+                        .iter()
+                        .position(|byte| *byte != 0)
+                        .unwrap_or(bytes.len());
+                    bytes[start..].to_vec()
+                };
+                format!(
+                    r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#,
+                    encode(&trim(rsa.exponent)),
+                    encode(&trim(rsa.modulus))
+                )
+            }
+            _ => return None,
+        }
+    };
+    Some(encode(&sha2::Sha256::digest(jwk.as_bytes())))
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! Certificates made for the tests: a CA, and attestations it signs.
+    #![allow(clippy::expect_used)]
+
+    /// A CA, its key and its certificate.
+    pub struct Ca {
+        pub key: rcgen::KeyPair,
+        pub certificate: rcgen::Certificate,
+        pub params: rcgen::CertificateParams,
+    }
+
+    impl Ca {
+        /// A CA named `name`, constrained to `permitted` URI hosts when given.
+        pub fn new(name: &str, permitted: Option<&str>) -> Self {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, name);
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+            params.key_usages = vec![
+                rcgen::KeyUsagePurpose::KeyCertSign,
+                rcgen::KeyUsagePurpose::CrlSign,
+            ];
+            if let Some(host) = permitted {
+                params.name_constraints = Some(rcgen::NameConstraints {
+                    permitted_subtrees: vec![rcgen::GeneralSubtree::DnsName(host.to_owned())],
+                    excluded_subtrees: Vec::new(),
+                });
+            }
+            let key = rcgen::KeyPair::generate().expect("a key");
+            let certificate = params.self_signed(&key).expect("a CA");
+            Self {
+                key,
+                certificate,
+                params,
+            }
+        }
+
+        pub fn pem(&self) -> String {
+            self.certificate.pem()
+        }
+
+        pub fn der(&self) -> Vec<u8> {
+            self.certificate.der().to_vec()
+        }
+
+        /// An attestation for `uri`, signed by this CA, valid from `not_before` for `days`.
+        pub fn attest(&self, uri: &str) -> (Vec<u8>, rcgen::KeyPair) {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "workload");
+            params.subject_alt_names = vec![rcgen::SanType::URI(
+                rcgen::string::Ia5String::try_from(uri).expect("a URI"),
+            )];
+            params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+            params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+            let key = rcgen::KeyPair::generate().expect("a key");
+            let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
+            let certificate = params.signed_by(&key, &issuer).expect("signed");
+            (certificate.der().to_vec(), key)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::testing::Ca;
+    use super::*;
+
+    fn now() -> u64 {
+        permguard_core::time::unix_now()
+    }
+
+    const DP: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+
+    #[test]
+    fn a_chain_to_an_anchor_proves_its_one_uri_san() {
+        let ca = Ca::new("acme CA", None);
+        let (leaf, _) = ca.attest(DP);
+        let proved = verify(std::slice::from_ref(&leaf), &[ca.der()], None, now()).expect("proved");
+        assert_eq!(proved.identifier.to_string(), DP);
+        assert_eq!(
+            proved.certificate,
+            URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(&leaf))
+        );
+        assert_eq!(proved.anchor, sha256_hex(&ca.der()));
+        assert!(proved.key.is_some(), "a P-256 key has a thumbprint");
+        assert!(proved.not_after > now());
+    }
+
+    #[test]
+    fn a_chain_to_another_ca_is_refused() {
+        let ca = Ca::new("acme CA", None);
+        let other = Ca::new("other CA", None);
+        let (leaf, _) = other.attest(DP);
+        assert!(verify(&[leaf], &[ca.der()], None, now()).is_err());
+    }
+
+    #[test]
+    fn a_name_constraint_holds_for_the_uri_san_host() {
+        let ca = Ca::new("acme CA", Some("acme.com"));
+        let (inside, _) = ca.attest(DP);
+        // rcgen writes a DNS constraint: it constrains DNS names, never the URI.
+        verify(&[inside], &[ca.der()], None, now()).expect("a DNS constraint leaves URIs alone");
+        assert!(host_within("acme.com", "acme.com", true));
+        assert!(!host_within("pluto.com", "acme.com", true));
+        assert!(!host_within("acme.com", ".acme.com", true));
+        assert!(host_within("a.acme.com", ".acme.com", true));
+        assert!(host_within("a.acme.com", "acme.com", false));
+        assert_eq!(uri_host(DP).expect("a host"), "acme.com");
+    }
+
+    #[test]
+    fn the_end_entity_proves_exactly_one_identifier() {
+        let ca = Ca::new("acme CA", None);
+        let (leaf, _) = ca.attest("spiffe://acme.com/ns/x/sa/y");
+        assert!(
+            verify(&[leaf], &[ca.der()], None, now()).is_err(),
+            "a URI SAN that is no identifier"
+        );
+        assert!(
+            verify(&[ca.der()], &[ca.der()], None, now()).is_err(),
+            "a CA is no end entity"
+        );
+        assert!(verify(&[], &[ca.der()], None, now()).is_err());
+    }
+
+    #[test]
+    fn a_certificate_outside_its_dates_is_refused() {
+        let ca = Ca::new("acme CA", None);
+        let (leaf, _) = ca.attest(DP);
+        let after = verify(std::slice::from_ref(&leaf), &[ca.der()], None, now())
+            .expect("proved")
+            .not_after;
+        assert!(verify(&[leaf], &[ca.der()], None, after + 1).is_err());
+    }
+
+    #[test]
+    fn anchors_and_crls_read_from_pem() {
+        let ca = Ca::new("acme CA", None);
+        let anchors = pem_certificates(&ca.pem()).expect("read");
+        assert_eq!(anchors, vec![ca.der()]);
+        check_anchor(&anchors[0]).expect("a CA");
+        let (leaf, _) = ca.attest(DP);
+        assert!(check_anchor(&leaf).is_err(), "an attestation is no anchor");
+        assert!(pem_certificates("nothing").is_err());
+        assert_eq!(uri_of(&leaf).expect("one URI"), DP);
+    }
+}

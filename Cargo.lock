@@ -2505,6 +2505,7 @@ name = "permguard-all-in-one"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "permguard-authority-plane",
  "permguard-authority-plane-server",
  "permguard-client",
  "permguard-control-plane-server",
@@ -2534,6 +2535,7 @@ dependencies = [
  "permguard-objects",
  "permguard-postgres",
  "permguard-std",
+ "rcgen",
  "ring",
  "serde",
  "serde_json",
@@ -2541,6 +2543,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "x509-parser",
  "zeroize",
 ]
 
