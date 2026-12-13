@@ -139,6 +139,8 @@ pub fn check_crit(names: &[&str], holds: impl Fn(&str) -> bool) -> Result<(), Cr
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
 
     #[test]
