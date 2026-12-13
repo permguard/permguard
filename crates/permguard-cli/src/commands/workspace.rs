@@ -504,13 +504,7 @@ fn remote_failed(remote: &AnyRemote, error: impl std::fmt::Display) -> Failure {
 /// with: a file of the ledger this platform cannot hold is the ledger's, exit 65 (BUG-0427);
 /// anything else as [`remote_failed`].
 fn pull_failed(remote: &AnyRemote, error: crate::engine::workspace::WorkspaceError) -> Failure {
-    unportable_failure(&error).unwrap_or_else(|| remote_failed(remote, error))
-}
-
-/// The failure a workspace refusal of a file this platform cannot hold is, and nothing for any
-/// other refusal (BUG-0427).
-fn unportable_failure(error: &crate::engine::workspace::WorkspaceError) -> Option<Failure> {
-    error.unportable.then(|| Failure::unportable(error))
+    Failure::of_workspace(&error).unwrap_or_else(|| remote_failed(remote, error))
 }
 
 /// `remote`, its key ring verified under the Host identity `name` is pinned to (iteration 06, D8
@@ -1757,9 +1751,13 @@ mod tests {
     /// workspace is left to the remote's mapping.
     #[test]
     fn a_file_windows_cannot_hold_exits_with_the_data_error_status() {
-        let refused = crate::engine::workspace::sync::refuse_unportable(["cedar/lpt9.cedar"], true)
-            .expect_err("Windows cannot hold it");
-        let failure = super::unportable_failure(&refused).expect("the ledger's");
+        let refused = crate::engine::workspace::sync::refuse_unportable(
+            ["cedar/lpt9.cedar"],
+            Some("acme/main"),
+            true,
+        )
+        .expect_err("Windows cannot hold it");
+        let failure = Failure::of_workspace(&refused).expect("the ledger's");
         assert_eq!(failure.status, crate::failure::EXIT_DATAERR);
         assert_eq!(failure.status, 65);
         assert_eq!(failure.class, "validation");
@@ -1769,9 +1767,7 @@ mod tests {
             "{}",
             failure.message
         );
-        assert!(
-            super::unportable_failure(&crate::engine::workspace::err("another refusal")).is_none()
-        );
+        assert!(Failure::of_workspace(&crate::engine::workspace::err("another refusal")).is_none());
     }
 
     fn accepted<T>(result: Result<T, Failure>, what: &str) -> T {

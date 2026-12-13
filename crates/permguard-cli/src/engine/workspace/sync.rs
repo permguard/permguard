@@ -767,13 +767,20 @@ impl Workspace<'_> {
         }
         // A file this platform cannot hold stops the pull before anything is written, named with
         // what to do, rather than halfway through as a path the operator never typed (BUG-0427).
-        refuse_unportable(
-            plan.creates
-                .iter()
-                .chain(&plan.updates)
-                .map(|(path, _)| path.as_str()),
-            cfg!(windows),
-        )?;
+        if self.windows {
+            let tracked = self.config()?.ledger;
+            refuse_unportable(
+                plan.creates
+                    .iter()
+                    .chain(&plan.updates)
+                    .map(|(path, _)| path.as_str()),
+                tracked
+                    .as_ref()
+                    .map(|ledger| format!("{}/{}", ledger.zone, ledger.ledger))
+                    .as_deref(),
+                true,
+            )?;
+        }
         // A file the workspace's own `.permguardignore` hides is one its build never reads: landed,
         // it reads as the author's deletion, and the next `apply` removes another author's policy
         // from the ledger. Refused by path and entry, `--resolved` or not (BUG-0364, DEC-0002).
@@ -1855,25 +1862,35 @@ fn now() -> i64 {
 
 /// Refuses the first of `paths` a checkout cannot hold on Windows, when `windows`: a component
 /// that is a name Windows reserves for a device, alone or with an extension (BUG-0427). The
-/// refusal names the file and what to do, and is the ledger's, never the command line's: the
-/// command exits 65. Elsewhere every path is held, and nothing is refused.
+/// refusal names the ledger, the file and the alias it is named after, and what to do; it is the
+/// ledger's, never the command line's: the command exits 65. Elsewhere every path is held, and
+/// nothing is refused.
 pub(crate) fn refuse_unportable<'p>(
     paths: impl IntoIterator<Item = &'p str>,
+    ledger: Option<&str>,
     windows: bool,
 ) -> Result<()> {
     if !windows {
         return Ok(());
     }
-    match paths.into_iter().find(|path| {
+    let Some(path) = paths.into_iter().find(|path| {
         path.split(['/', '\\'])
             .any(permguard_objects::grammar::windows_device_name)
-    }) {
-        Some(path) => Err(super::unportable(format!(
-            "the ledger holds `{path}`, a name Windows reserves for a device: rename its alias on \
-             a Linux or macOS checkout, apply, and pull again; nothing was written"
-        ))),
-        None => Ok(()),
-    }
+    }) else {
+        return Ok(());
+    };
+    // A policy's file is its alias and its language's extension.
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let alias = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let ledger = ledger.map_or_else(
+        || "the ledger".to_owned(),
+        |ledger| format!("the ledger `{ledger}`"),
+    );
+    Err(super::unportable(format!(
+        "{ledger} holds `{path}`, named after the alias `{alias}`, a name Windows reserves for a \
+         device: rename the alias on a Linux or macOS checkout, apply, and pull again; nothing \
+         was written"
+    )))
 }
 
 #[cfg(test)]
@@ -1890,7 +1907,7 @@ mod tests {
             "cedar/con.backup.cedar",
             "rego\\NUL.rego",
         ] {
-            let refused = refuse_unportable(["cedar/plain.cedar", held], true)
+            let refused = refuse_unportable(["cedar/plain.cedar", held], Some("acme/main"), true)
                 .expect_err("Windows cannot hold it");
             assert!(refused.unportable, "{held}: {refused:?}");
             assert!(!refused.corrupt && !refused.unverified, "{held}");
@@ -1900,9 +1917,18 @@ mod tests {
                 refused.message
             );
             assert!(refused.message.contains("nothing was written"), "{held}");
-            refuse_unportable([held], false).expect("held off Windows");
+            assert!(refused.message.contains("`acme/main`"), "{held}");
+            refuse_unportable([held], Some("acme/main"), false).expect("held off Windows");
         }
-        refuse_unportable(["cedar/lpt10.cedar", "cedar/console.cedar"], true).expect("plain names");
+        let refused =
+            refuse_unportable(["cedar/con.backup.cedar"], None, true).expect_err("refused");
+        assert!(
+            refused.message.contains("the alias `con.backup`"),
+            "{}",
+            refused.message
+        );
+        refuse_unportable(["cedar/lpt10.cedar", "cedar/console.cedar"], None, true)
+            .expect("plain names");
     }
 
     fn tracked(zone: &str, ledger: &str) -> config::LedgerConfig {

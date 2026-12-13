@@ -38,7 +38,8 @@ is cut.
   A round that could not repair a damaged mirror, its pull failed or past its deadline, now reports it damaged and names it in the plane's readiness, instead of logging that what it holds is still served, and a checkpoint that does not parse is read as damaged, never as an empty ledger (BUG-0431).
 - **A Windows pull of a ledger holding a file named after a device exits 65, not 64.**
   `clone`, `checkout` and `pull` on Windows refused a ledger that holds a file such as `lpt9.cedar`, applied by a release that still accepted such an alias, with exit `64` (usage), although the command line was right and the operator could not fix it from there.
-  The refusal now exits `65` (`EX_DATAERR`) with the code `name_unportable`, still names the file and what to do and writes nothing, and the decision is taken by one function tested on every platform (BUG-0427).
+  The refusal now exits `65` (`EX_DATAERR`) with the code `name_unportable`, names the ledger, the file and the alias it is named after and what to do, and writes nothing.
+  A regression test applies an alias `lpt9` as such a release did and clones and pulls the ledger as Windows does, on every platform and on Windows itself (BUG-0427).
 - **A ledger a re-home created and did not fill is shown incomplete, and serves nothing until it is filled.**
   A re-home stopped between creating a ledger and keeping the source's heads as its roots left a ledger that `ledgers get` and `ledgers list` showed `active`, as a completed import, and a push into it started a new history that left the imported one behind.
   `GetLedger` and `ListLedgers` now answer such a ledger with `import_incomplete: true`, over REST and gRPC, told from one read of its roots, and the CLI marks it `import incomplete` and tells the operator to run the same import again, which fills it.

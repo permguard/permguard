@@ -189,6 +189,9 @@ pub struct Workspace<'a> {
     /// Whether a policy file must hold one policy (`workspace.one_policy_per_file`); off, the
     /// format's own rule, a file splits into as many policies as it holds.
     one_policy_per_file: bool,
+    /// Whether the files it writes must be ones a Windows checkout can hold (BUG-0427): the
+    /// platform it runs on, which only a test names otherwise.
+    windows: bool,
 }
 
 impl<'a> Workspace<'a> {
@@ -197,7 +200,18 @@ impl<'a> Workspace<'a> {
         Self {
             store,
             one_policy_per_file: false,
+            windows: cfg!(windows),
         }
+    }
+
+    /// The same workspace, writing files as a checkout on Windows does when `windows`, whatever
+    /// the platform it runs on (BUG-0427). For a test that proves on every platform what a
+    /// Windows pull does; no command names it, and a command's workspace is the platform's.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn on_windows(mut self, windows: bool) -> Self {
+        self.windows = windows;
+        self
     }
 
     /// The same workspace, built with a policy file refused when it holds more than one policy.

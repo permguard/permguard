@@ -38,6 +38,20 @@ pub fn clone(
     ledger: &str,
     remote: &dyn Remote,
 ) -> Result<PullOutcome> {
+    clone_on(target, base, zone, ledger, remote, cfg!(windows))
+}
+
+/// [`clone`], writing files as a clone on Windows does when `windows`, whatever the platform it
+/// runs on (BUG-0427): for a test, as [`Workspace::on_windows`].
+#[doc(hidden)]
+pub fn clone_on(
+    target: &Path,
+    base: &str,
+    zone: &str,
+    ledger: &str,
+    remote: &dyn Remote,
+    windows: bool,
+) -> Result<PullOutcome> {
     if target.exists()
         && std::fs::read_dir(target)
             .map(|mut entries| entries.next().is_some())
@@ -62,7 +76,7 @@ pub fn clone(
     // The outermost folder this clone creates: a nested destination creates its missing parents
     // too, and a failure removes them all, not the last one alone (BUG-0068).
     let created = outermost_missing(target);
-    let cloned = clone_into(target, base, zone, ledger, remote);
+    let cloned = clone_into(target, base, zone, ledger, remote, windows);
     if cloned.is_err() {
         undo(target, existed, created.as_deref());
     }
@@ -120,12 +134,13 @@ fn clone_into(
     zone: &str,
     ledger: &str,
     remote: &dyn Remote,
+    windows: bool,
 ) -> Result<PullOutcome> {
     std::fs::create_dir_all(target)
         .map_err(|error| err(format!("creating {}: {error}", target.display())))?;
     let store = FsStore::new(target);
     store.write(CLONING, b"").map_err(err)?;
-    let workspace = Workspace::open(&store);
+    let workspace = Workspace::open(&store).on_windows(windows);
     let mut config = WorkspaceConfig::new();
     config.remotes.insert(
         ORIGIN.to_owned(),

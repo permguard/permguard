@@ -94,6 +94,13 @@ impl Failure {
         }
     }
 
+    /// The failure a workspace refusal is by itself, whatever remote the command talked to: a
+    /// file of the ledger this platform cannot hold (BUG-0427). `None` leaves the refusal to the
+    /// command's mapping.
+    pub(crate) fn of_workspace(error: &crate::engine::workspace::WorkspaceError) -> Option<Self> {
+        error.unportable.then(|| Self::unportable(error))
+    }
+
     /// Something failed that the operator did not ask for.
     pub fn internal(message: impl std::fmt::Display) -> Self {
         Self {

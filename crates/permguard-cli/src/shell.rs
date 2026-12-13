@@ -56,6 +56,14 @@ pub use crate::failure::{
 };
 use crate::{args, commands, version};
 
+/// The exit status and the code a workspace refusal carries by itself, whatever remote the
+/// command talked to; `None` for a refusal the command's own mapping decides. What `clone`,
+/// `checkout` and `pull` exit with when the ledger holds a file this platform cannot hold: `65`,
+/// `name_unportable` (BUG-0427).
+pub fn workspace_refusal(error: &crate::engine::workspace::WorkspaceError) -> Option<(u8, String)> {
+    Failure::of_workspace(error).map(|failure| (failure.status, failure.code))
+}
+
 /// What a captured command line wrote, and the status the binary would have exited with.
 #[derive(Debug, Default)]
 pub struct Captured {

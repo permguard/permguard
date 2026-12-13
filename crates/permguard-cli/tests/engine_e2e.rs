@@ -2755,3 +2755,241 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
         vec!["more", "re-homed", "second", "first"]
     );
 }
+
+/// A policy a release before BUG-0427 accepted: its alias is a name Windows reserves for a device.
+const DEVICE: &str = r#"@alias("lpt9")
+permit (principal == User::"printer", action == Action::"read", resource);
+"#;
+
+/// Moves `remote`'s `main` to a successor of its head that also holds [`DEVICE`], aliased `lpt9`
+/// and named `cedar/lpt9.cedar`, as a Linux checkout of a release before the alias check applied
+/// it (BUG-0427). Today `validate`, `apply` and the Control Plane at push refuse that alias, so the
+/// head is built and its ref moved through the store's test path, as such a ledger holds it.
+fn apply_device_alias_as_an_earlier_release(remote: &EngineRemote) {
+    use permguard_objects::object::{Blob, Commit, Kind, Object, TreeEntry};
+    use permguard_objects::policy_id::{
+        ANNOTATION_POLICY_ALIAS, ANNOTATION_POLICY_ID, ANNOTATION_POLICY_KIND, derive_policy_id,
+    };
+
+    let object = |digest: &permguard_objects::digest::Digest| {
+        permguard_objects::object::decode(
+            &remote
+                .store
+                .get_object(digest)
+                .expect("reads")
+                .expect("held"),
+        )
+        .expect("decodes")
+    };
+    let publish = |bytes: Vec<u8>| remote.store.publish_object(&bytes).expect("published").0;
+    let current = remote
+        .store
+        .read_ref("main")
+        .expect("reads")
+        .expect("the ledger has a head");
+    let Object::Commit(head) = object(&current.head) else {
+        panic!("the head is a commit");
+    };
+    let Object::Tree(mut root) = object(&head.tree) else {
+        panic!("the root is a tree");
+    };
+    let cedar = root
+        .entries
+        .iter_mut()
+        .find(|entry| entry.name == "cedar" && entry.kind == Kind::Tree)
+        .expect("the cedar partition");
+    let Object::Tree(mut partition) = object(&cedar.digest) else {
+        panic!("the partition is a tree");
+    };
+    let held = partition.entries.first().expect("a policy").clone();
+    let blob = Blob {
+        media_type: match object(&held.digest) {
+            Object::Blob(blob) => blob.media_type,
+            _ => panic!("a policy is a blob"),
+        },
+        data: DEVICE.trim_end().as_bytes().to_vec(),
+    };
+    let mut annotations = std::collections::BTreeMap::new();
+    annotations.insert(
+        ANNOTATION_POLICY_ID.to_owned(),
+        derive_policy_id(&blob.data),
+    );
+    annotations.insert(ANNOTATION_POLICY_ALIAS.to_owned(), "lpt9".to_owned());
+    annotations.insert(
+        ANNOTATION_POLICY_KIND.to_owned(),
+        held.annotations
+            .get(ANNOTATION_POLICY_KIND)
+            .cloned()
+            .expect("a policy's kind"),
+    );
+    partition.entries.push(TreeEntry {
+        kind: Kind::Blob,
+        digest: publish(blob.encode().expect("encodes")),
+        name: "lpt9.cedar".to_owned(),
+        annotations,
+    });
+    partition
+        .entries
+        .sort_by(|one, other| one.name.cmp(&other.name));
+    cedar.digest = publish(partition.encode().expect("encodes"));
+    let commit = Commit {
+        tree: publish(root.encode().expect("encodes")),
+        manifest: head.manifest.clone(),
+        predecessors: vec![current.head.clone()],
+        author: "linux@acme.com".to_owned(),
+        author_at: head.author_at + 1,
+        message: "aliases".to_owned(),
+    };
+    let new_head = publish(commit.encode().expect("encodes"));
+    permguard_control_plane::store::testing::update_ref(
+        &remote.mutations,
+        &remote.store,
+        "main",
+        Some(&ExpectedRef {
+            counter: current.counter,
+            digest: current.ref_digest().expect("a ref digest"),
+        }),
+        &new_head,
+    )
+    .expect("the ref moves");
+}
+
+/// BUG-0427 AC3: a ledger holding a policy aliased `lpt9`, applied on Linux by a release that
+/// still accepted the alias, is cloned and pulled through the workspace's own materialization.
+/// On Windows, the platform it runs on or, elsewhere, the one the workspace is told it is, the
+/// clone and the pull are refused naming the ledger, the file and its alias, exit `65` with
+/// `name_unportable`, and nothing is written: no clone folder, no file, the checkpoint where it
+/// was. Off Windows, the platform's own clone and pull hold the file.
+#[test]
+fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alone() {
+    let remote = EngineRemote::new("device-alias");
+    let author = scratch("device-author");
+    let author_store = FsStore::new(&author);
+    let author_ws = Workspace::open(&author_store);
+    author_ws.init("acme-authz", &["cedar"]).unwrap();
+    author_store
+        .write("cedar/billing.cedar", CEDAR.as_bytes())
+        .unwrap();
+    let bind = |ws: &Workspace<'_>| {
+        let mut config = ws.config().unwrap();
+        config.remotes.insert(
+            "origin".into(),
+            permguard_cli::engine::workspace::config::RemoteConfig {
+                url: "test://".into(),
+                tls_ca_file: None,
+                identity: None,
+            },
+        );
+        ws.save_config(&config).unwrap();
+        ws.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+            .unwrap()
+    };
+    bind(&author_ws);
+    assert_eq!(
+        author_ws
+            .apply(&remote, "alice@acme.com", "first")
+            .unwrap()
+            .counter,
+        1
+    );
+    // The platform under test: Windows itself, or Windows as the workspace is told it is.
+    fn windows(ws: Workspace<'_>) -> Workspace<'_> {
+        if cfg!(windows) {
+            ws
+        } else {
+            ws.on_windows(true)
+        }
+    }
+
+    // A Windows workspace that tracked the ledger before the alias landed.
+    let tracking = scratch("device-windows");
+    let tracking_store = FsStore::new(&tracking);
+    let tracking_ws = windows(Workspace::open(&tracking_store));
+    // A workspace before its first checkout: initialized, the manifest the ledger's to give.
+    let empty = |ws: &Workspace<'_>, dir: &std::path::Path| {
+        ws.init("acme-authz", &["cedar"]).unwrap();
+        std::fs::remove_file(dir.join("manifest.yml")).unwrap();
+    };
+    empty(&tracking_ws, &tracking);
+    assert_eq!(bind(&tracking_ws).counter, 1);
+    let native = scratch("device-native");
+    let native_store = FsStore::new(&native);
+    let native_ws = Workspace::open(&native_store);
+    empty(&native_ws, &native);
+    assert_eq!(bind(&native_ws).counter, 1);
+
+    apply_device_alias_as_an_earlier_release(&remote);
+
+    let refused_as_the_ledgers = |refused: permguard_cli::engine::workspace::WorkspaceError| {
+        assert!(refused.unportable, "{refused:?}");
+        assert_eq!(
+            permguard_cli::shell::workspace_refusal(&refused),
+            Some((65, "name_unportable".to_owned())),
+            "{refused:?}"
+        );
+        for named in [
+            "`delivery/main-ledger`",
+            "`cedar/lpt9.cedar`",
+            "the alias `lpt9`",
+            "nothing was written",
+        ] {
+            assert!(
+                refused.message.contains(named),
+                "{named}: {}",
+                refused.message
+            );
+        }
+    };
+    for resolved in [false, true] {
+        refused_as_the_ledgers(tracking_ws.pull(&remote, resolved).expect_err("refused"));
+        // Listed, never asked by path: on Windows a device name resolves to the device.
+        let mut held: Vec<String> = std::fs::read_dir(tracking.join("cedar"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        held.sort();
+        assert_eq!(
+            held,
+            [".gitkeep", "billing-ro.cedar"],
+            "nothing was written"
+        );
+        let checkpoint =
+            permguard_cli::engine::workspace::config::read_checkpoint(&tracking_store, "main")
+                .unwrap()
+                .expect("a checkpoint");
+        assert_eq!(checkpoint.counter, 1, "the checkpoint stays where it was");
+    }
+    let clone_parent = scratch("device-clone");
+    let cloned = clone_parent.join("main-ledger");
+    let refused = permguard_cli::engine::workspace::clone::clone_on(
+        &cloned,
+        "test://",
+        "delivery",
+        "main-ledger",
+        &remote,
+        true,
+    )
+    .expect_err("refused");
+    refused_as_the_ledgers(refused);
+    assert!(!cloned.exists(), "a refused clone leaves no folder behind");
+
+    // Off Windows the platform's own pull and clone hold the file, as before.
+    if !cfg!(windows) {
+        let pulled = native_ws.pull(&remote, false).expect("pulled");
+        assert_eq!(pulled.counter, 2);
+        assert!(native.join("cedar").join("lpt9.cedar").exists());
+        let pulled = permguard_cli::engine::workspace::clone::clone(
+            &cloned,
+            "test://",
+            "delivery",
+            "main-ledger",
+            &remote,
+        )
+        .expect("cloned");
+        assert_eq!(pulled.counter, 2);
+        assert_eq!(
+            std::fs::read_to_string(cloned.join("cedar").join("lpt9.cedar")).unwrap(),
+            DEVICE
+        );
+    }
+}
