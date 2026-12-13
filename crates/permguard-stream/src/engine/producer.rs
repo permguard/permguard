@@ -816,6 +816,10 @@ struct Writer {
     reserved: bool,
     /// Where the next seal starts, while its run is current (WP-5.2).
     next: Option<seal::Next>,
+    /// Set while STATE does not follow the genesis run whose RUN_OPEN is durable: a write of it
+    /// failed, and the stream is stopped until one succeeds (BUG-0430). The run is never opened
+    /// again: its RUN_OPEN is the segments' authority.
+    state_owed: bool,
 }
 
 /// The sequences given and made durable, behind their own lock.
@@ -853,8 +857,22 @@ struct Retry {
     attempts: u32,
     /// The monotonic millisecond the next retry waits for.
     at_ms: u64,
-    /// The payload of the frame the journal refused: the room a retry asks for.
-    payload: usize,
+    /// What the retry writes.
+    owed: Owed,
+}
+
+/// What a stream refused for want of space owes before it takes appends again.
+#[derive(Clone, Copy)]
+enum Owed {
+    /// Room in the journal for a frame whose payload is this long, as the refused one's was.
+    Room(usize),
+    /// STATE, naming the genesis run whose RUN_OPEN is durable.
+    State,
+}
+
+/// Whether `error` refused a write for want of space.
+fn out_of_space(error: &StreamError) -> bool {
+    matches!(error, StreamError::Storage(error) if error.is_out_of_space())
 }
 
 /// The monotonic clock a backoff is measured on, in milliseconds.
@@ -1027,7 +1045,15 @@ impl Physical {
         };
         // No append writes meanwhile: each is refused while the stream is stopped, and this
         // holds the writer.
-        let tried = writer.journal.try_room(retry.payload);
+        let tried = match retry.owed {
+            Owed::Room(payload) => writer.journal.try_room(payload).map_err(StreamError::from),
+            Owed::State => match writer.run.clone() {
+                Some(run) => writer.keep_state(&run, None, None).map(|()| {
+                    writer.state_owed = false;
+                }),
+                None => Ok(()),
+            },
+        };
         let mut queue = lock(&self.queue);
         match tried {
             Ok(()) => {
@@ -1044,13 +1070,13 @@ impl Physical {
                     component = "host",
                     resource = %self.key.resource,
                     retries = retry.attempts.saturating_add(1),
-                    "the stream takes appends again: its journal has room for the write it refused"
+                    "the stream takes appends again: the write it was refused for want of space fits"
                 );
                 self.moved.notify_all();
                 None
             }
             Err(error) => {
-                let refused = error.is_out_of_space() && writer.journal.readiness().is_ready();
+                let refused = out_of_space(&error) && writer.journal.readiness().is_ready();
                 let reason = error.to_string();
                 if !refused {
                     tracing::error!(
@@ -1078,14 +1104,14 @@ impl Physical {
         }
     }
 
-    /// Stops the stream after `error` failed a write: retried while the journal refused it for
-    /// want of space and kept its handle, `payload` the bytes it refused; stopped for good
-    /// otherwise. Said once, by the append that led the write.
-    fn stop(&self, context: &Context, error: &StreamError, payload: Option<usize>) -> Stop {
-        let retry = payload.map(|payload| Retry {
+    /// Stops the stream after `error` failed a write: retried, writing `owed`, while the write
+    /// was refused for want of space and the journal kept its handle; stopped for good otherwise.
+    /// Said once, by the call that led the write.
+    fn stop(&self, context: &Context, error: &StreamError, owed: Option<Owed>) -> Stop {
+        let retry = owed.map(|owed| Retry {
             attempts: 0,
             at_ms: retry_at(monotonic_ms(context), 0),
-            payload,
+            owed,
         });
         if retry.is_some() {
             tracing::warn!(
@@ -1094,7 +1120,7 @@ impl Physical {
                 resource = %self.key.resource,
                 error = %error,
                 "a write of the stream was refused for want of space: its appends are refused \
-                 until a retry finds room in its journal"
+                 until a retry writes what it owes"
             );
         } else {
             tracing::error!(
@@ -1235,6 +1261,7 @@ impl Physical {
             dir,
             reserved,
             next: None,
+            state_owed: false,
         };
         writer.reconcile(context, &runs)?;
         let mut queue = Queue::default();
@@ -1318,7 +1345,16 @@ impl Physical {
             predecessor_sealed_seq: None,
         };
         let envelope = statement.sign(&context.operations)?;
-        writer.journal.append(RUN_OPEN, &envelope)?;
+        // A RUN_OPEN refused for want of space leaves nothing behind, and the stream retries it
+        // as an append's frame (BUG-0430); any other failure stops it for good.
+        if let Err(error) = writer.journal.append(RUN_OPEN, &envelope) {
+            let refused = (error.is_out_of_space() && writer.journal.readiness().is_ready())
+                .then_some(Owed::Room(envelope.len()));
+            let error = StreamError::from(error);
+            lock(&self.queue).failed = Some(self.stop(context, &error, refused));
+            self.moved.notify_all();
+            return Err(error);
+        }
         let run = Run {
             digest: statement_digest(&envelope),
             statement: statement.clone(),
@@ -1326,13 +1362,24 @@ impl Physical {
             last_digest: [0; 32],
             ended: false,
         };
-        writer.keep_state(&run, None, None)?;
-        writer.run = Some(run);
+        // The segments are the authority from here: the run is this one whatever fails after
+        // it, and is never opened a second time, which would leave two runs the first of which
+        // never ended (BUG-0430).
+        writer.run = Some(run.clone());
         let mut queue = lock(&self.queue);
         queue.run_id = Some(statement.run_id);
         queue.next_seq = 1;
         queue.last_digest = [0; 32];
         queue.durable = 0;
+        // STATE not written stops the stream until it is: retried while it was refused for want
+        // of space, as opening writes it after a crash between the two otherwise.
+        if let Err(error) = writer.keep_state(&run, None, None) {
+            writer.state_owed = true;
+            let refused = out_of_space(&error).then_some(Owed::State);
+            queue.failed = Some(self.stop(context, &error, refused));
+            self.moved.notify_all();
+            return Err(error);
+        }
         Ok(statement)
     }
 
@@ -1455,7 +1502,7 @@ impl Physical {
         &self,
         group: &[(u64, Vec<u8>)],
         domain: &str,
-    ) -> Result<u64, (StreamError, Option<usize>)> {
+    ) -> Result<u64, (StreamError, Option<Owed>)> {
         let (Some((first, _)), Some((last, bytes))) = (group.first(), group.last()) else {
             return Err((StreamError::Invalid("an empty group".to_owned()), None));
         };
@@ -1464,7 +1511,7 @@ impl Physical {
         let mut writer = self.writer();
         if let Err(error) = writer.journal.append(RECORDS, &payload) {
             let refused = (error.is_out_of_space() && writer.journal.readiness().is_ready())
-                .then_some(payload.len());
+                .then_some(Owed::Room(payload.len()));
             return Err((error.into(), refused));
         }
         if let Some(run) = writer.run.as_mut() {

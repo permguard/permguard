@@ -6455,6 +6455,146 @@ async fn a_full_volume_refuses_decisions_until_it_has_room_and_then_records_ever
     .expect("one chain");
 }
 
+/// BUG-0430: the Host's volume is full before the plane's first decision, so its stream, whose
+/// directory and journal exist, cannot open its run: its `RUN_OPEN` is refused. The decision is refused `decision_unrecordable`, and the log says it records
+/// none, what holds the plane's readiness. Once the volume has room the log's own measure resumes
+/// it without a restart: the decisions are answered and recorded in one run from its marker, and
+/// the volume reopens without corruption, the next process going on in the same chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_volume_full_before_the_first_decision_records_once_it_has_room_and_reopens() {
+    use permguard_core::fault::{Fault, inject};
+
+    let host = host_log::HostStream::new("full-before-genesis");
+    let root = scratch("full-before-genesis-mirrors").join("mirrors");
+    let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+    provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest,
+        &[("app", vec![&CEDAR_READ, &CEDAR_NOT_BOB], None)],
+    );
+    let decider_on = |log: &Arc<permguard_data_plane::decisions::HostLog>| {
+        Decider::new(
+            root.to_path_buf(),
+            Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+            Metrics::none(),
+            None,
+            256,
+        )
+        .with_journal(
+            Some(Arc::clone(log) as Arc<dyn permguard_data_plane::decisions::DecisionRecorder>),
+            subjects(),
+            permguard_core::decisions::IncludeSection::default(),
+        )
+    };
+    let request = ask("acme", "main-ledger", "alice", "read");
+    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    let producer = host.producer();
+    let log = Arc::new(host.log(&producer, host_log::LOOSE));
+    let decider = decider_on(&log);
+    // The stream opened, as an earlier process left it, and no run in it yet.
+    producer
+        .measure_pressure(
+            &resource,
+            permguard_stream::engine::PressureBounds {
+                max_bytes: u64::MAX,
+                max_age_secs: u64::MAX,
+            },
+        )
+        .expect("measured");
+    assert!(producer.state(&resource).expect("read").is_none());
+    // The round that measures every stream spent: what follows is the plane's ordinary cadence.
+    log.measure();
+
+    {
+        let _full = inject(host.root(), Fault::DiskFull { remaining_bytes: 0 });
+        for _ in 0..2 {
+            let refused = decider
+                .decide(&request, None)
+                .await
+                .expect_err("nothing answered unrecorded");
+            assert_eq!(refused.code(), "decision_unrecordable", "{refused}");
+            log.measure();
+            assert!(
+                log.unrecordable()
+                    .is_some_and(|reason| reason.contains("store_unavailable")),
+                "readiness held: {:?}",
+                log.unrecordable()
+            );
+        }
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while log.unrecordable().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the stream never resumed once the volume had room"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        log.measure();
+    }
+    for _ in 0..2 {
+        assert!(
+            decider
+                .decide(&request, None)
+                .await
+                .expect("answered")
+                .decision
+        );
+    }
+    let kinds = |records: &[(u64, Value)]| -> Vec<(u64, String)> {
+        records
+            .iter()
+            .map(|(seq, record)| (*seq, record["kind"].as_str().unwrap_or_default().to_owned()))
+            .collect()
+    };
+    let records = host_log::records(&producer, &resource);
+    assert_eq!(
+        kinds(&records),
+        [
+            (1, "marker".to_owned()),
+            (2, "decision".to_owned()),
+            (3, "decision".to_owned())
+        ],
+        "one run from its marker, nothing refused"
+    );
+
+    // The next process on the same volume: the run reopens as it was, and goes on.
+    drop(decider);
+    drop(log);
+    drop(producer);
+    let producer = host.producer();
+    let log = Arc::new(host.log(&producer, host_log::LOOSE));
+    let decider = decider_on(&log);
+    assert!(
+        decider
+            .decide(&request, None)
+            .await
+            .expect("answered after the restart")
+            .decision
+    );
+    let records = host_log::records(&producer, &resource);
+    assert_eq!(
+        kinds(&records),
+        [
+            (1, "marker".to_owned()),
+            (2, "decision".to_owned()),
+            (3, "decision".to_owned()),
+            (4, "marker".to_owned()),
+            (5, "decision".to_owned())
+        ]
+    );
+    permguard_decisions::chain::verify(
+        &records
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>(),
+        None,
+    )
+    .expect("one chain across the restart");
+}
+
 /// TS-4: a decision's whole path runs inside the no-network scope — its record too, written on the
 /// evidence pool's thread. A recorder that looks finds itself on the decision path, so a network
 /// call it made would be refused.

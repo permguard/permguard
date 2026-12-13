@@ -1341,6 +1341,164 @@ fn a_stream_refused_for_want_of_space_resumes_once_there_is_room() {
     );
 }
 
+/// The frames of a stream's journal, read without opening it.
+fn frames_of(dir: &Path) -> Vec<permguard_host::storage::journal::Frame> {
+    permguard_host::storage::journal::read_frames(
+        &permguard_host::storage::Dir::open(&records_dir(dir)).expect("the records"),
+    )
+    .expect("the frames")
+}
+
+/// BUG-0430: a stream whose genesis RUN_OPEN the volume refuses for want of space keeps nothing
+/// of it, is refused and unmeasured, which holds a Plane's readiness, and once there is room a
+/// due retry lets the next append open the run, in this process, the volume reopening as it was.
+#[test]
+fn a_genesis_refused_for_want_of_space_opens_its_run_once_there_is_room() {
+    let (host, _wall, mono) = manual_host("genesis-refused");
+    let producer = host.sealer();
+    let bounds = PressureBounds {
+        max_bytes: u64::MAX,
+        max_age_secs: u64::MAX,
+    };
+    // The stream's directory and journal exist, and no run yet.
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("measured");
+    let dir = host.producer_dir(&ledger(1));
+    {
+        let _full = fault::inject(&dir, Fault::DiskFull { remaining_bytes: 0 });
+        assert!(producer.append(&ledger(1), &"a".to_owned()).is_err());
+        assert!(
+            producer
+                .measure_pressure(&ledger(1), bounds)
+                .expect_err("a stopped stream is not measured")
+                .to_string()
+                .contains("the stream stopped")
+        );
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.measure_pressure(&ledger(1), bounds).is_err());
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.append(&ledger(1), &"a".to_owned()).is_err());
+    }
+    assert!(frames_of(&dir).is_empty(), "nothing of the run stays");
+    assert!(!records_dir(&dir).join("FAILED").exists());
+    mono.advance(Duration::from_secs(60));
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("resumed, without a restart");
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    assert_eq!(first.seq, 1);
+    assert_eq!(frames_of(&dir).len(), 2, "one RUN_OPEN, one group");
+    drop(producer);
+    let reopened = host.sealer();
+    assert_eq!(
+        reopened.read(&ledger(1), 1, 10).expect("read").records,
+        vec![(1, "a".to_owned())]
+    );
+    let next = reopened.append(&ledger(1), &"b".to_owned()).expect("b");
+    assert_eq!((next.run_id, next.seq), (first.run_id, 2));
+}
+
+/// BUG-0430: a genesis whose RUN_OPEN is durable and whose STATE the volume refuses keeps that
+/// run: it is never opened a second time. The stream is refused and unmeasured until a due retry
+/// writes STATE once there is room, in this process; the records then take the run from sequence
+/// 1, and the volume reopens without corruption.
+#[test]
+fn a_genesis_whose_state_is_refused_keeps_its_run_and_writes_state_once_there_is_room() {
+    let (host, _wall, mono) = manual_host("genesis-state");
+    let producer = host.sealer();
+    let bounds = PressureBounds {
+        max_bytes: u64::MAX,
+        max_age_secs: u64::MAX,
+    };
+    // The size of a genesis RUN_OPEN frame, from a stream whose resource is as long.
+    producer.open_run(&ledger(2), None).expect("a run");
+    let run_open = frames_of(&host.producer_dir(&ledger(2)))[0].payload.len() as u64 + 46;
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("measured");
+    let dir = host.producer_dir(&ledger(1));
+    let opened = {
+        // Room for the RUN_OPEN, and not for STATE.
+        let _full = fault::inject(
+            &dir,
+            Fault::DiskFull {
+                remaining_bytes: run_open + 16,
+            },
+        );
+        assert!(producer.open_run(&ledger(1), None).is_err());
+        let frames = frames_of(&dir);
+        assert_eq!(frames.len(), 1, "the RUN_OPEN is durable");
+        assert_eq!(frames[0].kind, super::producer::RUN_OPEN);
+        assert!(producer.state(&ledger(1)).expect("read").is_none());
+        assert!(producer.measure_pressure(&ledger(1), bounds).is_err());
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.measure_pressure(&ledger(1), bounds).is_err());
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.append(&ledger(1), &"a".to_owned()).is_err());
+        let held = producer.open_run(&ledger(1), None).expect("the run held");
+        assert_eq!(frames_of(&dir).len(), 1, "never opened again");
+        assert_eq!(
+            frames[0].payload,
+            frames_of(&dir)[0].payload,
+            "{:?}",
+            held.run_id
+        );
+        frames
+    };
+    mono.advance(Duration::from_secs(60));
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("resumed, without a restart");
+    let state = producer
+        .state(&ledger(1))
+        .expect("read")
+        .expect("STATE written");
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    assert_eq!((first.run_id, first.seq), (state.run_id, 1));
+    let frames = frames_of(&dir);
+    assert_eq!(frames.len(), 2, "one RUN_OPEN, one group");
+    assert_eq!(frames[0], opened[0]);
+    drop(producer);
+    let reopened = host.sealer();
+    assert_eq!(
+        reopened.read(&ledger(1), 1, 10).expect("read").records,
+        vec![(1, "a".to_owned())]
+    );
+    let next = reopened.append(&ledger(1), &"b".to_owned()).expect("b");
+    assert_eq!((next.run_id, next.seq), (first.run_id, 2));
+}
+
+/// BUG-0430: a genesis whose STATE the volume refused, the process then restarted with room
+/// again: opening writes STATE for the run the segments hold, as after a crash between the two,
+/// and the records take that run from sequence 1.
+#[test]
+fn a_genesis_whose_state_was_refused_reopens_with_its_run() {
+    let host = Host::new("genesis-state-restart");
+    let producer = host.sealer();
+    producer.open_run(&ledger(2), None).expect("a run");
+    let run_open = frames_of(&host.producer_dir(&ledger(2)))[0].payload.len() as u64 + 46;
+    let dir = host.producer_dir(&ledger(1));
+    assert!(producer.state(&ledger(1)).expect("opened").is_none());
+    {
+        let _full = fault::inject(
+            &dir,
+            Fault::DiskFull {
+                remaining_bytes: run_open + 16,
+            },
+        );
+        assert!(producer.open_run(&ledger(1), None).is_err());
+    }
+    let frames = frames_of(&dir);
+    assert_eq!(frames.len(), 1, "the RUN_OPEN is durable");
+    drop(producer);
+    let reopened = host.sealer();
+    let state = reopened.state(&ledger(1)).expect("read").expect("STATE");
+    let first = reopened.append(&ledger(1), &"a".to_owned()).expect("a");
+    assert_eq!((first.run_id, first.seq), (state.run_id, 1));
+    assert_eq!(frames_of(&dir)[0], frames[0], "the same run");
+}
+
 /// BUG-0430: appends racing a volume that fills: every append answered a receipt has its record
 /// at that sequence, no refused one is written, and the stream resumed holds one contiguous run
 /// of sequences, whatever the interleaving.

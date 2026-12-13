@@ -473,7 +473,15 @@ impl HostLog {
                     None,
                 ));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                // Measured at the next tick, whatever stopped the append before its records were
+                // built, a run that could not be opened among others: a stream that stopped holds
+                // the plane's readiness from that measure (BUG-0430).
+                if let Some(held) = lock(&self.pressure).get_mut(&key) {
+                    held.written = true;
+                }
+                return Err(error);
+            }
         };
         if marked_now {
             self.metrics
