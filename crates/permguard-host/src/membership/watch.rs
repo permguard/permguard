@@ -363,7 +363,8 @@ mod relay_tests {
         let hub = Hub::default();
         let relay = Arc::new(Recorded::default());
         hub.relay_to(Arc::clone(&relay) as Arc<dyn Relay>);
-        let resource = Resource::parse("plane/control/zone/z1").expect("a resource");
+        let resource = Resource::parse("plane/control/tenant/application/profile/native/zone/z1")
+            .expect("a resource");
         let hint = WatchHint {
             key: "ledger/l1".to_owned(),
             head: "sha256:ab".to_owned(),

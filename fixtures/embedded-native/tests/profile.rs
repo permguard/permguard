@@ -42,7 +42,7 @@ fn fixture(tag: &str, more: &str) -> (PathBuf, PathBuf) {
         format!(
             "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
              authz:\n    public:\n      - operations: [decision.evaluate]\n        selector: \
-             \"plane/data/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n{more}",
+             \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n{more}",
             volume.to_str().expect("a UTF-8 path")
         ),
     )

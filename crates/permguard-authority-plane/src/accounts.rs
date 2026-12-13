@@ -24,7 +24,7 @@
 //! | the revision rises by one with every change  | [`AccountStore::revision`]                         |
 
 use permguard_core::authz::{
-    MAX_TOKEN_SCOPES, Resource, Selector, TokenScope, operation_fits, operations,
+    AuthorizationDetail, MAX_TOKEN_SCOPES, Resource, Selector, operation_fits, operations,
 };
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
@@ -97,7 +97,7 @@ pub struct Account {
     pub name: String,
     pub description: String,
     pub status: Status,
-    pub scopes: Vec<TokenScope>,
+    pub scopes: Vec<AuthorizationDetail>,
     pub keys: Vec<AccessKey>,
     pub created_at: u64,
     pub updated_at: u64,
@@ -107,7 +107,7 @@ pub struct Account {
 
 impl Account {
     /// A new active account with no key.
-    pub fn new(name: &str, description: &str, scopes: Vec<TokenScope>, now: u64) -> Self {
+    pub fn new(name: &str, description: &str, scopes: Vec<AuthorizationDetail>, now: u64) -> Self {
         Self {
             name: name.to_owned(),
             description: description.to_owned(),
@@ -146,18 +146,20 @@ impl Account {
 
 /// The administrator's scopes: every registered operation on every resource, one scope per
 /// resource kind so each stays coherent.
-pub fn admin_scopes() -> Vec<TokenScope> {
+pub fn admin_scopes() -> Vec<AuthorizationDetail> {
     [
         Resource::host(),
         Resource::plane("authority"),
         Resource::plane("control"),
         Resource::plane("data"),
+        Resource::plane("audit"),
+        Resource::plane("inventory"),
     ]
     .into_iter()
     .map(|resource| {
         let selector = Selector::under(resource);
-        TokenScope {
-            operations: operations::ALL
+        AuthorizationDetail {
+            actions: operations::ALL
                 .iter()
                 .filter(|operation| operation_fits(operation, &selector))
                 .map(|operation| (*operation).to_owned())
@@ -206,17 +208,17 @@ pub fn check_description(description: &str) -> Result<(), String> {
 /// operations of a Plane's own (HX-6), every one of which fits its selector (`2-security/6` Scope
 /// coherence). Whether the Authority knows a Plane's operation is the facade's to decide: a store
 /// checks the shape alone, so an account written while the Plane was known still reads.
-pub fn check_scopes(scopes: &[TokenScope]) -> Result<(), String> {
+pub fn check_scopes(scopes: &[AuthorizationDetail]) -> Result<(), String> {
     if scopes.len() > MAX_TOKEN_SCOPES {
         return Err(format!(
             "an account holds at most {MAX_TOKEN_SCOPES} scopes"
         ));
     }
     for (position, scope) in scopes.iter().enumerate() {
-        if scope.operations.is_empty() {
+        if scope.actions.is_empty() {
             return Err(format!("scope {position} names no operation"));
         }
-        for operation in &scope.operations {
+        for operation in &scope.actions {
             if !operations::is_registered(operation) && operations::plane_of(operation).is_none() {
                 return Err(format!(
                     "scope {position} names `{operation}`, which is not a registered operation or \
@@ -394,9 +396,9 @@ mod tests {
         let scopes = admin_scopes();
         check_scopes(&scopes).expect("coherent");
         let reaches = |operation: &str, resource: &Resource| {
-            scopes.iter().any(|scope| {
-                scope.operations.contains(operation) && scope.selector.contains(resource)
-            })
+            scopes
+                .iter()
+                .any(|scope| scope.actions.contains(operation) && scope.selector.contains(resource))
         };
         assert!(reaches(
             operations::ACCOUNTS_WRITE,
@@ -404,18 +406,27 @@ mod tests {
         ));
         assert!(reaches(
             operations::DECISION_EVALUATE,
-            &Resource::ledger("data", "z", "l")
+            &Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                "z",
+                "l"
+            )
         ));
         assert!(reaches(
             operations::CATALOG_WRITE,
-            &Resource::zone("control", "z")
+            &Resource::zone(
+                "control",
+                permguard_core::identifier::Tenant::Application,
+                "z"
+            )
         ));
         assert!(reaches(operations::MEMBERSHIP_ADMIN, &Resource::host()));
         for operation in operations::ALL {
             assert!(
                 scopes
                     .iter()
-                    .any(|scope| scope.operations.contains(*operation)),
+                    .any(|scope| scope.actions.contains(*operation)),
                 "{operation}"
             );
         }

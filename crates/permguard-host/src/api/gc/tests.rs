@@ -12,10 +12,10 @@ use super::*;
 use crate::api::testing::{Recording, actor, admin, facade, reopen_with, scratch, tampered};
 use crate::gc::{Entry, Kept};
 
-const PLANE: &str = "control-plane";
+const PLANE: &str = "control";
 const OPERATOR: &str = "spiffe://acme/operators/gc";
 /// Holds `gc.manage` on the whole Control Plane.
-const SWEEPER: &str = "spiffe://acme/operators/sweeper";
+const SWEEPER: &str = "sa:sweeper";
 
 /// A job that answers fixed reports and remembers what it was asked.
 #[derive(Default)]
@@ -99,7 +99,7 @@ fn grant(principal: &str, selector: &str) {
 /// A facade where [`SWEEPER`] holds `gc.manage` on the Control Plane.
 async fn swept(tag: &str) -> HostApi {
     let api = facade(tag);
-    grant(SWEEPER, "plane/control-plane/*");
+    grant(SWEEPER, "plane/control/*");
     api
 }
 
@@ -114,10 +114,7 @@ async fn a_plan_changes_nothing_and_its_run_spends_it_once() {
     let planned = api
         .plan_gc(&sweeper(), gc::OBJECTS, plan("p", None))
         .expect("planned");
-    assert_eq!(
-        planned.resource, "plane/control-plane",
-        "the Plane by default"
-    );
+    assert_eq!(planned.resource, "plane/control", "the Plane by default");
     assert_eq!(planned.report, report(&Resource::plane(PLANE), 0));
     assert_eq!(planned.approvals_required, 0, "no approval");
     assert!(
@@ -129,7 +126,7 @@ async fn a_plan_changes_nothing_and_its_run_spends_it_once() {
     )
     .expect("a receipt");
     assert_eq!(receipt.operation, crate::operations::plan::GC_OBJECTS);
-    assert_eq!(receipt.target, "plane/control-plane");
+    assert_eq!(receipt.target, "plane/control");
     assert_eq!(receipt.principal, SWEEPER);
 
     let ran = api
@@ -139,7 +136,7 @@ async fn a_plan_changes_nothing_and_its_run_spends_it_once() {
     assert_eq!(ran.report, report(&Resource::plane(PLANE), 2));
     assert_eq!(
         *fake.runs.lock().expect("runs"),
-        vec![("plane/control-plane".to_owned(), planned.plan_id.clone())],
+        vec![("plane/control".to_owned(), planned.plan_id.clone())],
         "the Plane's run names the plan"
     );
     // A retry answers the first run and sweeps nothing more.
@@ -160,8 +157,8 @@ async fn a_plan_changes_nothing_and_its_run_spends_it_once() {
 async fn the_grant_is_checked_on_the_scope_the_plan_names() {
     let api = swept("gc-scope").await;
     let fake = provided(&api, false);
-    let zone = "plane/control-plane/zone/z1";
-    let ledger = "plane/control-plane/zone/z1/ledger/l1";
+    let zone = "plane/control/tenant/application/profile/native/zone/z1";
+    let ledger = "plane/control/tenant/application/profile/native/zone/z1/ledger/l1";
     grant(OPERATOR, &format!("{zone}/*"));
     let operator = actor(OPERATOR);
     for scope in [zone, ledger] {
@@ -176,7 +173,10 @@ async fn the_grant_is_checked_on_the_scope_the_plan_names() {
         )
         .expect("ran within the grant");
     }
-    for scope in [None, Some("plane/control-plane/zone/z2")] {
+    for scope in [
+        None,
+        Some("plane/control/tenant/application/profile/native/zone/z2"),
+    ] {
         let refused = api
             .plan_gc(&operator, gc::OBJECTS, plan("outside", scope))
             .expect_err("outside the grant");
@@ -246,16 +246,19 @@ async fn a_scope_outside_the_plane_or_a_job_nobody_provides_is_refused() {
     assert_eq!(code(&refused), codes::common::NOT_FOUND);
     // Outside every grant the sweeper holds: refused before anything is told.
     let refused = api
-        .plan_gc(&sweeper(), gc::OBJECTS, plan("p", Some("plane/data-plane")))
+        .plan_gc(&sweeper(), gc::OBJECTS, plan("p", Some("plane/data")))
         .expect_err("outside the grant");
     assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");
     // Admitted, and still not the Control Plane's to sweep.
-    grant(SWEEPER, "plane/data-plane/*");
+    grant(SWEEPER, "plane/data/*");
     for (who, scope) in [
         (admin(), "host"),
         (admin(), "zone/z1"),
-        (sweeper(), "plane/data-plane"),
-        (sweeper(), "plane/data-plane/zone/z1"),
+        (sweeper(), "plane/data"),
+        (
+            sweeper(),
+            "plane/data/tenant/application/profile/native/zone/z1",
+        ),
     ] {
         let refused = api
             .plan_gc(&who, gc::OBJECTS, plan("p", Some(scope)))
@@ -303,7 +306,7 @@ async fn a_receipt_that_is_not_this_jobs_plan_does_not_run() {
         .expect_err("garbage");
     assert_eq!(code(&refused), codes::common::INVALID_ARGUMENT);
     // Another principal holding the grant cannot run the planner's receipt.
-    grant(other_principal(), "plane/control-plane/*");
+    grant(other_principal(), "plane/control/*");
     let other = actor(other_principal());
     let refused = api
         .run_gc(&other, gc::OBJECTS, run("r4", &planned.receipt))
@@ -327,7 +330,7 @@ async fn a_run_that_fails_is_refused_and_a_plan_and_a_run_are_audited() {
         vec![crate::keys::ring::HOST_OPERATIONS],
         Arc::clone(&trail),
     );
-    grant(SWEEPER, "plane/control-plane/*");
+    grant(SWEEPER, "plane/control/*");
     let failing = Arc::new(Fake {
         fail: true.into(),
         ..Fake::default()
@@ -346,7 +349,7 @@ async fn a_run_that_fails_is_refused_and_a_plan_and_a_run_are_audited() {
     let recorded = |action: &str, phase: &str| {
         events.iter().any(|(recorded, _, target, at)| {
             recorded == action
-                && target.as_deref() == Some("objects:plane/control-plane")
+                && target.as_deref() == Some("objects:plane/control")
                 && *at == Some(phase)
         })
     };

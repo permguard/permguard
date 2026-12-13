@@ -616,7 +616,10 @@ fn every_shipped_configuration_builds_the_configuration_a_server_starts_with() {
 fn a_configuration_that_opens_the_catalog_also_opens_the_evidence_reads() {
     use permguard_core::authz::Selector;
 
-    let ledger = Selector::parse("plane/control/zone/acme/ledger/main-ledger").expect("a selector");
+    let ledger = Selector::parse(
+        "plane/control/tenant/application/profile/native/zone/acme/ledger/main-ledger",
+    )
+    .expect("a selector");
     let mut opened = 0;
     let mut missing = Vec::new();
     for path in shipped() {
@@ -650,8 +653,10 @@ fn a_configuration_that_opens_the_catalog_also_opens_the_evidence_reads() {
 fn a_configuration_that_serves_dogwood_openly_also_takes_its_submissions() {
     use permguard_core::authz::Selector;
 
-    let ledger =
-        Selector::parse("plane/data/zone/acme/ledger/agent-governance").expect("a selector");
+    let ledger = Selector::parse(
+        "plane/data/tenant/application/profile/native/zone/acme/ledger/agent-governance",
+    )
+    .expect("a selector");
     let mut opened = 0;
     let mut missing = Vec::new();
     for path in shipped() {

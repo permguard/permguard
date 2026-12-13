@@ -371,7 +371,7 @@ evidence be deleted by Kubernetes rather than by a verified operation.
 {{- end }}
 {{- $selector := include "permguard.selector" $g.selector | fromJson }}
 {{- if not $selector.valid }}
-{{- fail (printf "dataPlane.groups[%s]: %q is not a selector: `plane/data`, `plane/data/zone/<id>` or `plane/data/zone/<id>/ledger/<id>`, optionally ending in `/*`, each id 1 to 128 of `A-Z a-z 0-9 - _ . :`." $g.name $g.selector) }}
+{{- fail (printf "dataPlane.groups[%s]: %q is not a selector: `plane/data`, `plane/data/tenant/<tenant>/profile/native/zone/<id>` or `plane/data/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`, optionally ending in `/*`, each id 1 to 128 of `A-Z a-z 0-9 - _ . :`." $g.name $g.selector) }}
 {{- end }}
 {{- if not $selector.data }}
 {{- fail (printf "dataPlane.groups[%s]: the selector %q reaches outside the data plane: a data plane group's membership is under `plane/data`." $g.name $g.selector) }}

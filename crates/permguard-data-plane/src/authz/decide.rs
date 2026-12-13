@@ -2154,7 +2154,9 @@ impl Decider {
         let actor = match actor {
             // The reserved anonymous principal is nobody: a request no transport authenticated
             // records no actor, as the record's contract says (BUG-0174).
-            Some(principal) if principal != permguard_core::authz::ANONYMOUS => {
+            Some(principal)
+                if principal != permguard_core::authz::Principal::Anonymous.to_string() =>
+            {
                 Some(("Actor".to_owned(), token("actor", principal)?))
             }
             _ => None,
@@ -2327,7 +2329,9 @@ impl Decider {
             actor: match at.actor {
                 // The reserved anonymous principal is nobody: a request no transport authenticated
                 // records no actor, as the record's contract says (BUG-0174).
-                Some(principal) if principal != permguard_core::authz::ANONYMOUS => {
+                Some(principal)
+                    if principal != permguard_core::authz::Principal::Anonymous.to_string() =>
+                {
                     Some(("Actor".to_owned(), token("actor", principal)?))
                 }
                 _ => None,

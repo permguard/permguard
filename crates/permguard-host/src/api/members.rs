@@ -1571,7 +1571,7 @@ impl HostApi {
         let facts = [("reason", Fact::Text(reason))];
         mutations
             .project(
-                &AuditEvent::new(action, Subject::Principal(principal.as_str()))
+                &AuditEvent::new(action, Subject::Principal(&principal.to_string()))
                     .in_operation(operation_id.as_bytes(), AuditPhase::Intent)
                     .with_outcome(AuditOutcome::Ok)
                     .on(membership_id)
@@ -1753,7 +1753,7 @@ impl HostApi {
             expected_revision: None,
         };
         let now = self.time.now_secs();
-        let by = admitted.principal.as_str().to_owned();
+        let by = admitted.principal.to_string();
         // The engine keeps what a mutation answers, to replay it: the token stays out of it, in
         // this cell, so it reaches the caller once and no file.
         let minted = std::cell::Cell::new(None::<[u8; 32]>);
@@ -2160,7 +2160,7 @@ impl HostApi {
             appraisal: &memberships.appraisal,
             approvals: &approvals,
             evidence: &evidence,
-            principal: admitted.principal.as_str(),
+            principal: &admitted.principal.to_string(),
         };
         let now = self.time.now_secs();
         let check = || {
@@ -2537,7 +2537,7 @@ impl HostApi {
             appraisal: &memberships.appraisal,
             approvals: &approvals,
             evidence: &evidence,
-            principal: admitted.principal.as_str(),
+            principal: &admitted.principal.to_string(),
         };
         let now = self.time.now_secs();
         let check = || {
@@ -2570,7 +2570,7 @@ impl HostApi {
                 if let Some(revoke) = &appraise.revoke {
                     self.record_revocation(
                         applying,
-                        admitted.principal.as_str(),
+                        &admitted.principal.to_string(),
                         &manifest,
                         &revoke.reason,
                     )?;
@@ -2910,7 +2910,7 @@ impl HostApi {
         self.acting_member(memberships, connector)
             .map_err(|refusal| format!("{refusal:?}"))?
             .revoke(
-                crate::operations::journal::Initiator::Principal(principal.as_str().to_owned()),
+                crate::operations::journal::Initiator::Principal(principal.to_string()),
                 id,
             )
             .await
@@ -3498,12 +3498,16 @@ impl HostApi {
                 if task.task_type != crate::membership::record::TaskType::PolicyMirror {
                     continue;
                 }
+                // A mirror runs over the zone or the ledger its selector names.
+                let Some(resource) = task.selector.resource() else {
+                    continue;
+                };
                 tasks.push(crate::composition::MirrorTask {
                     membership_id,
                     task_id: task.task_id.clone(),
                     coordinator: held.request.coordinator.host_id,
                     revision: manifest.epoch,
-                    resource: task.selector.prefix().to_string(),
+                    resource: resource.to_string(),
                     required: task.required,
                     max_body_bytes: task.limits.max_body_bytes,
                     max_concurrency: task.limits.max_concurrency,
@@ -3881,7 +3885,7 @@ impl HostApi {
         let held = self
             .acting_member(memberships, connector)?
             .join(
-                Initiator::Principal(admitted.principal.as_str().to_owned()),
+                Initiator::Principal(admitted.principal.to_string()),
                 Join {
                     coordinator: Target {
                         address: join.coordinator.address.clone(),
@@ -4060,7 +4064,7 @@ impl HostApi {
         let held = self
             .acting_member(memberships, connector)?
             .sync(
-                Initiator::Principal(admitted.principal.as_str().to_owned()),
+                Initiator::Principal(admitted.principal.to_string()),
                 &id_of(id)?,
             )
             .await
@@ -4117,7 +4121,7 @@ impl HostApi {
             let held = self
                 .acting_member(memberships, connector)?
                 .sync(
-                    Initiator::Principal(admitted.principal.as_str().to_owned()),
+                    Initiator::Principal(admitted.principal.to_string()),
                     &membership_id,
                 )
                 .await

@@ -10,7 +10,7 @@
 //! | Field        | Meaning                                                                   |
 //! | ------------ | ------------------------------------------------------------------------- |
 //! | `id`         | a UUIDv7, the file's name                                                 |
-//! | `resource`   | `plane/control/zone/<id>/ledger/<id>`, or `plane/control/zone/<id>`       |
+//! | `resource`   | `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`, or `plane/control/tenant/<tenant>/profile/native/zone/<id>`       |
 //! | `owner`      | who answers for it, free text                                             |
 //! | `reason`     | why, free text                                                            |
 //! | `created_at` | seconds since the Unix epoch                                              |
@@ -165,11 +165,14 @@ impl Hold {
             return false;
         }
         match Resource::parse(&self.resource) {
-            Ok(Resource::Zone { plane, zone_id: z }) => plane == PLANE && z == zone_id,
+            Ok(Resource::Zone {
+                plane, zone_id: z, ..
+            }) => plane == PLANE && z == zone_id,
             Ok(Resource::Ledger {
                 plane,
                 zone_id: z,
                 ledger_id: l,
+                ..
             }) => plane == PLANE && z == zone_id && l == ledger_id,
             _ => false,
         }
@@ -228,11 +231,12 @@ fn is_format(c: char) -> bool {
 /// The ids a resource names, when it is a Control Plane zone or ledger named by catalog ids.
 pub(crate) fn resource_ids(resource: &str) -> Option<Vec<String>> {
     let ids = match Resource::parse(resource) {
-        Ok(Resource::Zone { plane, zone_id }) if plane == PLANE => vec![zone_id],
+        Ok(Resource::Zone { plane, zone_id, .. }) if plane == PLANE => vec![zone_id],
         Ok(Resource::Ledger {
             plane,
             zone_id,
             ledger_id,
+            ..
         }) if plane == PLANE => vec![zone_id, ledger_id],
         _ => return None,
     };
@@ -250,15 +254,16 @@ pub(crate) fn is_text(text: &str) -> bool {
 /// Control Plane by ids, an empty or overlong owner or reason, or a deadline already past.
 pub fn validate(new: &NewHold, now: u64) -> Result<(), HoldError> {
     let ids = match Resource::parse(&new.resource) {
-        Ok(Resource::Zone { plane, zone_id }) if plane == PLANE => vec![zone_id],
+        Ok(Resource::Zone { plane, zone_id, .. }) if plane == PLANE => vec![zone_id],
         Ok(Resource::Ledger {
             plane,
             zone_id,
             ledger_id,
+            ..
         }) if plane == PLANE => vec![zone_id, ledger_id],
         _ => {
             return Err(HoldError::Invalid(format!(
-                "`{}` is not `plane/control/zone/<id>` or `plane/control/zone/<id>/ledger/<id>`",
+                "`{}` is not `plane/control/tenant/<tenant>/profile/native/zone/<id>` or `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`",
                 new.resource
             )));
         }

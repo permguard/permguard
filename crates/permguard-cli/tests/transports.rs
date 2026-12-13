@@ -1541,15 +1541,22 @@ impl permguard_core::authz::Authenticator for Bearers {
         bearer: Option<&str>,
     ) -> Result<permguard_core::authz::Actor, permguard_core::AccessDenial> {
         use permguard_core::authz::{
-            Actor, ActorContext, Principal, Resource, Selector, TokenGrant, TokenScope, operations,
+            Actor, ActorContext, AuthorizationDetail, Principal, Resource, Selector, TokenGrant,
+            operations,
         };
         Ok(match bearer {
             Some(name) => Actor::Authenticated(ActorContext::of_token(
-                Principal::new(name).expect("a principal"),
+                Principal::service_account(
+                    "https://authority.test",
+                    name.strip_prefix("sa:").unwrap_or(name),
+                )
+                .expect("a principal"),
                 TokenGrant {
-                    scopes: if name == ADMIN {
-                        vec![TokenScope {
-                            operations: operations::ALL.iter().map(|op| (*op).to_owned()).collect(),
+                    audience: "permguard".to_owned(),
+                    confirmation: permguard_core::authz::Confirmation::Bearer,
+                    details: if name == ADMIN {
+                        vec![AuthorizationDetail {
+                            actions: operations::ALL.iter().map(|op| (*op).to_owned()).collect(),
                             selector: Selector::under(Resource::host()),
                         }]
                     } else {

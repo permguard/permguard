@@ -288,7 +288,12 @@ impl Snapshot {
             .expect("the operations ring");
         let engine = permguard_stream::engine::Streams::open(&held, &opened, operations, time)
             .expect("the streams");
-        let ledger = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-a");
+        let ledger = permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            "zone-a",
+            "ledger-a",
+        );
         let decided = if decisions == 0 {
             Vec::new()
         } else {
@@ -674,7 +679,7 @@ fn the_holds_of_a_forensic_volume_are_listed_and_never_written() {
             .expect("a zone")
             .id
     };
-    let resource = format!("plane/control/zone/{zone}");
+    let resource = format!("plane/control/tenant/application/profile/native/zone/{zone}");
     let added = json(&snapshot.run(&[
         "host",
         "holds",

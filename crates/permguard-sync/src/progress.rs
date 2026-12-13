@@ -93,9 +93,13 @@ fn one(
     plane: &str,
     stale_after: Option<Duration>,
 ) -> ProgressResource {
-    let resource =
-        permguard_core::authz::Resource::ledger(plane, &mirror.zone_id, &mirror.ledger_id)
-            .to_string();
+    let resource = permguard_core::authz::Resource::ledger(
+        plane,
+        permguard_core::identifier::Tenant::Application,
+        &mirror.zone_id,
+        &mirror.ledger_id,
+    )
+    .to_string();
     // Read only: an abandoned switch may still be appending, and a reader must not cut it.
     let state = match super::state::peek(path) {
         Ok(Some(state)) => state,
@@ -308,11 +312,26 @@ mod tests {
         assert_eq!(
             states,
             vec![
-                ("plane/control/zone/zone/ledger/unverified", UNVERIFIED),
-                ("plane/control/zone/zone/ledger/blocked", BLOCKED),
-                ("plane/control/zone/zone/ledger/tombstoned", TOMBSTONED),
-                ("plane/control/zone/zone/ledger/verified-old", VERIFIED),
-                ("plane/control/zone/zone/ledger/verified-new", VERIFIED),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/unverified",
+                    UNVERIFIED
+                ),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/blocked",
+                    BLOCKED
+                ),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/tombstoned",
+                    TOMBSTONED
+                ),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-old",
+                    VERIFIED
+                ),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-new",
+                    VERIFIED
+                ),
             ]
         );
         let blocked = &reported[1];
@@ -350,7 +369,7 @@ mod tests {
         assert_eq!(stale.len(), 1, "{reported:?}");
         assert_eq!(
             stale[0].resource,
-            "plane/control/zone/zone/ledger/verified-new"
+            "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-new"
         );
         assert!(
             stale[0]
@@ -387,7 +406,7 @@ mod tests {
         assert!(
             reported.iter().all(|resource| resource.resource
                 != format!(
-                    "plane/control/zone/zone/ledger/verified-{:03}",
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-{:03}",
                     MAX_PROGRESS_RESOURCES - 1
                 )),
             "the most recent verification is the one left out"

@@ -26,7 +26,7 @@
 
 use std::sync::Arc;
 
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::uuid_text;
 use permguard_host::operations::journal::OperationId;
@@ -42,8 +42,8 @@ fn draft(account: &str) -> TokenDraft {
     TokenDraft {
         account: account.to_owned(),
         access_key: KEY.to_owned(),
-        scopes: vec![TokenScope {
-            operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+        scopes: vec![AuthorizationDetail {
+            actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         }],
         expires_at: NOW + 3_600,

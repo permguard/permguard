@@ -4,7 +4,7 @@
 //! One ledger's events on the Host's stream producer (WP-6.2a, owner decisions of 2026-10-18).
 //!
 //! ```text
-//! submit ──► HostLedger ──► data/events, resource plane/data/zone/<id>/ledger/<id>
+//! submit ──► HostLedger ──► data/events, resource plane/data/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>
 //!               │              the Host's producer: run, sequence, flush, seal, events.ship
 //!               ▼
 //!   planes/data/temporal/<zone>/<ledger>/
@@ -300,7 +300,12 @@ impl HostLedger {
         let runs = read_runs(&directory)?;
         let (index, loaded) = Index::detached(directory.join(INDEXES_DIR))?;
         let mut held = Self {
-            resource: Resource::ledger(crate::PLANE, zone, ledger),
+            resource: Resource::ledger(
+                crate::PLANE,
+                permguard_core::identifier::Tenant::Application,
+                zone,
+                ledger,
+            ),
             producer,
             host_id: hex(&host_id),
             directory,

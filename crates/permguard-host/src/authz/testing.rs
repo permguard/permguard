@@ -230,12 +230,15 @@ mod tests {
         else {
             panic!("authenticated");
         };
-        assert!(
-            context
-                .token()
-                .expect("a token")
-                .permits("decision.evaluate", &Resource::ledger("data", "z", "l"))
-        );
+        assert!(context.token().expect("a token").permits(
+            "decision.evaluate",
+            &Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                "z",
+                "l"
+            )
+        ));
         authority.revoke(index);
         assert!(authenticator.authenticate(None, Some(&token)).is_err());
     }

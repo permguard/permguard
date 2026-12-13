@@ -10,7 +10,8 @@
 //! | 1   | a compact JWS of at most 8 KiB, strictly decoded                                    |
 //! | 2   | `typ` `at+jwt`; `alg` the suite of `kid`; `kid` in the held `authority.tokens` set  |
 //! | 3   | the signature verifies                                                              |
-//! | 4   | `iss` the issuer, `aud` the audience, `sub` a `sa:` principal, `permguard_scopes` read |
+//! | 4   | `iss` the issuer, `aud` the audience, `sub` a `sa:` principal, `permguard_crit` names   |
+//! |     | only claims the token holds and the Plane enforces, `permguard_scopes` read            |
 //! | 5   | `nbf` and `iat` not in the future, `exp` not passed, within 60 s of skew            |
 //! | 6   | `status` present; the held list current; the index in range and `VALID`            |
 //!
@@ -22,7 +23,10 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use permguard_core::authz::{MAX_TOKEN_SCOPES, Principal, Selector, TokenGrant, TokenScope};
+use permguard_core::authz::{
+    AuthorizationDetail, CRIT, Confirmation, CritError, MAX_TOKEN_SCOPES, Principal, Selector,
+    TokenGrant, check_crit,
+};
 
 use super::status_lists::{HeldList, HeldLists, PinnedKey};
 
@@ -231,9 +235,10 @@ fn said_of(token: &str) -> Said {
     }
 }
 
-/// Reads `permguard_scopes`: at most [`MAX_TOKEN_SCOPES`] entries, each operations on a selector.
-/// An operation outside the registry is kept: it matches no route, so it allows nothing.
-pub fn scopes_of(value: Option<&serde_json::Value>) -> Option<Vec<TokenScope>> {
+/// Reads `permguard_scopes`: at most [`MAX_TOKEN_SCOPES`] entries, each operations on a selector,
+/// as the token's elements. An operation outside the registry is kept: it matches no route, so it
+/// allows nothing.
+pub fn scopes_of(value: Option<&serde_json::Value>) -> Option<Vec<AuthorizationDetail>> {
     let entries = value?.as_array()?;
     if entries.is_empty() || entries.len() > MAX_TOKEN_SCOPES {
         return None;
@@ -258,12 +263,29 @@ pub fn scopes_of(value: Option<&serde_json::Value>) -> Option<Vec<TokenScope>> {
                 return None;
             }
             let selector = Selector::parse(entry.get("selector")?.as_str()?).ok()?;
-            Some(TokenScope {
-                operations,
+            Some(AuthorizationDetail {
                 selector,
+                actions: operations,
             })
         })
         .collect()
+}
+
+/// Reads the token's `permguard_crit`: absent, or an array of strings, each the name of a claim the
+/// token holds and this Plane enforces (`req1-iam-community.md` Tenants). A Plane that does not know
+/// a claim named there refuses the token.
+fn critical(claims: &serde_json::Value) -> Result<(), CritError> {
+    let Some(crit) = claims.get(CRIT) else {
+        return Ok(());
+    };
+    let names = crit
+        .as_array()
+        .ok_or(CritError::Form)?
+        .iter()
+        .map(serde_json::Value::as_str)
+        .collect::<Option<Vec<&str>>>()
+        .ok_or(CritError::Form)?;
+    check_crit(&names, |name| claims.get(name).is_some())
 }
 
 /// Verifies `token` in the order of `2-security/8` Verifying a token, under `anchor`, its status
@@ -351,9 +373,10 @@ pub fn verify_presented(
     }
     let subject = text(&claims, "sub")
         .filter(|sub| sub.starts_with(SUBJECT_PREFIX))
-        .and_then(|sub| Principal::new(sub).ok())
+        .and_then(|sub| Principal::of_subject(anchor.issuer.clone(), &sub).ok())
         .ok_or_else(|| refused(4, "no service account as its subject"))?;
-    let scopes = scopes_of(claims.get("permguard_scopes"))
+    critical(&claims).map_err(|error| refused(4, error.sentence()))?;
+    let details = scopes_of(claims.get("permguard_scopes"))
         .ok_or_else(|| refused(4, "its permguard_scopes do not read"))?;
     // 5. Time, each claim an integer when present.
     let number = |name: &str| -> Result<Option<u64>, Refused> {
@@ -402,14 +425,14 @@ pub fn verify_presented(
     }
     // 7. The certificate the token is bound to (RFC 8705): a copied token is worth nothing
     // without the certificate's key.
-    match claims.get("cnf") {
+    let confirmation = match claims.get("cnf") {
         None if anchor.bound_only => {
             return Err(refused(
                 7,
                 "not bound to a certificate, which `regulated` requires",
             ));
         }
-        None => {}
+        None => Confirmation::Bearer,
         Some(confirmation) => {
             let bound = confirmation
                 .as_object()
@@ -427,13 +450,16 @@ pub fn verify_presented(
                     ));
                 }
             }
+            Confirmation::Certificate(bound.to_owned())
         }
-    }
+    };
     Ok(Verified {
         subject,
         client_id: text(&claims, "client_id").unwrap_or_default(),
         grant: TokenGrant {
-            scopes,
+            details,
+            audience: anchor.audience.clone(),
+            confirmation,
             jti: text(&claims, "jti").unwrap_or_default(),
             list_uri: uri.to_owned(),
             list_iat: list.iat,
@@ -727,7 +753,7 @@ mod tests {
             "iss": ISSUER, "sub": "sa:billing", "client_id": "pgak_AAAAAAAAAAAAAAAAAAAA",
             "aud": "permguard", "scope": "decision.evaluate",
             "permguard_scopes": [
-                {"operations": ["decision.evaluate"], "selector": "plane/data/zone/billing/*"}
+                {"operations": ["decision.evaluate"], "selector": "plane/data/tenant/application/profile/native/zone/billing/*"}
             ],
             "iat": NOW, "nbf": NOW, "exp": NOW + 3_600, "jti": "j",
             "status": {"status_list": {"idx": 0, "uri": URI}},
@@ -761,9 +787,14 @@ mod tests {
         assert_eq!(claims_of(&"x".repeat(MAX_TOKEN_BYTES + 1)), None);
         assert_eq!(key_id_of(&token).as_deref(), Some("authority.tokens:k1"));
         let verified = verify(&token, &anchor(&pair), &lists(NOW + 60), NOW).expect("verified");
-        assert_eq!(verified.subject.as_str(), "sa:billing");
+        assert_eq!(verified.subject.to_string(), "sa:billing");
         assert_eq!(verified.client_id, "pgak_AAAAAAAAAAAAAAAAAAAA");
-        let billing = Resource::ledger("data", "billing", "l1");
+        let billing = Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            "billing",
+            "l1",
+        );
         assert!(
             verified
                 .grant
@@ -771,7 +802,12 @@ mod tests {
         );
         assert!(!verified.grant.permits(
             operations::DECISION_EVALUATE,
-            &Resource::ledger("data", "payroll", "l1")
+            &Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                "payroll",
+                "l1"
+            )
         ));
         assert!(!verified.grant.permits(operations::EVENT_SUBMIT, &billing));
         assert_eq!(
@@ -785,6 +821,82 @@ mod tests {
             claims(json!({"aud": ["other", "permguard"]})),
         );
         verify(&token, &anchor(&pair), &lists(NOW + 60), NOW).expect("addressed");
+        // The subject is the pair (`iss`, `sub`), and the token says how it is bound.
+        assert_eq!(verified.subject.issuer(), Some(ISSUER));
+        assert_eq!(verified.grant.audience, "permguard");
+        assert_eq!(
+            verified.grant.confirmation,
+            permguard_core::authz::Confirmation::Bearer
+        );
+    }
+
+    /// SEC-043: a Plane ignores a claim it does not know, but refuses, `401 invalid_token` at
+    /// step 4, a token whose `permguard_crit` names a claim the Plane does not enforce, a claim
+    /// the token does not hold, or is anything but an array of claim names.
+    #[test]
+    fn sec_043_a_token_naming_in_permguard_crit_a_claim_the_plane_does_not_know_is_refused() {
+        let pair = pair();
+        let held = lists(NOW + 60);
+        let unknown = sign(&pair, header(), claims(json!({"permguard_plan": "gold"})));
+        verify(&unknown, &anchor(&pair), &held, NOW).expect("an unknown claim is ignored");
+        let enforced = sign(
+            &pair,
+            header(),
+            claims(json!({"permguard_crit": ["aud", "permguard_scopes"]})),
+        );
+        verify(&enforced, &anchor(&pair), &held, NOW).expect("claims the Plane enforces");
+        for (crit, reason) in [
+            (
+                json!(["permguard_plan"]),
+                CritError::Unknown(String::new()).sentence(),
+            ),
+            (
+                json!(["scope"]),
+                CritError::Unknown(String::new()).sentence(),
+            ),
+            (json!(["cnf"]), CritError::NotHeld(String::new()).sentence()),
+            (json!([]), CritError::Empty.sentence()),
+            (json!("aud"), CritError::Form.sentence()),
+            (json!(["aud", 7]), CritError::Form.sentence()),
+            (json!({"aud": true}), CritError::Form.sentence()),
+        ] {
+            let token = sign(
+                &pair,
+                header(),
+                claims(json!({"permguard_crit": crit, "permguard_plan": "gold"})),
+            );
+            let refused = verify(&token, &anchor(&pair), &held, NOW).expect_err("refused");
+            assert_eq!((refused.step, refused.reason), (4, reason), "{crit}");
+        }
+        // The authenticator answers it as every refused token: `401`, never naming the claim.
+        struct Held(Anchor, HeldLists);
+        impl Trust for Held {
+            fn anchor(&self) -> Option<Anchor> {
+                Some(self.0.clone())
+            }
+            fn lists(&self) -> &dyn StatusLists {
+                &self.1
+            }
+        }
+        let authenticator = TokenAuthenticator {
+            trust: Arc::new(Held(anchor(&pair), lists(NOW + 60))),
+            inner: Arc::new(permguard_core::NoRules),
+            time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
+        };
+        let token = sign(
+            &pair,
+            header(),
+            claims(json!({"permguard_crit": ["permguard_plan"], "permguard_plan": "gold"})),
+        );
+        let denied = authenticator
+            .authenticate(None, Some(&token))
+            .expect_err("refused");
+        assert_eq!(denied.http_status(), 401);
+        assert!(
+            !denied.message().contains("permguard_plan"),
+            "{}",
+            denied.message()
+        );
     }
 
     #[test]
@@ -948,7 +1060,7 @@ mod tests {
             .authenticate(None, Some(&token))
             .expect("verified");
         assert_eq!(
-            actor.principal().expect("a principal").as_str(),
+            actor.principal().expect("a principal").to_string(),
             "sa:billing"
         );
         assert_eq!(

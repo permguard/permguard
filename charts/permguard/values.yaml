@@ -245,10 +245,10 @@ dataPlane:
   #
   #   groups:
   #     - name: billing                        # a DNS label; it names objects and labels pods only
-  #       selector: plane/data/zone/billing/*  # the membership selector its replicas enroll under
+  #       selector: plane/data/tenant/application/profile/native/zone/billing/*  # the membership selector its replicas enroll under
   #       replicas: 3
   #     - name: people
-  #       selector: plane/data/zone/people/*
+  #       selector: plane/data/tenant/application/profile/native/zone/people/*
   #       replicas: 2
   #       # TD-5: each replica joins the control plane's Host by itself at start, with the
   #       # invitations of its ordinal in the Secret, one per membership the group's `-membership`

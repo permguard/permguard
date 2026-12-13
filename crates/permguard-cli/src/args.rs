@@ -2115,10 +2115,10 @@ pub enum HostImportGapsAction {
 `host.imports.gap_accepted`; the run is still not imported past them. The origin, the run and \
 the ledger are as `host.membership.import_gap` logs them.
 
-Examples:\n  permguard host imports gaps accept --resource plane/data/zone/01a0…/ledger/01a1… --origin 0198… --run fb70… --reason \"history before 2026-11 is not needed\"\n  permguard host imports gaps accept --resource plane/data/zone/01a0…/ledger/01a1… --origin 0198… --run fb70… --reason \"origin decommissioned\" -o json"
+Examples:\n  permguard host imports gaps accept --resource plane/data/tenant/application/profile/native/zone/01a0…/ledger/01a1… --origin 0198… --run fb70… --reason \"history before 2026-11 is not needed\"\n  permguard host imports gaps accept --resource plane/data/tenant/application/profile/native/zone/01a0…/ledger/01a1… --origin 0198… --run fb70… --reason \"origin decommissioned\" -o json"
     )]
     Accept {
-        /// The ledger: `plane/data/zone/<zone id>/ledger/<ledger id>`.
+        /// The ledger: `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.
         #[arg(long)]
         resource: String,
         /// The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
@@ -2217,7 +2217,7 @@ pub enum BundleAction {
     #[command(
         after_help = "Every page at one frontier: the signed manifest and its items, base64url, as `ledgers import --bundle` reads it.
 
-Examples:\n  permguard host keys bundle export --resource plane/control/zone/z1 --out bundle.json\n  permguard --host-endpoint grpcs://host.example:9443 host keys bundle export --resource host --out bundle.json -o json"
+Examples:\n  permguard host keys bundle export --resource plane/control/tenant/application/profile/native/zone/z1 --out bundle.json\n  permguard --host-endpoint grpcs://host.example:9443 host keys bundle export --resource host --out bundle.json -o json"
     )]
     Export {
         /// The resource, in the Host API's grammar.
@@ -2376,11 +2376,11 @@ pub enum HoldsAction {
         group(clap::ArgGroup::new("deadline").required(true).args(["expires_at", "review_at"])),
         after_help = "The hold lasts until it expires or is released; a review date keeps it and only marks it due.
 
-Examples:\n  permguard host holds add --volume ./volume --resource plane/control/zone/01a0…/ledger/01a1… --owner legal@acme --reason \"litigation 2026-17\" --review-at 2027-01-01T00:00:00Z\n  permguard host holds add --volume ./volume --resource plane/control/zone/01a0… --owner security@acme --reason \"incident 42\" --expires-at 2026-12-31T00:00:00Z -o json"
+Examples:\n  permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0…/ledger/01a1… --owner legal@acme --reason \"litigation 2026-17\" --review-at 2027-01-01T00:00:00Z\n  permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0… --owner security@acme --reason \"incident 42\" --expires-at 2026-12-31T00:00:00Z -o json"
     )]
     Add {
-        /// The ledger or the zone, by ids: `plane/control/zone/<id>/ledger/<id>` or
-        /// `plane/control/zone/<id>`.
+        /// The ledger or the zone, by ids: `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>` or
+        /// `plane/control/tenant/<tenant>/profile/native/zone/<id>`.
         #[arg(long)]
         resource: String,
         /// Who answers for the hold.
@@ -2424,7 +2424,7 @@ pub struct StreamArgs {
     /// The stream's type, as `host streams list` names it.
     pub stream_type: String,
     /// The stream's resource, in the Host API's grammar, such as
-    /// `plane/data/zone/<zone>/ledger/<ledger>`.
+    /// `plane/data/tenant/<tenant>/profile/native/zone/<zone>/ledger/<ledger>`.
     #[arg(long)]
     pub resource: String,
 }
@@ -2439,34 +2439,34 @@ pub enum StreamsAction {
     List,
     /// Print the producer's and the consumers' frontiers of one stream.
     #[command(
-        after_help = "Examples:\n  permguard host streams frontier data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams frontier data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams frontier data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams frontier data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Frontier(StreamArgs),
     /// Print the key spans each run of one stream is signed under.
     #[command(
-        after_help = "Examples:\n  permguard host streams signers data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams signers data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams signers data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams signers data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Signers(StreamArgs),
     /// Print the run history of one stream.
     #[command(
         after_help = "Each run, open or ended, how far it was sealed and acknowledged, and what it still holds.
 
-Examples:\n  permguard host streams runs data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams runs data events --resource plane/data/zone/z1/ledger/l1 -o json"
+Examples:\n  permguard host streams runs data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams runs data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Runs(StreamArgs),
     /// Print who one stream is shipped to and how far each subscription acknowledged.
     #[command(
-        after_help = "Examples:\n  permguard host streams subscriptions data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams subscriptions data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams subscriptions data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams subscriptions data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Subscriptions(StreamArgs),
     /// Print the durable gaps of one stream: each run whose prefix retention deleted.
     #[command(
-        after_help = "Examples:\n  permguard host streams gaps data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams gaps data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams gaps data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams gaps data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Gaps(StreamArgs),
     /// Print the retained prefix anchors of one stream.
     #[command(
-        after_help = "Examples:\n  permguard host streams anchors data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams anchors data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams anchors data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams anchors data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Anchors(StreamArgs),
 }
@@ -2732,12 +2732,13 @@ pub struct MemberChangeArgs {
 pub enum InviteAction {
     /// Create a one-time invitation and print its private versioned handoff once.
     #[command(
-        after_help = "A membership covers one plane: its selector is `host`, `plane/<p>`, `plane/<p>/zone/<zone id>` or `plane/<p>/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`, zones and ledgers by id (`permguard zones list`, `permguard ledgers list`).\nEvery task must fall inside it, so a member that both mirrors policies (`policy.mirror`, under `plane/control/...`) and ships decisions or events (`decisions.ship`, `events.ship`, under `plane/data/...`) holds two memberships: one invitation, join and approval each.\n\nExamples:\n  permguard host members invite create --selector \"plane/control/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks mirror.json --name dp-1\n  permguard host members invite create --selector \"plane/data/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks ship.json --name dp-1\n  permguard --host-endpoint https://localhost:15444 host members invite create --selector \"plane/data/*\" --tasks ship.json --coordinator-address https://iam.internal:5444"
+        after_help = "A membership covers one plane: its selector is `host`, `plane/<p>`, `plane/<p>/tenant/<tenant>`, `plane/<p>/tenant/<tenant>/profile/native/zone/<zone id>` or `…/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`, or `plane/<p>/tenant/<tenant>/profile/native/*`, zones and ledgers by id (`permguard zones list`, `permguard ledgers list`).\nEvery task must fall inside it, so a member that both mirrors policies (`policy.mirror`, under `plane/control/...`) and ships decisions or events (`decisions.ship`, `events.ship`, under `plane/data/...`) holds two memberships: one invitation, join and approval each.\n\nExamples:\n  permguard host members invite create --selector \"plane/control/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks mirror.json --name dp-1\n  permguard host members invite create --selector \"plane/data/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks ship.json --name dp-1\n  permguard --host-endpoint https://localhost:15444 host members invite create --selector \"plane/data/*\" --tasks ship.json --coordinator-address https://iam.internal:5444"
     )]
     Create {
         /// The widest resource the member may receive, in one plane: `host`, `plane/<p>`,
-        /// `plane/<p>/zone/<zone id>` or `plane/<p>/zone/<zone id>/ledger/<ledger id>`,
-        /// optionally ending in `/*`; zones and ledgers by id.
+        /// `plane/<p>/tenant/<tenant>`, `plane/<p>/tenant/<tenant>/profile/native/zone/<zone id>`
+        /// or `…/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`; zones and ledgers
+        /// by id.
         #[arg(long)]
         selector: String,
         /// A closed JSON array of membership tasks.
@@ -3245,7 +3246,7 @@ pub enum ServiceAccountsAction {
     },
     /// Create an account, with its first scopes.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts create billing --scope decision.evaluate,event.submit@plane/data/*\n  permguard authority service-accounts create pusher --description \"CI policy push\" --scope policy.push@plane/control/zone/<zone-id>/*"
+        after_help = "Examples:\n  permguard authority service-accounts create billing --scope decision.evaluate,event.submit@plane/data/*\n  permguard authority service-accounts create pusher --description \"CI policy push\" --scope policy.push@plane/control/tenant/application/profile/native/zone/<zone-id>/*"
     )]
     Create {
         /// The account's name: lower case letters, digits and `-`, unique.
@@ -3307,7 +3308,7 @@ pub enum ScopesAction {
     },
     /// Set an account's scopes, replaced whole.
     #[command(
-        after_help = "Examples:\n  permguard authority scopes set billing --scope decision.evaluate@plane/data/*\n  permguard authority scopes set billing --scope decision.evaluate@plane/data/zone/<zone-id>/* --revoke-tokens"
+        after_help = "Examples:\n  permguard authority scopes set billing --scope decision.evaluate@plane/data/*\n  permguard authority scopes set billing --scope decision.evaluate@plane/data/tenant/application/profile/native/zone/<zone-id>/* --revoke-tokens"
     )]
     Set {
         /// The account's name.

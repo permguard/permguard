@@ -22,7 +22,7 @@
 
 use std::collections::BTreeMap;
 
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::{uuid_text, uuid_v7};
 use permguard_host::operations::journal::OperationId;
@@ -116,8 +116,8 @@ fn tokens(
             row.get::<_, Option<String>>(9),
             found.last_mut(),
         ) {
-            token.scopes.push(TokenScope {
-                operations: operations.into_iter().collect(),
+            token.scopes.push(AuthorizationDetail {
+                actions: operations.into_iter().collect(),
                 selector: Selector::parse(&selector).map_err(|_| held_wrong("a selector"))?,
             });
         }
@@ -190,7 +190,7 @@ impl PostgresTokens {
                         &[
                             &token.jti.as_slice(),
                             &(position as i32),
-                            &scope.operations.iter().cloned().collect::<Vec<String>>(),
+                            &scope.actions.iter().cloned().collect::<Vec<String>>(),
                             &scope.selector.to_string(),
                         ],
                     )?;
@@ -322,7 +322,7 @@ impl TokenStore for PostgresTokens {
                     &[
                         &jti.as_slice(),
                         &(position as i32),
-                        &scope.operations.iter().cloned().collect::<Vec<String>>(),
+                        &scope.actions.iter().cloned().collect::<Vec<String>>(),
                         &scope.selector.to_string(),
                     ],
                 )?;
@@ -644,8 +644,8 @@ mod tests {
             )
         };
         let (issuer, suspender) = (instance(), instance());
-        let scope = TokenScope {
-            operations: [operations::DECISION_EVALUATE.to_owned()].into(),
+        let scope = AuthorizationDetail {
+            actions: [operations::DECISION_EVALUATE.to_owned()].into(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         };
         const ROUNDS: usize = 6;
@@ -852,8 +852,8 @@ mod tests {
         let draft = |account: &str| TokenDraft {
             account: account.to_owned(),
             access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-            scopes: vec![TokenScope {
-                operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+            scopes: vec![AuthorizationDetail {
+                actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
             }],
             expires_at: NOW + 3_600,

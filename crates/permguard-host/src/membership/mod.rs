@@ -504,9 +504,7 @@ fn control_conflict(
     if MembershipKind::of(tasks) != Some(MembershipKind::Control) {
         return None;
     }
-    let overlap = |left: &Selector, right: &Selector| {
-        left.contains(right.prefix()) || right.contains(left.prefix())
-    };
+    let overlap = |left: &Selector, right: &Selector| left.overlaps(right);
     state.memberships.iter().find_map(|(id, held)| {
         if !held.live_control() || ending.contains(id) {
             return None;
@@ -699,11 +697,9 @@ pub fn rings_needed(tasks: &[Task]) -> BTreeSet<(Role, &'static str)> {
     needed
 }
 
-/// Whether `inner` covers nothing `outer` does not: its prefix inside `outer`, and its
-/// descendants only when `outer` covers that prefix whole.
+/// Whether `inner` covers nothing `outer` does not, segment by segment.
 pub fn selector_within(inner: &Selector, outer: &Selector) -> bool {
-    outer.contains(inner.prefix())
-        && (!inner.covers_descendants() || outer.covers_whole(inner.prefix()))
+    outer.covers(inner)
 }
 
 /// Whether `asked` is a narrowing of `offered`: the same task and type, its selector, resource

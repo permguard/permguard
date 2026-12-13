@@ -846,8 +846,10 @@ mod tests {
     /// A hint read back as it was sent, by another instance; the one that sent it reads nothing.
     #[test]
     fn a_hint_travels_whole_to_the_other_instances() {
-        let resource =
-            permguard_core::authz::Resource::parse("plane/control/zone/z1").expect("a resource");
+        let resource = permguard_core::authz::Resource::parse(
+            "plane/control/tenant/application/profile/native/zone/z1",
+        )
+        .expect("a resource");
         let hint = WatchHint {
             key: "ledger/l1".to_owned(),
             head: "sha256:ab".to_owned(),

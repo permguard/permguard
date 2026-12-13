@@ -1219,7 +1219,9 @@ mod stores {
             store,
             Initiator::System("test".to_owned()),
             NewHold {
-                resource: format!("plane/control/zone/{ZONE}/ledger/{LEDGER}"),
+                resource: format!(
+                    "plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"
+                ),
                 owner: "legal@acme".to_owned(),
                 reason: "litigation 2026-17".to_owned(),
                 deadline: Deadline::Review(now() + 86_400),
@@ -1511,7 +1513,8 @@ mod stores {
     #[ignore = "started by its parent, with a crash point"]
     fn child_plan_consume() {
         let (_volume, _store, replay, mutations) = open_plans(&root());
-        let planner = Principal::new("sa:alice").expect("a principal");
+        let planner =
+            Principal::service_account("https://authority.test", "alice").expect("a principal");
         consume_plan(&mutations, &replay, &planner, &plan()).expect("consumed");
     }
 
@@ -1550,7 +1553,8 @@ mod stores {
     /// spent, an operation recovery commits, and a second consumption refused.
     #[test]
     fn a_plan_consumption_killed_midway_spends_the_plan_once_or_not_at_all() {
-        let planner = Principal::new("sa:alice").expect("a principal");
+        let planner =
+            Principal::service_account("https://authority.test", "alice").expect("a principal");
         for point in POINTS_OF_A_WRITE {
             let path = scratch(&format!("plan-consume-{point}"));
             seed_plan(&path);

@@ -19,7 +19,7 @@ use permguard_control_plane::decisions::cursorkey::files::FileCursorRoots;
 use permguard_control_plane::store::{FileLedgers, LedgerStore as _};
 use permguard_core::Config;
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::catalog::{Catalog as _, Selector as Named};
 use permguard_host::audit::record::{AuditRecord, genesis};
 use permguard_host::audit::store::{FileTrails, Trails as _};
@@ -219,8 +219,8 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
             TokenDraft {
                 account: "billing".to_owned(),
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                scopes: vec![TokenScope {
-                    operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+                scopes: vec![AuthorizationDetail {
+                    actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
                 expires_at: NOW + 3_600,

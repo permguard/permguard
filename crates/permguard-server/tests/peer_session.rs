@@ -620,13 +620,16 @@ const ADMIN: &str = "sa:admin";
 
 /// The administrator: an access token holding every operation on the Host.
 fn admin() -> permguard_core::authz::Actor {
-    use permguard_core::authz::{Resource, Selector, TokenGrant, TokenScope, operations};
+    use permguard_core::authz::{AuthorizationDetail, Resource, Selector, TokenGrant, operations};
 
     permguard_core::authz::Actor::Authenticated(permguard_core::authz::ActorContext::of_token(
-        permguard_core::authz::Principal::new(ADMIN).expect("a principal"),
+        permguard_core::authz::Principal::of_subject("https://authority.test", ADMIN)
+            .expect("a principal"),
         TokenGrant {
-            scopes: vec![TokenScope {
-                operations: operations::ALL
+            audience: "permguard".to_owned(),
+            confirmation: permguard_core::authz::Confirmation::Bearer,
+            details: vec![AuthorizationDetail {
+                actions: operations::ALL
                     .iter()
                     .map(|operation| (*operation).to_owned())
                     .collect(),
@@ -1705,7 +1708,7 @@ impl Acting<'_> {
                 permguard_host::operations::journal::Initiator::System("test".to_owned()),
                 membership_id,
                 "decisions",
-                "plane/data/zone/z1",
+                "plane/data/tenant/application/profile/native/zone/z1",
                 Vec::new(),
             )
             .await
@@ -2279,7 +2282,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
             permguard_host::operations::journal::Initiator::System("test".to_owned()),
             &membership_id,
             "decisions",
-            "plane/data/zone/z1",
+            "plane/data/tenant/application/profile/native/zone/z1",
             Vec::new(),
         )
         .await
@@ -2338,7 +2341,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
             permguard_host::operations::journal::Initiator::System("test".to_owned()),
             &membership_id,
             "decisions",
-            "plane/data/zone/z1",
+            "plane/data/tenant/application/profile/native/zone/z1",
             Vec::new(),
         )
         .await
@@ -2354,7 +2357,10 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
     };
     coordinator.tasks.hub.publish(
         TaskType::DecisionsShip,
-        &permguard_core::authz::Resource::parse("plane/data/zone/z1").expect("a resource"),
+        &permguard_core::authz::Resource::parse(
+            "plane/data/tenant/application/profile/native/zone/z1",
+        )
+        .expect("a resource"),
         &hint,
     );
     let event = watching.next_event().await.expect("pushed");
@@ -2544,7 +2550,7 @@ async fn an_expired_or_revoked_member_cannot_open_a_task_session() {
             permguard_host::operations::journal::Initiator::System("test".to_owned()),
             &membership_id,
             "decisions",
-            "plane/data/zone/z1",
+            "plane/data/tenant/application/profile/native/zone/z1",
             Vec::new(),
         )
     };
@@ -2666,7 +2672,12 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
     let id = approved_pair(&coordinator, &member).await;
     let membership_id = only_membership(&coordinator);
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
-    let resource = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-1");
+    let resource = permguard_core::authz::Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        "ledger-1",
+    );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
         .open_run(
@@ -2773,7 +2784,12 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
     let id = approved_pair(&coordinator, &member).await;
     let membership_id = only_membership(&coordinator);
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
-    let resource = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-1");
+    let resource = permguard_core::authz::Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        "ledger-1",
+    );
     let producer = member.producer.clone().expect("a producer");
     producer
         .open_run(
@@ -2976,7 +2992,12 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     let id = approved_pair(&coordinator, &member).await;
     let membership_id = only_membership(&coordinator);
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
-    let resource = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-1");
+    let resource = permguard_core::authz::Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        "ledger-1",
+    );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
         .open_run(
@@ -3175,7 +3196,12 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
     let id = approved_pair(&coordinator, &member).await;
     let membership_id = only_membership(&coordinator);
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
-    let resource = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-1");
+    let resource = permguard_core::authz::Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        "ledger-1",
+    );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
         .open_run(
@@ -3351,7 +3377,12 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
     let id = approved_pair(&old, &member).await;
     let membership_id = only_membership(&old);
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
-    let resource = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-1");
+    let resource = permguard_core::authz::Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        "ledger-1",
+    );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
         .open_run(
@@ -3531,7 +3562,12 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
     let id = approved_pair(&old, &member).await;
     let membership_id = only_membership(&old);
     let epoch = member.api.member(&admin(), &id).expect("read").epoch;
-    let resource = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-1");
+    let resource = permguard_core::authz::Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        "ledger-1",
+    );
     let producer = member.producer.clone().expect("a producer");
     let run = producer
         .open_run(
@@ -4367,7 +4403,8 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
     // The task's progress on the session (WP-7.2d): the coordinator keeps the member's report.
     session
         .report(vec![permguard_host::membership::record::ProgressResource {
-            resource: "plane/control/zone/zone/ledger/ledger".to_owned(),
+            resource: "plane/control/tenant/application/profile/native/zone/zone/ledger/ledger"
+                .to_owned(),
             state: "verified".to_owned(),
             frontier: Some("3".to_owned()),
             checkpoint_digest: None,
@@ -4388,7 +4425,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
     assert_eq!(reported.resources.len(), 1);
     assert_eq!(
         reported.resources[0].resource,
-        "plane/control/zone/zone/ledger/ledger"
+        "plane/control/tenant/application/profile/native/zone/zone/ledger/ledger"
     );
     assert_eq!(reported.resources[0].state, "verified");
     assert_eq!(reported.resources[0].frontier.as_deref(), Some("3"));
@@ -4759,7 +4796,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
             "assurance:\n  profile: development\nworking_dir: {volume}\nhost:\n  addr: \"off\"\n  \
              join:\n    invitation_file: {invitation}\n    pin_fingerprint: {pin}\n  authz:\n    \
              public:\n      - operations: [decision.evaluate]\n        selector: \
-             \"plane/data/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\nadmin:\n  tls:\n    cert: {cert}\n    \
+             \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\nadmin:\n  tls:\n    cert: {cert}\n    \
              key: {key}\n    client_ca: {ca}\noperations:\n  keys:\n    enabled: true\n    \
              publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n  secrets:\n    \
              provider: directory\n    coordinator_root_ref: coordinator-root\n  audit:\n    \

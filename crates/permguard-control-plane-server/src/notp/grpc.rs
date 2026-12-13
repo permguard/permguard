@@ -390,7 +390,7 @@ mod tests {
         request
             .extensions_mut()
             .insert(Arc::new(Actor::Authenticated(ActorContext::new(
-                Principal::new("spiffe://acme/billing").expect("p"),
+                Principal::service_account("https://authority.test", "billing").expect("p"),
                 Credential::Certificate,
                 None,
             ))));

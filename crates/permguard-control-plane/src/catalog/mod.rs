@@ -430,11 +430,20 @@ pub(crate) fn plane_resource() -> permguard_core::authz::Resource {
 }
 
 pub fn zone_resource(zone_id: &str) -> permguard_core::authz::Resource {
-    permguard_core::authz::Resource::zone(crate::PLANE, zone_id)
+    permguard_core::authz::Resource::zone(
+        crate::PLANE,
+        permguard_core::identifier::Tenant::Application,
+        zone_id,
+    )
 }
 
 pub fn ledger_resource(zone_id: &str, ledger_id: &str) -> permguard_core::authz::Resource {
-    permguard_core::authz::Resource::ledger(crate::PLANE, zone_id, ledger_id)
+    permguard_core::authz::Resource::ledger(
+        crate::PLANE,
+        permguard_core::identifier::Tenant::Application,
+        zone_id,
+        ledger_id,
+    )
 }
 
 impl CatalogFacade {

@@ -67,7 +67,7 @@ impl PublicGrant {
         for operation in &self.operations {
             for resource_type in &self.resource_types {
                 allows.push(Allow {
-                    principal: Principal::anonymous(),
+                    principal: Principal::Anonymous,
                     operation: operation.clone(),
                     selector: self.selector.clone(),
                     resource_type: resource_type.clone(),
@@ -238,7 +238,7 @@ impl Authorization {
         {
             return Ok(bootstrap);
         }
-        let anonymous = Principal::anonymous();
+        let anonymous = Principal::Anonymous;
         if self.public.permits(&anonymous, operation, resource) {
             return Ok(anonymous);
         }
@@ -263,7 +263,7 @@ impl Authorization {
                 .is_some()
             || self
                 .public
-                .permits_anywhere_under(&Principal::anonymous(), operation, scope)
+                .permits_anywhere_under(&Principal::Anonymous, operation, scope)
         {
             return Ok(());
         }
@@ -287,7 +287,7 @@ impl Authorization {
             .is_some()
             || self
                 .public
-                .permits_whole(&Principal::anonymous(), operation, scope)
+                .permits_whole(&Principal::Anonymous, operation, scope)
     }
 
     /// What a name that resolved to nothing is answered with: `Ok(())` to say not found, when
@@ -323,11 +323,12 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use permguard_core::authz::{ActorContext, Credential, TokenScope, operations};
+    use permguard_core::authz::{ActorContext, AuthorizationDetail, Credential, operations};
 
-    fn actor(principal: &str) -> Actor {
+    /// A caller a certificate authenticated as the bootstrap principal of `fingerprint`.
+    fn certified(fingerprint: &str) -> Actor {
         Actor::Authenticated(ActorContext::new(
-            Principal::new(principal).expect("a principal"),
+            Principal::bootstrap(fingerprint).expect("a principal"),
             Credential::Certificate,
             None,
         ))
@@ -335,10 +336,12 @@ mod tests {
 
     fn token(operations: &[&str], selector: &str) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:billing").expect("a principal"),
+            Principal::service_account("https://authority.test", "billing").expect("a principal"),
             TokenGrant {
-                scopes: vec![TokenScope {
-                    operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: operations.iter().map(|op| (*op).to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -358,13 +361,21 @@ mod tests {
             &[operations::EVENT_SUBMIT],
             Selector::parse("plane/data/*").expect("a selector"),
         )]);
-        let ledger = Resource::ledger("data", "z1", "l1");
-        let bearer = token(&[operations::DECISION_EVALUATE], "plane/data/zone/z1/*");
+        let ledger = Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            "z1",
+            "l1",
+        );
+        let bearer = token(
+            &[operations::DECISION_EVALUATE],
+            "plane/data/tenant/application/profile/native/zone/z1/*",
+        );
         assert_eq!(
             public
                 .authorize_by(&bearer, operations::DECISION_EVALUATE, &ledger)
                 .expect("its scope")
-                .as_str(),
+                .to_string(),
             "sa:billing"
         );
         assert_eq!(
@@ -379,7 +390,12 @@ mod tests {
                 .authorize(
                     &bearer,
                     operations::DECISION_EVALUATE,
-                    &Resource::ledger("data", "z2", "l1")
+                    &Resource::ledger(
+                        "data",
+                        permguard_core::identifier::Tenant::Application,
+                        "z2",
+                        "l1"
+                    )
                 )
                 .is_err()
         );
@@ -400,21 +416,29 @@ mod tests {
         assert!(public.covers_whole(
             &bearer,
             operations::DECISION_EVALUATE,
-            &Resource::zone("data", "z1")
+            &Resource::zone(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                "z1"
+            )
         ));
         assert_eq!(
             public
                 .authorize_by(&Actor::Anonymous, operations::EVENT_SUBMIT, &ledger)
                 .expect("public")
-                .as_str(),
-            permguard_core::authz::ANONYMOUS
+                .to_string(),
+            "anonymous"
         );
     }
 
     #[test]
     fn closed_refuses_everybody_and_public_admits_anonymous_and_authenticated_alike() {
         let closed = Authorization::closed();
-        let zone = Resource::zone("control", "z1");
+        let zone = Resource::zone(
+            "control",
+            permguard_core::identifier::Tenant::Application,
+            "z1",
+        );
         assert_eq!(
             closed
                 .authorize(&Actor::Anonymous, operations::CATALOG_READ, &zone)
@@ -433,7 +457,11 @@ mod tests {
         );
         assert!(
             public
-                .authorize(&actor("cert:sha256:x"), operations::CATALOG_READ, &zone)
+                .authorize(
+                    &certified(&"ef".repeat(32)),
+                    operations::CATALOG_READ,
+                    &zone
+                )
                 .is_ok(),
             "what is public is public to everybody with a principal"
         );
@@ -496,7 +524,11 @@ mod tests {
                 Selector::parse("plane/control/*").expect("a selector"),
             )
         }]);
-        let zone = Resource::zone("control", "z1");
+        let zone = Resource::zone(
+            "control",
+            permguard_core::identifier::Tenant::Application,
+            "z1",
+        );
         assert_eq!(
             public
                 .may_act_under(&Actor::Anonymous, operations::CATALOG_READ, &zone)
@@ -527,14 +559,19 @@ mod tests {
     /// stranger and nobody hold nothing.
     #[test]
     fn the_bootstrap_holds_its_per_host_operations_and_nothing_more() {
-        let bootstrap = Principal::new(format!("cert:sha256:{}", "ab".repeat(32))).expect("p");
+        let bootstrap = Principal::bootstrap(&"ab".repeat(32)).expect("p");
         let host = Authorization::closed().with_bootstrap(Some(bootstrap.clone()));
         let actor = Actor::Authenticated(ActorContext::new(
             bootstrap.clone(),
             Credential::Certificate,
             None,
         ));
-        let ledger = Resource::ledger("data", "z", "l");
+        let ledger = Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            "z",
+            "l",
+        );
         for (operation, resource) in [
             (operations::MEMBERSHIP_ADMIN, Resource::host()),
             (operations::MEMBERSHIP_READ, Resource::host()),
@@ -569,8 +606,10 @@ mod tests {
         let by_token = Actor::Authenticated(ActorContext::of_token(
             bootstrap.clone(),
             TokenGrant {
-                scopes: vec![TokenScope {
-                    operations: std::iter::once(operations::DECISION_EVALUATE.to_owned()).collect(),
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once(operations::DECISION_EVALUATE.to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -582,7 +621,7 @@ mod tests {
         ));
         for (who, other) in [
             ("by a token", by_token),
-            ("a stranger", actor_of_certificate(&"cd".repeat(32))),
+            ("a stranger", certified(&"cd".repeat(32))),
             ("nobody", Actor::Anonymous),
         ] {
             assert!(
@@ -591,10 +630,6 @@ mod tests {
                 "{who}"
             );
         }
-    }
-
-    fn actor_of_certificate(hex: &str) -> Actor {
-        actor(&format!("cert:sha256:{hex}"))
     }
 
     /// The standing of every token in one list: `answer` for each.
@@ -630,7 +665,7 @@ mod tests {
             .token_stands(&bearer)
             .expect("a list not held refuses nothing");
         with(Some(false))
-            .token_stands(&actor_of_certificate("ab"))
+            .token_stands(&certified(&"ab".repeat(32)))
             .expect("no token");
         Authorization::closed()
             .token_stands(&bearer)

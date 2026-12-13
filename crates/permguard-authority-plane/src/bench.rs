@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::{Actor, ActorContext, Credential, Principal, Selector, TokenScope};
+use permguard_core::authz::{
+    Actor, ActorContext, AuthorizationDetail, Credential, Principal, Selector,
+};
 use permguard_core::keys::PublicSet;
 use permguard_host::authz::Authorization;
 use permguard_host::composition::MutationHandle;
@@ -350,7 +352,7 @@ fn bench_under(tag: &str, profile: AssuranceProfile) -> Bench {
 
 fn operator() -> Actor {
     Actor::Authenticated(ActorContext::new(
-        Principal::new("cert:sha256:ab").expect("a principal"),
+        Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
         Credential::Certificate,
         None,
     ))
@@ -363,8 +365,8 @@ fn account_with_key(bench: &Bench, name: &str, now: u64) -> (String, Zeroizing<S
     let mut account = Account::new(
         name,
         "",
-        vec![TokenScope {
-            operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+        vec![AuthorizationDetail {
+            actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         }],
         now,
@@ -513,7 +515,7 @@ fn a_scope_names_the_operations_of_a_plane_the_authority_knows_under_that_plane(
         carried
             .scopes
             .iter()
-            .any(|scope| scope.operations.contains(EDGE_READ)),
+            .any(|scope| scope.actions.contains(EDGE_READ)),
         "{:?}",
         carried.scopes
     );

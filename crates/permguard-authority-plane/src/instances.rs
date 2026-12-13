@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::authz::Authorization;
 use permguard_host::composition::{
     AUTHORITY_TOKENS, AccessTokenV1, Declaration, Host, StatusListTokenV1,
@@ -121,8 +121,8 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     let draft = || TokenDraft {
         account: "billing".to_owned(),
         access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-        scopes: vec![TokenScope {
-            operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+        scopes: vec![AuthorizationDetail {
+            actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         }],
         expires_at: now + 3_600,
@@ -209,8 +209,8 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
             TokenDraft {
                 account: "billing".to_owned(),
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                scopes: vec![TokenScope {
-                    operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+                scopes: vec![AuthorizationDetail {
+                    actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
                 expires_at: now + 3_600,
@@ -261,8 +261,8 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
             TokenDraft {
                 account: "billing".to_owned(),
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                scopes: vec![TokenScope {
-                    operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+                scopes: vec![AuthorizationDetail {
+                    actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
                 expires_at: now + 3_600,

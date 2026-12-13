@@ -1845,8 +1845,7 @@ fn reset(
             let signer = rings
                 .iter()
                 .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
-            let planner = Principal::new(INITIATOR)
-                .map_err(|error| Failure::internal(format!("the planner: {error}")))?;
+            let planner = Principal::Offline;
             let issued = sign_plan(
                 signer.map(|ring| ring.as_ref() as &dyn PlanSigner),
                 Issue {
@@ -2013,8 +2012,7 @@ fn reset(
             // The receipt the plan step wrote, held in the plans store, neither run nor expired,
             // its approvals given; the volume as it bound it.
             let replay = open_plans(&held, &mutations, now)?;
-            let planner = Principal::new(INITIATOR)
-                .map_err(|error| Failure::internal(format!("the planner: {error}")))?;
+            let planner = Principal::Offline;
             let plan = permguard_host::api::plans::held_plan(
                 &replay,
                 &planner,

@@ -78,13 +78,11 @@ impl Bounds {
                 slot.in_flight > 0 || now.saturating_duration_since(slot.refilled) < full_after
             });
         }
-        let slot = slots
-            .entry(principal.as_str().to_owned())
-            .or_insert_with(|| Slot {
-                in_flight: 0,
-                tokens: self.burst,
-                refilled: now,
-            });
+        let slot = slots.entry(principal.to_string()).or_insert_with(|| Slot {
+            in_flight: 0,
+            tokens: self.burst,
+            refilled: now,
+        });
         let elapsed = now.saturating_duration_since(slot.refilled).as_secs_f64();
         slot.tokens = (slot.tokens + elapsed * self.rate).min(self.burst);
         slot.refilled = now;
@@ -109,7 +107,7 @@ impl Bounds {
         slot.in_flight += 1;
         Ok(Permit {
             bounds: self,
-            principal: principal.as_str().to_owned(),
+            principal: principal.to_string(),
         })
     }
 
@@ -146,7 +144,7 @@ mod tests {
     use super::*;
 
     fn alice() -> Principal {
-        Principal::new("alice").expect("a principal")
+        Principal::service_account("https://authority.test", "alice").expect("a principal")
     }
 
     #[test]
@@ -165,7 +163,10 @@ mod tests {
         assert_eq!(third.error().expect("refusal").http_status(), 503);
         // Another principal has its own slots.
         let _bob = bounds
-            .admit_at(&Principal::new("bob").expect("p"), now)
+            .admit_at(
+                &Principal::service_account("https://authority.test", "bob").expect("p"),
+                now,
+            )
             .expect("bob is admitted");
         drop(first);
         let _again = bounds.admit_at(&alice(), now).expect("released");
@@ -176,7 +177,8 @@ mod tests {
         let bounds = Bounds::new(1, 10.0, 10.0);
         let start = Instant::now();
         for index in 0..REMEMBERED {
-            let name = Principal::new(format!("p{index}")).expect("a principal");
+            let name = Principal::service_account("https://authority.test", format!("p{index}"))
+                .expect("a principal");
             drop(bounds.admit_at(&name, start).expect("admitted"));
         }
         assert_eq!(bounds.slots.lock().expect("lock").len(), REMEMBERED);
@@ -184,7 +186,10 @@ mod tests {
         let later = start + Duration::from_secs(2);
         drop(
             bounds
-                .admit_at(&Principal::new("newcomer").expect("p"), later)
+                .admit_at(
+                    &Principal::service_account("https://authority.test", "newcomer").expect("p"),
+                    later,
+                )
                 .expect("admitted"),
         );
         assert_eq!(bounds.slots.lock().expect("lock").len(), 1);

@@ -289,7 +289,12 @@ pub(crate) fn sources_of(
         return Ok((true, Vec::new()));
     };
     let held = |zone: &str, ledger: &str| {
-        let resource = Resource::ledger("data", zone, ledger);
+        let resource = Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            zone,
+            ledger,
+        );
         host.runs(&resource)
             .map_err(unavailable)
             .map(|runs| (resource, runs))

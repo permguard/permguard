@@ -498,7 +498,7 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
         membership_id: host(0x44).host_id,
         task_id: "decisions".to_owned(),
         epoch: 1,
-        resource: "plane/data/zone/z1".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
         member_boot_id: [0xB1; 16],
         evidence: vec![("tpm-quote".to_owned(), vec![0xEE; 8])],
     };
@@ -546,7 +546,7 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
         coordinator_boot_id: [0xB0; 16],
         member_boot_id: [0xB1; 16],
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        resource: "plane/data/zone/z1".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
         limits: limits(),
         issued_at: 10,
         expires_at: 20,
@@ -643,7 +643,7 @@ fn report() -> TaskProgress {
         report_seq: 7,
         reported_at: 1_800_000_040,
         resources: vec![ProgressResource {
-            resource: "plane/data/zone/z1".to_owned(),
+            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
             state: "serving".to_owned(),
             frontier: Some("42".to_owned()),
             checkpoint_digest: Some(Digest::compute(b"checkpoint")),

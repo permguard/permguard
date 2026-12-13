@@ -187,7 +187,12 @@ fn descriptor() -> Descriptor {
 }
 
 fn ledger(n: u8) -> Resource {
-    Resource::ledger("data", "zone-a", format!("ledger-{n}"))
+    Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        format!("ledger-{n}"),
+    )
 }
 
 fn records_dir(path: &Path) -> PathBuf {
@@ -285,17 +290,35 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
     let key = descriptor().key(&ledger(1), [7; 16]).expect("a key");
     assert_eq!(key.plane, "data");
     assert_eq!(key.stream_type, "decisions");
-    assert_eq!(key.resource, "plane/data/zone/zone-a/ledger/ledger-1");
+    assert_eq!(
+        key.resource,
+        "plane/data/tenant/application/profile/native/zone/zone-a/ledger/ledger-1"
+    );
     assert_eq!(key.producer_host_id, [7; 16]);
     assert_eq!(key.resource_component().len(), 64);
     assert!(
         descriptor()
-            .key(&Resource::zone("data", "zone-a"), [7; 16])
+            .key(
+                &Resource::zone(
+                    "data",
+                    permguard_core::identifier::Tenant::Application,
+                    "zone-a"
+                ),
+                [7; 16]
+            )
             .is_err()
     );
     assert!(
         descriptor()
-            .key(&Resource::ledger("control", "zone-a", "l"), [7; 16])
+            .key(
+                &Resource::ledger(
+                    "control",
+                    permguard_core::identifier::Tenant::Application,
+                    "zone-a",
+                    "l"
+                ),
+                [7; 16]
+            )
             .is_err()
     );
     let host = Host::new("key");
@@ -3944,7 +3967,7 @@ fn an_unverifiable_batch_stores_nothing() {
     );
     // Another resource than the task's.
     let shipping = Shipping {
-        resource: "plane/data/zone/zone-a/ledger/ledger-9",
+        resource: "plane/data/tenant/application/profile/native/zone/zone-a/ledger/ledger-9",
         ..shipping
     };
     assert_eq!(

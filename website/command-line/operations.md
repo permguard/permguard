@@ -392,7 +392,7 @@ permguard host keys list
 permguard host keys show host.operations
 permguard host keys rotate host.operations --expected-epoch 3
 permguard host keys revoke plan data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json
-permguard host keys bundle export --resource plane/control/zone/z1 --out bundle.json
+permguard host keys bundle export --resource plane/control/tenant/application/profile/native/zone/z1 --out bundle.json
 ```
 
 The bundle is the shape `ledgers import --bundle` and `backup verify --bundle` read.
@@ -463,12 +463,12 @@ permguard host streams anchors [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_T
 | `gaps`          | the durable gaps: each run whose prefix retention deleted                                |
 | `anchors`       | the retained prefix anchors of one stream                                                |
 
-`<PLANE>` and `<STREAM_TYPE>` are named as `host streams list` names them, and `--resource` is in the Host API's grammar, such as `plane/data/zone/<zone>/ledger/<ledger>`.
+`<PLANE>` and `<STREAM_TYPE>` are named as `host streams list` names them, and `--resource` is in the Host API's grammar, such as `plane/data/tenant/<tenant>/profile/native/zone/<zone>/ledger/<ledger>`.
 
 ```sh
 permguard host streams list
-permguard host streams frontier data decisions --resource plane/data/zone/z1/ledger/l1
-permguard host streams gaps data events --resource plane/data/zone/z1/ledger/l1 -o json
+permguard host streams frontier data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1
+permguard host streams gaps data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json
 ```
 
 ## host plans
@@ -532,14 +532,14 @@ permguard host holds verify [OPTIONS]
 
 | Flag                     | Meaning                                                                              |
 | ------------------------ | ------------------------------------------------------------------------------------ |
-| `--resource <RESOURCE>`  | `plane/control/zone/<id>/ledger/<id>`, or `plane/control/zone/<id>` for a whole zone |
+| `--resource <RESOURCE>`  | `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`, or `plane/control/tenant/<tenant>/profile/native/zone/<id>` for a whole zone |
 | `--owner <OWNER>`        | who answers for the hold                                                             |
 | `--reason <REASON>`      | why the hold is taken                                                                |
 | `--expires-at <INSTANT>` | when the hold stops keeping, RFC 3339                                                |
 | `--review-at <INSTANT>`  | when the hold is due for review, RFC 3339; it keeps past it                          |
 
 ```sh
-permguard host holds add --volume ./volume --resource plane/control/zone/01a0…/ledger/01a1… --owner legal@acme --reason "litigation 2026-17" --review-at 2027-01-01T00:00:00Z
+permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0…/ledger/01a1… --owner legal@acme --reason "litigation 2026-17" --review-at 2027-01-01T00:00:00Z
 permguard host holds list --volume ./volume
 ```
 

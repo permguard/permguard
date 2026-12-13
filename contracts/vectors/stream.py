@@ -61,7 +61,7 @@ PRODUCER = bytes.fromhex("01a3185c50007111a111111111111111")
 BOOT = bytes.fromhex("01a3185c50007222b222222222222222")
 RUN_ID = bytes([0x31] * 16)
 SUCCESSOR_ID = bytes([0x32] * 16)
-RESOURCE = "plane/data/zone/zone-a/ledger/ledger-1"
+RESOURCE = "plane/data/tenant/application/profile/native/zone/zone-a/ledger/ledger-1"
 MEMBERSHIP = bytes.fromhex("01a3185c50007333c333333333333333")
 
 def sha(domain, data): return hashlib.sha256(domain + data).digest()

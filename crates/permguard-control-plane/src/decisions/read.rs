@@ -241,7 +241,12 @@ fn sources_of(sources: &Sources<'_>, scope: &Scope) -> Result<(bool, Vec<HostRun
             Ok((false, runs))
         }
         Scope::Tenant { zone, ledger } => {
-            let resource = Resource::ledger("data", zone, ledger);
+            let resource = Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                zone,
+                ledger,
+            );
             let runs = host
                 .runs(&resource)
                 .map_err(unavailable)?
@@ -292,7 +297,12 @@ pub fn canonical(sources: &Sources<'_>, scope: Scope) -> Result<Scope, ReadError
             };
             let held = match sources.host {
                 Some(host) => !host
-                    .runs(&Resource::ledger("data", &zone_id, &ledger_id))
+                    .runs(&Resource::ledger(
+                        "data",
+                        permguard_core::identifier::Tenant::Application,
+                        &zone_id,
+                        &ledger_id,
+                    ))
                     .map_err(ReadError::Unavailable)?
                     .is_empty(),
                 None => false,
@@ -1268,13 +1278,28 @@ mod host_reads {
             let ledger = catalog
                 .create_ledger(&Selector::Id(zone.id.clone()), "governance")
                 .expect("a ledger");
-            let resource = Resource::ledger("data", zone.id, ledger.id);
+            let resource = Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                zone.id,
+                ledger.id,
+            );
             let held = Arc::new(Held {
                 runs: Mutex::new(vec![
                     run(&resource, 0xa1, 0x01, 3),
                     run(&resource, 0xb2, 0x02, 2),
                     // Another ledger's run, which no read of this one sees.
-                    run(&Resource::ledger("data", "z", "l"), 0xc3, 0x03, 4),
+                    run(
+                        &Resource::ledger(
+                            "data",
+                            permguard_core::identifier::Tenant::Application,
+                            "z",
+                            "l",
+                        ),
+                        0xc3,
+                        0x03,
+                        4,
+                    ),
                 ]),
                 past_acked: std::sync::atomic::AtomicBool::new(false),
                 batch_lookups: std::sync::atomic::AtomicUsize::new(0),
@@ -1554,6 +1579,7 @@ mod host_reads {
             },
             by_id(&Resource::ledger(
                 "data",
+                permguard_core::identifier::Tenant::Application,
                 "00000000-0000-4000-8000-000000000001",
                 "00000000-0000-4000-8000-000000000002",
             )),

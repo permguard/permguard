@@ -201,7 +201,12 @@ fn an_event_names_the_host_and_its_run_on_the_real_engine() {
         assert!(matches!(written, Written::Appended { seq, .. } if seq == id));
         assert_eq!(record.stream.producer.id, host.host_hex());
     }
-    let resource = Resource::ledger("data", ZONE_ID, LEDGER_ID);
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE_ID,
+        LEDGER_ID,
+    );
     let run = producer
         .state(&resource)
         .expect("state")
@@ -250,7 +255,12 @@ fn the_history_reads_back_across_a_restart_and_a_rollover_on_the_real_engine() {
         .append(ZONE_ID, LEDGER_ID, occurrence(2, "alice"))
         .expect("durable");
     drop(streams);
-    let resource = Resource::ledger("data", ZONE_ID, LEDGER_ID);
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE_ID,
+        LEDGER_ID,
+    );
     producer.rollover(&resource, None).expect("rolled over");
     drop(producer);
 
@@ -560,7 +570,12 @@ fn the_floor_the_plane_measures_is_per_run() {
             .append(ZONE_ID, LEDGER_ID, occurrence(id, "alice"))
             .expect("durable");
     }
-    let resource = Resource::ledger("data", ZONE_ID, LEDGER_ID);
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE_ID,
+        LEDGER_ID,
+    );
     let run = producer
         .state(&resource)
         .expect("state")

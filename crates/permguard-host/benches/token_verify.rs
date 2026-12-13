@@ -75,7 +75,7 @@ fn main() {
         "aud": "permguard", "scope": "decision.evaluate event.submit",
         "permguard_scopes": [{
             "operations": ["decision.evaluate", "event.submit"],
-            "selector": "plane/data/zone/0198f2aa-0000-7000-8000-000000000010/*",
+            "selector": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
         }],
         "iat": now, "nbf": now, "exp": now + 3_600,
         "jti": "0198f2aa-0000-7000-8000-000000000020",
@@ -92,6 +92,7 @@ fn main() {
     );
     let ledger = Resource::ledger(
         "data",
+        permguard_core::identifier::Tenant::Application,
         "0198f2aa-0000-7000-8000-000000000010",
         "0198f2aa-0000-7000-8000-000000000011",
     );

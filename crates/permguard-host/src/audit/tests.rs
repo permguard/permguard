@@ -254,7 +254,7 @@ fn an_unregistered_action_an_undeclared_fact_or_a_wrong_resource_appends_nothing
         ),
         (
             AuditEvent::new("zone.created", Subject::System("catalog"))
-                .in_resource("plane/data/zone/z1"),
+                .in_resource("plane/data/tenant/application/profile/native/zone/z1"),
             "not below it",
         ),
         (
@@ -269,7 +269,7 @@ fn an_unregistered_action_an_undeclared_fact_or_a_wrong_resource_appends_nothing
         ),
         (
             AuditEvent::new("zone.created", Subject::System("catalog"))
-                .in_resource("plane/control/zone//z1"),
+                .in_resource("plane/control/tenant/application/profile/native/zone//z1"),
             "not below it",
         ),
         (
@@ -340,7 +340,7 @@ fn a_narrower_resource_has_its_own_trail_and_facts_and_phases_are_recorded() {
     engine
         .append(
             &AuditEvent::new("zone.created", Subject::System("catalog"))
-                .in_resource("plane/control/zone/z1"),
+                .in_resource("plane/control/tenant/application/profile/native/zone/z1"),
             None,
         )
         .expect("narrowed below the root");
@@ -359,7 +359,10 @@ fn a_narrower_resource_has_its_own_trail_and_facts_and_phases_are_recorded() {
         )
         .expect("a mutation's phase");
     let narrowed = engine
-        .trail_dir(Class::Security, "plane/control/zone/z1")
+        .trail_dir(
+            Class::Security,
+            "plane/control/tenant/application/profile/native/zone/z1",
+        )
         .expect("its own trail");
     assert_eq!(trail::verify(&narrowed).expect("verifies"), 1);
     let host = engine.trail_dir(Class::Security, HOST).expect("trail");

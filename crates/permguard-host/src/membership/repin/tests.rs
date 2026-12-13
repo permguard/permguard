@@ -18,7 +18,7 @@ use crate::membership::tests::Host;
 use crate::membership::tests::protocol::{Loopback, Side, active, harness, member, move_to};
 use crate::operations::journal::Initiator as Who;
 
-const RESOURCE: &str = "plane/data/zone/z1";
+const RESOURCE: &str = "plane/data/tenant/application/profile/native/zone/z1";
 
 fn who() -> Who {
     Who::Principal("spiffe://acme/operators/member".to_owned())

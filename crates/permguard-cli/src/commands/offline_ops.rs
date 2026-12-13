@@ -464,7 +464,7 @@ fn plan(
     let signer = rings
         .iter()
         .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
-    let planner = planner()?;
+    let planner = planner();
     let mut parameters: Vec<(&str, &str)> = vec![("subsystem", subsystem), ("backup", backup)];
     parameters.extend(bound.iter().map(|location| ("legacy", location.as_str())));
     let issued = sign_plan(
@@ -563,7 +563,7 @@ fn run(
             .recover(&permguard_host::identity::Identities(&opened))
             .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
         let replay = open_plans(&held, &mutations, now)?;
-        let planner = planner()?;
+        let planner = planner();
         let plan = permguard_host::api::plans::held_plan(
             &replay,
             &planner,
@@ -749,9 +749,8 @@ pub(super) fn config_of(server_config: Option<&Path>) -> Result<permguard_core::
 }
 
 /// Who plans an offline operation: the initiator every offline command acts as.
-pub(super) fn planner() -> Result<permguard_core::authz::Principal, Failure> {
-    permguard_core::authz::Principal::new(INITIATOR)
-        .map_err(|error| Failure::internal(format!("the planner: {error}")))
+pub(super) fn planner() -> permguard_core::authz::Principal {
+    permguard_core::authz::Principal::Offline
 }
 
 #[cfg(test)]

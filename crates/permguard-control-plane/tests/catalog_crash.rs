@@ -58,7 +58,7 @@ const HITS: u64 = 8;
 
 fn actor() -> Actor {
     Actor::Authenticated(ActorContext::new(
-        Principal::new("spiffe://acme/operator").expect("a principal"),
+        Principal::service_account("https://authority.test", "operator").expect("a principal"),
         Credential::Certificate,
         None,
     ))

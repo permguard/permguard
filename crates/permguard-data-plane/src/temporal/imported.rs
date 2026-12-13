@@ -189,7 +189,12 @@ impl Imported {
                     Arc::new(Mutex::new(Ledger {
                         zone: zone.to_owned(),
                         ledger: ledger.to_owned(),
-                        resource: Resource::ledger("data", zone, ledger),
+                        resource: Resource::ledger(
+                            "data",
+                            permguard_core::identifier::Tenant::Application,
+                            zone,
+                            ledger,
+                        ),
                         directory: super::host::directory(&self.root, zone, ledger)
                             .join(IMPORTED_DIR),
                         runs: BTreeMap::new(),
@@ -727,6 +732,7 @@ impl Imported {
                 plane,
                 zone_id,
                 ledger_id,
+                ..
             } = &resource
                 && plane == "data"
             {

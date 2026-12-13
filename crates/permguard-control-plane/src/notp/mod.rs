@@ -200,7 +200,11 @@ impl NotpFacade {
             }
             Err(error) => return Err(crate::catalog::api_error(error).into()),
         };
-        let scope = Resource::zone(crate::PLANE, &zone.id);
+        let scope = Resource::zone(
+            crate::PLANE,
+            permguard_core::identifier::Tenant::Application,
+            &zone.id,
+        );
         self.authorization.may_act_under(actor, operation, &scope)?;
         match self
             .catalog
@@ -211,7 +215,12 @@ impl NotpFacade {
                 .authorize(
                     actor,
                     operation,
-                    &Resource::ledger(crate::PLANE, &zone.id, &found.id),
+                    &Resource::ledger(
+                        crate::PLANE,
+                        permguard_core::identifier::Tenant::Application,
+                        &zone.id,
+                        &found.id,
+                    ),
                 )
                 .map_err(Into::into),
             Err(error @ CatalogError::NotFound { .. }) => {
@@ -330,7 +339,7 @@ impl NotpFacade {
     fn caller_of(actor: &permguard_core::authz::Actor) -> String {
         actor
             .principal()
-            .map_or_else(|_| String::new(), |principal| principal.as_str().to_owned())
+            .map_or_else(|_| String::new(), |principal| principal.to_string())
     }
 
     /// The engine over one ledger, for `caller`: the principal its transfer sessions bind.
@@ -604,7 +613,12 @@ impl NotpFacade {
         if let Some(hints) = &self.hints {
             hints.publish(
                 permguard_host::membership::record::TaskType::PolicyMirror,
-                &permguard_core::authz::Resource::ledger(crate::PLANE, zone_id, ledger_id),
+                &permguard_core::authz::Resource::ledger(
+                    crate::PLANE,
+                    permguard_core::identifier::Tenant::Application,
+                    zone_id,
+                    ledger_id,
+                ),
                 &permguard_host::membership::record::WatchHint {
                     key: format!("{zone_id}/{ledger_id}/{name}"),
                     head: committed.head.to_string(),

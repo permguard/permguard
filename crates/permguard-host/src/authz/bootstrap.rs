@@ -86,9 +86,10 @@ impl BootstrapWatch {
         if let Some(audit) = &self.audit {
             let count = u64::try_from(memberships).unwrap_or(u64::MAX);
             let facts = [("memberships", permguard_core::Fact::Uint(count))];
+            let subject = self.principal.to_string();
             let event = permguard_core::AuditEvent::new(
                 crate::audit::AUDIT_AUTHZ_BOOTSTRAP,
-                permguard_core::Subject::Principal(self.principal.as_str()),
+                permguard_core::Subject::Principal(&subject),
             )
             .with_facts(&facts);
             if let Err(error) = audit.append(&event, None) {
@@ -196,8 +197,13 @@ mod tests {
             _peer: Option<&permguard_core::PeerIdentity>,
             bearer: Option<&str>,
         ) -> Result<Actor, permguard_core::AccessDenial> {
+            let bearer = bearer.unwrap_or_default();
+            let principal = match bearer.strip_prefix("cert:sha256:") {
+                Some(fingerprint) => Principal::bootstrap(fingerprint),
+                None => Principal::service_account("https://authority.test", bearer),
+            };
             Ok(Actor::Authenticated(ActorContext::new(
-                Principal::new(bearer.unwrap_or("anonymous")).expect("a principal"),
+                principal.expect("a principal"),
                 Credential::Certificate,
                 None,
             )))
@@ -224,7 +230,7 @@ mod tests {
         let joined = Arc::new(Count(AtomicUsize::new(0)));
         let mut watch = BootstrapWatch::new(
             Arc::new(Names),
-            Principal::new(BOOTSTRAP).expect("a principal"),
+            Principal::bootstrap(&"a".repeat(64)).expect("a principal"),
             Arc::clone(&joined) as Arc<dyn Joined>,
             None,
             health.clone(),
@@ -237,9 +243,7 @@ mod tests {
         );
 
         joined.0.store(1, Ordering::SeqCst);
-        watch
-            .authenticate(None, Some("spiffe://acme/other"))
-            .expect("acts");
+        watch.authenticate(None, Some("other")).expect("acts");
         assert!(
             reasons(&health).is_empty(),
             "another principal is not the bootstrap"

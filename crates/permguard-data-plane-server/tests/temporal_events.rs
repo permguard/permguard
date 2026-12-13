@@ -3559,7 +3559,12 @@ async fn a_submission_after_a_carried_run_is_answered() {
         assert_eq!(status, StatusCode::OK, "{answered}");
     }
     permguard_data_plane::temporal::testing::producer_at(&plane.events).carry(
-        &permguard_core::authz::Resource::ledger("data", ZONE_ID, LEDGER_ID),
+        &permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE_ID,
+            LEDGER_ID,
+        ),
         2,
     );
     for (at, server) in [(2, "s3"), (3, "s4")] {
@@ -3690,7 +3695,12 @@ async fn the_receipt_names_the_records_place_on_its_run_after_a_rollover() {
     .await;
     assert_eq!(status, StatusCode::OK, "{first}");
     permguard_data_plane::temporal::testing::producer_at(&plane.events).rollover(
-        &permguard_core::authz::Resource::ledger("data", ZONE_ID, LEDGER_ID),
+        &permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE_ID,
+            LEDGER_ID,
+        ),
     );
     let (status, second) = post(
         &router,
@@ -3986,7 +3996,13 @@ fn verified_import(
 
     let checkpoint = Checkpoint {
         coordinator: [2; 16],
-        resource: permguard_core::authz::Resource::ledger("data", ZONE_ID, LEDGER_ID).to_string(),
+        resource: permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE_ID,
+            LEDGER_ID,
+        )
+        .to_string(),
         revision: [3; 32],
         origins: vec![CheckpointOrigin {
             host_id: ORIGIN,
@@ -5558,7 +5574,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
     permguard_data_plane::temporal::startup_check(&config).expect("ids start");
     let subscription = &config.events_pull_ledgers()[0];
     let imported_ledger = format!(
-        "plane/data/zone/{}/ledger/{}",
+        "plane/data/tenant/application/profile/native/zone/{}/ledger/{}",
         subscription.zone, subscription.ledger
     );
     // Capitals name no ledger the import keys: refused at start, naming the entry.
@@ -5661,7 +5677,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
     assert_eq!(
         read_after_login(
             "bug129-other",
-            format!("plane/data/zone/{ZONE_ID}/ledger/01a3185c-5000-7000-8000-000000000b99"),
+            format!("plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/01a3185c-5000-7000-8000-000000000b99"),
         )
         .await,
         Some(false),
@@ -5678,7 +5694,13 @@ fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::membership::im
 
     let checkpoint = Checkpoint {
         coordinator: [2; 16],
-        resource: permguard_core::authz::Resource::ledger("data", ZONE_ID, LEDGER_ID).to_string(),
+        resource: permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE_ID,
+            LEDGER_ID,
+        )
+        .to_string(),
         revision: [revision; 32],
         origins: origins
             .iter()

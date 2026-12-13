@@ -38,7 +38,7 @@ impl Domain for Grants<'_> {
         let held = self.0.bootstrap().map_err(|error| error.to_string())?;
         Ok(held.map(|held| Observed {
             revision: 1,
-            target: Some(held.principal.as_str().to_owned()),
+            target: Some(held.principal.to_string()),
         }))
     }
 }
@@ -98,7 +98,7 @@ pub fn bootstrap(
             action: AUDIT_COMMITTED,
             initiator: Initiator::System("bootstrap".to_owned()),
             request: None,
-            target: Some(wanted.as_str().to_owned()),
+            target: Some(wanted.to_string()),
         },
         || Ok(()),
         |applying| {
@@ -114,7 +114,7 @@ pub fn bootstrap(
             );
             let applied = Applied {
                 revision: 1,
-                target: Some(held.principal.as_str().to_owned()),
+                target: Some(held.principal.to_string()),
                 value: (),
             };
             committed = Some((held, written));
@@ -174,7 +174,7 @@ mod tests {
             permguard_core::encoding::hex(&sha2::Sha256::digest(b"operator"))
         };
         assert_eq!(
-            committed.principal.as_str(),
+            committed.principal.to_string(),
             format!("cert:sha256:{expected}")
         );
         assert_eq!(

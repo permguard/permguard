@@ -145,9 +145,13 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
 
 {{/*
 A selector, parsed as the Host parses it (`permguard_core::authz::Selector`): `{"valid", "prefix",
-"descendants", "data"}`. A resource is `host`, `plane/<p>`, `plane/<p>/zone/<id>` or
-`plane/<p>/zone/<id>/ledger/<id>`, each component 1 to 128 of `A-Z a-z 0-9 - _ . :`; the selector
-is one, optionally ending in `/*`. `data` says the resource is under `plane/data`.
+"descendants", "data"}`. A resource is `host`, `plane/<p>`, `plane/<p>/tenant/<tenant>`, or on a
+Control or Data Plane `plane/<p>/tenant/<tenant>/profile/native/zone/<id>` and
+`…/zone/<id>/ledger/<id>`, each component 1 to 128 of `A-Z a-z 0-9 - _ . :`, the tenant
+`administration`, `application` or a lower-case UUID; the selector is one, optionally ending in `/*`,
+or a tenant's native resources, `plane/<p>/tenant/<tenant>/profile/native/*`. Every tenant's form,
+`plane/<p>/tenant/*`, is a management entry's, never a group's. `data` says the resource is under
+`plane/data`.
 */}}
 {{- define "permguard.selector" -}}
 {{- $text := toString . -}}
@@ -161,14 +165,22 @@ is one, optionally ending in `/*`. `data` says the resource is under `plane/data
 {{- end -}}
 {{- end -}}
 {{- $n := len $parts -}}
+{{- $tenant := "^(administration|application|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$" -}}
+{{- /* `and` stops at its first false argument, so no index below runs past the parts. */ -}}
+{{- $tenanted := and (ge $n 4) (eq (index $parts 0) "plane") (eq (index $parts 2) "tenant") (regexMatch $tenant (index $parts 3)) -}}
+{{- $native := and $tenanted (ge $n 6) (has (index $parts 1) (list "control" "data")) (eq (index $parts 4) "profile") (eq (index $parts 5) "native") -}}
 {{- if eq $n 1 -}}
 {{- $valid = and $valid (eq (index $parts 0) "host") -}}
 {{- else if eq $n 2 -}}
 {{- $valid = and $valid (eq (index $parts 0) "plane") -}}
 {{- else if eq $n 4 -}}
-{{- $valid = and $valid (eq (index $parts 0) "plane") (eq (index $parts 2) "zone") -}}
+{{- $valid = and $valid $tenanted (not (and $descendants (eq (index $parts 1) "authority"))) -}}
 {{- else if eq $n 6 -}}
-{{- $valid = and $valid (eq (index $parts 0) "plane") (eq (index $parts 2) "zone") (eq (index $parts 4) "ledger") -}}
+{{- $valid = and $valid $native $descendants -}}
+{{- else if eq $n 8 -}}
+{{- $valid = and $valid $native (eq (index $parts 6) "zone") -}}
+{{- else if eq $n 10 -}}
+{{- $valid = and $valid $native (eq (index $parts 6) "zone") (eq (index $parts 8) "ledger") -}}
 {{- else -}}
 {{- $valid = false -}}
 {{- end -}}

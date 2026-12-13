@@ -37,7 +37,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::{uuid_text, uuid_v7};
 use permguard_host::operations::journal::OperationId;
@@ -90,26 +90,26 @@ pub struct TokenTransition {
     pub jti: Option<[u8; 16]>,
     pub account: Option<String>,
     pub access_key: Option<String>,
-    pub scopes: Option<Vec<TokenScope>>,
+    pub scopes: Option<Vec<AuthorizationDetail>>,
     pub expires_at: Option<u64>,
     pub status: Option<u64>,
 }
 
-fn scope_value(scope: &TokenScope) -> Value {
+fn scope_value(scope: &AuthorizationDetail) -> Value {
     cbor::map(vec![
-        (1, Some(cbor::texts(scope.operations.iter()))),
+        (1, Some(cbor::texts(scope.actions.iter()))),
         (2, Some(Value::Text(scope.selector.to_string()))),
     ])
 }
 
-fn scope_of(value: Value) -> Result<TokenScope, RecordError> {
+fn scope_of(value: Value) -> Result<AuthorizationDetail, RecordError> {
     let mut read = cbor::Labelled::new(value, 2)?;
     let operations = read.array(1, cbor::text_of)?.into_iter().collect();
     let selector = Selector::parse(&read.text(2)?)
         .map_err(|error| RecordError::Malformed(format!("a scope's selector: {error}")))?;
     read.finish()?;
-    Ok(TokenScope {
-        operations,
+    Ok(AuthorizationDetail {
+        actions: operations,
         selector,
     })
 }
@@ -663,8 +663,8 @@ mod tests {
         TokenDraft {
             account: account.to_owned(),
             access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-            scopes: vec![TokenScope {
-                operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+            scopes: vec![AuthorizationDetail {
+                actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
             }],
             expires_at: NOW + 3_600,

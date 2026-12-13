@@ -634,11 +634,11 @@ fn authority_samples() -> Vec<Sample> {
     use permguard_authority_plane::accounts::files::AccountRecord;
     use permguard_authority_plane::accounts::{AccessKey, Account, Status};
     use permguard_authority_plane::tokens::files::{TokenTransition, kinds};
-    use permguard_core::authz::{Selector, TokenScope};
+    use permguard_core::authz::{AuthorizationDetail, Selector};
     use permguard_host::operations::journal::OperationId;
 
-    let scope = TokenScope {
-        operations: ["decision.evaluate".to_owned()].into_iter().collect(),
+    let scope = AuthorizationDetail {
+        actions: ["decision.evaluate".to_owned()].into_iter().collect(),
         selector: Selector::parse("plane/data/*").expect("a selector"),
     };
     let account = Account {
@@ -838,7 +838,7 @@ fn drain_receipt_samples() -> Vec<Sample> {
     let stream = |run: &str, last_seq: u64| DrainedStream {
         plane: "data".to_owned(),
         stream_type: "decisions".to_owned(),
-        resource: "plane/data/zone/acme/ledger/main".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/acme/ledger/main".to_owned(),
         run: run.to_owned(),
         last_seq,
         acknowledged: last_seq,
@@ -1148,7 +1148,7 @@ fn progress_sample() -> Vec<u8> {
         report_seq: 7,
         reported_at: 1_800_000_040,
         resources: vec![ProgressResource {
-            resource: "plane/data/zone/z1".to_owned(),
+            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
             state: "serving".to_owned(),
             frontier: Some("42".to_owned()),
             checkpoint_digest: Some(permguard_objects::digest::Digest::compute(b"checkpoint")),
@@ -1298,7 +1298,7 @@ fn membership_samples() -> Vec<Sample> {
         coordinator_boot_id: [0xB0; 16],
         member_boot_id: [0xB1; 16],
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        resource: "plane/data/zone/z1".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
         limits: task.limits,
         issued_at: 1_800_000_000,
         expires_at: 1_800_003_600,
@@ -1479,7 +1479,7 @@ fn membership_samples() -> Vec<Sample> {
                 confirmed_at: 1_800_000_100,
                 transcript_digest: [5; 32],
                 tuples: vec![zone_tuple()],
-                resource: "plane/data/zone/01a3185c-5000-7333-b333-333333333333".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/01a3185c-5000-7333-b333-333333333333".to_owned(),
             }
             .encode()
             .expect("encodes"),
@@ -1529,7 +1529,7 @@ fn membership_samples() -> Vec<Sample> {
             "import_checkpoint",
             permguard_host::membership::import::Checkpoint {
                 coordinator: [1; 16],
-                resource: "plane/data/zone/z/ledger/l".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
                 revision: [2; 32],
                 origins: vec![permguard_host::membership::import::CheckpointOrigin {
                     host_id: SCOPE_ID,
@@ -1661,7 +1661,7 @@ fn membership_samples() -> Vec<Sample> {
                 membership_id: SCOPE_ID,
                 task_id: "decisions".to_owned(),
                 epoch: 1,
-                resource: "plane/data/zone/z1".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
                 member_boot_id: [0xB1; 16],
                 evidence: vec![("tpm-quote".to_owned(), vec![0xEE; 8])],
             }
@@ -1676,7 +1676,7 @@ fn membership_samples() -> Vec<Sample> {
                 membership_id: SCOPE_ID,
                 task_id: "decisions".to_owned(),
                 epoch: 1,
-                resource: "plane/data/zone/z1".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
                 member_boot_id: [0xB1; 16],
                 evidence: Vec::new(),
             }
@@ -1770,7 +1770,7 @@ fn membership_samples() -> Vec<Sample> {
                 report_seq: 8,
                 reported_at: 1_800_000_050,
                 resources: vec![permguard_host::membership::record::ProgressResource {
-                    resource: "plane/data/zone/z2".to_owned(),
+                    resource: "plane/data/tenant/application/profile/native/zone/z2".to_owned(),
                     state: "stale".to_owned(),
                     frontier: None,
                     checkpoint_digest: None,
@@ -2241,7 +2241,7 @@ fn stream_samples() -> Vec<Sample> {
         "data",
         "decisions",
         1,
-        "plane/data/zone/z/ledger/l",
+        "plane/data/tenant/application/profile/native/zone/z/ledger/l",
         HOST_ID,
     )
     .expect("a key");
@@ -2553,7 +2553,7 @@ fn stream_samples() -> Vec<Sample> {
         sample(
             "stream_anchor",
             permguard_stream::engine::anchor::Anchor {
-                resource: "plane/data/zone/z/ledger/l".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
                 run: [3; 16],
                 low_watermark: 5,
                 through: 4,
@@ -3436,7 +3436,7 @@ fn audit_samples() -> Vec<Sample> {
             "trail_meta",
             TrailMeta {
                 class: "security".to_owned(),
-                resource: "plane/control/zone/z1".to_owned(),
+                resource: "plane/control/tenant/application/profile/native/zone/z1".to_owned(),
             }
             .encode()
             .expect("encodes"),

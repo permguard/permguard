@@ -3999,7 +3999,10 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
         .events_pull_ledgers()
         .iter()
         .filter_map(|held| {
-            let named = format!("plane/data/zone/{}/ledger/{}", held.zone, held.ledger);
+            let named = format!(
+                "plane/data/tenant/application/profile/native/zone/{}/ledger/{}",
+                held.zone, held.ledger
+            );
             match permguard_core::authz::Resource::parse(&named) {
                 Ok(resource) => Some(resource),
                 Err(error) => {

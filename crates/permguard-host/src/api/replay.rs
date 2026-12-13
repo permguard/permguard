@@ -299,7 +299,7 @@ impl Replay {
     /// Takes the `(principal, request_id)` pair for the duration of one mutation, or refuses a
     /// second arrival while the first is in flight: it retries once the first has answered.
     pub fn begin(&self, principal: &Principal, request_id: &str) -> Result<InFlight<'_>, Refusal> {
-        let key = (principal.as_str().to_owned(), request_id.to_owned());
+        let key = (principal.to_string(), request_id.to_owned());
         let mut in_flight = self
             .in_flight
             .lock()
@@ -333,7 +333,7 @@ impl Replay {
         digest: &str,
     ) -> Result<Option<T>, Refusal> {
         let now = self.time.now_secs();
-        let Some(stored) = self.store.result(principal.as_str(), request_id, now)? else {
+        let Some(stored) = self.store.result(&principal.to_string(), request_id, now)? else {
             return Ok(None);
         };
         if stored.operation != operation || stored.digest != digest {
@@ -359,7 +359,7 @@ impl Replay {
     /// The plan `plan_id` of `principal`, when it is held, not yet consumed and not expired at
     /// `now`: `plan_unknown` otherwise, `plan_expired` when it was run or has aged out.
     pub fn plan_of(&self, principal: &Principal, plan_id: &str, now: u64) -> Result<Plan, Refusal> {
-        let Some((plan, consumed)) = self.store.plan(principal.as_str(), plan_id)? else {
+        let Some((plan, consumed)) = self.store.plan(&principal.to_string(), plan_id)? else {
             return Err(ReplayError::PlanUnknown.into());
         };
         if consumed {
@@ -384,7 +384,8 @@ impl Replay {
         principal: &Principal,
         plan_id: &str,
     ) -> Result<(), ReplayError> {
-        self.store.consume(applying, principal.as_str(), plan_id)
+        self.store
+            .consume(applying, &principal.to_string(), plan_id)
     }
 
     /// Records the approval `decide` answers for the plan `plan_id`, durably, inside the

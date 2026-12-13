@@ -112,7 +112,12 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
         .expect("registered")
         .with_signer(Arc::clone(&attest))
         .expect("the descriptor's ring");
-    let ledger = Resource::ledger("data", "zone-a", "ledger-1");
+    let ledger = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        "ledger-1",
+    );
     for at in 0..6 {
         producer
             .append(&ledger, &format!("r{at}"))

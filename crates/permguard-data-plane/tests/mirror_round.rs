@@ -929,7 +929,7 @@ async fn a_held_ledger_keeps_its_mirror() {
         Initiator::System("test".to_owned()),
         NewHold {
             resource: format!(
-                "plane/control/zone/{}/ledger/{}",
+                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
                 staging.zone_id, staging.ledger_id
             ),
             owner: "legal".to_owned(),

@@ -93,6 +93,7 @@ impl TaskHandler for Mirror {
         };
         if !reading.contains(&Resource::ledger(
             crate::PLANE,
+            permguard_core::identifier::Tenant::Application,
             &request.zone,
             &request.ledger,
         )) {
@@ -182,7 +183,14 @@ impl Mirror {
                     (zone.id.as_str(), ledger.id.as_str())
                         > (after.zone_id.as_str(), after.ledger_id.as_str())
                 });
-                if past && under.contains(&Resource::ledger(crate::PLANE, &zone.id, &ledger.id)) {
+                if past
+                    && under.contains(&Resource::ledger(
+                        crate::PLANE,
+                        permguard_core::identifier::Tenant::Application,
+                        &zone.id,
+                        &ledger.id,
+                    ))
+                {
                     ledgers.push(ListedLedger {
                         zone_id: zone.id.clone(),
                         zone_name: zone.name.clone(),
@@ -198,6 +206,7 @@ impl Mirror {
             for ids in held {
                 if !under.contains(&Resource::ledger(
                     crate::PLANE,
+                    permguard_core::identifier::Tenant::Application,
                     &ids.zone_id,
                     &ids.ledger_id,
                 )) {

@@ -170,7 +170,7 @@ host:
   # authz:
   #   public:
   #     - operations: [decision.evaluate]
-  #       selector: "plane/data/zone/<zone-id>/ledger/<ledger-id>"
+  #       selector: "plane/data/tenant/<tenant>/profile/native/zone/<zone-id>/ledger/<ledger-id>"
   # Distributed tracing over OTLP/gRPC. Off by default; when on, spans leave from a
   # dedicated background thread with a bounded queue — a collector that is down means
   # dropped spans and a warning, never a slower or failing request.

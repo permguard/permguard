@@ -64,7 +64,7 @@ permguard authority service-accounts delete [OPTIONS] <NAME>
 
 ```sh
 permguard authority service-accounts create billing --scope decision.evaluate,event.submit@plane/data/*
-permguard authority service-accounts create pusher --description "CI policy push" --scope policy.push@plane/control/zone/<zone-id>/*
+permguard authority service-accounts create pusher --description "CI policy push" --scope policy.push@plane/control/tenant/application/profile/native/zone/<zone-id>/*
 permguard authority service-accounts suspend billing
 ```
 
@@ -84,7 +84,7 @@ permguard authority scopes set [OPTIONS] <NAME>
 
 ```sh
 permguard authority scopes get billing -o json
-permguard authority scopes set billing --scope decision.evaluate@plane/data/zone/<zone-id>/* --revoke-tokens
+permguard authority scopes set billing --scope decision.evaluate@plane/data/tenant/application/profile/native/zone/<zone-id>/* --revoke-tokens
 ```
 
 ## keys

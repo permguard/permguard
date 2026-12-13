@@ -373,7 +373,7 @@ fn plan(
     let signer = rings
         .iter()
         .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
-    let planner = planner()?;
+    let planner = planner();
     let previous_boot_id = hex(&boot.boot_id);
     let issued = sign_plan(
         signer.map(|ring| ring.as_ref() as &dyn PlanSigner),
@@ -516,7 +516,7 @@ fn run(
     // The receipt the plan step wrote, held in the plans store, neither run nor expired; the
     // volume and its claim as it bound them.
     let replay = open_plans(&held, &mutations, now)?;
-    let planner = planner()?;
+    let planner = planner();
     let plan = permguard_host::api::plans::held_plan(
         &replay,
         &planner,

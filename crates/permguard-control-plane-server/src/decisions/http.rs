@@ -946,8 +946,14 @@ mod strict {
             producer: &[u8; 16],
             run: &[u8; 16],
         ) -> Result<Option<permguard_core::authz::Resource>, String> {
-            Ok((*producer == [0xa1; 16] && *run == [0x01; 16])
-                .then(|| permguard_core::authz::Resource::ledger("data", "acme", "main")))
+            Ok((*producer == [0xa1; 16] && *run == [0x01; 16]).then(|| {
+                permguard_core::authz::Resource::ledger(
+                    "data",
+                    permguard_core::identifier::Tenant::Application,
+                    "acme",
+                    "main",
+                )
+            }))
         }
 
         fn records(
@@ -1297,8 +1303,11 @@ mod strict {
     fn auditor() -> Arc<permguard_core::authz::Actor> {
         Arc::new(permguard_core::authz::Actor::Authenticated(
             permguard_core::authz::ActorContext::new(
-                permguard_core::authz::Principal::new("spiffe://acme/auditor")
-                    .expect("a principal"),
+                permguard_core::authz::Principal::service_account(
+                    "https://authority.test",
+                    "auditor",
+                )
+                .expect("a principal"),
                 permguard_core::authz::Credential::Certificate,
                 None,
             ),
@@ -1325,7 +1334,9 @@ mod strict {
     #[tokio::test]
     async fn a_tenant_read_takes_evidence_read_on_its_ledger_and_nothing_else() {
         let held = DecisionFacade {
-            authorization: granted("plane/control/zone/acme/ledger/main"),
+            authorization: granted(
+                "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+            ),
             ..facade("gate-tenant")
         };
         let router = as_actor(held.clone(), auditor());
@@ -1376,7 +1387,7 @@ mod strict {
             )
         };
         let ledger = on(&format!(
-            "plane/control/zone/{}/ledger/{}",
+            "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
             zone.id, main.id
         ));
         let (status, _) = get(&ledger, "/decisions/v1/zones/acme/ledgers/main/records").await;
@@ -1407,7 +1418,9 @@ mod strict {
         let legacy = "/decisions/v1/streams/plane-a/i-1/records";
         let ledger = as_actor(
             DecisionFacade {
-                authorization: granted("plane/control/zone/acme/ledger/main"),
+                authorization: granted(
+                    "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+                ),
                 ..signing("gate-stream-ledger")
             },
             auditor(),
@@ -1416,7 +1429,9 @@ mod strict {
         assert_eq!(get(&ledger, legacy).await.0, StatusCode::FORBIDDEN);
         let other = as_actor(
             DecisionFacade {
-                authorization: granted("plane/control/zone/acme/ledger/audit"),
+                authorization: granted(
+                    "plane/control/tenant/application/profile/native/zone/acme/ledger/audit",
+                ),
                 ..signing("gate-stream-other")
             },
             auditor(),
@@ -1504,7 +1519,9 @@ mod strict {
         use crate::v1::decision_log_server::DecisionLog;
 
         let held = DecisionFacade {
-            authorization: granted("plane/control/zone/acme/ledger/main"),
+            authorization: granted(
+                "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+            ),
             ..facade("gate-grpc")
         };
         let ask = |ledger: &str, actor: Option<Arc<permguard_core::authz::Actor>>| {

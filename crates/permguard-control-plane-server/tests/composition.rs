@@ -321,7 +321,12 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
     let control = host
         .register(permguard_control_plane_server::module().declaration(&config))
         .expect("the control plane registers");
-    let ledger = permguard_core::authz::Resource::ledger("data", "z", "l");
+    let ledger = permguard_core::authz::Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "z",
+        "l",
+    );
     control
         .signer::<ImportCheckpointV1>()
         .expect("declared")

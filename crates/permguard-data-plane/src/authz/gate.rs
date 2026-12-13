@@ -83,7 +83,12 @@ fn gated(
             authorization.authorize(
                 actor,
                 operation,
-                &Resource::ledger(PLANE, &zone_id, &ledger_id),
+                &Resource::ledger(
+                    PLANE,
+                    permguard_core::identifier::Tenant::Application,
+                    &zone_id,
+                    &ledger_id,
+                ),
             )?;
             Ok(Some((zone_id, ledger_id)))
         }
@@ -138,7 +143,9 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use permguard_core::authz::{ActorContext, Principal, Selector, TokenGrant, TokenScope};
+    use permguard_core::authz::{
+        ActorContext, AuthorizationDetail, Principal, Selector, TokenGrant,
+    };
     use permguard_host::authz::PublicGrant;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
@@ -177,10 +184,12 @@ mod tests {
     /// An access token's bearer `sa:<account>`, holding `operation` on `selector`.
     fn token(account: &str, operation: &str, selector: &str) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::new(format!("sa:{account}")).expect("a principal"),
+            Principal::service_account("https://authority.test", account).expect("a principal"),
             TokenGrant {
-                scopes: vec![TokenScope {
-                    operations: std::iter::once(operation.to_owned()).collect(),
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once(operation.to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -263,7 +272,10 @@ mod tests {
         };
         let on_b = Authorization::public_only(&[PublicGrant::new(
             &[operations::DECISION_EVALUATE],
-            Selector::parse("plane/data/zone/b-zone/ledger/b-ledger").expect("a selector"),
+            Selector::parse(
+                "plane/data/tenant/application/profile/native/zone/b-zone/ledger/b-ledger",
+            )
+            .expect("a selector"),
         )]);
         let ask =
             |root: &Path| evaluation(&on_b, &Actor::Anonymous, root, Some("acme"), Some("main"));
@@ -299,7 +311,10 @@ mod tests {
         assert_eq!(denied.http_status(), 401);
         let public = Authorization::public_only(&[PublicGrant::new(
             &[operations::DECISION_EVALUATE],
-            Selector::parse("plane/data/zone/acme-id/ledger/main-id").expect("a selector"),
+            Selector::parse(
+                "plane/data/tenant/application/profile/native/zone/acme-id/ledger/main-id",
+            )
+            .expect("a selector"),
         )]);
         assert!(
             evaluation(
@@ -337,7 +352,7 @@ mod tests {
         };
         let deciding = grant(
             operations::DECISION_EVALUATE,
-            "plane/data/zone/acme-id/ledger/main-id",
+            "plane/data/tenant/application/profile/native/zone/acme-id/ledger/main-id",
         );
         let denied = submission(
             &deciding,
@@ -350,7 +365,7 @@ mod tests {
         assert_eq!(denied.http_status(), 401);
         let submitting = grant(
             operations::EVENT_SUBMIT,
-            "plane/data/zone/acme-id/ledger/main-id",
+            "plane/data/tenant/application/profile/native/zone/acme-id/ledger/main-id",
         );
         assert_eq!(
             submission(
@@ -432,7 +447,7 @@ mod tests {
         let billing = token(
             "billing",
             operations::DECISION_EVALUATE,
-            "plane/data/zone/billing-id/*",
+            "plane/data/tenant/application/profile/native/zone/billing-id/*",
         );
         assert!(
             evaluation(

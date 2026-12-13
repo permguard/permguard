@@ -38,7 +38,7 @@ use super::store::Trails;
 use super::trail::{self, DAY_SUFFIX};
 
 const RESOURCE: &str = "plane/control";
-const OTHER: &str = "plane/control/zone/z1";
+const OTHER: &str = "plane/control/tenant/application/profile/native/zone/z1";
 /// 2026-11-20T12:00:00Z.
 const DAY_1: u64 = 1_795_176_000;
 const DAY: u64 = 86_400;

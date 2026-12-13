@@ -193,10 +193,10 @@ const TWO_GROUPS: &str = "\
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/billing/*
+      selector: plane/data/tenant/application/profile/native/zone/billing/*
       replicas: 3
     - name: people
-      selector: plane/data/zone/people/*
+      selector: plane/data/tenant/application/profile/native/zone/people/*
       replicas: 2
       podDisruptionBudget: { budget: minAvailable, value: 1 }
 ";
@@ -205,8 +205,16 @@ dataPlane:
 fn two_groups_render_disjoint_workloads_services_memberships_and_policies() {
     let rendered = render(TWO_GROUPS);
     let groups = [
-        ("billing", "plane/data/zone/billing/*", 3),
-        ("people", "plane/data/zone/people/*", 2),
+        (
+            "billing",
+            "plane/data/tenant/application/profile/native/zone/billing/*",
+            3,
+        ),
+        (
+            "people",
+            "plane/data/tenant/application/profile/native/zone/people/*",
+            2,
+        ),
     ];
     for (name, selector, replicas) in groups {
         let base = format!("permguard-data-plane-{name}");
@@ -499,12 +507,12 @@ fn every_group_renders_its_assurance_profile() {
 dataPlane:
   groups:
     - name: lab
-      selector: plane/data/zone/lab/*
+      selector: plane/data/tenant/application/profile/native/zone/lab/*
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
     - name: serving
-      selector: plane/data/zone/serving/*
+      selector: plane/data/tenant/application/profile/native/zone/serving/*
 ",
     );
     for (group, profile) in [("lab", "development"), ("serving", "production")] {
@@ -854,13 +862,13 @@ fn each_group_has_its_own_disruption_budget_and_autoscaler() {
 dataPlane:
   groups:
     - name: front
-      selector: plane/data/zone/front/*
+      selector: plane/data/tenant/application/profile/native/zone/front/*
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
       autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 9 }
     - name: back
-      selector: plane/data/zone/back/*
+      selector: plane/data/tenant/application/profile/native/zone/back/*
       replicas: 4
       podDisruptionBudget: { budget: minAvailable, value: 3 }
 ",
@@ -910,20 +918,20 @@ fn the_membership_manifest_names_exactly_the_group_selector_and_its_tasks() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/billing/*
+      selector: plane/data/tenant/application/profile/native/zone/billing/*
       tasks:
         - type: policy.mirror
-          selector: plane/control/zone/billing/ledger/main
+          selector: plane/control/tenant/application/profile/native/zone/billing/ledger/main
 ",
     );
     let membership = rendered.get("ConfigMap", "permguard-data-plane-billing-membership");
     assert_eq!(
         membership["data"]["data.selector"],
-        "plane/data/zone/billing/*"
+        "plane/data/tenant/application/profile/native/zone/billing/*"
     );
     assert_eq!(
         membership["data"]["control.selector"],
-        "plane/control/zone/billing/*"
+        "plane/control/tenant/application/profile/native/zone/billing/*"
     );
     assert_eq!(membership["data"]["min_assurance"], "production");
     let mut tasks: Vec<Value> = Vec::new();
@@ -949,13 +957,19 @@ dataPlane:
         "required evidence ships decisions; no temporal history, no events"
     );
     let mirror = by_type["policy.mirror"];
-    assert_eq!(mirror["selector"], "plane/control/zone/billing/ledger/main");
+    assert_eq!(
+        mirror["selector"],
+        "plane/control/tenant/application/profile/native/zone/billing/ledger/main"
+    );
     assert_eq!(mirror["provider_role"], "coordinator");
     assert_eq!(mirror["consumer_role"], "member");
     assert_eq!(mirror["version"], 1);
     assert_eq!(mirror["resource_types"], json!(["policy"]));
     let ship = by_type["decisions.ship"];
-    assert_eq!(ship["selector"], "plane/data/zone/billing/*");
+    assert_eq!(
+        ship["selector"],
+        "plane/data/tenant/application/profile/native/zone/billing/*"
+    );
     assert_eq!(ship["provider_role"], "member");
     assert_eq!(ship["consumer_role"], "coordinator");
     assert_eq!(ship["required"], true);
@@ -1056,9 +1070,9 @@ fn duplicate_group_names_are_refused() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/a/*
+      selector: plane/data/tenant/application/profile/native/zone/a/*
     - name: billing
-      selector: plane/data/zone/b/*
+      selector: plane/data/tenant/application/profile/native/zone/b/*
 ",
         "duplicate group name",
     );
@@ -1089,15 +1103,21 @@ dataPlane:
 #[test]
 fn overlapping_group_selectors_are_refused() {
     for (first, second) in [
-        ("plane/data/*", "plane/data/zone/people/*"),
         (
-            "plane/data/zone/people/*",
-            "plane/data/zone/people/ledger/main",
+            "plane/data/*",
+            "plane/data/tenant/application/profile/native/zone/people/*",
         ),
-        ("plane/data/zone/people", "plane/data/zone/people"),
         (
-            "plane/data/zone/people/ledger/main",
-            "plane/data/zone/people/*",
+            "plane/data/tenant/application/profile/native/zone/people/*",
+            "plane/data/tenant/application/profile/native/zone/people/ledger/main",
+        ),
+        (
+            "plane/data/tenant/application/profile/native/zone/people",
+            "plane/data/tenant/application/profile/native/zone/people",
+        ),
+        (
+            "plane/data/tenant/application/profile/native/zone/people/ledger/main",
+            "plane/data/tenant/application/profile/native/zone/people/*",
         ),
     ] {
         refused(
@@ -1120,9 +1140,9 @@ dataPlane:
 dataPlane:
   groups:
     - name: first
-      selector: plane/data/zone/people
+      selector: plane/data/tenant/application/profile/native/zone/people
     - name: second
-      selector: plane/data/zone/people/ledger/main
+      selector: plane/data/tenant/application/profile/native/zone/people/ledger/main
 ",
     );
 }
@@ -1131,8 +1151,8 @@ dataPlane:
 fn a_task_selector_wider_than_its_group_is_refused() {
     for task in [
         "plane/control/*",
-        "plane/control/zone/billing",
-        "plane/control/zone/other/*",
+        "plane/control/tenant/application/profile/native/zone/billing",
+        "plane/control/tenant/application/profile/native/zone/other/*",
     ] {
         refused(
             &format!(
@@ -1140,7 +1160,7 @@ fn a_task_selector_wider_than_its_group_is_refused() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/billing/ledger/main
+      selector: plane/data/tenant/application/profile/native/zone/billing/ledger/main
       tasks:
         - type: policy.mirror
           selector: {task}
@@ -1168,7 +1188,7 @@ fn a_selector_outside_the_data_plane_is_refused() {
         "host",
         "host/*",
         "plane/control/*",
-        "plane/control/zone/acme",
+        "plane/control/tenant/application/profile/native/zone/acme",
     ] {
         refused(
             &format!(
@@ -1187,10 +1207,10 @@ dataPlane:
 #[test]
 fn a_malformed_group_selector_is_refused() {
     for selector in [
-        "plane/data/zone/*/ledger/main",
+        "plane/data/tenant/application/profile/native/zone/*/ledger/main",
         "plane/data/ledger/main",
-        "plane/data/zone/a b",
-        "plane/data/zone//*",
+        "plane/data/tenant/application/profile/native/zone/a b",
+        "plane/data/tenant/application/profile/native/zone//*",
         "",
     ] {
         refused(
@@ -1609,9 +1629,9 @@ dataPlane:
   drainController: {{ enabled: true, digest: \"{DIGEST}\", credential: {{ secretName: reclaim-key }}, tls: {{ secretName: reclaim-ca }} }}
   groups:
     - name: billing
-      selector: plane/data/zone/billing/*
+      selector: plane/data/tenant/application/profile/native/zone/billing/*
     - name: edge
-      selector: plane/data/zone/edge/*
+      selector: plane/data/tenant/application/profile/native/zone/edge/*
       assurance: {{ profile: development }}
       evidence: {{ mode: disabled }}
       persistence: {{ enabled: false }}
@@ -1833,14 +1853,14 @@ fn the_blueprint_group_example_renders_as_written() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/018f/*
+      selector: plane/data/tenant/application/profile/native/zone/018f/*
       replicas: 3
       service: { enabled: true }
       evidence: { mode: required }
       assurance: { profile: production }
       persistence: { enabled: true, retainOnScaleDown: true }
     - name: people
-      selector: plane/data/zone/0190/*
+      selector: plane/data/tenant/application/profile/native/zone/0190/*
       autoscaling: { minReplicas: 2, maxReplicas: 10 }
       evidence: { mode: required }
       assurance: { profile: production }
@@ -1853,11 +1873,11 @@ dataPlane:
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/018f/*
+      selector: plane/data/tenant/application/profile/native/zone/018f/*
       replicas: 3
       persistence: { enabled: true, retainOnScaleDown: true }
     - name: edge
-      selector: plane/data/zone/0190/*
+      selector: plane/data/tenant/application/profile/native/zone/0190/*
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
@@ -1888,7 +1908,7 @@ dataPlane:
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/018f/ledger/*
+      selector: plane/data/tenant/application/profile/native/zone/018f/ledger/*
 ",
         "is not a selector",
     );
@@ -2030,10 +2050,10 @@ fn a_descending_task_under_an_exact_membership_is_wider() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/billing
+      selector: plane/data/tenant/application/profile/native/zone/billing
       tasks:
         - type: policy.mirror
-          selector: plane/control/zone/billing/*
+          selector: plane/control/tenant/application/profile/native/zone/billing/*
 ",
         "wider than its membership",
     );
@@ -2042,10 +2062,10 @@ dataPlane:
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/billing
+      selector: plane/data/tenant/application/profile/native/zone/billing
       tasks:
         - type: policy.mirror
-          selector: plane/control/zone/billing
+          selector: plane/control/tenant/application/profile/native/zone/billing
 ",
     );
 }
@@ -2075,12 +2095,12 @@ fn a_group_states_its_own_network_peers() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/billing/*
+      selector: plane/data/tenant/application/profile/native/zone/billing/*
       networkPolicy:
         public: { from: [{ podSelector: { matchLabels: { app: billing-pep } } }] }
         telemetry: { from: [{ namespaceSelector: { matchLabels: { team: billing-ops } } }] }
     - name: people
-      selector: plane/data/zone/people/*
+      selector: plane/data/tenant/application/profile/native/zone/people/*
 ",
     );
     let billing = &rendered.get("NetworkPolicy", "permguard-data-plane-billing")["spec"]["ingress"];
@@ -2217,9 +2237,9 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     let rendered = render(&with_controller(
         "  groups:
     - name: billing
-      selector: plane/data/zone/billing/*
+      selector: plane/data/tenant/application/profile/native/zone/billing/*
     - name: edge
-      selector: plane/data/zone/edge/*
+      selector: plane/data/tenant/application/profile/native/zone/edge/*
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: false }
@@ -2681,7 +2701,7 @@ hostControls: { storage: {}, backup: {}, objectives: {} }
 fn a_group_joins_from_an_invitation_secret_by_its_replicas_ordinal() {
     let pin = format!("sha256:{}", "ab".repeat(32));
     let values = format!(
-        "dataPlane:\n  hostListener: {{ enabled: true, tls: {{ secretName: data-plane-host }} }}\n  groups:\n    - name: billing\n      selector: plane/data/zone/billing/*\n      replicas: 2\n      join: {{ secret: billing-invitations, pinFingerprint: {pin} }}\n"
+        "dataPlane:\n  hostListener: {{ enabled: true, tls: {{ secretName: data-plane-host }} }}\n  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/billing/*\n      replicas: 2\n      join: {{ secret: billing-invitations, pinFingerprint: {pin} }}\n"
     );
     let rendered = render(&values);
     let pod =
@@ -2786,10 +2806,10 @@ fn a_mirror_on_the_data_plane_tree_is_refused() {
 dataPlane:
   groups:
     - name: billing
-      selector: plane/data/zone/billing/*
+      selector: plane/data/tenant/application/profile/native/zone/billing/*
       tasks:
         - type: policy.mirror
-          selector: plane/data/zone/billing/ledger/main
+          selector: plane/data/tenant/application/profile/native/zone/billing/ledger/main
 ",
         "mirrors the Control Plane's ledgers",
     );

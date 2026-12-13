@@ -611,7 +611,7 @@ mod tests {
             task_type: permguard_host::membership::record::TaskType::PolicyMirror,
             version: 1,
             epoch: 1,
-            resource: format!("plane/control/zone/{zone_id}"),
+            resource: format!("plane/control/tenant/application/profile/native/zone/{zone_id}"),
             member: [0x43; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
@@ -773,7 +773,9 @@ mod tests {
             .encode()
             .expect("it encodes")
         };
-        let session = context(format!("plane/control/zone/{zone_id}"));
+        let session = context(format!(
+            "plane/control/tenant/application/profile/native/zone/{zone_id}"
+        ));
 
         let advertised = permguard_notp::GetRefResponse::decode(
             &mirror
@@ -846,7 +848,9 @@ mod tests {
         assert_eq!(status, 404, "{}", String::from_utf8_lossy(&body));
         assert!(String::from_utf8_lossy(&body).contains("transfer_unknown"));
         // Nor does another membership.
-        let mut stranger = context(format!("plane/control/zone/{zone_id}"));
+        let mut stranger = context(format!(
+            "plane/control/tenant/application/profile/native/zone/{zone_id}"
+        ));
         stranger.membership_id = [0x44; 16];
         assert_eq!(
             mirror
@@ -863,7 +867,8 @@ mod tests {
         );
 
         // A ledger outside the session's resource is refused before it is read.
-        let elsewhere = context("plane/control/zone/another-zone".to_owned());
+        let elsewhere =
+            context("plane/control/tenant/application/profile/native/zone/another-zone".to_owned());
         assert_eq!(
             mirror
                 .handle(&elsewhere, &message(MirrorOperation::KeyRing, Vec::new()))
@@ -920,7 +925,9 @@ mod tests {
         assert!(none.ledgers.is_empty() && none.complete);
         // A task whose signed selector is exact reads exactly its resource: a zone's session lists
         // none of its ledgers and reads none of them.
-        let mut exact = context(format!("plane/control/zone/{zone_id}"));
+        let mut exact = context(format!(
+            "plane/control/tenant/application/profile/native/zone/{zone_id}"
+        ));
         exact.selector = permguard_core::authz::Selector::exactly(
             permguard_core::authz::Resource::parse(&exact.resource).expect("a resource"),
         );
@@ -1234,7 +1241,7 @@ mod tests {
             member_boot_id: [5; 16],
             selector: permguard_core::authz::Selector::parse("plane/control/*")
                 .expect("a selector"),
-            resource: format!("plane/control/zone/{zone_id}"),
+            resource: format!("plane/control/tenant/application/profile/native/zone/{zone_id}"),
             limits: Limits {
                 max_body_bytes: 1024,
                 max_concurrency: 1,

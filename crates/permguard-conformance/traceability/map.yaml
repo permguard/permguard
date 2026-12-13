@@ -54,7 +54,7 @@ sections:
       - crates/permguard-host/src/authz/mapper.rs
       - crates/permguard-host/src/authz/store.rs
     tests:
-      - crates/permguard-core/src/authz.rs::resources_read_and_print_in_the_four_shapes_and_nothing_else
+      - crates/permguard-core/src/authz.rs::resources_read_and_print_in_their_five_shapes_and_nothing_else
       - crates/permguard-core/src/authz.rs::a_selector_contains_its_prefix_and_its_descendants_only_when_it_says_so
       - crates/permguard-core/src/authz.rs::authorize_is_deny_by_default_and_matches_principal_operation_selector_and_type
       - crates/permguard-host/src/authz/mod.rs::closed_refuses_everybody_and_public_admits_anonymous_and_authenticated_alike
@@ -3894,7 +3894,7 @@ sections:
       - crates/permguard-data-plane/src/authz/signing.rs
       - crates/permguard-data-plane/src/decisions/record.rs
     tests:
-      - crates/permguard-core/src/authz.rs::a_principal_is_exact_bounded_and_free_of_control_characters
+      - crates/permguard-core/src/authz.rs::a_principal_is_typed_and_its_subject_is_exact_and_bounded
       - crates/permguard-data-plane-server/tests/authz_decision.rs::the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_assertion
       - crates/permguard-data-plane-server/tests/authz_decision.rs::a_record_binds_its_interface_its_actor_apart_from_the_asserted_principal_and_its_question
       - crates/permguard-data-plane-server/tests/authz_decision.rs::a_signed_response_binds_the_request_the_answer_and_the_policy_state

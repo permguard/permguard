@@ -17,7 +17,7 @@ use crate::membership::{MembershipError, verify_lease};
 use crate::operations::journal::Initiator as Who;
 use crate::time::{ManualClock, ManualMonotonic, TimeGuard};
 
-const RESOURCE: &str = "plane/data/zone/z1";
+const RESOURCE: &str = "plane/data/tenant/application/profile/native/zone/z1";
 
 fn who() -> Who {
     Who::Principal("spiffe://acme/operators/member".to_owned())
@@ -1970,7 +1970,8 @@ async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
         counter,
     };
     let here = Resource::parse(RESOURCE).expect("a resource");
-    let elsewhere = Resource::parse("plane/data/zone/z2").expect("a resource");
+    let elsewhere = Resource::parse("plane/data/tenant/application/profile/native/zone/z2")
+        .expect("a resource");
     // Already held, another task type, outside the lease's resource: none delivered.
     c.tasks
         .hub

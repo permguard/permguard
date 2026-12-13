@@ -448,7 +448,7 @@ async fn a_principal_approves_a_plan_once_whatever_the_count() {
 /// `identity.admin` approving an offline reset leaves it short, and the run step refuses it.
 #[tokio::test]
 async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
-    const ALICE: &str = "spiffe://acme/operators/alice";
+    const ALICE: &str = "alice";
     let api = regulated(facade_with("plans-offline", vec![HOST_OPERATIONS]));
     let signer = api
         .keys
@@ -476,10 +476,11 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
         )
         .expect("signed")
     };
-    let offline_planner = Principal::new(plan::OFFLINE_PLANNER).expect("a principal");
+    let offline_planner = Principal::Offline;
+    assert_eq!(offline_planner.to_string(), plan::OFFLINE_PLANNER);
     let offline = issue(&offline_planner, true);
     assert_eq!(offline.approvals_required, 2);
-    let alice = Principal::new(ALICE).expect("a principal");
+    let alice = Principal::service_account("https://authority.test", ALICE).expect("a principal");
     assert_eq!(
         issue(&alice, true).approvals_required,
         1,
@@ -539,7 +540,8 @@ async fn a_receipt_of_another_host_identity_runs_nothing() {
         .cloned()
         .expect("the operations ring");
     let now = api.time.now_secs();
-    let planner = Principal::new("sa:planner").expect("a principal");
+    let planner =
+        Principal::service_account("https://authority.test", "planner").expect("a principal");
     let this = api.identity.as_ref().expect("an identity").host_id();
     let retired = {
         let mut other = this;

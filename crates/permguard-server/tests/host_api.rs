@@ -110,14 +110,16 @@ struct Bearers;
 /// The scopes the administrator's token holds: every operation, on the Host.
 fn admin_grant() -> permguard_core::authz::TokenGrant {
     permguard_core::authz::TokenGrant {
-        scopes: [
+        audience: "permguard".to_owned(),
+        confirmation: permguard_core::authz::Confirmation::Bearer,
+        details: [
             Resource::host(),
             Resource::plane("control"),
             Resource::plane("data"),
         ]
         .into_iter()
-        .map(|resource| permguard_core::authz::TokenScope {
-            operations: operations::ALL
+        .map(|resource| permguard_core::authz::AuthorizationDetail {
+            actions: operations::ALL
                 .iter()
                 .map(|operation| (*operation).to_owned())
                 .collect(),
@@ -140,12 +142,18 @@ impl Authenticator for Bearers {
     ) -> Result<Actor, AccessDenial> {
         match bearer {
             Some(name) => Ok(Actor::Authenticated(ActorContext::of_token(
-                Principal::new(name).expect("a principal"),
+                Principal::service_account(
+                    "https://authority.test",
+                    name.strip_prefix("sa:").unwrap_or(name),
+                )
+                .expect("a principal"),
                 if name == ADMIN {
                     admin_grant()
                 } else {
                     permguard_core::authz::TokenGrant {
-                        scopes: Vec::new(),
+                        audience: "permguard".to_owned(),
+                        confirmation: permguard_core::authz::Confirmation::Bearer,
+                        details: Vec::new(),
                         ..admin_grant()
                     }
                 },
@@ -389,7 +397,7 @@ fn fixed_report(
     }
 }
 
-/// A stream engine answering one decision stream on `plane/data/zone/z/ledger/l`, its producer's
+/// A stream engine answering one decision stream on `plane/data/tenant/application/profile/native/zone/z/ledger/l`, its producer's
 /// prefix through 4 deleted (WP-5.7a).
 struct FixedStreams;
 
@@ -420,7 +428,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             ring: "data.attest".to_owned(),
             task: Some("decisions.ship".to_owned()),
             resources: vec![permguard_host::api::streams::ResourceState {
-                resource: "plane/data/zone/z/ledger/l".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
                 state: "open".to_owned(),
             }],
         }])
@@ -1944,7 +1952,7 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
         transport.audit_export(admin, "operations").await,
     ));
     // The stream reads (WP-5.7a), over a fixed engine.
-    let ledger = "plane/data/zone/z/ledger/l";
+    let ledger = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
     for (case, what) in [
         ("list the streams", "list"),
         ("read a stream's frontier", "frontier"),
@@ -3583,11 +3591,16 @@ impl Authenticator for TokenBearers {
             .and_then(|rest| rest.split_once('|'))
         {
             Some((name, _token)) => Ok(Actor::Authenticated(ActorContext::of_token(
-                Principal::new(name).expect("a principal"),
+                Principal::service_account(
+                    "https://authority.test",
+                    name.strip_prefix("sa:").unwrap_or(name),
+                )
+                .expect("a principal"),
                 permguard_core::authz::TokenGrant {
-                    scopes: vec![permguard_core::authz::TokenScope {
-                        operations: std::iter::once(operations::LIFECYCLE_READ.to_owned())
-                            .collect(),
+                    audience: "permguard".to_owned(),
+                    confirmation: permguard_core::authz::Confirmation::Bearer,
+                    details: vec![permguard_core::authz::AuthorizationDetail {
+                        actions: std::iter::once(operations::LIFECYCLE_READ.to_owned()).collect(),
                         selector: permguard_core::authz::Selector::parse("host").expect("host"),
                     }],
                     jti: "0198f2aa-0000-7000-8000-00000000abcd".to_owned(),

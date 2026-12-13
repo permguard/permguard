@@ -2051,9 +2051,11 @@ mod archive_verify {
             "00000000-0000-4000-8000-000000000002",
         );
         let signed = |zone: &str, ledger: &str| {
-            [format!("plane/data/zone/{zone}/ledger/{ledger}")]
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>()
+            [format!(
+                "plane/data/tenant/application/profile/native/zone/{zone}/ledger/{ledger}"
+            )]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
         };
         let other = "00000000-0000-4000-8000-000000000009";
         assert!(bound(&tenant(zone, ledger), &held, &signed(zone, ledger)).is_ok());

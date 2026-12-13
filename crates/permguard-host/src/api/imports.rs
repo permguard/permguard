@@ -34,7 +34,7 @@ pub const AUDIT_GAP_ACCEPTED: &str = "host.imports.gap_accepted";
 pub struct AcceptImportGaps {
     #[serde(default)]
     pub request_id: String,
-    /// The ledger the gaps are of: `plane/data/zone/<zone id>/ledger/<ledger id>`.
+    /// The ledger the gaps are of: `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.
     pub resource: String,
     /// The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
     pub origin: String,
@@ -113,7 +113,7 @@ impl HostApi {
                 |resource| matches!(resource, Resource::Ledger { plane, .. } if plane == "data"),
             )
             .ok_or_else(|| {
-                invalid("`resource` is a Data Plane ledger, `plane/data/zone/<id>/ledger/<id>`")
+                invalid("`resource` is a Data Plane ledger, `plane/data/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`")
             })?;
         let origin = host_id(&accept.origin)?;
         let run = id16(&accept.run, "run")?;
@@ -167,7 +167,7 @@ impl HostApi {
                     .import_state(&resource)
                     .map_err(|error| Failure::Refused(invalid(error)))?
                     .ok_or_else(|| Failure::Refused(invalid("the import vanished")))?;
-                let accepted = state.accept_gaps(&origin, &run, now, principal.as_str());
+                let accepted = state.accept_gaps(&origin, &run, now, &principal.to_string());
                 imports
                     .keep_import_state(&resource, &state)
                     .map_err(|error| {
@@ -218,8 +218,7 @@ mod tests {
     use crate::composition::{ImportOrigin, Imported, StreamImport};
     use crate::membership::import::{Gap, RETENTION, State};
 
-    const LEDGER: &str =
-        "plane/data/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002";
+    const LEDGER: &str = "plane/data/tenant/application/profile/native/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002";
 
     /// The member's consumer, as far as its import state.
     #[derive(Default)]

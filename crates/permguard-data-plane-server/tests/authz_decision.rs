@@ -3724,7 +3724,12 @@ mod host_log {
     }
 
     pub(super) fn ledger(zone_id: &str, ledger_id: &str) -> Resource {
-        Resource::ledger("data", zone_id, ledger_id)
+        Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            zone_id,
+            ledger_id,
+        )
     }
 
     /// Every record of `resource`'s stream, in order, from sequence 1 of the current run.
@@ -4635,23 +4640,23 @@ async fn a_record_binds_its_interface_its_actor_apart_from_the_asserted_principa
         ..Asker::default()
     };
     for (request, asker) in [
-        (asserting("mallory"), acting("spiffe://acme/pep")),
+        (asserting("mallory"), acting("sa:pep")),
         (asserting("mallory"), acting("spiffe://acme/other-pep")),
-        (asserting("trent"), acting("spiffe://acme/pep")),
+        (asserting("trent"), acting("sa:pep")),
         (asserting("mallory"), Asker::default()),
         // BUG-0174: the transport's reserved anonymous principal, a request with no credential.
         (
             asserting("mallory"),
-            acting(permguard_core::authz::Principal::anonymous().as_str()),
+            acting(&permguard_core::authz::Principal::Anonymous.to_string()),
         ),
-        (about("carol", "mallory"), acting("spiffe://acme/pep")),
+        (about("carol", "mallory"), acting("sa:pep")),
         (
             {
                 let mut narrow = asserting("mallory");
                 narrow.profile = Some("narrow".to_owned());
                 narrow
             },
-            acting("spiffe://acme/pep"),
+            acting("sa:pep"),
         ),
         // WP-12.5: a caller that acted by an access token.
         (
@@ -4803,18 +4808,18 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
     asked["request_nonce"] = json!("AAECAwQFBgcICQoLDA0ODw");
     let nonced: wire::CheckRequest = serde_json::from_value(asked).expect("a request");
     let authenticated = Actor::Authenticated(ActorContext::new(
-        Principal::new("spiffe://acme/pep").expect("a principal"),
+        Principal::service_account("https://authority.test", "pep").expect("a principal"),
         Credential::Certificate,
         Some("the PEP".to_owned()),
     ));
 
     for request in [&plain, &nonced] {
         let handed = asker(&authenticated, request, None).expect("handed on");
-        assert_eq!(handed.actor.as_deref(), Some("spiffe://acme/pep"));
+        assert_eq!(handed.actor.as_deref(), Some("sa:pep"));
         let handed = asker(&Actor::Anonymous, request, None).expect("handed on");
         assert_eq!(
             handed.actor.as_deref(),
-            Some(Principal::anonymous().as_str())
+            Some(Principal::Anonymous.to_string().as_str())
         );
         let handed = asker(
             &Actor::Unmapped {
@@ -4829,9 +4834,11 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
         // WP-12.5: an access token's bearer is handed on with the list version it was checked
         // against; any other caller with none.
         let tokened = Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:billing").expect("a principal"),
+            Principal::service_account("https://authority.test", "billing").expect("a principal"),
             permguard_core::authz::TokenGrant {
-                scopes: Vec::new(),
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: Vec::new(),
                 jti: "j".to_owned(),
                 list_uri: "https://authority.example/authority/v1/status-lists/l".to_owned(),
                 list_iat: 7,
@@ -5350,7 +5357,7 @@ mod signed_response {
     use permguard_data_plane::authz::signing::{ResponseSigner, ResponseSigning};
     use permguard_languages::attestation::{Attestation, Payload};
 
-    pub(super) const AUDIENCE: &str = "spiffe://acme/pep";
+    pub(super) const AUDIENCE: &str = "sa:pep";
     pub(super) const NONCE: &str = "AAECAwQFBgcICQoLDA0ODw";
     pub(super) const NOW: i64 = 1_790_000_000;
 
@@ -5731,7 +5738,8 @@ mod signed_response {
     fn authenticated() -> Arc<permguard_core::authz::Actor> {
         Arc::new(permguard_core::authz::Actor::Authenticated(
             permguard_core::authz::ActorContext::new(
-                permguard_core::authz::Principal::new(AUDIENCE).expect("a principal"),
+                permguard_core::authz::Principal::of_subject("https://authority.test", AUDIENCE)
+                    .expect("a principal"),
                 permguard_core::authz::Credential::AccessToken,
                 None,
             ),
@@ -6662,7 +6670,9 @@ async fn a_decision_records_its_evidence_on_the_decision_path() {
 /// scopes' operations and selectors, over the real decision route; nothing is public.
 #[tokio::test]
 async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
-    use permguard_core::authz::{Actor, ActorContext, Principal, Selector, TokenGrant, TokenScope};
+    use permguard_core::authz::{
+        Actor, ActorContext, AuthorizationDetail, Principal, Selector, TokenGrant,
+    };
 
     let root = scratch("token-caller").join("mirrors");
     provision(
@@ -6675,10 +6685,12 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
     let decider = decider(&root);
     let actor = |scope: &str, target: &str| {
         Arc::new(Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:billing").expect("a principal"),
+            Principal::service_account("https://authority.test", "billing").expect("a principal"),
             TokenGrant {
-                scopes: vec![TokenScope {
-                    operations: std::iter::once(scope.to_owned()).collect(),
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once(scope.to_owned()).collect(),
                     selector: Selector::parse(target).expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -6724,7 +6736,7 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
     assert_eq!(
         ask(actor(
             "decision.evaluate",
-            &format!("plane/data/zone/{zone}/*")
+            &format!("plane/data/tenant/application/profile/native/zone/{zone}/*")
         ))
         .await,
         StatusCode::OK,
@@ -6738,7 +6750,10 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
     assert_eq!(
         ask(actor(
             "decision.evaluate",
-            &format!("plane/data/zone/{}/*", uuid_of("other"))
+            &format!(
+                "plane/data/tenant/application/profile/native/zone/{}/*",
+                uuid_of("other")
+            )
         ))
         .await,
         StatusCode::FORBIDDEN,

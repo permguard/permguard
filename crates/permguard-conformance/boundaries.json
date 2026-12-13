@@ -522,6 +522,16 @@
     },
     {
       "crate": "permguard-core",
+      "source": "crates/permguard-core/src/authz/roles.rs",
+      "item": "Scope::parse",
+      "entry": "permguard_core::authz::Scope::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: the roles are names of a closed table and the selector is read by `Selector::parse`; a scope arrives from a rights entry, a manifest `apply` reads or a CLI flag, under the API's body limits",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-core",
       "source": "crates/permguard-core/src/identifier/mod.rs",
       "item": "Identifier::parse",
       "entry": "permguard_core::identifier::Identifier::parse",
@@ -1816,6 +1826,11 @@
       "source": "crates/permguard-host/src/membership/files.rs",
       "item": "FileMembers::open",
       "reason": "`host/members/` on the Host's own volume (WP-4.1), opened as a store of bytes: its layout version is checked, a torn last entry of its journal is cut through the storage library, and no entry or document is decoded here; `Store` replays every entry and checks its chain"
+    },
+    {
+      "source": "crates/permguard-core/src/security.rs",
+      "item": "MutationRegistry::decode",
+      "reason": "dispatches a security record whose trail's seals verified to the decoder its Plane registered for its type and version; each Plane's decoder is that Plane's boundary"
     }
   ]
 }

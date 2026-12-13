@@ -635,11 +635,16 @@ pub fn gc_command(
                      `permguard zones list` and `permguard ledgers list --zone <zone>` print them"
                 )));
             }
+            // Every zone of today is the tenant `application`'s until zones carry their tenant.
+            let tenant = permguard_core::identifier::Tenant::Application;
             let resource = match (zone, ledger) {
-                (Some(zone), Some(ledger)) => {
-                    Some(format!("plane/{CONTROL_PLANE}/zone/{zone}/ledger/{ledger}"))
-                }
-                (Some(zone), None) => Some(format!("plane/{CONTROL_PLANE}/zone/{zone}")),
+                (Some(zone), Some(ledger)) => Some(
+                    permguard_core::authz::Resource::ledger(CONTROL_PLANE, tenant, zone, ledger)
+                        .to_string(),
+                ),
+                (Some(zone), None) => Some(
+                    permguard_core::authz::Resource::zone(CONTROL_PLANE, tenant, zone).to_string(),
+                ),
                 _ => None,
             };
             let reserved = reserve(globals, &out)?;
@@ -736,7 +741,14 @@ pub fn evidence_command(
              `permguard zones list` and `permguard ledgers list --zone <zone>` print them"
         )));
     }
-    let resource = format!("plane/{DATA_PLANE}/zone/{zone}/ledger/{ledger}");
+    // Every zone of today is the tenant `application`'s until zones carry their tenant.
+    let resource = permguard_core::authz::Resource::ledger(
+        DATA_PLANE,
+        permguard_core::identifier::Tenant::Application,
+        &zone,
+        &ledger,
+    )
+    .to_string();
     let host = online_host(globals, trace, false)?;
     // Which streams list the ledger among their resources.
     let listed = host.streams().map_err(failed)?;

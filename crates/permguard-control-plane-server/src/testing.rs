@@ -639,7 +639,12 @@ pub mod events {
         /// Two producers holding runs of the ledger; no legacy record.
         pub fn new(tag: &str) -> Self {
             let root = scratch(tag);
-            let resource = Resource::ledger("data", ZONE, LEDGER);
+            let resource = Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                ZONE,
+                LEDGER,
+            );
             let held = Arc::new(Held {
                 runs: Mutex::new(vec![
                     run(&resource, 2, 9, &[LOGIN, "other.v1", LOGIN]),

@@ -655,7 +655,7 @@ mod tests {
             task_id: "policy-mirror".to_owned(),
             coordinator: [9; 16],
             revision: 3,
-            resource: "plane/control/zone/acme/*".to_owned(),
+            resource: "plane/control/tenant/application/profile/native/zone/acme/*".to_owned(),
             required: false,
             max_body_bytes: 1024,
             max_concurrency: 4,
@@ -844,7 +844,9 @@ mod tests {
                 subscription.task_type, subscription.task_id, subscription.required
             ));
             Ok(match subscription.task_type {
-                TaskType::DecisionsShip => vec!["plane/data/zone/z/ledger/l".to_owned()],
+                TaskType::DecisionsShip => {
+                    vec!["plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned()]
+                }
                 _ => Vec::new(),
             })
         }
@@ -957,7 +959,10 @@ mod tests {
             assert_eq!(context.task_type, TaskType::DecisionsShip);
             assert_eq!(context.epoch, epoch);
             assert_eq!(context.member, identity.host_id());
-            assert_eq!(context.resource, "plane/data/zone/z/ledger/l");
+            assert_eq!(
+                context.resource,
+                "plane/data/tenant/application/profile/native/zone/z/ledger/l"
+            );
             assert_eq!(context.selector, Selector::under(Resource::plane("data")));
         }
         assert_ne!(seen[0].request_id, seen[1].request_id);
@@ -978,7 +983,7 @@ mod tests {
             [
                 "cutovers due control.attest",
                 "due DecisionsShip local true",
-                "deferred plane/data/zone/z/ledger/l",
+                "deferred plane/data/tenant/application/profile/native/zone/z/ledger/l",
                 "due EventsShip local true",
             ]
         );

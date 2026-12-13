@@ -12,7 +12,7 @@ use crate::keys::ring::{HOST_OPERATIONS, Ring};
 fn checkpoint() -> Checkpoint {
     Checkpoint {
         coordinator: [1; 16],
-        resource: "plane/data/zone/z/ledger/l".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
         revision: [2; 32],
         origins: vec![
             CheckpointOrigin {

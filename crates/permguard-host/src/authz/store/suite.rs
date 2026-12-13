@@ -65,7 +65,7 @@ fn a_commitment_is_written_once<S: BootstrapStore + ?Sized>(store: &S, operate: 
     let (commitment, written) = committed(store, operate, &upper, NOW).expect("committed");
     assert!(written);
     assert_eq!(
-        commitment.principal.as_str(),
+        commitment.principal.to_string(),
         format!("cert:sha256:{}", fingerprint(0xab))
     );
     assert_eq!(commitment.created_at, NOW);

@@ -496,13 +496,14 @@ impl HostApi {
             return;
         };
         let target = resource.to_string();
+        let subject = principal.to_string();
         let facts = [
             ("jti", permguard_core::Fact::Text(&token.jti)),
             ("operation", permguard_core::Fact::Text(operation)),
         ];
         let event = permguard_core::AuditEvent::new(
             crate::audit::AUTHZ_TOKEN,
-            permguard_core::Subject::Principal(principal.as_str()),
+            permguard_core::Subject::Principal(&subject),
         )
         .on(&target)
         .with_facts(&facts);
@@ -568,7 +569,7 @@ impl HostApi {
                 domain,
                 operation,
                 action,
-                initiator: Initiator::Principal(principal.as_str().to_owned()),
+                initiator: Initiator::Principal(principal.to_string()),
                 request: Some(RequestKey {
                     request_id: request_id.to_owned(),
                     digest,
@@ -631,7 +632,7 @@ impl HostApi {
             domain,
             operation,
             action,
-            initiator: Initiator::Principal(principal.as_str().to_owned()),
+            initiator: Initiator::Principal(principal.to_string()),
             request: Some(RequestKey {
                 request_id: request_id.to_owned(),
                 digest,
@@ -910,11 +911,20 @@ pub(crate) mod testing {
     }
 
     /// The bearer of a token of the Authority Plane holding `scopes`.
-    pub(crate) fn bearer(name: &str, scopes: Vec<permguard_core::authz::TokenScope>) -> Actor {
+    pub(crate) fn bearer(
+        name: &str,
+        scopes: Vec<permguard_core::authz::AuthorizationDetail>,
+    ) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::new(name).expect("a principal"),
+            Principal::service_account(
+                "https://authority.test",
+                name.strip_prefix("sa:").unwrap_or(name),
+            )
+            .expect("a principal"),
             permguard_core::authz::TokenGrant {
-                scopes,
+                details: scopes,
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
                 jti: format!("jti-of-{name}"),
                 list_uri: "https://authority.test/authority/v1/status-lists/l".to_owned(),
                 list_iat: 1,
@@ -926,14 +936,14 @@ pub(crate) mod testing {
 
     std::thread_local! {
         /// The scopes each test caller's token holds, by name: a test thread's own.
-        static GRANTED: std::cell::RefCell<std::collections::BTreeMap<String, Vec<permguard_core::authz::TokenScope>>> =
+        static GRANTED: std::cell::RefCell<std::collections::BTreeMap<String, Vec<permguard_core::authz::AuthorizationDetail>>> =
             std::cell::RefCell::default();
     }
 
     /// Adds `operations` on `selector` to the scopes `name`'s token holds from now on.
     pub(crate) fn grant_to(name: &str, operations: &[&str], selector: &str) {
-        let scope = permguard_core::authz::TokenScope {
-            operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+        let scope = permguard_core::authz::AuthorizationDetail {
+            actions: operations.iter().map(|op| (*op).to_owned()).collect(),
             selector: Selector::parse(selector).expect("a selector"),
         };
         GRANTED.with(|granted| {
@@ -1178,8 +1188,8 @@ pub(crate) mod testing {
 
     /// The administrator: every operation on the Host, and what [`grant_to`] added.
     pub(crate) fn admin() -> Actor {
-        let mut scopes = vec![permguard_core::authz::TokenScope {
-            operations: operations::ALL
+        let mut scopes = vec![permguard_core::authz::AuthorizationDetail {
+            actions: operations::ALL
                 .iter()
                 .map(|operation| (*operation).to_owned())
                 .collect(),

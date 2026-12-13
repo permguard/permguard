@@ -232,7 +232,7 @@ ${secret_volumes}
     dataPlane: { mirrors: { stale_after: 30m } }
   groups:
     - name: eu
-      selector: plane/data/zone/${3:-none}/*
+      selector: plane/data/tenant/application/profile/native/zone/${3:-none}/*
       replicas: $2
       assurance: { profile: ${profile} }
       evidence: { mode: ${evidence} }
@@ -240,7 +240,7 @@ ${secret_volumes}
       join: { secret: eu-invitations, pinFingerprint: "$1" }
       identity: { witnesses: ["${eu_witness}"] }
     - name: us
-      selector: plane/data/zone/${4:-none}/*
+      selector: plane/data/tenant/application/profile/native/zone/${4:-none}/*
       replicas: $2
       assurance: { profile: ${profile} }
       evidence: { mode: ${evidence} }

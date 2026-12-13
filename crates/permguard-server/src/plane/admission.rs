@@ -309,7 +309,9 @@ mod tests {
                 .all(|route| { route.scopes == vec![Resource::plane("control")] })
         );
         assert_eq!(
-            scopes_of("host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"),
+            scopes_of(
+                "host | plane/<data|control>[/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]"
+            ),
             vec![
                 Resource::host(),
                 Resource::plane("control"),
@@ -318,7 +320,7 @@ mod tests {
         );
         assert_eq!(
             scopes_of(
-                "plane/control/zone/<zone_id>/ledger/<ledger_id> | plane/control (a legacy stream)"
+                "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id> | plane/control (a legacy stream)"
             ),
             vec![Resource::plane("control")]
         );

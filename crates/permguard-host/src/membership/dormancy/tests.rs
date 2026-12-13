@@ -17,7 +17,7 @@ use crate::operations::journal::Initiator as Who;
 use crate::operations::mutation::Applying;
 use crate::time::{ManualClock, ManualMonotonic, TimeGuard};
 
-const RESOURCE: &str = "plane/data/zone/z1";
+const RESOURCE: &str = "plane/data/tenant/application/profile/native/zone/z1";
 const DORMANT_AFTER: u64 = 100;
 const REVOKE_AFTER: u64 = 300;
 

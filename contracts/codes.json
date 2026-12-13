@@ -935,11 +935,8 @@
     "iam.ROLE_UNKNOWN": {
       "code": "role_unknown",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "validation"
-      }
+      "kind": "refusal",
+      "class": "validation"
     },
     "iam.SPACES_MISMATCH": {
       "code": "spaces_mismatch",

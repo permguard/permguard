@@ -1016,7 +1016,8 @@ impl Member<'_> {
         Ok(())
     }
 
-    /// A task session of `id` on the first of `tasks` that takes one, over its selector's prefix.
+    /// A task session of `id` on the first of `tasks` that takes one, over the resource its
+    /// selector names; a selector of a tenant's native resources or of every tenant names none.
     async fn any_session(
         &self,
         initiator: &Initiator,
@@ -1025,12 +1026,15 @@ impl Member<'_> {
     ) -> Result<MemberTask, MembershipError> {
         let mut last = MembershipError::Invalid("the membership grants no task".to_owned());
         for task in tasks {
+            let Some(resource) = task.selector.resource() else {
+                continue;
+            };
             match self
                 .open_task(
                     initiator.clone(),
                     id,
                     &task.task_id,
-                    &task.selector.prefix().to_string(),
+                    &resource.to_string(),
                     Vec::new(),
                 )
                 .await

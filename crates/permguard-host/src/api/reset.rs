@@ -356,7 +356,7 @@ impl HostApi {
                 "the identity or its memberships changed since the plan: plan again",
             ));
         }
-        let initiator = Initiator::Principal(admitted.principal.as_str().to_owned());
+        let initiator = Initiator::Principal(admitted.principal.to_string());
         // Nothing irreversible before every local step is known to be possible.
         let coordinator = self.coordinator()?;
         settle::preflight(&memberships.store, &coordinator, now).map_err(refusal_of)?;

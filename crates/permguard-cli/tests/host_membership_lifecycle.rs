@@ -109,16 +109,19 @@ impl permguard_core::authz::Authenticator for MutualTlsAdmin {
         peer: Option<&permguard_core::PeerIdentity>,
         _bearer: Option<&str>,
     ) -> Result<permguard_core::authz::Actor, permguard_core::AccessDenial> {
-        use permguard_core::authz::{Actor, ActorContext, TokenGrant, TokenScope};
-        let scope = |operations: &[&str], resource: &str| TokenScope {
-            operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+        use permguard_core::authz::{Actor, ActorContext, AuthorizationDetail, TokenGrant};
+        let scope = |operations: &[&str], resource: &str| AuthorizationDetail {
+            actions: operations.iter().map(|op| (*op).to_owned()).collect(),
             selector: Selector::under(Resource::parse(resource).expect("a resource")),
         };
         Ok(match peer {
             Some(_) => Actor::Authenticated(ActorContext::of_token(
-                Principal::new(ADMIN).expect("the administrator principal"),
+                Principal::of_subject("https://authority.test", ADMIN)
+                    .expect("the administrator principal"),
                 TokenGrant {
-                    scopes: vec![
+                    audience: "permguard".to_owned(),
+                    confirmation: permguard_core::authz::Confirmation::Bearer,
+                    details: vec![
                         scope(operations::ALL, "host"),
                         scope(&[operations::STREAMS_READ], "plane/data"),
                         scope(&[operations::GC_MANAGE], "plane/control"),
@@ -981,7 +984,7 @@ fn the_cli_drives_a_two_host_membership_lifecycle_over_grpc() {
     lifecycle("grpcs");
 }
 
-/// One decision stream on `plane/data/zone/<Z>/ledger/<L>`, its prefix through 4 deleted
+/// One decision stream on `plane/data/tenant/<tenant>/profile/native/zone/<Z>/ledger/<L>`, its prefix through 4 deleted
 /// (WP-5.7b).
 struct FixedStreams;
 
@@ -1011,7 +1014,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             ring: "data.attest".to_owned(),
             task: Some("decisions.ship".to_owned()),
             resources: vec![permguard_host::api::streams::ResourceState {
-                resource: "plane/data/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003".to_owned(),
                 state: "open".to_owned(),
             }],
         }])
@@ -1127,7 +1130,7 @@ fn the_stream_commands_answer_the_same_over_both_transports() {
         authority,
         Role::Coordinator,
     );
-    let resource = "plane/data/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003";
+    let resource = "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003";
     let mut answers: Vec<Vec<Value>> = Vec::new();
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
@@ -1827,7 +1830,7 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
                     "--ledger",
                     "0198f3bb-0000-7000-8000-000000000003",
                 ],
-                "plane/control/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
+                "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
             ),
         ] {
             let file = root.join(format!("{scheme}-{}-gc.plan", args.len()));
@@ -1895,7 +1898,8 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
         ]);
         let before = SWEEPS_RUN.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            planned["resource"], "plane/control/zone/0198f3bb-0000-7000-8000-000000000002",
+            planned["resource"],
+            "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002",
             "{scheme}"
         );
         assert_eq!(planned["approvals_required"], 0, "{scheme}");
@@ -1922,12 +1926,12 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
         );
         assert_eq!(
             report["resumes_at"],
-            "plane/control/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l9",
+            "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l9",
             "{scheme}"
         );
         assert_eq!(
             report["skipped"][0],
-            "plane/control/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l2: unreadable"
+            "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l2: unreadable"
         );
         let mut plan = planned.clone();
         for minted in ["receipt", "plan_id", "plan_digest", "expires"] {
@@ -2067,7 +2071,7 @@ fn the_evidence_anchors_answer_over_both_transports() {
         );
         assert_eq!(
             anchors["resource"],
-            "plane/data/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
+            "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
             "{scheme}"
         );
         let decisions = &anchors["streams"][0];

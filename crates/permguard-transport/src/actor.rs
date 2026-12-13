@@ -380,7 +380,7 @@ mod tests {
             match (peer, bearer) {
                 (Some(peer), _) if peer.fingerprint() == "aa" => {
                     Ok(Actor::Authenticated(ActorContext::new(
-                        Principal::new("cert:sha256:aa").expect("p"),
+                        Principal::bootstrap(&"aa".repeat(32)).expect("p"),
                         Credential::Certificate,
                         None,
                     )))
@@ -390,14 +390,16 @@ mod tests {
                 }),
                 // A caller that is not a token's: what a 403 without a challenge is answered to.
                 (None, Some("good")) => Ok(Actor::Authenticated(ActorContext::new(
-                    Principal::new("cert:sha256:good").expect("p"),
+                    Principal::bootstrap(&"bb".repeat(32)).expect("p"),
                     Credential::Certificate,
                     None,
                 ))),
                 (None, Some("scoped")) => Ok(Actor::Authenticated(ActorContext::of_token(
-                    Principal::new("sa:billing").expect("p"),
+                    Principal::service_account("https://authority.test", "billing").expect("p"),
                     permguard_core::authz::TokenGrant {
-                        scopes: Vec::new(),
+                        audience: "permguard".to_owned(),
+                        confirmation: permguard_core::authz::Confirmation::Bearer,
+                        details: Vec::new(),
                         jti: "j".to_owned(),
                         list_uri: "u".to_owned(),
                         list_iat: 1,
@@ -455,7 +457,10 @@ mod tests {
         );
         assert_eq!(
             ask(Some("aa"), None).await,
-            (http::StatusCode::OK, "cert:sha256:aa".to_owned())
+            (
+                http::StatusCode::OK,
+                format!("cert:sha256:{}", "aa".repeat(32))
+            )
         );
         assert_eq!(
             ask(Some("bb"), None).await,
@@ -463,7 +468,10 @@ mod tests {
         );
         assert_eq!(
             ask(None, Some("good")).await,
-            (http::StatusCode::OK, "cert:sha256:good".to_owned())
+            (
+                http::StatusCode::OK,
+                format!("cert:sha256:{}", "bb".repeat(32))
+            )
         );
         let (status, body) = ask(None, Some("bad")).await;
         assert_eq!(status, http::StatusCode::UNAUTHORIZED);
@@ -572,7 +580,7 @@ mod tests {
                     return Err(AccessDenial::pending("a list is being fetched"));
                 }
                 Ok(Actor::Authenticated(ActorContext::new(
-                    Principal::new("sa:billing").expect("p"),
+                    Principal::service_account("https://authority.test", "billing").expect("p"),
                     Credential::Certificate,
                     None,
                 )))

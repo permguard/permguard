@@ -420,7 +420,9 @@ fn a_member_records_one_control_coordinator() {
     let refused = join(joining(
         0x22,
         &coordinator,
-        vec![decisions("plane/data/zone/z1/*")],
+        vec![decisions(
+            "plane/data/tenant/application/profile/native/zone/z1/*",
+        )],
     ))
     .expect_err("the same task over an overlapping selector");
     assert!(
@@ -971,13 +973,19 @@ fn approval_narrows_and_never_widens() {
         Err(MembershipError::Widened(_))
     ));
     let narrower = Narrow {
-        selector: Selector::parse("plane/data/zone/z1/*").expect("a selector"),
-        tasks: vec![decisions("plane/data/zone/z1/*")],
+        selector: Selector::parse("plane/data/tenant/application/profile/native/zone/z1/*")
+            .expect("a selector"),
+        tasks: vec![decisions(
+            "plane/data/tenant/application/profile/native/zone/z1/*",
+        )],
         groups: None,
         name: None,
     };
     let (manifest, _, _) = approve(Some(narrower), &capabilities()).expect("narrowed");
-    assert_eq!(manifest.selector.to_string(), "plane/data/zone/z1/*");
+    assert_eq!(
+        manifest.selector.to_string(),
+        "plane/data/tenant/application/profile/native/zone/z1/*"
+    );
     assert!(
         manifest
             .ring_pins
@@ -2659,8 +2667,11 @@ pub(crate) mod protocol {
         );
         // A join retried with another request is refused, not answered with the membership.
         let mut other = join_of(&c, &invitation, &token);
-        other.selector = Selector::parse("plane/data/zone/z/*").expect("a selector");
-        other.tasks = vec![decisions("plane/data/zone/z/*")];
+        other.selector = Selector::parse("plane/data/tenant/application/profile/native/zone/z/*")
+            .expect("a selector");
+        other.tasks = vec![decisions(
+            "plane/data/tenant/application/profile/native/zone/z/*",
+        )];
         assert!(matches!(
             member.join(who(), other).await,
             Err(MembershipError::Invalid(_))
@@ -3075,14 +3086,29 @@ fn a_selector_is_within_another_only_when_everything_it_covers_is() {
             &Selector::parse(outer).expect("a selector"),
         )
     };
-    assert!(within("plane/data/zone/a", "plane/data/zone/a"));
-    assert!(within("plane/data/zone/a", "plane/data/*"));
-    assert!(within("plane/data/zone/a/*", "plane/data/*"));
+    assert!(within(
+        "plane/data/tenant/application/profile/native/zone/a",
+        "plane/data/tenant/application/profile/native/zone/a"
+    ));
+    assert!(within(
+        "plane/data/tenant/application/profile/native/zone/a",
+        "plane/data/*"
+    ));
+    assert!(within(
+        "plane/data/tenant/application/profile/native/zone/a/*",
+        "plane/data/*"
+    ));
     assert!(within("plane/data/*", "plane/data/*"));
     // What lies below `plane/data` is not in a selector of `plane/data` alone.
     assert!(!within("plane/data/*", "plane/data"));
-    assert!(!within("plane/data/zone/a/*", "plane/data/zone/a"));
-    assert!(!within("plane/data/*", "plane/data/zone/a/*"));
+    assert!(!within(
+        "plane/data/tenant/application/profile/native/zone/a/*",
+        "plane/data/tenant/application/profile/native/zone/a"
+    ));
+    assert!(!within(
+        "plane/data/*",
+        "plane/data/tenant/application/profile/native/zone/a/*"
+    ));
     assert!(!within("plane/control", "plane/data/*"));
 }
 

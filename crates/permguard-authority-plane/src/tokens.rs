@@ -23,7 +23,7 @@
 //! | a list retires once every token it holds has expired, the open one never, and its tokens are forgotten with it | [`TokenStore::retire_expired`] |
 //! | the revision rises with every change, never otherwise  | [`TokenStore::revision`]             |
 
-use permguard_core::authz::TokenScope;
+use permguard_core::authz::AuthorizationDetail;
 use permguard_host::identity::record::uuid_text;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
@@ -111,7 +111,7 @@ impl std::error::Error for TokenError {}
 pub struct TokenDraft {
     pub account: String,
     pub access_key: String,
-    pub scopes: Vec<TokenScope>,
+    pub scopes: Vec<AuthorizationDetail>,
     pub expires_at: u64,
 }
 
@@ -123,7 +123,7 @@ pub struct IssuedToken {
     pub index: u64,
     pub account: String,
     pub access_key: String,
-    pub scopes: Vec<TokenScope>,
+    pub scopes: Vec<AuthorizationDetail>,
     pub issued_at: u64,
     pub expires_at: u64,
     pub status: u8,

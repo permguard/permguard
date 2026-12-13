@@ -35,8 +35,7 @@ pub fn bootstrap_principal(fingerprint: &str) -> Result<Principal, AuthzError> {
              prefixed `sha256:`"
         )));
     }
-    Principal::new(format!("cert:sha256:{hex}"))
-        .map_err(|error| AuthzError::Invalid(error.to_string()))
+    Principal::bootstrap(hex).map_err(|error| AuthzError::Invalid(error.to_string()))
 }
 
 /// The fingerprint a bootstrap commits for the first certificate of `pem`: the SHA-256 of its
@@ -100,10 +99,7 @@ pub struct Bootstrap {
 impl Bootstrap {
     pub(crate) fn encode(&self) -> Result<Vec<u8>, AuthzError> {
         cbor::encode(&Value::Map(vec![
-            (
-                Value::Int(1),
-                Value::Text(self.principal.as_str().to_owned()),
-            ),
+            (Value::Int(1), Value::Text(self.principal.to_string())),
             (Value::Int(2), Value::Text(self.fingerprint.clone())),
             (
                 Value::Int(3),
@@ -117,20 +113,24 @@ impl Bootstrap {
         let Value::Map(pairs) = cbor::decode_canonical(bytes).ok()? else {
             return None;
         };
-        let mut principal = None;
+        let mut principal: Option<String> = None;
         let mut fingerprint = None;
         let mut created_at = None;
         for (key, value) in pairs {
             match (key, value) {
-                (Value::Int(1), Value::Text(text)) => principal = Principal::new(text).ok(),
+                (Value::Int(1), Value::Text(text)) => principal = Some(text),
                 (Value::Int(2), Value::Text(text)) => fingerprint = Some(text),
                 (Value::Int(3), Value::Int(at)) if at >= 0 => created_at = Some(at as u64),
                 _ => return None,
             }
         }
+        // The principal is the fingerprint's: one written for another is no commitment.
+        let fingerprint: String = fingerprint?;
+        let committed = bootstrap_principal(&fingerprint).ok()?;
+        (principal? == committed.to_string()).then_some(())?;
         Some(Self {
-            principal: principal?,
-            fingerprint: fingerprint?,
+            principal: committed,
+            fingerprint,
             created_at: created_at?,
         })
     }

@@ -1134,7 +1134,9 @@ mod tests {
         assert_eq!(
             *reported.lock().expect("the log"),
             vec![vec![permguard_host::membership::record::ProgressResource {
-                resource: "plane/control/zone/zone-id/ledger/ledger-id".to_owned(),
+                resource:
+                    "plane/control/tenant/application/profile/native/zone/zone-id/ledger/ledger-id"
+                        .to_owned(),
                 state: super::super::progress::VERIFIED.to_owned(),
                 frontier: Some(state.counter.to_string()),
                 checkpoint_digest: Some(head.clone()),

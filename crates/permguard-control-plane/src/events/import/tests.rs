@@ -39,7 +39,12 @@ fn a_pin() -> permguard_host::membership::record::RingPin {
 }
 
 fn ledger() -> Resource {
-    Resource::ledger("data", ZONE, LEDGER)
+    Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    )
 }
 
 /// A batch file naming `kid`, unsigned: the provider reads its key and forwards it verbatim.
@@ -407,9 +412,15 @@ fn a_session_reads_one_data_ledger_and_a_malformed_message_is_refused() {
     let fixture = fixture("scope");
     let origins = Request::Origins.encode().expect("encodes");
     for resource in [
-        "plane/data/zone/zone-1".to_owned(),
+        "plane/data/tenant/application/profile/native/zone/zone-1".to_owned(),
         "plane/data".to_owned(),
-        Resource::ledger("control", ZONE, LEDGER).to_string(),
+        Resource::ledger(
+            "control",
+            permguard_core::identifier::Tenant::Application,
+            ZONE,
+            LEDGER,
+        )
+        .to_string(),
     ] {
         assert_eq!(
             refused(fixture.import.handle(&context(&resource), &origins)),

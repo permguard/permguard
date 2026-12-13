@@ -79,7 +79,7 @@ fn every_kind(membership: &[u8; 16]) -> Vec<Doc<'_>> {
         Doc::ZoneReceipt {
             membership,
             task: TASK,
-            resource: "plane/control/zone/z1",
+            resource: "plane/control/tenant/application/profile/native/zone/z1",
         },
         Doc::ReplaySlot {
             membership,
@@ -239,7 +239,7 @@ fn a_document_is_kept_whole<S: MemberStore + ?Sized>(store: &S) {
             &Doc::ZoneReceipt {
                 membership: &M,
                 task: TASK,
-                resource: "plane/control/zone/z2"
+                resource: "plane/control/tenant/application/profile/native/zone/z2"
             }
         ),
         None

@@ -82,7 +82,9 @@ pub fn sealed(
         stream_key: KeyView {
             plane: "data".to_owned(),
             stream_type: "events".to_owned(),
-            resource: format!("plane/data/zone/{ZONE_ID}/ledger/{LEDGER_ID}"),
+            resource: format!(
+                "plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}"
+            ),
             producer_host_id: producer.to_owned(),
         },
         run: run.to_owned(),

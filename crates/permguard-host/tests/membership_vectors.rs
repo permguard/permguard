@@ -611,7 +611,7 @@ fn the_task_router_records_are_the_bytes_the_independent_generator_computed() {
                 reason: Some("the last round verified".to_owned()),
             },
             ProgressResource {
-                resource: "plane/data/zone/z2".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z2".to_owned(),
                 state: "stale".to_owned(),
                 frontier: None,
                 checkpoint_digest: None,

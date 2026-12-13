@@ -144,7 +144,7 @@ fn coordinator(status: &str) -> Router {
         "last_session_at": null,
     }] });
     let frontier = json!({
-        "resource": "plane/data/zone/acme/ledger/main",
+        "resource": "plane/data/tenant/application/profile/native/zone/acme/ledger/main",
         "producer": [],
         "consumer": [
             { "producer": producer, "run": "0a0b0a0b0a0b0a0b0a0b0a0b0a0b0a0b", "acked": 12, "oldest_retained": 1 },

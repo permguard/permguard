@@ -297,16 +297,20 @@ mod tests {
     /// the ledger's imported runs bounded by the Data Plane's floor alone.
     #[test]
     fn a_ledger_is_imported_when_a_members_import_task_covers_it() {
-        let resource = "plane/data/zone/z/ledger/l";
+        let resource = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
         let importing = manifest(
             [3; 16],
             "plane/data/*",
-            vec![task(TaskType::EventsImport, "plane/data/zone/z/*", 0)],
+            vec![task(
+                TaskType::EventsImport,
+                "plane/data/tenant/application/profile/native/zone/z/*",
+                0,
+            )],
         );
         assert!(imported(std::slice::from_ref(&importing), resource));
         assert!(!imported(
             std::slice::from_ref(&importing),
-            "plane/data/zone/other/ledger/l"
+            "plane/data/tenant/application/profile/native/zone/other/ledger/l"
         ));
         let shipping = manifest(
             [3; 16],
@@ -319,7 +323,7 @@ mod tests {
         );
         let narrow = manifest(
             [3; 16],
-            "plane/data/zone/other/*",
+            "plane/data/tenant/application/profile/native/zone/other/*",
             vec![task(TaskType::EventsImport, "plane/data/*", 0)],
         );
         assert!(
@@ -340,22 +344,33 @@ mod tests {
             consumer: OnceLock::new(),
         };
         assert_eq!(
-            retention.retention_seconds("plane/data/zone/z/ledger/l", &PRODUCER),
+            retention.retention_seconds(
+                "plane/data/tenant/application/profile/native/zone/z/ledger/l",
+                &PRODUCER
+            ),
             None
         );
     }
 
     #[test]
     fn a_consumers_retention_is_the_longest_task_shipping_its_stream() {
-        let resource = "plane/data/zone/z/ledger/l";
+        let resource = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
         let manifests = vec![
             manifest(
                 PRODUCER,
                 "plane/data/*",
                 vec![
                     task(TaskType::DecisionsShip, "plane/data/*", 60),
-                    task(TaskType::DecisionsShip, "plane/data/zone/z/*", 600),
-                    task(TaskType::DecisionsShip, "plane/data/zone/other/*", 6000),
+                    task(
+                        TaskType::DecisionsShip,
+                        "plane/data/tenant/application/profile/native/zone/z/*",
+                        600,
+                    ),
+                    task(
+                        TaskType::DecisionsShip,
+                        "plane/data/tenant/application/profile/native/zone/other/*",
+                        6000,
+                    ),
                     task(TaskType::EventsShip, "plane/data/*", 60_000),
                 ],
             ),

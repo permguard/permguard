@@ -256,10 +256,12 @@ mod tests {
 
     fn bearer(operation: &str, selector: &str) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:billing").expect("a principal"),
+            Principal::service_account("https://authority.test", "billing").expect("a principal"),
             TokenGrant {
-                scopes: vec![permguard_core::authz::TokenScope {
-                    operations: [operation.to_owned()].into_iter().collect(),
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![permguard_core::authz::AuthorizationDetail {
+                    actions: [operation.to_owned()].into_iter().collect(),
                     selector: permguard_core::authz::Selector::parse(selector).expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -359,7 +361,10 @@ mod tests {
                 &router,
                 Method::GET,
                 "/catalog/v1/zones/z",
-                Some(bearer("catalog.read", "plane/control/zone/other")),
+                Some(bearer(
+                    "catalog.read",
+                    "plane/control/tenant/application/profile/native/zone/other"
+                )),
                 false
             )
             .await,
@@ -426,7 +431,7 @@ mod tests {
             401
         );
         let certificate = Actor::Authenticated(ActorContext::new(
-            Principal::new("cert:sha256:ab").expect("a principal"),
+            Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
             Credential::Certificate,
             None,
         ));
@@ -464,10 +469,12 @@ mod tests {
     async fn a_requirement_is_all_of_or_any_of_its_operations() {
         let router = router(routes());
         let both = Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:ops").expect("a principal"),
+            Principal::service_account("https://authority.test", "ops").expect("a principal"),
             TokenGrant {
-                scopes: vec![permguard_core::authz::TokenScope {
-                    operations: ["catalog.write".to_owned(), "policy.push".to_owned()]
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![permguard_core::authz::AuthorizationDetail {
+                    actions: ["catalog.write".to_owned(), "policy.push".to_owned()]
                         .into_iter()
                         .collect(),
                     selector: permguard_core::authz::Selector::parse("plane/control/*")
@@ -536,7 +543,7 @@ mod tests {
         assert!(!route.matches(&Method::GET, "/catalog/v1/zones/z/ledgers"));
         assert!(!route.matches(&Method::POST, "/catalog/v1/zones/z"));
         let certificate = Actor::Authenticated(ActorContext::new(
-            Principal::new("cert:sha256:ab").expect("a principal"),
+            Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
             Credential::Certificate,
             None,
         ));

@@ -239,7 +239,12 @@ impl Fixture {
     /// Two producers holding runs of the ledger; no legacy record.
     fn new(tag: &str) -> Self {
         let root = scratch(tag);
-        let resource = Resource::ledger("data", ZONE, LEDGER);
+        let resource = Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE,
+            LEDGER,
+        );
         let held = Arc::new(Held {
             runs: Mutex::new(vec![
                 run(&resource, 2, 9, &[LOGIN, "other.v1", LOGIN]),
@@ -632,7 +637,12 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
 #[test]
 fn a_lookup_past_the_examination_bound_finds_the_record_and_more_holds() {
     let root = scratch("long-run");
-    let resource = Resource::ledger("data", ZONE, LEDGER);
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    );
     let count = permguard_stream::window::MAX_EXAMINED + 2;
     let types: Vec<&str> = vec![LOGIN; count];
     let held = Arc::new(Held {
@@ -754,7 +764,12 @@ fn an_export_reads_the_consumer_runs_to_its_bound_and_no_further() {
     let bound = first.high_watermark.clone();
     {
         // The ledger moves on: a run grows, and another opens.
-        let resource = Resource::ledger("data", ZONE, LEDGER);
+        let resource = Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE,
+            LEDGER,
+        );
         let mut runs = fixture.held.runs.lock().unwrap();
         runs[1].records.push(host_record(1, 7, 3, LOGIN));
         runs[1].run.acked = 3;
@@ -811,7 +826,12 @@ fn a_stream_read_of_another_class_never_names_a_host_run() {
 #[test]
 fn an_export_reads_a_run_longer_than_two_examination_bounds_to_its_end() {
     let root = scratch("longer-run");
-    let resource = Resource::ledger("data", ZONE, LEDGER);
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    );
     let count = 2 * permguard_stream::window::MAX_EXAMINED + 2;
     let types: Vec<&str> = vec![LOGIN; count];
     let held = Arc::new(Held {
@@ -914,7 +934,12 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
 #[test]
 fn a_carried_event_is_read_once_where_its_original_is_held() {
     let fixture = Fixture::new("carried");
-    let resource = Resource::ledger("data", ZONE, LEDGER);
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    );
     let mut copy: serde_json::Value =
         serde_json::from_slice(&host_record(1, 7, 2, LOGIN)).expect("a record");
     copy["seq"] = json!(1);
@@ -977,7 +1002,12 @@ fn a_carried_event_is_read_once_where_its_original_is_held() {
 #[test]
 fn a_carried_event_that_names_no_original_is_read_beside_it() {
     let fixture = Fixture::new("unnamed-copy");
-    let resource = Resource::ledger("data", ZONE, LEDGER);
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    );
     let mut copy: serde_json::Value =
         serde_json::from_slice(&host_record(1, 7, 2, LOGIN)).expect("a record");
     copy["seq"] = json!(1);

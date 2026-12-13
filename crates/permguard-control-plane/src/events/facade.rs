@@ -287,7 +287,12 @@ impl EventFacade {
                     error,
                 )
             };
-            let resource = permguard_core::authz::Resource::ledger("data", &zone, &ledger);
+            let resource = permguard_core::authz::Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &ledger,
+            );
             for run in host.signers(&resource).map_err(unavailable)? {
                 let view = StreamSignersView {
                     producer_class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),

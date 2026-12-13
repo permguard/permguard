@@ -22,7 +22,7 @@ use crate::membership::tests::{Host, decisions};
 use crate::session::Refusal;
 use crate::time::TimeGuard;
 
-const LEDGER: &str = "plane/data/zone/z1/ledger/l1";
+const LEDGER: &str = "plane/data/tenant/application/profile/native/zone/z1/ledger/l1";
 const RUN: [u8; 16] = [7; 16];
 
 fn who() -> Initiator {
@@ -563,7 +563,11 @@ async fn an_answer_the_checkpoint_does_not_sign_is_refused_whole() {
         ),
         (
             "ledger",
-            Box::new(|served| served.resource = Some("plane/data/zone/z1/ledger/l2".to_owned())),
+            Box::new(|served| {
+                served.resource = Some(
+                    "plane/data/tenant/application/profile/native/zone/z1/ledger/l2".to_owned(),
+                )
+            }),
         ),
         (
             "unsigned",

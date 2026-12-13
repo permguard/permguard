@@ -30,7 +30,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_host::storage::StorageError;
@@ -70,14 +70,14 @@ pub struct AccountRecord {
     pub account: Option<Account>,
 }
 
-fn scope_value(scope: &TokenScope) -> Value {
+fn scope_value(scope: &AuthorizationDetail) -> Value {
     cbor::map(vec![
-        (1, Some(cbor::texts(scope.operations.iter()))),
+        (1, Some(cbor::texts(scope.actions.iter()))),
         (2, Some(Value::Text(scope.selector.to_string()))),
     ])
 }
 
-fn scope_of(value: Value) -> Result<TokenScope, RecordError> {
+fn scope_of(value: Value) -> Result<AuthorizationDetail, RecordError> {
     let mut read = cbor::Labelled::new(value, 2)?;
     let operations = read
         .array(1, cbor::text_of)?
@@ -86,8 +86,8 @@ fn scope_of(value: Value) -> Result<TokenScope, RecordError> {
     let selector = Selector::parse(&read.text(2)?)
         .map_err(|error| RecordError::Malformed(format!("a scope's selector: {error}")))?;
     read.finish()?;
-    Ok(TokenScope {
-        operations,
+    Ok(AuthorizationDetail {
+        actions: operations,
         selector,
     })
 }
@@ -520,9 +520,9 @@ mod tests {
         Dir::open(&root).expect("a directory")
     }
 
-    fn scope(operations: &[&str], selector: &str) -> TokenScope {
-        TokenScope {
-            operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+    fn scope(operations: &[&str], selector: &str) -> AuthorizationDetail {
+        AuthorizationDetail {
+            actions: operations.iter().map(|op| (*op).to_owned()).collect(),
             selector: Selector::parse(selector).expect("a selector"),
         }
     }

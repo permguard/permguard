@@ -435,7 +435,7 @@ fn the_memberships_are_imported_as_they_were() {
         confirmed_at: 2,
         transcript_digest: [3; 32],
         tuples: Vec::new(),
-        resource: "plane/control/zone/z1".to_owned(),
+        resource: "plane/control/tenant/application/profile/native/zone/z1".to_owned(),
     }
     .encode()
     .expect("encodes");
@@ -481,7 +481,7 @@ fn the_memberships_are_imported_as_they_were() {
             Doc::ZoneReceipt {
                 membership: &M,
                 task,
-                resource: "plane/control/zone/z1",
+                resource: "plane/control/tenant/application/profile/native/zone/z1",
             },
             receipt.clone(),
         ),

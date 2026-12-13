@@ -203,7 +203,7 @@ assured = sign1(OPERATIONS, "permguard.membership.manifest.v1", operations_kid, 
 # key, bound to the connection by the digest of its exporter, the answer, one task message and its
 # answer, and a journal entry holding the membership for review.
 COORDINATOR_BOOT, MEMBER_BOOT = bytes([0xB0]) * 16, bytes([0xB1]) * 16
-RESOURCE = "plane/data/zone/z1"
+RESOURCE = "plane/data/tenant/application/profile/native/zone/z1"
 lease_request = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: RESOURCE, 5: MEMBER_BOOT})
 channel = hashlib.sha256(b"permguard.membership.lease-channel.v1\n" + EXPORTER).digest()
 lease_payload = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: COORDINATOR, 5: MEMBER,
@@ -233,7 +233,7 @@ CHECKPOINT = "sha256:" + hashlib.sha256(b"checkpoint 42").hexdigest()
 progress = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: MEMBER_BOOT, 5: 7, 6: AT + 40,
                  7: [{1: RESOURCE, 2: "serving", 3: "42", 4: CHECKPOINT, 5: AT + 39,
                       6: "the last round verified"},
-                     {1: "plane/data/zone/z2", 2: "stale"}]})
+                     {1: "plane/data/tenant/application/profile/native/zone/z2", 2: "stale"}]})
 progress_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: "progress-7", 5: progress,
                          6: "progress"})
 progress_answer = cbor({1: 7, 2: AT + 41})
@@ -342,7 +342,7 @@ zone_delivery = cbor({1: [zone_tuple("audit.pseudonym", ZONE, bytes([0x11] * 32)
                           zone_tuple("decision.commitment", LEDGER, bytes([0x22] * 32))]})
 zone_confirm = cbor({1: "confirm", 2: [zone_tuple("audit.pseudonym", ZONE, bytes([0x33] * 32)),
                                        zone_tuple("decision.commitment", LEDGER, bytes([0x44] * 32))]})
-ZONE_RESOURCE = "plane/data/zone/01a3185c-5000-7333-b333-333333333333"
+ZONE_RESOURCE = "plane/data/tenant/application/profile/native/zone/01a3185c-5000-7333-b333-333333333333"
 zone_receipt = cbor({1: 3, 2: 1_800_000_100, 3: bytes([0x55] * 32),
                      4: [zone_tuple("audit.pseudonym", ZONE),
                          zone_tuple("decision.commitment", LEDGER)],

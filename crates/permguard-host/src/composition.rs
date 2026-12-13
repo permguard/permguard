@@ -3795,7 +3795,7 @@ mod tests {
             member_boot_id: [5; 16],
             selector: permguard_core::authz::Selector::parse("plane/control/*")
                 .expect("a selector"),
-            resource: "plane/control/zone/z".to_owned(),
+            resource: "plane/control/tenant/application/profile/native/zone/z".to_owned(),
             limits: Limits {
                 max_body_bytes: 1024,
                 max_concurrency: 1,
@@ -3817,7 +3817,12 @@ mod tests {
                 },
             )
             .expect("subscribes");
-        let resource = permguard_core::authz::Resource::ledger("control", "z", "l");
+        let resource = permguard_core::authz::Resource::ledger(
+            "control",
+            permguard_core::identifier::Tenant::Application,
+            "z",
+            "l",
+        );
         let hint = |counter| WatchHint {
             key: "z/l/main".to_owned(),
             head: "sha256:00".to_owned(),
@@ -4320,12 +4325,15 @@ mod tests {
         audit
             .record_event(
                 &AuditEvent::new("zone.created", Subject::System("catalog"))
-                    .in_resource("plane/control/zone/z1"),
+                    .in_resource("plane/control/tenant/application/profile/native/zone/z1"),
             )
             .await
             .expect("narrowed below the Plane's root");
         let narrowed = engine
-            .trail_dir(Class::Security, "plane/control/zone/z1")
+            .trail_dir(
+                Class::Security,
+                "plane/control/tenant/application/profile/native/zone/z1",
+            )
             .expect("its own trail");
         assert_eq!(trail::verify(&narrowed).expect("verifies"), 1);
         let refused = audit
@@ -4518,7 +4526,12 @@ mod tests {
             .expect("composed");
         assert_eq!(
             consumer
-                .runs(&Resource::ledger("data", "z", "l"))
+                .runs(&Resource::ledger(
+                    "data",
+                    permguard_core::identifier::Tenant::Application,
+                    "z",
+                    "l"
+                ))
                 .expect("runs")[0]
                 .acked,
             3

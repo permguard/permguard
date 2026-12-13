@@ -4,7 +4,8 @@
 //! The `zone.secrets` task, contract version 1 (WP-4.7; owner decisions of 2026-10-12).
 //!
 //! ```text
-//! member       task session over `plane/<p>/zone/<z>` or `…/ledger/<l>`, within the task's selector
+//! member       task session over `plane/<p>/tenant/<t>/profile/native/zone/<z>` or `…/ledger/<l>`,
+//!              within the task's selector
 //!   ─▶ { action: "deliver" }
 //! coordinator  the tuples the task grants for that resource: each purpose its `resource_types`
 //!              name that the resource takes, at the coordinator root's version
@@ -264,10 +265,10 @@ pub fn check_offer(task: &Task) -> Result<(), String> {
     if task.task_type != TaskType::ZoneSecrets {
         return Ok(());
     }
-    let resource = task.selector.prefix();
-    let purpose = match &resource {
-        Resource::Zone { .. } => ZonePurpose::AuditPseudonym,
-        Resource::Ledger { .. } => ZonePurpose::DecisionCommitment,
+    let resource = task.selector.resource();
+    let purpose = match resource {
+        Some(Resource::Zone { .. }) => ZonePurpose::AuditPseudonym,
+        Some(Resource::Ledger { .. }) => ZonePurpose::DecisionCommitment,
         _ => {
             return Err(format!(
                 "a `zone.secrets` task is granted over a zone or a ledger, and `{}` is neither",
@@ -288,7 +289,10 @@ pub fn check_offer(task: &Task) -> Result<(), String> {
             purpose.as_str()
         ));
     }
-    grant(task, resource, 0).map(|_| ())
+    match resource {
+        Some(resource) => grant(task, resource, 0).map(|_| ()),
+        None => Ok(()),
+    }
 }
 
 /// The keys a coordinator delivers: never displayed, zeroized when dropped.
@@ -1022,8 +1026,9 @@ impl Member<'_> {
                 .iter()
                 .filter(|task| task.task_type == TaskType::ZoneSecrets)
             {
-                let resource = task.selector.prefix();
-                if !matches!(resource, Resource::Zone { .. } | Resource::Ledger { .. }) {
+                let Some(resource) = task.selector.resource().filter(|resource| {
+                    matches!(resource, Resource::Zone { .. } | Resource::Ledger { .. })
+                }) else {
                     tracing::debug!(
                         event.name = "host.membership.zone_keys_unasked",
                         component = "host",
@@ -1032,7 +1037,7 @@ impl Member<'_> {
                         "a zone.secrets task over neither a zone nor a ledger: no key is asked"
                     );
                     continue;
-                }
+                };
                 let receipt = self
                     .store
                     .zone_receipt(&id, &task.task_id, &resource.to_string())

@@ -125,7 +125,10 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         "billing",
         &[(
             &[operations::CATALOG_READ, operations::POLICY_PUSH],
-            &format!("plane/control/zone/{}/*", billing_zone.id),
+            &format!(
+                "plane/control/tenant/application/profile/native/zone/{}/*",
+                billing_zone.id
+            ),
         )],
     );
     let held = permguard_host::storage::volume::Volume::claim(

@@ -41,7 +41,10 @@ fn loopback<'a>(m: &'a Side, c: &'a Side) -> Loopback<'a> {
 }
 
 fn zone_resource() -> String {
-    format!("plane/data/zone/{}", uuid_text(&ZONE))
+    format!(
+        "plane/data/tenant/application/profile/native/zone/{}",
+        uuid_text(&ZONE)
+    )
 }
 
 fn ledger_resource() -> String {
@@ -238,7 +241,18 @@ fn a_member_receives_only_the_keys_its_task_and_resource_grant() {
     assert!(grant(&zone_task(&[PSEUDONYM]), &ledger, 1).is_err());
     // Neither another resource level, nor an id that is no UUID, nor another task type.
     assert!(grant(&both, &Resource::plane("data"), 1).is_err());
-    assert!(grant(&both, &Resource::zone("data", "acme"), 1).is_err());
+    assert!(
+        grant(
+            &both,
+            &Resource::zone(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                "acme"
+            ),
+            1
+        )
+        .is_err()
+    );
     let mut other = both.clone();
     other.task_type = TaskType::DecisionsShip;
     assert!(grant(&other, &zone, 1).is_err());
@@ -1019,7 +1033,10 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
         0x66,
     ];
     const ADDED_TASK: &str = "zone-keys-added";
-    let added_zone = format!("plane/data/zone/{}", uuid_text(&ADDED));
+    let added_zone = format!(
+        "plane/data/tenant/application/profile/native/zone/{}",
+        uuid_text(&ADDED)
+    );
     let added_ledger = format!("{added_zone}/ledger/{}", uuid_text(&ADDED_LEDGER));
     let added = Task {
         task_id: ADDED_TASK.to_owned(),
@@ -1105,7 +1122,10 @@ fn a_zone_task_that_could_never_deliver_is_refused_when_offered() {
         ),
         (
             Task {
-                selector: Selector::parse("plane/data/zone/acme/*").expect("a selector"),
+                selector: Selector::parse(
+                    "plane/data/tenant/application/profile/native/zone/acme/*",
+                )
+                .expect("a selector"),
                 ..zone_task(&[PSEUDONYM])
             },
             "UUID",

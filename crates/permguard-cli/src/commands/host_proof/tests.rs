@@ -108,7 +108,7 @@ fn a_signed_envelope_whose_range_and_count_disagree_does_not_hold() {
             stream_key: KeyView {
                 plane: "data".to_owned(),
                 stream_type: "events".to_owned(),
-                resource: "plane/data/zone/z/ledger/l".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
                 producer_host_id: "01".repeat(16),
             },
             run: run.clone(),

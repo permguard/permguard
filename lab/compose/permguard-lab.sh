@@ -517,7 +517,7 @@ invite_member() {
     rm -rf "${dir}"
     mkdir -p "${dir}"
     chmod 0700 "${dir}"
-    local control="plane/control/zone/${zone_id}/*" data="plane/data/zone/${zone_id}/*"
+    local control="plane/control/tenant/application/profile/native/zone/${zone_id}/*" data="plane/data/tenant/application/profile/native/zone/${zone_id}/*"
     invitation "${coordinator}" "${member}" "${zone}" "${control}" \
         "[$(task policy-mirror policy.mirror coordinator member "${control}" policy)]" "${dir}/control.json"
     invitation "${coordinator}" "${member}" "${zone}" "${data}" \
@@ -657,7 +657,7 @@ enroll_data_plane() {
     local coordinator="$1" member="$2" zone="$3" temporal="$4" zone_id
     wait_up "${member}"
     zone_id="$(zone_id "${coordinator}" "${zone}")"
-    local control="plane/control/zone/${zone_id}/*" data="plane/data/zone/${zone_id}/*"
+    local control="plane/control/tenant/application/profile/native/zone/${zone_id}/*" data="plane/data/tenant/application/profile/native/zone/${zone_id}/*"
     membership "${coordinator}" "${member}" "${control}" \
         "[$(task policy-mirror policy.mirror coordinator member "${control}" policy)]"
     local shipped
@@ -803,7 +803,7 @@ assert_all_in_one() {
 
 # The resource of `zone/ledger`'s decision stream on a Host that runs both Planes.
 own_resource() { # host, zone, ledger
-    printf 'plane/data/zone/%s/ledger/%s' "$(zone_id "$1" "$2")" "$(ledger_id "$1" "$2" "$3")"
+    printf 'plane/data/tenant/application/profile/native/zone/%s/ledger/%s' "$(zone_id "$1" "$2")" "$(ledger_id "$1" "$2" "$3")"
 }
 
 # Across key rotations (BUG-0195): the keys replaced every two minutes
@@ -932,7 +932,7 @@ ring_epoch() { # host, ring
 
 # The resource of `zone/ledger`'s decision stream: what both ends of `decisions.ship` name it by.
 decisions_resource() {
-    printf 'plane/data/zone/%s/ledger/%s' "$(zone_id control-plane "$1")" "$(ledger_id control-plane "$1" "$2")"
+    printf 'plane/data/tenant/application/profile/native/zone/%s/ledger/%s' "$(zone_id control-plane "$1")" "$(ledger_id control-plane "$1" "$2")"
 }
 
 # A Host's id as the streams name a producer: the UUID's hex, without its dashes.
@@ -2036,7 +2036,7 @@ assert_multi_group() {
             jq -e --arg fp "${fp}" --arg id "${id}" \
                 '[.members[] | select(.role == "coordinator" and .member.fingerprint == $fp)] as $held |
                  ($held | length) == 2 and
-                 ($held | all(.selector | startswith("plane/control/zone/\($id)/") or startswith("plane/data/zone/\($id)/"))) and
+                 ($held | all(.selector | startswith("plane/control/tenant/application/profile/native/zone/\($id)/") or startswith("plane/data/tenant/application/profile/native/zone/\($id)/"))) and
                  ($held | all(.tasks | all(.selector | contains("/zone/\($id)/"))))' >/dev/null ||
             fail "data-plane-${group}'s memberships reach beyond zone ${group} (${id})"
         log "data-plane-${group}: both memberships and every task inside zone ${group}"

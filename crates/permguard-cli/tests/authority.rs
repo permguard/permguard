@@ -469,13 +469,18 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             panic!("{scheme}: authenticated");
         };
         assert_eq!(
-            context.authorization_principal().as_str(),
+            context.authorization_principal().to_string(),
             format!("sa:{account}")
         );
         let grant = context.token().expect("a token's bearer");
         assert!(grant.permits(
             "decision.evaluate",
-            &Resource::ledger("data", "zone", "ledger")
+            &Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                "zone",
+                "ledger"
+            )
         ));
         assert!(!grant.permits("catalog.read", &Resource::plane("control")));
 
@@ -694,7 +699,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             "set",
             &account,
             "--scope",
-            "decision.evaluate@plane/data/zone/z/*",
+            "decision.evaluate@plane/data/tenant/application/profile/native/zone/z/*",
         ]);
         assert!(
             narrowed["tokens_revoked"]

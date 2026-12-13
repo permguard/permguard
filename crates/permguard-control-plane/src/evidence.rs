@@ -4,7 +4,7 @@
 //! The `evidence.read` gate (WP-6.3c, owner decisions of 2026-10-20).
 //!
 //! `1-control-plane.md` grants decision and event evidence reads as `evidence.read` on the exact
-//! resource: the ledger in this plane's tree, `plane/control/zone/{zone_id}/ledger/{ledger_id}`,
+//! resource: the ledger in this plane's tree, `plane/control/tenant/{tenant}/profile/native/zone/{zone_id}/ledger/{ledger_id}`,
 //! the resource `catalog.read` takes, by the ids the scope resolves to. The checks run in the
 //! catalog's order (WP-2.4), so authorization precedes any lookup that could say whether another
 //! tenant's ledger exists:
@@ -202,7 +202,7 @@ mod tests {
 
     fn actor() -> Actor {
         Actor::Authenticated(ActorContext::new(
-            Principal::new("spiffe://acme/auditor").expect("a principal"),
+            Principal::service_account("https://authority.test", "auditor").expect("a principal"),
             Credential::Certificate,
             None,
         ))
@@ -246,7 +246,7 @@ mod tests {
     /// and no legacy stream; an unknown scope answers the same denial as a foreign ledger.
     #[test]
     fn a_ledger_grant_reads_its_ledger_and_nothing_else() {
-        let ledger = granted("plane/control/zone/z1/ledger/l1");
+        let ledger = granted("plane/control/tenant/application/profile/native/zone/z1/ledger/l1");
         assert!(
             admitted(&ledger, &actor()).is_ok(),
             "something under the plane"

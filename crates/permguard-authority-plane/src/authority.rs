@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::{Actor, Resource, Selector, TokenScope, operations};
+use permguard_core::authz::{Actor, AuthorizationDetail, Resource, Selector, operations};
 use permguard_core::keys::PublicSet as _;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, Subject, codes};
 use permguard_host::authz::{AuthorityTrust, Authorization};
@@ -251,11 +251,11 @@ fn invalid(message: impl Into<String>) -> Refusal {
 
 /// The bearer's principal, when `jti` names the very token it presents.
 /// Whether every operation `held` grants, where it grants it, is granted by `scopes` too.
-pub(crate) fn granted_within(held: &[TokenScope], scopes: &[TokenScope]) -> bool {
+pub(crate) fn granted_within(held: &[AuthorizationDetail], scopes: &[AuthorizationDetail]) -> bool {
     held.iter().all(|scope| {
-        scope.operations.iter().all(|operation| {
+        scope.actions.iter().all(|operation| {
             scopes.iter().any(|granted| {
-                granted.operations.contains(operation) && granted.selector.covers(&scope.selector)
+                granted.actions.contains(operation) && granted.selector.covers(&scope.selector)
             })
         })
     })
@@ -266,8 +266,7 @@ fn own_token(actor: &Actor, jti: &str) -> Option<String> {
         return None;
     };
     let presented = tokens::parse_id(&context.token()?.jti)?;
-    (tokens::parse_id(jti)? == presented)
-        .then(|| context.authorization_principal().as_str().to_owned())
+    (tokens::parse_id(jti)? == presented).then(|| context.authorization_principal().to_string())
 }
 
 fn not_found(message: impl Into<String>) -> Refusal {
@@ -359,19 +358,19 @@ pub struct ScopeView {
 }
 
 impl ScopeView {
-    pub fn of(scope: &TokenScope) -> Self {
+    pub fn of(scope: &AuthorizationDetail) -> Self {
         Self {
-            operations: scope.operations.iter().cloned().collect(),
+            operations: scope.actions.iter().cloned().collect(),
             selector: scope.selector.to_string(),
         }
     }
 
     /// The scope this view names, its selector read.
-    pub fn read(&self) -> Result<TokenScope, Refusal> {
+    pub fn read(&self) -> Result<AuthorizationDetail, Refusal> {
         let selector = Selector::parse(self.selector.trim())
             .map_err(|error| invalid(format!("`{}` is not a selector: {error}", self.selector)))?;
-        Ok(TokenScope {
-            operations: self
+        Ok(AuthorizationDetail {
+            actions: self
                 .operations
                 .iter()
                 .map(|op| op.trim().to_owned())
@@ -1216,7 +1215,7 @@ impl Authority {
     fn admit(&self, actor: &Actor, operation: &str) -> Result<String, Refusal> {
         self.authorization
             .authorize(actor, operation, &resource())?;
-        Ok(actor.principal()?.as_str().to_owned())
+        Ok(actor.principal()?.to_string())
     }
 
     fn view(&self, account: &Account) -> AccountView {
@@ -1483,10 +1482,10 @@ impl Authority {
     /// Refuses a scope naming an operation of a Plane's own this Authority Plane does not know:
     /// one a Plane beside it declared, or one `authority.operations` lists (HX-6). The stores
     /// check its shape alone, so an account written while a Plane was known still reads.
-    fn check_known(&self, scopes: &[TokenScope]) -> Result<(), AccountsError> {
+    fn check_known(&self, scopes: &[AuthorizationDetail]) -> Result<(), AccountsError> {
         let unknown = scopes
             .iter()
-            .flat_map(|scope| scope.operations.iter())
+            .flat_map(|scope| scope.actions.iter())
             .find_map(|operation| {
                 operations::plane_of(operation)
                     .filter(|_| !self.plane_operations.contains(operation))
@@ -2023,32 +2022,32 @@ impl Authority {
 /// The scopes a token carries: the account's, narrowed to the operations `asked` names when it
 /// names some; an operation the account does not hold is `invalid_scope`.
 pub fn narrowed(
-    scopes: &[TokenScope],
+    scopes: &[AuthorizationDetail],
     asked: Option<&str>,
-) -> Result<Vec<TokenScope>, TokenRefusal> {
+) -> Result<Vec<AuthorizationDetail>, TokenRefusal> {
     let asked: BTreeSet<&str> = asked
         .map(|asked| asked.split_whitespace().collect())
         .unwrap_or_default();
     if let Some(missing) = asked.iter().find(|operation| {
         !scopes
             .iter()
-            .any(|scope| scope.operations.contains(**operation))
+            .any(|scope| scope.actions.contains(**operation))
     }) {
         return Err(TokenRefusal::InvalidScope(format!(
             "the account holds no scope with `{missing}`"
         )));
     }
-    let narrowed: Vec<TokenScope> = scopes
+    let narrowed: Vec<AuthorizationDetail> = scopes
         .iter()
         .filter_map(|scope| {
             let operations: BTreeSet<String> = scope
-                .operations
+                .actions
                 .iter()
                 .filter(|operation| asked.is_empty() || asked.contains(operation.as_str()))
                 .cloned()
                 .collect();
-            (!operations.is_empty()).then(|| TokenScope {
-                operations,
+            (!operations.is_empty()).then(|| AuthorizationDetail {
+                actions: operations,
                 selector: scope.selector.clone(),
             })
         })
@@ -2062,10 +2061,10 @@ pub fn narrowed(
 }
 
 /// The operations of `scopes`, space separated, as OAuth tools read `scope`.
-pub fn scope_words(scopes: &[TokenScope]) -> String {
+pub fn scope_words(scopes: &[AuthorizationDetail]) -> String {
     scopes
         .iter()
-        .flat_map(|scope| scope.operations.iter().map(String::as_str))
+        .flat_map(|scope| scope.actions.iter().map(String::as_str))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>()
@@ -2076,9 +2075,9 @@ pub fn scope_words(scopes: &[TokenScope]) -> String {
 mod tests {
     use super::*;
 
-    fn scope(operations: &[&str], selector: &str) -> TokenScope {
-        TokenScope {
-            operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+    fn scope(operations: &[&str], selector: &str) -> AuthorizationDetail {
+        AuthorizationDetail {
+            actions: operations.iter().map(|op| (*op).to_owned()).collect(),
             selector: Selector::parse(selector).unwrap_or_else(|_| unreachable!("a selector")),
         }
     }
@@ -2155,7 +2154,7 @@ mod tests {
     fn a_token_is_within_new_scopes_only_when_they_grant_all_it_holds() {
         let held = [scope(
             &["decision.evaluate", "catalog.read"],
-            "plane/data/zone/z/*",
+            "plane/data/tenant/application/profile/native/zone/z/*",
         )];
         assert!(granted_within(
             &held,
@@ -2168,7 +2167,10 @@ mod tests {
             &held,
             &[
                 scope(&["decision.evaluate"], "plane/data/*"),
-                scope(&["catalog.read"], "plane/data/zone/z/*"),
+                scope(
+                    &["catalog.read"],
+                    "plane/data/tenant/application/profile/native/zone/z/*"
+                ),
             ]
         ));
         assert!(
@@ -2180,7 +2182,7 @@ mod tests {
                 &held,
                 &[scope(
                     &["decision.evaluate", "catalog.read"],
-                    "plane/data/zone/other/*"
+                    "plane/data/tenant/application/profile/native/zone/other/*"
                 )]
             ),
             "a resource taken away"
@@ -2199,9 +2201,12 @@ mod tests {
 
         let jti = "0198f2aa-0000-7000-8000-000000000001";
         let bearer = Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:billing").unwrap_or_else(|_| unreachable!("a principal")),
+            Principal::service_account("https://authority.test", "billing")
+                .unwrap_or_else(|_| unreachable!("a principal")),
             TokenGrant {
-                scopes: vec![scope(&["decision.evaluate"], "plane/data/*")],
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![scope(&["decision.evaluate"], "plane/data/*")],
                 jti: jti.to_owned(),
                 list_uri: String::new(),
                 list_iat: 0,
@@ -2220,7 +2225,7 @@ mod tests {
         );
         assert_eq!(own_token(&bearer, "not-a-jti"), None);
         let certificate = Actor::Authenticated(ActorContext::new(
-            Principal::new("cert:sha256:ab").unwrap_or_else(|_| unreachable!("a principal")),
+            Principal::bootstrap(&"ab".repeat(32)).unwrap_or_else(|_| unreachable!("a principal")),
             Credential::Certificate,
             None,
         ));

@@ -18,7 +18,7 @@
 //! Nothing is kept in memory. Inside an operation of the mutation engine every call is made in
 //! the operation's transaction; outside one, a change is a transaction of its own.
 
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_postgres::{Database, DbError, Failure, SqlError, Unit};
@@ -78,8 +78,8 @@ fn read(unit: &Unit, name: &str) -> Result<Option<Account>, Failure<AccountsErro
          WHERE account = $1 ORDER BY position",
         &[&name],
     )? {
-        scopes.push(TokenScope {
-            operations: scope.get::<_, Vec<String>>(0).into_iter().collect(),
+        scopes.push(AuthorizationDetail {
+            actions: scope.get::<_, Vec<String>>(0).into_iter().collect(),
             selector: Selector::parse(&scope.get::<_, String>(1))
                 .map_err(|_| held_wrong("a selector"))?,
         });
@@ -201,7 +201,7 @@ fn write(
                     &[
                         &account.name,
                         &(position as i32),
-                        &scope.operations.iter().cloned().collect::<Vec<String>>(),
+                        &scope.actions.iter().cloned().collect::<Vec<String>>(),
                         &scope.selector.to_string(),
                     ],
                 )?;
@@ -288,7 +288,7 @@ impl PostgresAccounts {
                         &[
                             &account.name,
                             &(position as i32),
-                            &scope.operations.iter().cloned().collect::<Vec<String>>(),
+                            &scope.actions.iter().cloned().collect::<Vec<String>>(),
                             &scope.selector.to_string(),
                         ],
                     )?;
@@ -541,8 +541,8 @@ mod tests {
             permguard_host::storage::journal::Options::default(),
         )
         .expect("opens");
-        let scope = |selector: &str| TokenScope {
-            operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+        let scope = |selector: &str| AuthorizationDetail {
+            actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse(selector).expect("a selector"),
         };
         let operating = crate::bench::Operating::new("accounts-import");

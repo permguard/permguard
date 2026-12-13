@@ -98,7 +98,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    use permguard_core::authz::{Selector, TokenScope};
+    use permguard_core::authz::{AuthorizationDetail, Selector};
     use permguard_host::storage::Dir;
     use permguard_host::storage::journal::Options;
 
@@ -125,9 +125,9 @@ mod tests {
         (accounts, tokens)
     }
 
-    fn scope(operation: &str, selector: &str) -> TokenScope {
-        TokenScope {
-            operations: std::iter::once(operation.to_owned()).collect(),
+    fn scope(operation: &str, selector: &str) -> AuthorizationDetail {
+        AuthorizationDetail {
+            actions: std::iter::once(operation.to_owned()).collect(),
             selector: Selector::parse(selector).expect("a selector"),
         }
     }
@@ -149,7 +149,7 @@ mod tests {
         let mut account = Account::new("billing", "", vec![evaluate.clone(), submit.clone()], NOW);
         account.keys = vec![key(FIRST), key(SECOND)];
         accounts.create(None, account, "t", NOW).expect("written");
-        let issue = |access_key: &str, scopes: Vec<TokenScope>| {
+        let issue = |access_key: &str, scopes: Vec<AuthorizationDetail>| {
             tokens
                 .issue(
                     TokenDraft {

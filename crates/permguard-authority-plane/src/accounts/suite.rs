@@ -26,7 +26,7 @@
 
 use std::sync::Arc;
 
-use permguard_core::authz::{Selector, TokenScope, operations};
+use permguard_core::authz::{AuthorizationDetail, Selector, operations};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
@@ -34,9 +34,9 @@ use super::{
     ADMIN, AccessKey, Account, AccountStore, AccountsError, MAX_LIVE_KEYS, Status, admin_scopes,
 };
 
-fn scope(operations: &[&str], selector: &str) -> TokenScope {
-    TokenScope {
-        operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+fn scope(operations: &[&str], selector: &str) -> AuthorizationDetail {
+    AuthorizationDetail {
+        actions: operations.iter().map(|op| (*op).to_owned()).collect(),
         selector: Selector::parse(selector).expect("a selector"),
     }
 }

@@ -60,7 +60,7 @@ impl PrincipalMapper {
                         "the bootstrap fingerprint `{fingerprint}` is not `sha256:<64 hex>`"
                     ))
                 })?;
-                let principal = Principal::new(format!("cert:sha256:{hex}"))
+                let principal = Principal::bootstrap(&hex)
                     .map_err(|error| MapperError::Invalid(error.to_string()))?;
                 Ok((hex, principal))
             })
@@ -150,7 +150,7 @@ mod tests {
             panic!("authenticated");
         };
         assert_eq!(
-            context.authorization_principal().as_str(),
+            context.authorization_principal().to_string(),
             format!("cert:sha256:{}", "bb".repeat(32))
         );
         assert_eq!(context.credential(), Credential::Certificate);

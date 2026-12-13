@@ -346,14 +346,19 @@ fn sec_041_a_retried_change_carries_an_idempotency_key_bound_to_its_caller_and_r
     );
 }
 
-/// The `planned` answer `codes.json` gives a code.
+/// The answer `codes.json` gives a code: its `planned` one while no path produces it, its own once
+/// one does.
 fn planned(name: &str) -> Value {
     let report: Value = serde_json::from_str(
         &std::fs::read_to_string(permguard_conformance::contracts::root().join("codes.json"))
             .expect("codes.json is checked in"),
     )
     .expect("codes.json is JSON");
-    report["codes"][name]["planned"].clone()
+    let entry = &report["codes"][name];
+    match entry["kind"].as_str() {
+        Some("unused") => entry["planned"].clone(),
+        _ => entry.clone(),
+    }
 }
 
 /// The HTTP status and gRPC code `code` travels as, by its planned answer, through the core's own

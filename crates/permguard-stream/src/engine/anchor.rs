@@ -207,7 +207,7 @@ mod tests {
 
     fn anchor() -> Anchor {
         Anchor {
-            resource: "plane/data/zone/z/ledger/l".to_owned(),
+            resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
             run: [3; 16],
             low_watermark: 5,
             through: 4,

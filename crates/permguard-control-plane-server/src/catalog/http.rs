@@ -1466,7 +1466,7 @@ mod tests {
         let (zone, ledger) = (fixture.zone.id.clone(), fixture.ledger.id.clone());
         let shared = Arc::new(fixture.exports);
         let actor = Actor::Authenticated(ActorContext::new(
-            Principal::new("spiffe://acme/operator").expect("a principal"),
+            Principal::service_account("https://authority.test", "operator").expect("a principal"),
             Credential::Certificate,
             None,
         ));
@@ -1491,7 +1491,7 @@ mod tests {
 
         let node = facade(
             operations::CATALOG_READ,
-            format!("plane/control/zone/{zone}"),
+            format!("plane/control/tenant/application/profile/native/zone/{zone}"),
         );
         let refused = exports::zone(&node, &actor, &zone)
             .await
@@ -1504,7 +1504,7 @@ mod tests {
 
         let one = facade(
             operations::CATALOG_READ,
-            format!("plane/control/zone/{zone}/ledger/{ledger}"),
+            format!("plane/control/tenant/application/profile/native/zone/{zone}/ledger/{ledger}"),
         );
         exports::ledger(&one, &actor, &zone, &ledger)
             .await

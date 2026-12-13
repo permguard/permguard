@@ -437,7 +437,8 @@ mod tests {
     use std::sync::Arc;
 
     use permguard_core::authz::{
-        Actor, ActorContext, Credential, Principal, Selector, TokenGrant, TokenScope, operations,
+        Actor, ActorContext, AuthorizationDetail, Credential, Principal, Selector, TokenGrant,
+        operations,
     };
     use permguard_core::{Catalog as _, Disclosure};
     use permguard_host::composition::Authorization;
@@ -458,7 +459,11 @@ mod tests {
 
     fn actor(principal: &str) -> Arc<Actor> {
         Arc::new(Actor::Authenticated(ActorContext::new(
-            Principal::new(principal).expect("a principal"),
+            Principal::service_account(
+                "https://authority.test",
+                principal.strip_prefix("sa:").unwrap_or(principal),
+            )
+            .expect("a principal"),
             Credential::Certificate,
             None,
         )))
@@ -467,10 +472,16 @@ mod tests {
     /// The bearer of a token holding `operations` on `selector`.
     fn bearer(principal: &str, operations: &[&str], selector: &str) -> Arc<Actor> {
         Arc::new(Actor::Authenticated(ActorContext::of_token(
-            Principal::new(principal).expect("a principal"),
+            Principal::service_account(
+                "https://authority.test",
+                principal.strip_prefix("sa:").unwrap_or(principal),
+            )
+            .expect("a principal"),
             TokenGrant {
-                scopes: vec![TokenScope {
-                    operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: operations.iter().map(|op| (*op).to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -747,7 +758,10 @@ mod tests {
         let billing_reader = bearer(
             "sa:billing",
             &[operations::CATALOG_READ],
-            &format!("plane/control/zone/{}/*", billing.id),
+            &format!(
+                "plane/control/tenant/application/profile/native/zone/{}/*",
+                billing.id
+            ),
         );
         let facade = CatalogFacade {
             host: None,

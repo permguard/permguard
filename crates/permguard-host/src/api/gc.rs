@@ -127,14 +127,9 @@ fn unknown_plan() -> Refusal {
     )
 }
 
-/// `resource` when it is the Plane `plane`, or a zone or a ledger of it.
+/// `resource` when it is the Plane `plane`, or a tenant, a zone or a ledger of it.
 fn within(plane: &str, resource: &Resource) -> bool {
-    match resource {
-        Resource::Plane { plane: of }
-        | Resource::Zone { plane: of, .. }
-        | Resource::Ledger { plane: of, .. } => of == plane,
-        Resource::Host => false,
-    }
+    resource.plane_id() == Some(plane)
 }
 
 impl HostApi {

@@ -61,7 +61,12 @@ pub fn descriptor() -> Descriptor {
 }
 
 pub fn ledger(n: u8) -> Resource {
-    Resource::ledger("data", "zone-a", format!("ledger-{n}"))
+    Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        format!("ledger-{n}"),
+    )
 }
 
 pub fn unhex(text: &str) -> [u8; 16] {

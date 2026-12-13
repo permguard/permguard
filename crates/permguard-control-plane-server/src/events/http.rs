@@ -964,8 +964,11 @@ mod gate {
     fn auditor() -> Arc<permguard_core::authz::Actor> {
         Arc::new(permguard_core::authz::Actor::Authenticated(
             permguard_core::authz::ActorContext::new(
-                permguard_core::authz::Principal::new("spiffe://acme/auditor")
-                    .expect("a principal"),
+                permguard_core::authz::Principal::service_account(
+                    "https://authority.test",
+                    "auditor",
+                )
+                .expect("a principal"),
                 permguard_core::authz::Credential::Certificate,
                 None,
             ),
@@ -1120,7 +1123,10 @@ mod gate {
     /// ledger they name, and no other.
     #[tokio::test]
     async fn an_event_read_takes_evidence_read_on_its_ledger() {
-        let held = facade("ledger", "plane/control/zone/acme/ledger/main");
+        let held = facade(
+            "ledger",
+            "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+        );
         let stream = |ledger: &str| {
             format!(
                 "/events/v1alpha1/zones/acme/ledgers/{ledger}/records?producer_class={}&producer=p&instance=i",
@@ -1153,7 +1159,10 @@ mod gate {
     /// takes.
     #[tokio::test]
     async fn every_published_filter_is_accepted_by_the_tenant_read() {
-        let held = facade("published-filters", "plane/control/zone/acme/ledger/main");
+        let held = facade(
+            "published-filters",
+            "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+        );
         let document = crate::events::configuration::FILTERS;
         assert!(document.contains(&"event_type"), "{document:?}");
         for name in document {
@@ -1172,7 +1181,10 @@ mod gate {
     async fn the_grpc_event_reads_are_gated_as_the_rest_reads() {
         use crate::v1::event_log_server::EventLog;
 
-        let held = facade("grpc", "plane/control/zone/acme/ledger/main");
+        let held = facade(
+            "grpc",
+            "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+        );
         let list = |ledger: &str| {
             let mut request = tonic::Request::new(crate::v1::ListRecordsRequest {
                 zone: "acme".to_owned(),
@@ -1296,7 +1308,10 @@ mod gate {
         };
         let ledger = on(
             "unknown-ledger",
-            &format!("plane/control/zone/{}/ledger/{}", zone.id, main.id),
+            &format!(
+                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+                zone.id, main.id
+            ),
         );
         let records = |name: &str| format!("/events/v1alpha1/zones/acme/ledgers/{name}/records");
         let record = |name: &str| format!("/events/v1alpha1/zones/acme/ledgers/{name}/records/e-1");
