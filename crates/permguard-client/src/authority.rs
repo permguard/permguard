@@ -261,6 +261,15 @@ pub struct ApplyAnswer {
     pub prefixes: Vec<PrefixChange>,
 }
 
+/// An operator's approval of `operations.dual_control`: required while it is in force
+/// (`regulated`), by a change of the authorities and a moved Data Plane's `stopped` barrier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub reason: String,
+    /// RFC 3339, ahead of now.
+    pub expires_at: String,
+}
+
 /// How an authority is changed: by whom it is owned, against which revision, and whether a
 /// prefix taken away may pass to a shorter authority.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -269,6 +278,115 @@ pub struct AuthorityTerms {
     pub tenant: Option<String>,
     pub expected_revision: Option<u64>,
     pub allow_widen: bool,
+    pub approval: Option<Approval>,
+}
+
+/// One destination of a rights entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RightsGrant {
+    pub resource: String,
+    pub scopes: Vec<String>,
+}
+
+/// One entry of the rights table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RightsEntry {
+    pub identifier: String,
+    pub grants: Vec<RightsGrant>,
+}
+
+/// One page of the rights table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RightsList {
+    pub entries: Vec<RightsEntry>,
+    pub revision: u64,
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
+/// One entry, with its owner's revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RightsGot {
+    pub entry: RightsEntry,
+    pub revision: u64,
+}
+
+/// What `rights set` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantSet {
+    pub answer: ManagementAnswer,
+    pub entry: RightsEntry,
+}
+
+/// One key a change adds, removes or changes toward one destination, before and after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RightsChange {
+    pub action: String,
+    pub identifier: String,
+    pub resource: String,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    #[serde(default)]
+    pub replaced_by: String,
+}
+
+/// What `rights delete` and `rights apply` answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RightsAnswer {
+    pub answer: ManagementAnswer,
+    pub changes: Vec<RightsChange>,
+}
+
+/// An operation standing alone, and the built-in roles that give it alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationRoles {
+    pub operation: String,
+    pub roles: Vec<String>,
+}
+
+/// Which entry and destination apply to an identifier, and what a token would carry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Explained {
+    pub entry: String,
+    pub destination: String,
+    pub scopes: Vec<String>,
+    pub authorization_details: Vec<AuthorizationDetail>,
+    pub alternatives: Vec<OperationRoles>,
+}
+
+/// The rights table as `export` writes it and `apply` reads it: version 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RightsDocument {
+    pub version: u64,
+    pub revision: u64,
+    pub rights: Vec<RightsEntry>,
+}
+
+/// A built-in role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Role {
+    pub name: String,
+    pub operations: Vec<String>,
+    pub class: String,
+}
+
+/// One page of the built-in roles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleList {
+    pub roles: Vec<Role>,
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
+/// How a destination is set: against which revision, and for a moved Data Plane its barrier.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GrantTerms {
+    pub expected_revision: Option<u64>,
+    /// `stopped` or `expired`.
+    pub barrier: Option<String>,
+    pub expire_after: Option<u64>,
+    pub max_session: Option<u64>,
+    pub approval: Option<Approval>,
 }
 
 /// Every call the Authority Plane answers.
@@ -364,6 +482,38 @@ pub trait Authority {
         prune: bool,
         dry_run: bool,
     ) -> Result<ApplyAnswer, Failure>;
+    /// One page of the rights table; `identifier` keeps the entries that match it.
+    fn rights(
+        &self,
+        identifier: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<RightsList, Failure>;
+    fn rights_entry(&self, identifier: &str) -> Result<RightsGot, Failure>;
+    fn set_grant(
+        &self,
+        identifier: &str,
+        resource: &str,
+        scopes: &[String],
+        terms: &GrantTerms,
+    ) -> Result<GrantSet, Failure>;
+    fn delete_grant(
+        &self,
+        identifier: &str,
+        resource: Option<&str>,
+        expected_revision: Option<u64>,
+        allow_widen: bool,
+    ) -> Result<RightsAnswer, Failure>;
+    fn explain_right(&self, identifier: &str, resource: &str) -> Result<Explained, Failure>;
+    fn export_rights(&self) -> Result<RightsDocument, Failure>;
+    fn apply_rights(
+        &self,
+        document: &RightsDocument,
+        prune: bool,
+        dry_run: bool,
+        allow_widen: bool,
+    ) -> Result<RightsAnswer, Failure>;
+    fn roles(&self, page_token: Option<&str>) -> Result<RoleList, Failure>;
+    fn role(&self, name: &str) -> Result<Role, Failure>;
 }
 
 #[cfg(feature = "http")]
@@ -813,6 +963,7 @@ impl Authority for RestAuthority {
             "tenant": terms.tenant,
             "expected_revision": terms.expected_revision,
             "allow_widen": terms.allow_widen,
+            "approval": terms.approval,
         }))?;
         self.call(
             "PUT",
@@ -828,7 +979,9 @@ impl Authority for RestAuthority {
         terms: &AuthorityTerms,
     ) -> Result<AuthorityAnswer, Failure> {
         let body = json(&serde_json::json!({
-            "tenant": terms.tenant, "expected_revision": terms.expected_revision,
+            "tenant": terms.tenant,
+            "expected_revision": terms.expected_revision,
+            "approval": terms.approval,
         }))?;
         let action = if enable { "enable" } else { "disable" };
         self.call(
@@ -849,6 +1002,7 @@ impl Authority for RestAuthority {
             "release": release,
             "allow_widen": terms.allow_widen,
             "expected_revision": terms.expected_revision,
+            "approval": terms.approval,
         }))?;
         self.call(
             "POST",
@@ -878,8 +1032,135 @@ impl Authority for RestAuthority {
             "prune": prune,
             "dry_run": dry_run,
             "allow_widen": terms.allow_widen,
+            "approval": terms.approval,
         }))?;
         self.call("POST", "/authority/v1/attestations:apply", Some(&body))
+    }
+
+    fn rights(
+        &self,
+        identifier: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<RightsList, Failure> {
+        let mut query = Vec::new();
+        if let Some(identifier) = identifier.filter(|text| !text.is_empty()) {
+            query.push(format!("identifier={}", crate::encode::value(identifier)));
+        }
+        if let Some(page) = page_token.filter(|page| !page.is_empty()) {
+            query.push(format!("page_token={}", crate::encode::value(page)));
+        }
+        let path = if query.is_empty() {
+            "/authority/v1/rights".to_owned()
+        } else {
+            format!("/authority/v1/rights?{}", query.join("&"))
+        };
+        self.call("GET", &path, None)
+    }
+
+    fn rights_entry(&self, identifier: &str) -> Result<RightsGot, Failure> {
+        self.call(
+            "GET",
+            &format!(
+                "/authority/v1/rights/entry?identifier={}",
+                crate::encode::value(identifier)
+            ),
+            None,
+        )
+    }
+
+    fn set_grant(
+        &self,
+        identifier: &str,
+        resource: &str,
+        scopes: &[String],
+        terms: &GrantTerms,
+    ) -> Result<GrantSet, Failure> {
+        let body = json(&serde_json::json!({
+            "identifier": identifier,
+            "resource": resource,
+            "scopes": scopes,
+            "expected_revision": terms.expected_revision,
+            "barrier": terms.barrier,
+            "expire_after": terms.expire_after,
+            "max_session": terms.max_session,
+            "approval": terms.approval,
+        }))?;
+        self.call("PUT", "/authority/v1/rights/entry", Some(&body))
+    }
+
+    fn delete_grant(
+        &self,
+        identifier: &str,
+        resource: Option<&str>,
+        expected_revision: Option<u64>,
+        allow_widen: bool,
+    ) -> Result<RightsAnswer, Failure> {
+        let mut query = vec![format!("identifier={}", crate::encode::value(identifier))];
+        if let Some(resource) = resource {
+            query.push(format!("resource={}", crate::encode::value(resource)));
+        }
+        if let Some(revision) = expected_revision {
+            query.push(format!("expected_revision={revision}"));
+        }
+        if allow_widen {
+            query.push("allow_widen=true".to_owned());
+        }
+        self.call(
+            "DELETE",
+            &format!("/authority/v1/rights/entry?{}", query.join("&")),
+            None,
+        )
+    }
+
+    fn explain_right(&self, identifier: &str, resource: &str) -> Result<Explained, Failure> {
+        self.call(
+            "GET",
+            &format!(
+                "/authority/v1/rights/explain?identifier={}&resource={}",
+                crate::encode::value(identifier),
+                crate::encode::value(resource)
+            ),
+            None,
+        )
+    }
+
+    fn export_rights(&self) -> Result<RightsDocument, Failure> {
+        self.call("GET", "/authority/v1/rights/export", None)
+    }
+
+    fn apply_rights(
+        &self,
+        document: &RightsDocument,
+        prune: bool,
+        dry_run: bool,
+        allow_widen: bool,
+    ) -> Result<RightsAnswer, Failure> {
+        let body = json(&serde_json::json!({
+            "document": document,
+            "prune": prune,
+            "dry_run": dry_run,
+            "allow_widen": allow_widen,
+        }))?;
+        self.call("POST", "/authority/v1/rights/apply", Some(&body))
+    }
+
+    fn roles(&self, page_token: Option<&str>) -> Result<RoleList, Failure> {
+        let path = match page_token.filter(|page| !page.is_empty()) {
+            Some(page) => format!(
+                "/authority/v1/roles?page_token={}",
+                crate::encode::value(page)
+            ),
+            None => "/authority/v1/roles".to_owned(),
+        };
+        self.call("GET", &path, None)
+    }
+
+    fn role(&self, name: &str) -> Result<Role, Failure> {
+        self.call(
+            "GET",
+            &format!("/authority/v1/roles/{}", segment(name)?),
+            None,
+        )
     }
 }
 
@@ -1086,6 +1367,18 @@ impl GrpcAuthority {
         &self,
     ) -> proto::attestation_service_client::AttestationServiceClient<crate::grpc::AuthChannel> {
         proto::attestation_service_client::AttestationServiceClient::new(self.0.channel())
+    }
+
+    fn rights_client(
+        &self,
+    ) -> proto::rights_service_client::RightsServiceClient<crate::grpc::AuthChannel> {
+        proto::rights_service_client::RightsServiceClient::new(self.0.channel())
+    }
+
+    fn roles_client(
+        &self,
+    ) -> proto::roles_service_client::RolesServiceClient<crate::grpc::AuthChannel> {
+        proto::roles_service_client::RolesServiceClient::new(self.0.channel())
     }
 
     fn account(
@@ -1460,6 +1753,7 @@ impl Authority for GrpcAuthority {
                 expected_revision: terms.expected_revision,
                 allow_widen: terms.allow_widen,
                 idempotency_key: String::new(),
+                approval: approval_out(terms.approval.as_ref()),
             }),
         )
     }
@@ -1476,6 +1770,7 @@ impl Authority for GrpcAuthority {
             tenant: terms.tenant.clone().unwrap_or_default(),
             expected_revision: terms.expected_revision,
             idempotency_key: String::new(),
+            approval: approval_out(terms.approval.as_ref()),
         };
         if enable {
             self.authority_change("EnableAuthority", client.enable_authority(request))
@@ -1500,6 +1795,7 @@ impl Authority for GrpcAuthority {
                 allow_widen: terms.allow_widen,
                 expected_revision: terms.expected_revision,
                 idempotency_key: String::new(),
+                approval: approval_out(terms.approval.as_ref()),
             }),
         )
     }
@@ -1551,6 +1847,7 @@ impl Authority for GrpcAuthority {
                     dry_run,
                     allow_widen: terms.allow_widen,
                     idempotency_key: String::new(),
+                    approval: approval_out(terms.approval.as_ref()),
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -1566,6 +1863,275 @@ impl Authority for GrpcAuthority {
                 .collect(),
             prefixes: prefixes_in(answer.prefixes),
         })
+    }
+
+    fn rights(
+        &self,
+        identifier: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<RightsList, Failure> {
+        let mut client = self.rights_client();
+        let answer = self
+            .0
+            .run(
+                "ListRights",
+                client.list_rights(proto::ListRightsRequest {
+                    identifier: identifier.unwrap_or_default().to_owned(),
+                    page_size: 0,
+                    page_token: page_token.unwrap_or_default().to_owned(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(RightsList {
+            entries: answer.entries.into_iter().map(entry_in).collect(),
+            revision: answer.revision,
+            next_page_token: answer.next_page_token,
+        })
+    }
+
+    fn rights_entry(&self, identifier: &str) -> Result<RightsGot, Failure> {
+        let mut client = self.rights_client();
+        let answer = self
+            .0
+            .run(
+                "GetRights",
+                client.get_rights(proto::GetRightsRequest {
+                    identifier: identifier.to_owned(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(RightsGot {
+            entry: entry_in(answer.entry.ok_or_else(|| missing("entry"))?),
+            revision: answer.revision,
+        })
+    }
+
+    fn set_grant(
+        &self,
+        identifier: &str,
+        resource: &str,
+        scopes: &[String],
+        terms: &GrantTerms,
+    ) -> Result<GrantSet, Failure> {
+        let mut client = self.rights_client();
+        let answer = self
+            .0
+            .run(
+                "SetGrant",
+                client.set_grant(proto::SetGrantRequest {
+                    identifier: identifier.to_owned(),
+                    resource: resource.to_owned(),
+                    scopes: scopes.to_vec(),
+                    expected_revision: terms.expected_revision,
+                    barrier: terms.barrier.clone(),
+                    expire_after: terms.expire_after,
+                    max_session: terms.max_session,
+                    idempotency_key: String::new(),
+                    approval: approval_out(terms.approval.as_ref()),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(GrantSet {
+            answer: answer_in(answer.answer)?,
+            entry: entry_in(answer.entry.ok_or_else(|| missing("entry"))?),
+        })
+    }
+
+    fn delete_grant(
+        &self,
+        identifier: &str,
+        resource: Option<&str>,
+        expected_revision: Option<u64>,
+        allow_widen: bool,
+    ) -> Result<RightsAnswer, Failure> {
+        let mut client = self.rights_client();
+        let answer = self
+            .0
+            .run(
+                "DeleteGrant",
+                client.delete_grant(proto::DeleteGrantRequest {
+                    identifier: identifier.to_owned(),
+                    resource: resource.map(str::to_owned),
+                    expected_revision,
+                    allow_widen,
+                    idempotency_key: String::new(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(RightsAnswer {
+            answer: answer_in(answer.answer)?,
+            changes: answer.changes.into_iter().map(change_in).collect(),
+        })
+    }
+
+    fn explain_right(&self, identifier: &str, resource: &str) -> Result<Explained, Failure> {
+        let mut client = self.rights_client();
+        let answer = self
+            .0
+            .run(
+                "ExplainRight",
+                client.explain_right(proto::ExplainRightRequest {
+                    identifier: identifier.to_owned(),
+                    resource: resource.to_owned(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(Explained {
+            entry: answer.entry,
+            destination: answer.destination,
+            scopes: answer.scopes,
+            authorization_details: answer
+                .authorization_details
+                .into_iter()
+                .map(detail_in)
+                .collect(),
+            alternatives: answer
+                .alternatives
+                .into_iter()
+                .map(|alternative| OperationRoles {
+                    operation: alternative.operation,
+                    roles: alternative.roles,
+                })
+                .collect(),
+        })
+    }
+
+    fn export_rights(&self) -> Result<RightsDocument, Failure> {
+        let mut client = self.rights_client();
+        let answer = self
+            .0
+            .run(
+                "ExportRights",
+                client.export_rights(proto::ExportRightsRequest {}),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(RightsDocument {
+            version: answer.version,
+            revision: answer.revision,
+            rights: answer.rights.into_iter().map(entry_in).collect(),
+        })
+    }
+
+    fn apply_rights(
+        &self,
+        document: &RightsDocument,
+        prune: bool,
+        dry_run: bool,
+        allow_widen: bool,
+    ) -> Result<RightsAnswer, Failure> {
+        let mut client = self.rights_client();
+        let answer = self
+            .0
+            .run(
+                "ApplyRights",
+                client.apply_rights(proto::ApplyRightsRequest {
+                    document: Some(proto::RightsDocument {
+                        version: document.version,
+                        revision: document.revision,
+                        rights: document.rights.iter().map(entry_out).collect(),
+                    }),
+                    prune,
+                    dry_run,
+                    allow_widen,
+                    idempotency_key: String::new(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(RightsAnswer {
+            answer: answer_in(answer.answer)?,
+            changes: answer.changes.into_iter().map(change_in).collect(),
+        })
+    }
+
+    fn roles(&self, page_token: Option<&str>) -> Result<RoleList, Failure> {
+        let mut client = self.roles_client();
+        let answer = self
+            .0
+            .run(
+                "ListRoles",
+                client.list_roles(proto::ListRolesRequest {
+                    page_size: 0,
+                    page_token: page_token.unwrap_or_default().to_owned(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(RoleList {
+            roles: answer.roles.into_iter().map(role_in).collect(),
+            next_page_token: answer.next_page_token,
+        })
+    }
+
+    fn role(&self, name: &str) -> Result<Role, Failure> {
+        let mut client = self.roles_client();
+        let answer = self
+            .0
+            .run(
+                "GetRole",
+                client.get_role(proto::GetRoleRequest {
+                    role: name.to_owned(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(role_in(answer.role.ok_or_else(|| missing("role"))?))
+    }
+}
+
+#[cfg(feature = "grpc")]
+fn approval_out(approval: Option<&Approval>) -> Option<proto::DualControlApproval> {
+    approval.map(|approval| proto::DualControlApproval {
+        reason: approval.reason.clone(),
+        expires_at: approval.expires_at.clone(),
+    })
+}
+
+#[cfg(feature = "grpc")]
+fn entry_in(entry: proto::RightsEntry) -> RightsEntry {
+    RightsEntry {
+        identifier: entry.identifier,
+        grants: entry
+            .grants
+            .into_iter()
+            .map(|grant| RightsGrant {
+                resource: grant.resource,
+                scopes: grant.scopes,
+            })
+            .collect(),
+    }
+}
+
+#[cfg(feature = "grpc")]
+fn entry_out(entry: &RightsEntry) -> proto::RightsEntry {
+    proto::RightsEntry {
+        identifier: entry.identifier.clone(),
+        grants: entry
+            .grants
+            .iter()
+            .map(|grant| proto::RightsGrant {
+                resource: grant.resource.clone(),
+                scopes: grant.scopes.clone(),
+            })
+            .collect(),
+    }
+}
+
+#[cfg(feature = "grpc")]
+fn change_in(change: proto::RightsChange) -> RightsChange {
+    RightsChange {
+        action: change.action,
+        identifier: change.identifier,
+        resource: change.resource,
+        before: change.before,
+        after: change.after,
+        replaced_by: change.replaced_by,
+    }
+}
+
+#[cfg(feature = "grpc")]
+fn role_in(role: proto::Role) -> Role {
+    Role {
+        name: role.name,
+        operations: role.operations,
+        class: role.class,
     }
 }
 

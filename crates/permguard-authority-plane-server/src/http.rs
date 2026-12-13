@@ -20,8 +20,9 @@ use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
 use permguard_transport::ActorOf;
 
 use crate::authority::{
-    ApplyAuthorities, Authority, Change, CreateAccount, CreateKey, Refusal, RetireAuthority,
-    RevokeToken, SetAuthority, StateChange, TokenRefusal, TokenRequest, UpdateAccount,
+    ApplyAuthorities, ApplyRights, Authority, Change, CreateAccount, CreateKey, DeleteGrant,
+    Refusal, RetireAuthority, RevokeToken, SetAuthority, SetGrant, StateChange, TokenRefusal,
+    TokenRequest, UpdateAccount,
 };
 use crate::wire;
 
@@ -33,6 +34,10 @@ pub const KEYS_PATH: &str = "/authority/v1/keys";
 pub const STATUS_LISTS_PATH: &str = "/authority/v1/status-lists";
 /// The trusted authorities, `AttestationService`'s REST side.
 pub const ATTESTATIONS_PATH: &str = "/authority/v1/attestations";
+/// The rights table, `RightsService`'s REST side.
+pub const RIGHTS_PATH: &str = "/authority/v1/rights";
+/// The built-in roles, `RolesService`'s REST side.
+pub const ROLES_PATH: &str = "/authority/v1/roles";
 /// The most bytes a token request's form takes.
 const MAX_TOKEN_FORM_BYTES: usize = 16 * 1024;
 
@@ -96,6 +101,16 @@ pub(crate) fn routes(served: Served) -> Router {
             &format!("{ATTESTATIONS_PATH}/{{id}}"),
             get(get_authority).put(set_authority).post(authority_action),
         )
+        .route(RIGHTS_PATH, get(list_rights))
+        .route(
+            &format!("{RIGHTS_PATH}/entry"),
+            get(get_rights).put(set_grant).delete(delete_grant),
+        )
+        .route(&format!("{RIGHTS_PATH}/explain"), get(explain_right))
+        .route(&format!("{RIGHTS_PATH}/export"), get(export_rights))
+        .route(&format!("{RIGHTS_PATH}/apply"), post(apply_rights))
+        .route(ROLES_PATH, get(list_roles))
+        .route(&format!("{ROLES_PATH}/{{role}}"), get(get_role))
         .with_state(served)
 }
 
@@ -819,6 +834,173 @@ async fn apply_authorities(
         Err(refusal) => Err(refusal),
     };
     answer(&served, StatusCode::OK, result)
+}
+
+/// A page size a query names, read.
+fn page_size(text: Option<&str>) -> Result<Option<usize>, Refusal> {
+    text.filter(|text| !text.is_empty())
+        .map(str::parse::<usize>)
+        .transpose()
+        .map_err(|_| invalid_argument("`page_size` is a number"))
+}
+
+/// `GET /authority/v1/rights[?identifier=…&page_size=…&page_token=…]`.
+async fn list_rights(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["identifier", "page_size", "page_token"]);
+    let result = page_size(found[1].as_deref()).and_then(|size| {
+        served
+            .authority
+            .list_rights(&actor, found[0].as_deref(), size, found[2].as_deref())
+    });
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/rights/entry?identifier=…`.
+async fn get_rights(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["identifier"]);
+    let result = served
+        .authority
+        .get_rights(&actor, found[0].as_deref().unwrap_or_default());
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `PUT /authority/v1/rights/entry`.
+async fn set_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    bytes: Bytes,
+) -> Response {
+    let result = match body::<SetGrant>(&bytes) {
+        Ok(set) => blocking(&served, move |authority| authority.set_grant(&actor, set)).await,
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `DELETE /authority/v1/rights/entry?identifier=…[&resource=…][&expected_revision=…][&allow_widen=true]`.
+async fn delete_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(
+        query.as_deref(),
+        &[
+            "identifier",
+            "resource",
+            "expected_revision",
+            "allow_widen",
+            "idempotency_key",
+        ],
+    );
+    let read = (|| {
+        let expected_revision = found[2]
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .map(str::parse::<u64>)
+            .transpose()
+            .map_err(|_| invalid_argument("`expected_revision` is a number"))?;
+        let allow_widen = match found[3].as_deref() {
+            None | Some("" | "false") => false,
+            Some("true") => true,
+            Some(_) => return Err(invalid_argument("`allow_widen` is `true` or `false`")),
+        };
+        Ok(DeleteGrant {
+            identifier: found[0].clone().unwrap_or_default(),
+            resource: found[1].clone(),
+            expected_revision,
+            allow_widen,
+            idempotency_key: found[4].clone(),
+        })
+    })();
+    let result = match read {
+        Ok(delete) => {
+            blocking(&served, move |authority| {
+                authority.delete_grant(&actor, delete)
+            })
+            .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/rights/explain?identifier=…&resource=…`.
+async fn explain_right(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["identifier", "resource"]);
+    let result = served.authority.explain_right(
+        &actor,
+        found[0].as_deref().unwrap_or_default(),
+        found[1].as_deref().unwrap_or_default(),
+    );
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/rights/export`.
+async fn export_rights(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
+    answer(
+        &served,
+        StatusCode::OK,
+        served.authority.export_rights(&actor),
+    )
+}
+
+/// `POST /authority/v1/rights/apply`.
+async fn apply_rights(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    bytes: Bytes,
+) -> Response {
+    let result = match body::<ApplyRights>(&bytes) {
+        Ok(apply) => {
+            blocking(&served, move |authority| {
+                authority.apply_rights(&actor, apply)
+            })
+            .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/roles[?page_size=…&page_token=…]`.
+async fn list_roles(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["page_size", "page_token"]);
+    let result = page_size(found[0].as_deref()).and_then(|size| {
+        served
+            .authority
+            .list_roles(&actor, size, found[1].as_deref())
+    });
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/roles/{role}`.
+async fn get_role(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(role): Path<String>,
+) -> Response {
+    answer(
+        &served,
+        StatusCode::OK,
+        served.authority.get_role(&actor, &role),
+    )
 }
 
 fn invalid_argument(message: impl Into<String>) -> Refusal {

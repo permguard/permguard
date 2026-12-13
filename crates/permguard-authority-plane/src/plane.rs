@@ -95,7 +95,9 @@ pub struct AuthorityStores {
     pub tokens: Arc<dyn tokens::TokenStore>,
     pub marks: Arc<dyn crate::marks::MarkStore>,
     pub rights: Arc<dyn Table<Entry>>,
+    pub moves: Arc<dyn Table<crate::rights::Move>>,
     pub authorities: Arc<dyn Table<Trusted>>,
+    pub security: Arc<dyn Table<crate::security::Taken>>,
     /// The database the three are kept in: what a start completes of the tokens reads the
     /// accounts and writes the tokens in one of its units, so an instance that changes them
     /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
@@ -180,18 +182,27 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         .ok()
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
+    let rights_mutations = registration
+        .mutations(rights::DOMAIN)
+        .ok()
+        .flatten()
+        .map(|handle| handle.in_subsystem(crate::PLANE));
     type Stores = (
         Arc<dyn accounts::AccountStore>,
         Arc<dyn tokens::TokenStore>,
         Arc<dyn Table<Entry>>,
         Arc<dyn Table<Trusted>>,
+        Arc<dyn Table<crate::rights::Move>>,
+        Arc<dyn Table<crate::security::Taken>>,
     );
-    let (accounts, registry, rights_table, trusted): Stores = match &shared {
+    let (accounts, registry, rights_table, trusted, moves, security): Stores = match &shared {
         Some(stores) => (
             Arc::clone(&stores.accounts),
             Arc::clone(&stores.tokens),
             Arc::clone(&stores.rights),
             Arc::clone(&stores.authorities),
+            Arc::clone(&stores.moves),
+            Arc::clone(&stores.security),
         ),
         None => {
             let opened = (|| {
@@ -209,7 +220,28 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                     state::files::FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, options)
                         .map_err(|error| format!("its authorities do not open: {error}"))?
                         .0;
-                Ok::<Stores, String>((accounts as _, registry as _, rights as _, trusted as _))
+                let moves = state::files::FileTable::<crate::rights::Move>::open(
+                    &dir,
+                    rights::MOVES_DIRECTORY,
+                    options,
+                )
+                .map_err(|error| format!("its moves do not open: {error}"))?
+                .0;
+                let security = state::files::FileTable::<crate::security::Taken>::open(
+                    &dir,
+                    crate::security::DIRECTORY,
+                    options,
+                )
+                .map_err(|error| format!("its security_seq does not open: {error}"))?
+                .0;
+                Ok::<Stores, String>((
+                    accounts as _,
+                    registry as _,
+                    rights as _,
+                    trusted as _,
+                    moves as _,
+                    security as _,
+                ))
             })();
             match opened {
                 Ok(opened) => opened,
@@ -247,6 +279,18 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     {
         fail(
             "the authorities' changes a crash left open do not resolve",
+            &error,
+        );
+        return None;
+    }
+    if let Some(handle) = &rights_mutations
+        && let Err(error) = handle.recover(&state::Recovering {
+            domain: rights::DOMAIN,
+            table: &*rights_table,
+        })
+    {
+        fail(
+            "the rights' changes a crash left open do not resolve",
             &error,
         );
         return None;
@@ -355,7 +399,9 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         accounts,
         registry,
         rights: rights_table,
+        moves,
         authorities: trusted,
+        security,
         issuing,
         tokens: token_signer,
         lists: list_signer,
@@ -381,6 +427,10 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         admission: Arc::new(permguard_core::extension::AdmitAll),
         platform: None,
         max_staleness: config.revocation_max_staleness().as_secs(),
+        max_clock_skew: config.time_max_clock_skew().as_secs(),
+        dual_control: config
+            .assurance()
+            .requires(permguard_core::assurance::Control::OperationsDualControl),
     }) {
         Ok(authority) => Arc::new(match &shared {
             Some(stores) => authority.with_outage(stores.outage.clone()),
@@ -512,7 +562,7 @@ fn seed_development(
 }
 
 /// What the Authority Plane declares to the Host: the two artifacts it signs, its audit schema,
-/// the two domains it mutates, and the token trust it feeds.
+/// the domains it mutates, and the token trust it feeds.
 pub fn declaration(_config: &permguard_core::Config) -> Declaration {
     Declaration::new(crate::PLANE)
         .signs::<AccessTokenV1>()
@@ -521,6 +571,7 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
         .mutates(accounts::DOMAIN)
         .mutates(tokens::DOMAIN)
         .mutates(authorities::DOMAIN)
+        .mutates(rights::DOMAIN)
         .feeds_token_trust()
 }
 

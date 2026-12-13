@@ -722,10 +722,22 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                         permguard_authority_plane::rights::STORE,
                     ),
                 ),
+                moves: Arc::new(
+                    permguard_authority_plane::state::postgres::PostgresTable::new(
+                        database.clone(),
+                        permguard_authority_plane::rights::MOVES,
+                    ),
+                ),
                 authorities: Arc::new(
                     permguard_authority_plane::state::postgres::PostgresTable::new(
                         database.clone(),
                         permguard_authority_plane::authorities::STORE,
+                    ),
+                ),
+                security: Arc::new(
+                    permguard_authority_plane::state::postgres::PostgresTable::new(
+                        database.clone(),
+                        permguard_authority_plane::security::STORE,
                     ),
                 ),
                 database: database.clone(),

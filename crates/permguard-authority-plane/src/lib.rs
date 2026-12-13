@@ -23,6 +23,7 @@ pub mod authorities;
 pub mod authority;
 #[cfg(test)]
 mod bench;
+pub mod bootstrap;
 pub mod cbor;
 pub mod completion;
 pub mod development;
@@ -35,6 +36,7 @@ pub mod listener;
 pub mod marks;
 pub mod plane;
 pub mod rights;
+pub mod security;
 pub mod state;
 pub mod tokens;
 pub mod x509;

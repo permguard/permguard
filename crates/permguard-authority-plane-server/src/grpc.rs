@@ -11,9 +11,11 @@ use tonic::{Request, Response, Status};
 use permguard_core::Disclosure;
 
 use crate::authority::{
-    AccountView, AnchorBody, ApplyAuthorities, AuthoritiesDocument, Authority, AuthorityAnswer,
-    AuthorityBody, Change, CreateAccount, CreateKey, KeyView, Refusal, RetireAuthority,
-    RevokeToken, SetAuthority, StateChange, TokenRefusal, TokenView, UpdateAccount,
+    AccountView, AnchorBody, ApplyAuthorities, ApplyRights, Approval, AuthoritiesDocument,
+    Authority, AuthorityAnswer, AuthorityBody, Change, CreateAccount, CreateKey, DeleteGrant,
+    EntryBody, GrantBody, KeyView, Refusal, RetireAuthority, RevokeToken, RightsChange,
+    RightsDocument, RoleView, SetAuthority, SetGrant, StateChange, TokenRefusal, TokenView,
+    UpdateAccount,
 };
 use crate::v1;
 use crate::wire;
@@ -208,6 +210,69 @@ fn document_out(document: AuthoritiesDocument) -> v1::AuthoritiesDocument {
 /// The tenant a request names: empty is none.
 fn tenant_of(tenant: String) -> Option<String> {
     (!tenant.trim().is_empty()).then_some(tenant)
+}
+
+/// The approval a request carries, when it carries one.
+fn approval_of(approval: Option<v1::DualControlApproval>) -> Option<Approval> {
+    approval.map(|approval| Approval {
+        reason: approval.reason,
+        expires_at: approval.expires_at,
+    })
+}
+
+fn entry_out(entry: EntryBody) -> v1::RightsEntry {
+    v1::RightsEntry {
+        identifier: entry.identifier,
+        grants: entry
+            .grants
+            .into_iter()
+            .map(|grant| v1::RightsGrant {
+                resource: grant.resource,
+                scopes: grant.scopes,
+            })
+            .collect(),
+    }
+}
+
+fn entry_in(entry: v1::RightsEntry) -> EntryBody {
+    EntryBody {
+        identifier: entry.identifier,
+        grants: entry
+            .grants
+            .into_iter()
+            .map(|grant| GrantBody {
+                resource: grant.resource,
+                scopes: grant.scopes,
+            })
+            .collect(),
+    }
+}
+
+fn change_out(change: RightsChange) -> v1::RightsChange {
+    v1::RightsChange {
+        action: change.action,
+        identifier: change.identifier,
+        resource: change.resource,
+        before: change.before,
+        after: change.after,
+        replaced_by: change.replaced_by,
+    }
+}
+
+fn rights_document_out(document: RightsDocument) -> v1::RightsDocument {
+    v1::RightsDocument {
+        version: document.version,
+        revision: document.revision,
+        rights: document.rights.into_iter().map(entry_out).collect(),
+    }
+}
+
+fn role_out(role: RoleView) -> v1::Role {
+    v1::Role {
+        name: role.name,
+        operations: role.operations,
+        class: role.class,
+    }
 }
 
 /// The idempotency key a request names: empty is none.
@@ -684,6 +749,7 @@ impl v1::attestation_service_server::AttestationService for Served {
             expected_revision: asked.expected_revision,
             allow_widen: asked.allow_widen,
             idempotency_key: key_of(asked.idempotency_key),
+            approval: approval_of(asked.approval),
         };
         self.blocking(move |authority| authority.set_authority(&actor, &id, set))
             .await
@@ -717,6 +783,7 @@ impl v1::attestation_service_server::AttestationService for Served {
             allow_widen: asked.allow_widen,
             expected_revision: asked.expected_revision,
             idempotency_key: key_of(asked.idempotency_key),
+            approval: approval_of(asked.approval),
         };
         self.blocking(move |authority| authority.retire_authority(&actor, &id, retire))
             .await
@@ -760,6 +827,7 @@ impl v1::attestation_service_server::AttestationService for Served {
             dry_run: asked.dry_run,
             allow_widen: asked.allow_widen,
             idempotency_key: key_of(asked.idempotency_key),
+            approval: approval_of(asked.approval),
         };
         let applied = self
             .blocking(move |authority| authority.apply_authorities(&actor, apply))
@@ -792,9 +860,207 @@ impl Served {
             tenant: tenant_of(asked.tenant),
             expected_revision: asked.expected_revision,
             idempotency_key: key_of(asked.idempotency_key),
+            approval: approval_of(asked.approval),
         };
         self.blocking(move |authority| authority.set_authority_state(&actor, &id, enable, change))
             .await
             .map(authority_answer)
+    }
+}
+
+#[tonic::async_trait]
+impl v1::rights_service_server::RightsService for Served {
+    async fn list_rights(
+        &self,
+        request: Request<v1::ListRightsRequest>,
+    ) -> Answer<v1::ListRightsResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let size = (asked.page_size > 0).then_some(asked.page_size as usize);
+        self.authority
+            .list_rights(
+                &actor,
+                Some(&asked.identifier),
+                size,
+                Some(&asked.page_token),
+            )
+            .map(|listed| {
+                Response::new(v1::ListRightsResponse {
+                    entries: listed.entries.into_iter().map(entry_out).collect(),
+                    revision: listed.revision,
+                    next_page_token: listed.next_page_token,
+                })
+            })
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn get_rights(
+        &self,
+        request: Request<v1::GetRightsRequest>,
+    ) -> Answer<v1::GetRightsResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        self.authority
+            .get_rights(&actor, &asked.identifier)
+            .map(|got| {
+                Response::new(v1::GetRightsResponse {
+                    entry: Some(entry_out(got.entry)),
+                    revision: got.revision,
+                })
+            })
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn set_grant(
+        &self,
+        request: Request<v1::SetGrantRequest>,
+    ) -> Answer<v1::SetGrantResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let set = SetGrant {
+            identifier: asked.identifier,
+            resource: asked.resource,
+            scopes: asked.scopes,
+            expected_revision: asked.expected_revision,
+            barrier: asked.barrier,
+            expire_after: asked.expire_after,
+            max_session: asked.max_session,
+            approval: approval_of(asked.approval),
+            idempotency_key: key_of(asked.idempotency_key),
+        };
+        let answered = self
+            .blocking(move |authority| authority.set_grant(&actor, set))
+            .await?;
+        Ok(Response::new(v1::SetGrantResponse {
+            answer: Some(answer_out(answered.answer)),
+            entry: Some(entry_out(answered.entry)),
+        }))
+    }
+
+    async fn delete_grant(
+        &self,
+        request: Request<v1::DeleteGrantRequest>,
+    ) -> Answer<v1::DeleteGrantResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let delete = DeleteGrant {
+            identifier: asked.identifier,
+            resource: asked.resource,
+            expected_revision: asked.expected_revision,
+            allow_widen: asked.allow_widen,
+            idempotency_key: key_of(asked.idempotency_key),
+        };
+        let answered = self
+            .blocking(move |authority| authority.delete_grant(&actor, delete))
+            .await?;
+        Ok(Response::new(v1::DeleteGrantResponse {
+            answer: Some(answer_out(answered.answer)),
+            changes: answered.changes.into_iter().map(change_out).collect(),
+        }))
+    }
+
+    async fn explain_right(
+        &self,
+        request: Request<v1::ExplainRightRequest>,
+    ) -> Answer<v1::ExplainRightResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        self.authority
+            .explain_right(&actor, &asked.identifier, &asked.resource)
+            .map(|explained| {
+                Response::new(v1::ExplainRightResponse {
+                    entry: explained.entry,
+                    destination: explained.destination,
+                    scopes: explained.scopes,
+                    authorization_details: explained
+                        .authorization_details
+                        .into_iter()
+                        .map(detail_out)
+                        .collect(),
+                    alternatives: explained
+                        .alternatives
+                        .into_iter()
+                        .map(|alternative| v1::OperationRoles {
+                            operation: alternative.operation,
+                            roles: alternative.roles,
+                        })
+                        .collect(),
+                })
+            })
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn export_rights(
+        &self,
+        request: Request<v1::ExportRightsRequest>,
+    ) -> Answer<v1::RightsDocument> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        self.authority
+            .export_rights(&actor)
+            .map(|document| Response::new(rights_document_out(document)))
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn apply_rights(
+        &self,
+        request: Request<v1::ApplyRightsRequest>,
+    ) -> Answer<v1::ApplyRightsResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let document = asked
+            .document
+            .ok_or_else(|| Status::invalid_argument("the request carries no document"))?;
+        let apply = ApplyRights {
+            document: RightsDocument {
+                version: document.version,
+                revision: document.revision,
+                rights: document.rights.into_iter().map(entry_in).collect(),
+            },
+            prune: asked.prune,
+            dry_run: asked.dry_run,
+            allow_widen: asked.allow_widen,
+            idempotency_key: key_of(asked.idempotency_key),
+        };
+        let applied = self
+            .blocking(move |authority| authority.apply_rights(&actor, apply))
+            .await?;
+        Ok(Response::new(v1::ApplyRightsResponse {
+            answer: Some(answer_out(applied.answer)),
+            changes: applied.changes.into_iter().map(change_out).collect(),
+        }))
+    }
+}
+
+#[tonic::async_trait]
+impl v1::roles_service_server::RolesService for Served {
+    async fn list_roles(
+        &self,
+        request: Request<v1::ListRolesRequest>,
+    ) -> Answer<v1::ListRolesResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let size = (asked.page_size > 0).then_some(asked.page_size as usize);
+        self.authority
+            .list_roles(&actor, size, Some(&asked.page_token))
+            .map(|listed| {
+                Response::new(v1::ListRolesResponse {
+                    roles: listed.roles.into_iter().map(role_out).collect(),
+                    next_page_token: listed.next_page_token,
+                })
+            })
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn get_role(&self, request: Request<v1::GetRoleRequest>) -> Answer<v1::GetRoleResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        self.authority
+            .get_role(&actor, &asked.role)
+            .map(|role| {
+                Response::new(v1::GetRoleResponse {
+                    role: Some(role_out(role)),
+                })
+            })
+            .map_err(|refusal| self.refuse(&refusal))
     }
 }

@@ -530,6 +530,16 @@ impl RolePolicy for SelfManaged {
             }
         }
     }
+
+    fn delegates(
+        &self,
+        giver: Tenant,
+        giver_type: TenantType,
+        operation: &str,
+        selector: &Selector,
+    ) -> bool {
+        self.admits(giver, giver_type, operation, selector)
+    }
 }
 
 /// An Enterprise admission, for ARCH-002: a quota refused before the change.

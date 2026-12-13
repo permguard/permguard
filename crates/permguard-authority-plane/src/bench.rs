@@ -11,6 +11,9 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
+#[cfg(test)]
+mod rights_api;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -301,16 +304,21 @@ pub(crate) struct Bench {
     authority: Authority,
     accounts: Arc<Pausing>,
     tokens: Arc<FileTokens>,
+    /// The Host's audit engine: the trails every record of the Authority Plane lands in.
+    trail: Arc<permguard_host::audit::Engine>,
     /// The CA the platform's authority `acme-ca` holds.
     ca: Ca,
     /// Held while the backend does not answer, as the composition holds it (BUG-0383).
     outage: permguard_host::backend::Outage,
     root: std::path::PathBuf,
+    profile: AssuranceProfile,
 }
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        if !self.root.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
     }
 }
 
@@ -328,9 +336,69 @@ fn bench_with(tag: &str, profile: AssuranceProfile, authorization: Authorization
         std::env::temp_dir().join(format!("pg-authority-bench-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("scratch");
+    let bench = open_bench(
+        root,
+        profile,
+        authorization,
+        Extensions::community(),
+        Ca::new("acme CA", None),
+    );
+    bench.trust(&trusted(
+        "platform",
+        "acme-ca",
+        &bench.ca,
+        &["permguard://acme.com/global/eu-west-1/"],
+    ));
+    bench
+}
+
+/// The extension points a bench composes: Community's, or another composition's.
+pub(crate) struct Extensions {
+    pub directory: Arc<dyn permguard_core::extension::TenantDirectory>,
+    pub policy: Arc<dyn permguard_core::extension::RolePolicy>,
+    pub admission: Arc<dyn permguard_core::extension::Admission>,
+}
+
+impl Extensions {
+    fn community() -> Self {
+        Self {
+            directory: Arc::new(permguard_core::extension::FixedTenants),
+            policy: Arc::new(permguard_core::extension::TenantBound),
+            admission: Arc::new(permguard_core::extension::AdmitAll),
+        }
+    }
+}
+
+/// The Authority over the state under `root`, as it stands: a new one, or one a bench left.
+fn open_bench(
+    root: std::path::PathBuf,
+    profile: AssuranceProfile,
+    authorization: Authorization,
+    extensions: Extensions,
+    ca: Ca,
+) -> Bench {
     let volume = Volume::claim(&root.join("volume"), AssuranceProfile::Development)
         .expect("the volume is claimed");
-    let engine = Arc::new(Mutations::open_offline(&volume, "bench").expect("the engine opens"));
+    // The Host's audit engine, read back by a test: where every security record lands.
+    let time = Arc::new(TimeGuard::system(std::time::Duration::from_secs(30)));
+    let stamp = permguard_host::audit::Stamp::draw(
+        volume.id(),
+        "bench",
+        permguard_host::audit::config_revision(std::iter::empty()),
+    )
+    .expect("a stamp");
+    let trail = Arc::new(
+        permguard_host::audit::Engine::open(&volume, stamp, Arc::clone(&time), None)
+            .expect("the audit engine opens"),
+    );
+    let engine = Arc::new(
+        Mutations::open(
+            &volume,
+            Arc::clone(&trail) as Arc<dyn permguard_host::operations::mutation::Projection>,
+            time,
+        )
+        .expect("the engine opens"),
+    );
     let plane = root.join("plane");
     std::fs::create_dir_all(&plane).expect("the plane's directory");
     let dir = Dir::open(&plane).expect("a directory");
@@ -342,6 +410,15 @@ fn bench_with(tag: &str, profile: AssuranceProfile, authorization: Authorization
     let (authorities_table, _) =
         FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, Options::default())
             .expect("authorities");
+    let (moves_table, _) =
+        FileTable::<rights::Move>::open(&dir, rights::MOVES_DIRECTORY, Options::default())
+            .expect("moves");
+    let (security_table, _) = FileTable::<crate::security::Taken>::open(
+        &dir,
+        crate::security::DIRECTORY,
+        Options::default(),
+    )
+    .expect("security_seq");
 
     let keys: Ring = Arc::new(permguard_std::keys::DirectoryKeyManager::new(
         root.join("keys"),
@@ -355,21 +432,35 @@ fn bench_with(tag: &str, profile: AssuranceProfile, authorization: Authorization
     keys.maintain().expect("the ring publishes");
     keys.maintain().expect("the ring activates");
     let keys: Ring = Arc::new(EpochOne(keys));
-    let signer = Host::builder()
+    let registration = Host::builder()
         .ring(AUTHORITY_TOKENS, keys)
+        .audit(permguard_core::AuditRecorder::new(Arc::new(
+            permguard_host::audit::HostAuditSink::new(Arc::clone(&trail), None),
+        )))
         .build()
-        .register(Declaration::new(PLANE).signs::<AccessTokenV1>())
-        .expect("the declaration registers")
+        .register(
+            Declaration::new(PLANE)
+                .signs::<AccessTokenV1>()
+                .audits::<crate::authority::AuthorityAudit>(),
+        )
+        .expect("the declaration registers");
+    let signer = registration
         .signer::<AccessTokenV1>()
         .expect("a signer")
         .expect("the ring is composed");
+    let audit = registration
+        .audit::<crate::authority::AuthorityAudit>()
+        .expect("declared")
+        .expect("composed");
 
     let authority = Authority::new(Parts {
         own: identifier(AP),
         accounts: Arc::clone(&accounts) as Arc<dyn AccountStore>,
         registry: Arc::clone(&tokens) as Arc<dyn TokenStore>,
         rights: rights_table,
+        moves: moves_table,
         authorities: authorities_table,
+        security: security_table,
         issuing: Issuing::volume(),
         tokens: Some(signer),
         lists: None,
@@ -377,34 +468,31 @@ fn bench_with(tag: &str, profile: AssuranceProfile, authorization: Authorization
         profile,
         authorization: Arc::new(authorization),
         mutations: Some(MutationHandle::new(engine, accounts::DOMAIN).in_subsystem(PLANE)),
-        audit: None,
+        audit: Some(audit),
         trust: None,
         time: Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
         marks: None,
         plane_operations: [EDGE_READ].map(str::to_owned).into(),
-        directory: Arc::new(permguard_core::extension::FixedTenants),
-        policy: Arc::new(permguard_core::extension::TenantBound),
-        admission: Arc::new(permguard_core::extension::AdmitAll),
+        directory: extensions.directory,
+        policy: extensions.policy,
+        admission: extensions.admission,
         platform: None,
         max_staleness: 300,
+        max_clock_skew: 30,
+        dual_control: profile == AssuranceProfile::Regulated,
     })
     .expect("the Authority is made");
     let outage = permguard_host::backend::Outage::default();
-    let bench = Bench {
+    Bench {
         authority: authority.with_outage(outage.clone()),
         accounts,
         tokens,
-        ca: Ca::new("acme CA", None),
+        trail,
+        ca,
         outage,
         root,
-    };
-    bench.trust(&trusted(
-        "platform",
-        "acme-ca",
-        &bench.ca,
-        &["permguard://acme.com/global/eu-west-1/"],
-    ));
-    bench
+        profile,
+    }
 }
 
 fn identifier(text: &str) -> Identifier {
@@ -449,6 +537,16 @@ fn entry(key: &str, grants: &[(&str, &[&str])]) -> Entry {
 }
 
 impl Bench {
+    /// The same state reopened by another process, composed with `extensions`: what replacing
+    /// the Authority Plane on the state it left does (ARCH-003).
+    fn reopen(mut self, authorization: Authorization, extensions: Extensions) -> Bench {
+        let root = std::mem::take(&mut self.root);
+        let ca = std::mem::replace(&mut self.ca, Ca::new("spent", None));
+        let profile = self.profile;
+        drop(self);
+        open_bench(root, profile, authorization, extensions, ca)
+    }
+
     /// Seeds `entry` in the rights table, as bootstrap does.
     fn seed(&self, entry: Entry) {
         self.authority
@@ -480,6 +578,25 @@ impl Bench {
             chain: vec![certificate],
             ..TokenRequest::default()
         }
+    }
+
+    /// The `security` records of `action` in the trail of `resource`.
+    fn recorded(
+        &self,
+        resource: &str,
+        action: &str,
+    ) -> Vec<permguard_host::audit::record::AuditRecord> {
+        self.trail
+            .read(
+                permguard_host::audit::Class::Security,
+                resource,
+                &permguard_host::audit::query::Query::default(),
+            )
+            .map(|page| page.records)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|record| record.action == action)
+            .collect()
     }
 
     fn issue(&self, request: &TokenRequest) -> Result<serde_json::Value, TokenRefusal> {
@@ -861,6 +978,7 @@ fn sec_033_taking_a_prefix_away_never_widens_without_allow_widen() {
         expected_revision: None,
         allow_widen,
         idempotency_key: None,
+        approval: None,
     };
     bench
         .authority
@@ -961,6 +1079,7 @@ fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tena
         expected_revision: None,
         allow_widen: false,
         idempotency_key: None,
+        approval: None,
     };
     let inside =
         "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/";
@@ -1275,6 +1394,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
                 dry_run: false,
                 allow_widen: false,
                 idempotency_key: None,
+                approval: None,
             },
         )
         .expect("the same document changes nothing");
@@ -1292,6 +1412,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
                 dry_run: false,
                 allow_widen: false,
                 idempotency_key: None,
+                approval: None,
             },
         )
         .expect("applied");
@@ -1305,6 +1426,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
             dry_run: false,
             allow_widen: false,
             idempotency_key: None,
+            approval: None,
         },
     );
     assert!(
@@ -1327,6 +1449,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
                     dry_run: false,
                     allow_widen: false,
                     idempotency_key: None,
+                    approval: None,
                 },
             )
             .is_err(),
@@ -1368,6 +1491,7 @@ fn a_change_that_leaves_no_attested_administrator_is_refused() {
                 expected_revision: None,
                 allow_widen: false,
                 idempotency_key: None,
+                approval: None,
             },
         )
         .expect("another authority attests mario");

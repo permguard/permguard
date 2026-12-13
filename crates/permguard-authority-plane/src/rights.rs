@@ -27,6 +27,13 @@ use serde::{Deserialize, Serialize};
 use crate::key::{self, Key};
 use crate::state::{self, Item, StateError, Table};
 
+pub mod check;
+
+/// The entry of `entries` that applies to `identifier`, the longest match, alone.
+pub fn applying_among<'a>(entries: &'a [Entry], identifier: &Identifier) -> Option<&'a Entry> {
+    key::longest(entries, |entry| &entry.identifier, identifier)
+}
+
 /// The table's name among the Authority Plane's state.
 pub const STORE: &str = "rights";
 /// The domain the table's changes run in.
@@ -95,6 +102,59 @@ impl Item for Entry {
         vec![self.identifier.to_string()]
     }
 }
+
+/// A Data Plane's move to another cluster, recorded when its exact entry loses its Control Plane
+/// destination (Moving a Data Plane to another cluster, step 2): the old Control Plane and the
+/// commit time T, until `rights set` gives it a new one through the barrier (step 4). Kept apart
+/// from the entries, so no removal of the entry forgets it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Move {
+    #[serde(with = "identifier_text")]
+    pub data_plane: Identifier,
+    #[serde(with = "identifier_text")]
+    pub control_plane: Identifier,
+    /// The commit time of the removal, T, in seconds.
+    pub at: u64,
+}
+
+impl Item for Move {
+    fn key(&self) -> String {
+        self.data_plane.to_string()
+    }
+
+    /// A Data Plane's entry is the platform's.
+    fn owner(&self) -> String {
+        state::PLATFORM.to_owned()
+    }
+
+    fn terms(&self) -> Vec<String> {
+        vec![self.key()]
+    }
+}
+
+/// An identifier kept as its canonical text.
+mod identifier_text {
+    use permguard_core::identifier::Identifier;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        identifier: &Identifier,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(identifier)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Identifier, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Identifier::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// The table of the moves among the Authority Plane's state.
+pub const MOVES: &str = "moves";
+/// The directory of the moves on a volume, below `planes/authority/`.
+pub const MOVES_DIRECTORY: &str = "moves";
 
 /// The owner as the state names it: the tenant, or the platform.
 pub fn owner_name(owner: Option<Tenant>) -> String {
@@ -218,6 +278,11 @@ impl Rights {
         let mut entries = vec![admin_entry(&self.own)];
         entries.extend(self.table.all()?);
         Ok(entries)
+    }
+
+    /// The Authority Plane these rights are of.
+    pub fn own(&self) -> &Identifier {
+        &self.own
     }
 
     /// Writes `entry` as `authority rights bootstrap` does, offline or at a first start: the

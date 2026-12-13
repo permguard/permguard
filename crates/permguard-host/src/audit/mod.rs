@@ -189,6 +189,8 @@ pub const AUDIT_AUTHZ_BOOTSTRAP: &str = "host.authz.bootstrap";
 pub const AUTHZ_TOKEN: &str = "host.authz.token";
 /// An authority of the Authority Plane, whole, as a change left it.
 pub const AUDIT_AUTHORITY_RECORDED: &str = "authority.attestation.recorded";
+/// An entry of the rights table, whole before and after a change, with the move it records.
+pub const AUDIT_RIGHTS_RECORDED: &str = "authority.rights.recorded";
 
 /// A trail the volume's index names, found gone when the Host started (BUG-0156).
 pub const AUDIT_TRAIL_LOST: &str = "host.audit.trail_lost";
@@ -231,10 +233,48 @@ pub const REGISTRY: &[ActionSchema] = &[
         facts: &[
             ("owner", FactType::Text(64)),
             ("id", FactType::Text(64)),
-            ("after", FactType::Text(60 * 1024)),
+            ("before", FactType::Text(30 * 1024)),
+            ("after", FactType::Text(30 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("part", FactType::Uint),
+            ("parts", FactType::Uint),
+            ("approval_reason", FactType::Text(256)),
+            ("approval_expires_at", FactType::Uint),
         ],
         max_bytes: 64 * 1024,
-        phases: false,
+        phases: true,
+    },
+    // The rights table, changed at runtime or by `authority rights bootstrap`: each change a
+    // security mutation, and each entry it writes, whole before and after, beside it in the trail
+    // of the entry's owner, with the move or the barrier it records (`req1-iam-community.md` Manage
+    // the rights, Audit; Moving a Data Plane to another cluster).
+    mutation("authority.rights.set", AUTHORITY),
+    mutation("authority.rights.deleted", AUTHORITY),
+    mutation("authority.rights.applied", AUTHORITY),
+    mutation("authority.rights.bootstrapped", AUTHORITY),
+    ActionSchema {
+        action: AUDIT_RIGHTS_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("owner", FactType::Text(64)),
+            ("identifier", FactType::Text(2048)),
+            ("before", FactType::Text(28 * 1024)),
+            ("after", FactType::Text(28 * 1024)),
+            ("moved_from", FactType::Text(2048)),
+            ("barrier", FactType::Text(16)),
+            ("expire_after", FactType::Uint),
+            ("max_session", FactType::Uint),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("part", FactType::Uint),
+            ("parts", FactType::Uint),
+            ("approval_reason", FactType::Text(256)),
+            ("approval_expires_at", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
     },
     // The token endpoint: every token issued and every request refused. Never a token or a
     // secret: who, for what, and why not.

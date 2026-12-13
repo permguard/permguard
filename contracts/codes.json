@@ -770,20 +770,14 @@
     "iam.BARRIER_UNMET": {
       "code": "barrier_unmet",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "conflict"
-      }
+      "kind": "refusal",
+      "class": "conflict"
     },
     "iam.CLUSTER_CONFLICT": {
       "code": "cluster_conflict",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "conflict"
-      }
+      "kind": "refusal",
+      "class": "conflict"
     },
     "iam.DELETION_INCOMPLETE": {
       "code": "deletion_incomplete",
@@ -833,11 +827,8 @@
     "iam.INFRASTRUCTURE_MISMATCH": {
       "code": "infrastructure_mismatch",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "validation"
-      }
+      "kind": "refusal",
+      "class": "validation"
     },
     "iam.INVALID_AUTHORIZATION_DETAILS": {
       "code": "invalid_authorization_details",
@@ -863,11 +854,8 @@
     "iam.OWNER_FORBIDDEN": {
       "code": "owner_forbidden",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "denial",
-        "status": 403
-      }
+      "kind": "denial",
+      "status": 403
     },
     "iam.REGISTRATION_CLONE": {
       "code": "registration_clone",
@@ -899,11 +887,8 @@
     "iam.RIGHTS_CEILING": {
       "code": "rights_ceiling",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "denial",
-        "status": 403
-      }
+      "kind": "denial",
+      "status": 403
     },
     "iam.RIGHTS_LOCKOUT": {
       "code": "rights_lockout",
@@ -914,20 +899,14 @@
     "iam.RIGHTS_WIDENING": {
       "code": "rights_widening",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "conflict"
-      }
+      "kind": "refusal",
+      "class": "conflict"
     },
     "iam.ROLE_FORBIDDEN": {
       "code": "role_forbidden",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "denial",
-        "status": 403
-      }
+      "kind": "denial",
+      "status": 403
     },
     "iam.ROLE_UNKNOWN": {
       "code": "role_unknown",

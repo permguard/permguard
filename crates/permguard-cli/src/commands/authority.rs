@@ -11,15 +11,16 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use permguard_client::authority::{
-    Anchor, AuthoritiesDocument, Authority, AuthorityTerms, Crl, TokenAsk, TrustedAuthority,
+    Anchor, Approval, AuthoritiesDocument, Authority, AuthorityTerms, Crl, GrantTerms,
+    RightsDocument, TokenAsk, TrustedAuthority,
 };
 use permguard_client::tls::Credential;
 use serde::Deserialize;
 
 use super::host::{Reserved, render_json, request_id, rooted_file, volume_of};
 use crate::args::{
-    AttestationsAction, AuthorityAction, Globals, KeysOfAccountAction, ServiceAccountsAction,
-    TokenAction, TokensAction,
+    ApprovalArgs, AttestationsAction, AuthorityAction, Globals, KeysOfAccountAction, RightsAction,
+    RolesAction, ServiceAccountsAction, TokenAction, TokensAction,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::trace::Trace;
@@ -97,6 +98,16 @@ fn whoami(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
         }
     };
     let claims = claims_of(&token)?;
+    // The scopes that give the elements, from the caller's own entry, which it reads without
+    // `rights.read`: a token kept, the Authority Plane asked for its own; a token file, read as is.
+    let own_entry = match (claims["sub"].as_str(), claims["aud"].as_str()) {
+        (Some(subject), Some(resource)) => {
+            authority_as(globals, &store, Some(token.clone()), trace)
+                .ok()
+                .and_then(|authority| authority.explain_right(subject, resource).ok())
+        }
+        _ => None,
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -109,6 +120,8 @@ fn whoami(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
             "client_id": claims["client_id"],
             "resource": claims["aud"],
             "authorization_details": claims[permguard_core::authz::AUTHORIZATION_DETAILS],
+            "entry": own_entry.as_ref().map(|explained| explained.entry.clone()),
+            "scopes": own_entry.as_ref().map(|explained| explained.scopes.clone()),
             "jti": claims["jti"],
             "issuer": claims["iss"],
             "issued_at": time_of(&claims, "iat"),
@@ -201,6 +214,8 @@ pub fn authority_command(
         AuthorityAction::Keys { action } => keys(globals, action, trace),
         AuthorityAction::Tokens { action } => tokens(globals, action, trace),
         AuthorityAction::Attestations { action } => attestations(globals, action, trace),
+        AuthorityAction::Rights { action } => rights(globals, action, trace),
+        AuthorityAction::Roles { action } => roles(globals, action, trace),
         AuthorityAction::Whoami => whoami(globals, trace),
         AuthorityAction::Token {
             action: Some(TokenAction::Forget),
@@ -574,12 +589,14 @@ fn attestations(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let authority = authority(globals, trace)?;
-    let terms = |tenant: Option<String>, expected_revision: Option<u64>, allow_widen: bool| {
-        AuthorityTerms {
-            tenant,
-            expected_revision,
-            allow_widen,
-        }
+    let terms = |tenant: Option<String>,
+                 expected_revision: Option<u64>,
+                 allow_widen: bool,
+                 approval: ApprovalArgs| AuthorityTerms {
+        tenant,
+        expected_revision,
+        allow_widen,
+        approval: approval_of(approval),
     };
     match action {
         AttestationsAction::List { tenant } => {
@@ -599,10 +616,14 @@ fn attestations(
             tenant,
             expected_revision,
             allow_widen,
+            approval,
         } => {
             let set = authority_file(globals, &file)?;
             let answer = authority
-                .set_authority(&set, &terms(tenant, expected_revision, allow_widen))
+                .set_authority(
+                    &set,
+                    &terms(tenant, expected_revision, allow_widen, approval),
+                )
                 .map_err(failed)?;
             render_json(&answer, globals, trace)?;
         }
@@ -610,9 +631,14 @@ fn attestations(
             id,
             tenant,
             expected_revision,
+            approval,
         } => {
             let answer = authority
-                .set_authority_state(&id, false, &terms(tenant, expected_revision, false))
+                .set_authority_state(
+                    &id,
+                    false,
+                    &terms(tenant, expected_revision, false, approval),
+                )
                 .map_err(failed)?;
             render_json(&answer, globals, trace)?;
         }
@@ -620,9 +646,14 @@ fn attestations(
             id,
             tenant,
             expected_revision,
+            approval,
         } => {
             let answer = authority
-                .set_authority_state(&id, true, &terms(tenant, expected_revision, false))
+                .set_authority_state(
+                    &id,
+                    true,
+                    &terms(tenant, expected_revision, false, approval),
+                )
                 .map_err(failed)?;
             render_json(&answer, globals, trace)?;
         }
@@ -632,9 +663,14 @@ fn attestations(
             release,
             allow_widen,
             expected_revision,
+            approval,
         } => {
             let answer = authority
-                .retire_authority(&id, release, &terms(tenant, expected_revision, allow_widen))
+                .retire_authority(
+                    &id,
+                    release,
+                    &terms(tenant, expected_revision, allow_widen, approval),
+                )
                 .map_err(failed)?;
             render_json(&answer, globals, trace)?;
         }
@@ -663,6 +699,7 @@ fn attestations(
             prune,
             dry_run,
             allow_widen,
+            approval,
         } => {
             let path = rooted_file(globals, &file);
             let bytes = crate::confirm::read_named(&path, "--file", "authorities", MOST_READ)?;
@@ -671,12 +708,340 @@ fn attestations(
             let document: AuthoritiesDocument = serde_norway::from_str(text)
                 .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
             let answer = authority
-                .apply_authorities(&document, &terms(tenant, None, allow_widen), prune, dry_run)
+                .apply_authorities(
+                    &document,
+                    &terms(tenant, None, allow_widen, approval),
+                    prune,
+                    dry_run,
+                )
                 .map_err(failed)?;
             render_json(&answer, globals, trace)?;
         }
     }
     Ok(ExitCode::from(EXIT_READY))
+}
+
+/// The approval the flags state, when they state one.
+fn approval_of(approval: ApprovalArgs) -> Option<Approval> {
+    match (approval.approval_reason, approval.approval_expires) {
+        (Some(reason), Some(expires_at)) => Some(Approval { reason, expires_at }),
+        _ => None,
+    }
+}
+
+/// `authority rights …`.
+fn rights(globals: &Globals, action: RightsAction, trace: &Trace) -> Result<ExitCode, Failure> {
+    if let RightsAction::Bootstrap {
+        server_config,
+        identifier,
+        authority,
+    } = action
+    {
+        return bootstrap(
+            globals,
+            server_config.as_deref(),
+            &identifier,
+            authority.as_deref(),
+            trace,
+        );
+    }
+    let authority = authority(globals, trace)?;
+    match action {
+        RightsAction::List { identifier } => {
+            let listed = authority
+                .rights(identifier.as_deref(), None)
+                .map_err(failed)?;
+            render_json(&listed, globals, trace)?;
+        }
+        RightsAction::Get { identifier } => {
+            let got = authority.rights_entry(&identifier).map_err(failed)?;
+            render_json(&got, globals, trace)?;
+        }
+        RightsAction::Set {
+            identifier,
+            resource,
+            scopes,
+            expected_revision,
+            barrier,
+            expire_after,
+            max_session,
+            approval,
+        } => {
+            let terms = GrantTerms {
+                expected_revision,
+                barrier,
+                expire_after,
+                max_session,
+                approval: approval_of(approval),
+            };
+            let set = authority
+                .set_grant(&identifier, &resource, &scopes, &terms)
+                .map_err(failed)?;
+            render_json(&set, globals, trace)?;
+        }
+        RightsAction::Delete {
+            identifier,
+            resource,
+            expected_revision,
+            allow_widen,
+        } => {
+            let deleted = authority
+                .delete_grant(
+                    &identifier,
+                    resource.as_deref(),
+                    expected_revision,
+                    allow_widen,
+                )
+                .map_err(failed)?;
+            render_json(&deleted, globals, trace)?;
+        }
+        RightsAction::Explain {
+            identifier,
+            resource,
+        } => {
+            let explained = authority
+                .explain_right(&identifier, &resource)
+                .map_err(failed)?;
+            render_json(&explained, globals, trace)?;
+        }
+        RightsAction::Export { out } => {
+            // The file first: what the Authority Plane answers has somewhere to go.
+            let reserved = Reserved::claim(&rooted_file(globals, &out))?;
+            let document = authority.export_rights().map_err(failed)?;
+            let text = serde_norway::to_string(&document).map_err(Failure::internal)?;
+            reserved.fill(text.as_bytes())?;
+            render_json(
+                &serde_json::json!({
+                    "revision": document.revision,
+                    "entries": document.rights.len(),
+                    "file": out.display().to_string(),
+                }),
+                globals,
+                trace,
+            )?;
+        }
+        RightsAction::Apply {
+            file,
+            prune,
+            dry_run,
+            allow_widen,
+        } => {
+            let path = rooted_file(globals, &file);
+            let bytes = crate::confirm::read_named(&path, "--file", "rights", MOST_READ)?;
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
+            let document: RightsDocument = serde_norway::from_str(text)
+                .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
+            let applied = authority
+                .apply_rights(&document, prune, dry_run, allow_widen)
+                .map_err(failed)?;
+            render_json(&applied, globals, trace)?;
+        }
+        RightsAction::Bootstrap { .. } => unreachable!("run offline above"),
+    }
+    Ok(ExitCode::from(EXIT_READY))
+}
+
+/// `authority roles …`.
+fn roles(globals: &Globals, action: RolesAction, trace: &Trace) -> Result<ExitCode, Failure> {
+    let authority = authority(globals, trace)?;
+    match action {
+        RolesAction::List => {
+            let listed = authority.roles(None).map_err(failed)?;
+            render_json(&listed, globals, trace)?;
+        }
+        RolesAction::Get { role } => {
+            let got = authority.role(&role).map_err(failed)?;
+            render_json(&got, globals, trace)?;
+        }
+    }
+    Ok(ExitCode::from(EXIT_READY))
+}
+
+/// `authority rights bootstrap`, offline, every replica stopped: on the volume, or on the
+/// `postgresql-s3` backend the stopped server's configuration names.
+fn bootstrap(
+    globals: &Globals,
+    server_config: Option<&Path>,
+    identifier: &str,
+    authority_path: Option<&Path>,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
+    use permguard_authority_plane::authorities::{self, State};
+    use permguard_authority_plane::authority::{AnchorBody, AuthorityBody};
+    use permguard_authority_plane::bootstrap::{self, Stores};
+
+    let asked = permguard_core::identifier::Identifier::parse(identifier.trim())
+        .map_err(|error| Failure::usage(format!("--identifier: {error}")))?;
+    let own = bootstrap::authority_plane_of(&asked).map_err(Failure::usage)?;
+    let trusted = match authority_path {
+        None => None,
+        Some(path) => {
+            let file = authority_file(globals, path)?;
+            let body = AuthorityBody {
+                id: file.id,
+                owner: None,
+                state: None,
+                format: file.format,
+                anchor: AnchorBody {
+                    pem: file.anchor.pem,
+                },
+                crl: file.crl.map(|crl| authorities::Crl {
+                    url: crl.url,
+                    pem: crl.pem,
+                }),
+                prefixes: file.prefixes,
+            };
+            Some(
+                body.read(permguard_authority_plane::state::PLATFORM, State::Active)
+                    .map_err(|refusal| Failure::usage(refused_text(&refusal)))?,
+            )
+        }
+    };
+    let shared = server_config.is_some()
+        && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?);
+    let bootstrapped = if shared {
+        let config = super::shared::config_of(server_config)?;
+        let configured =
+            permguard_authority_plane::plane::own_identifier(&config).map_err(Failure::usage)?;
+        if configured != own {
+            return Err(Failure::usage(format!(
+                "{asked} is not a principal of {configured}, the Authority Plane the configuration \
+                 attests"
+            )));
+        }
+        let Some(backend) = super::shared::open(&config)? else {
+            return Err(Failure::usage(
+                "the configuration keeps its state on a volume: name it with --volume <dir>",
+            ));
+        };
+        trace.say(format!("backend: {}", backend.backend));
+        let stores = backend
+            .handles
+            .iter()
+            .find_map(|handle| {
+                std::sync::Arc::clone(handle)
+                    .downcast::<permguard_authority_plane::plane::AuthorityStores>()
+                    .ok()
+            })
+            .ok_or_else(|| Failure::unavailable("the backend holds no Authority Plane state"))?;
+        let engine = backend
+            .offline_engine(permguard_core::build::VERSION)
+            .map_err(Failure::unavailable)?;
+        let mutations = permguard_host::composition::MutationHandle::over(
+            engine,
+            permguard_authority_plane::accounts::DOMAIN,
+        );
+        bootstrap::run(
+            Stores {
+                accounts: std::sync::Arc::clone(&stores.accounts),
+                tokens: std::sync::Arc::clone(&stores.tokens),
+                rights: std::sync::Arc::clone(&stores.rights),
+                moves: std::sync::Arc::clone(&stores.moves),
+                authorities: std::sync::Arc::clone(&stores.authorities),
+                security: std::sync::Arc::clone(&stores.security),
+                issuing: permguard_authority_plane::issuing::Issuing::Database(
+                    stores.database.clone(),
+                ),
+            },
+            mutations,
+            own,
+            identifier,
+            trusted,
+        )
+    } else {
+        use permguard_authority_plane::state::files::FileTable;
+        use permguard_host::storage::Dir;
+
+        let volume = volume_of(globals)?;
+        let held = super::host::claim(&volume, trace)?;
+        let plane_dir = volume
+            .join(permguard_host::composition::PLANES)
+            .join(permguard_authority_plane::PLANE);
+        if !plane_dir.is_dir() {
+            return Err(Failure::usage(format!(
+                "{} holds no Authority Plane: start the server with the Authority Plane once",
+                volume.display()
+            )));
+        }
+        let dir = Dir::open(&plane_dir)
+            .map_err(|error| Failure::unavailable(format!("{}: {error}", plane_dir.display())))?;
+        let options = held.journal_options(permguard_host::storage::journal::Options::default());
+        let opened = |what: &str, error: &dyn std::fmt::Display| {
+            Failure::unavailable(format!("opening the {what}: {error}"))
+        };
+        let accounts =
+            permguard_authority_plane::accounts::files::FileAccounts::open(&dir, options)
+                .map_err(|error| opened("accounts", &error))?
+                .0;
+        let tokens = permguard_authority_plane::tokens::files::FileTokens::open(&dir, options)
+            .map_err(|error| opened("tokens", &error))?
+            .0;
+        let rights = FileTable::open(&dir, permguard_authority_plane::rights::DIRECTORY, options)
+            .map_err(|error| opened("rights", &error))?
+            .0;
+        let moves = FileTable::open(
+            &dir,
+            permguard_authority_plane::rights::MOVES_DIRECTORY,
+            options,
+        )
+        .map_err(|error| opened("moves", &error))?
+        .0;
+        let authorities = FileTable::open(&dir, authorities::DIRECTORY, options)
+            .map_err(|error| opened("authorities", &error))?
+            .0;
+        let security = FileTable::open(
+            &dir,
+            permguard_authority_plane::security::DIRECTORY,
+            options,
+        )
+        .map_err(|error| opened("security_seq", &error))?
+        .0;
+        let engine = std::sync::Arc::new(
+            permguard_host::operations::mutation::Mutations::open_offline(
+                &held,
+                permguard_core::build::VERSION,
+            )
+            .map_err(Failure::unavailable)?,
+        );
+        let mutations = permguard_host::composition::MutationHandle::new(
+            engine,
+            permguard_authority_plane::accounts::DOMAIN,
+        );
+        let result = bootstrap::run(
+            Stores {
+                accounts,
+                tokens,
+                rights,
+                moves,
+                authorities,
+                security,
+                issuing: permguard_authority_plane::issuing::Issuing::volume(),
+            },
+            mutations,
+            own,
+            identifier,
+            trusted,
+        );
+        drop(held);
+        result
+    }
+    .map_err(|refusal| Failure::usage(refused_text(&refusal)))?;
+    render_json(&bootstrapped, globals, trace)?;
+    Ok(ExitCode::from(EXIT_READY))
+}
+
+/// What a refusal of the Authority Plane says, with its code.
+fn refused_text(refusal: &permguard_authority_plane::authority::Refusal) -> String {
+    use permguard_authority_plane::authority::Refusal;
+    match refusal {
+        Refusal::Api(error) => format!(
+            "{}: {}",
+            error.code(),
+            error.disclosed_message(permguard_core::Disclosure::Full)
+        ),
+        Refusal::Denied(denial) => format!("{}: {}", denial.code(), denial.message()),
+    }
 }
 
 #[cfg(test)]

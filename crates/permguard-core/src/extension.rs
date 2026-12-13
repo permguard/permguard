@@ -80,11 +80,22 @@ pub trait RolePolicy: Send + Sync {
         operation: &str,
         selector: &Selector,
     ) -> bool;
+
+    /// The delegation check `--allow-widen` asks for the caller (Manage the rights, Widening):
+    /// whether a giver of `giver`, of type `giver_type`, may let `operation` on `selector` become
+    /// reachable through a shorter entry or destination. The giver is an input of the check.
+    fn delegates(
+        &self,
+        giver: Tenant,
+        giver_type: TenantType,
+        operation: &str,
+        selector: &Selector,
+    ) -> bool;
 }
 
 /// Community's role policy, Tenant bound: under a tenant of type `application`, zone operations
 /// only, inside `plane/<plane>/tenant/<that tenant>/`; under a tenant of type `administration`,
-/// any operation, anywhere.
+/// any operation, anywhere. A giver delegates what it may hold itself.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TenantBound;
 
@@ -102,6 +113,16 @@ impl RolePolicy for TenantBound {
                 operations::reach(operation) == Some(Reach::Zone) && contained(tenant, selector)
             }
         }
+    }
+
+    fn delegates(
+        &self,
+        giver: Tenant,
+        giver_type: TenantType,
+        operation: &str,
+        selector: &Selector,
+    ) -> bool {
+        self.admits(giver, giver_type, operation, selector)
     }
 }
 

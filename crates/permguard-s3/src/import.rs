@@ -497,6 +497,31 @@ fn authority_plane(
         .map_err(said)
         .context("importing the authorities")?;
     imported.carried("authorities", trusted.items.len());
+    let (moves, _) = FileTable::<rights::Move>::open(&dir, rights::MOVES_DIRECTORY, options)
+        .map_err(said)
+        .context("opening the moves")?;
+    let moves = moves.export();
+    PostgresTable::<rights::Move>::new(database.clone(), rights::MOVES)
+        .import(&moves)
+        .map_err(said)
+        .context("importing the moves")?;
+    imported.carried("moves", moves.items.len());
+    let (taken, _) = FileTable::<permguard_authority_plane::security::Taken>::open(
+        &dir,
+        permguard_authority_plane::security::DIRECTORY,
+        options,
+    )
+    .map_err(said)
+    .context("opening the security_seq")?;
+    let taken = taken.export();
+    PostgresTable::<permguard_authority_plane::security::Taken>::new(
+        database.clone(),
+        permguard_authority_plane::security::STORE,
+    )
+    .import(&taken)
+    .map_err(said)
+    .context("importing the security_seq")?;
+    imported.carried("security_seq", taken.items.len());
     Ok(())
 }
 

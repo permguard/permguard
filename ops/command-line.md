@@ -141,7 +141,7 @@ The **State** cell is one of:
 
 ## Service accounts and access tokens (`authority`)
 
-The Authority Plane's service accounts of each tenant and their access keys, the tokens it issued and the authorities it trusts, over REST or gRPC as `--authority-endpoint` says; the client a command line acts as obtains its tokens as `2-security/7` says.
+The Authority Plane's service accounts of each tenant and their access keys, the tokens it issued, the authorities it trusts, its rights table and its built-in roles, over REST or gRPC as `--authority-endpoint` says; the client a command line acts as obtains its tokens as `2-security/7` says.
 A secret key is written once to a new file only its owner reads, and never printed.
 
 | Command                              | Grant                       | State   | Why |
@@ -170,6 +170,16 @@ A secret key is written once to a new file only its owner reads, and never print
 | `authority attestations retire`      | `attestations.write`        | present |     |
 | `authority attestations export`      | `attestations.read`         | present |     |
 | `authority attestations apply`       | `attestations.write`        | present |     |
+| `authority rights list`              | `rights.read`               | present |     |
+| `authority rights get`               | `rights.read`, or its own   | present |     |
+| `authority rights set`               | `rights.write`              | present |     |
+| `authority rights delete`            | `rights.write`              | present |     |
+| `authority rights explain`           | `rights.read`, or its own   | present |     |
+| `authority rights export`            | `rights.read`               | present |     |
+| `authority rights apply`             | `rights.write`              | present |     |
+| `authority rights bootstrap`         | offline                     | present |     |
+| `authority roles list`               | `rights.read`               | present |     |
+| `authority roles get`                | `rights.read`               | present |     |
 | `authority admin-key`                | offline                     | present |     |
 
 ## Offline provisioning

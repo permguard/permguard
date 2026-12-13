@@ -554,6 +554,11 @@ pub(crate) mod testing {
 
         /// A CRL of this CA revoking `revoked`, each a certificate it signed, as DER, in PEM.
         pub fn crl_pem(&self, revoked: &[&[u8]]) -> String {
+            self.crl_pem_until(revoked, 9999)
+        }
+
+        /// [`Ca::crl_pem`], its `nextUpdate` the first day of `year`.
+        pub fn crl_pem_until(&self, revoked: &[&[u8]], year: i32) -> String {
             use x509_parser::prelude::FromDer as _;
             let revoked_certs = revoked
                 .iter()
@@ -570,7 +575,7 @@ pub(crate) mod testing {
                 .collect();
             let params = rcgen::CertificateRevocationListParams {
                 this_update: rcgen::date_time_ymd(2020, 1, 1),
-                next_update: rcgen::date_time_ymd(9999, 1, 1),
+                next_update: rcgen::date_time_ymd(year, 1, 1),
                 crl_number: rcgen::SerialNumber::from(1_u64),
                 issuing_distribution_point: None,
                 revoked_certs,

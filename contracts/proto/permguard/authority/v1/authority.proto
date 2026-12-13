@@ -419,6 +419,16 @@ message DeleteAccessKeyResponse {
   uint64 tokens_revoked = 2;
 }
 
+// An operator's approval of `operations.dual_control`, as a membership's approval carries it: the
+// principal is the caller's. Required while dual control is in force (`regulated`): by every
+// change of the authorities, and by a moved Data Plane's `stopped` barrier.
+message DualControlApproval {
+  // 1 to 256 printable bytes.
+  string reason = 1;
+  // RFC 3339, ahead of now.
+  string expires_at = 2;
+}
+
 // What every change of a management API answers (Management APIs): how far it went.
 message ManagementAnswer {
   // A UUID that correlates the answer with the audit and the logs.
@@ -513,6 +523,8 @@ message SetGrantRequest {
   // seconds, as the caller states it; one hour when absent.
   optional uint64 max_session = 7;
   string idempotency_key = 8;
+  // With `stopped` under `regulated`, the operator's approval of `operations.dual_control`.
+  DualControlApproval approval = 9;
 }
 
 message SetGrantResponse {
@@ -709,6 +721,8 @@ message SetAuthorityRequest {
   // Whether a prefix taken away may pass to a shorter authority (`trust_widening`).
   bool allow_widen = 5;
   string idempotency_key = 6;
+  // Under `regulated`, the operator's approval of `operations.dual_control`.
+  DualControlApproval approval = 7;
 }
 
 message AuthorityStateRequest {
@@ -716,6 +730,8 @@ message AuthorityStateRequest {
   string tenant = 2;
   optional uint64 expected_revision = 3;
   string idempotency_key = 4;
+  // Under `regulated`, the operator's approval of `operations.dual_control`.
+  DualControlApproval approval = 5;
 }
 
 message RetireAuthorityRequest {
@@ -726,6 +742,8 @@ message RetireAuthorityRequest {
   bool allow_widen = 4;
   optional uint64 expected_revision = 5;
   string idempotency_key = 6;
+  // Under `regulated`, the operator's approval of `operations.dual_control`.
+  DualControlApproval approval = 7;
 }
 
 message AuthorityResponse {
@@ -764,6 +782,8 @@ message ApplyAuthoritiesRequest {
   bool dry_run = 4;
   bool allow_widen = 5;
   string idempotency_key = 6;
+  // Under `regulated`, the operator's approval of `operations.dual_control`.
+  DualControlApproval approval = 7;
 }
 
 message ApplyAuthoritiesResponse {

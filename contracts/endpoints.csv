@@ -49,6 +49,15 @@ authority,attestations,POST,/authority/v1/attestations/{id}:retire,access token,
 authority,attestations,POST,/authority/v1/attestations:apply,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
 authority,attestations,GET,/authority/v1/attestations:export,access token,attestations.read,plane/authority | plane/authority/tenant/<tenant>
 authority,discovery,GET,/.well-known/oauth-authorization-server,no,,
+authority,rights,GET,/authority/v1/rights,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,POST,/authority/v1/rights/apply,access token,rights.write,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,GET,/authority/v1/rights/entry,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,PUT,/authority/v1/rights/entry,access token,rights.write,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,DELETE,/authority/v1/rights/entry,access token,rights.write,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,GET,/authority/v1/rights/explain,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,GET,/authority/v1/rights/export,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
+authority,roles,GET,/authority/v1/roles,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
+authority,roles,GET,/authority/v1/roles/{role},access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
 authority,service accounts,GET,/authority/v1/service-accounts,access token,accounts.read,plane/authority
 authority,service accounts,GET,/authority/v1/tenants/{tenant}/service-accounts,access token,accounts.read,plane/authority/tenant/<tenant>
 authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts,access token,accounts.write,plane/authority/tenant/<tenant>

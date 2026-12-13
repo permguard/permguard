@@ -12,15 +12,23 @@
 //! | trust            | the key set and every list handed to this Host in-process, after each change  |
 //! | accounts         | by tenant; every change one security mutation of `authority.accounts`, tokens following |
 //! | authorities      | owned, at runtime, one security mutation of `authority.authorities` each (`attestations`) |
+//! | rights and roles | the rights table at runtime, one security mutation of `authority.rights` each (`rights`) |
 //! | tokens           | listed and revoked, a revocation one mutation of `authority.tokens`           |
 
 mod attestations;
+mod rights;
 mod token;
 
 pub use attestations::{
     AnchorBody, ApplyAnswer, ApplyAuthorities, AuthoritiesDocument, AuthorityAnswer, AuthorityBody,
     AuthorityChange, AuthorityGot, AuthorityList, ManagementAnswer, PrefixChange, RetireAuthority,
     SetAuthority, StateChange,
+};
+pub use rights::actions as rights_actions;
+pub use rights::{
+    ApplyRights, Bootstrapped, DEFAULT_MAX_SESSION, DeleteGrant, EntryBody, Explained, GrantBody,
+    OperationRoles, RightsAnswer, RightsChange, RightsDocument, RightsGot, RightsList, RoleList,
+    RoleView, SetAnswer, SetGrant,
 };
 pub use token::{DEFAULT_LIFETIME, Method, WORKLOAD_LIFETIME, scope_words, shared_plane_allowed};
 
@@ -52,7 +60,8 @@ use crate::accounts::{self, AccessKey, Account, AccountStore, AccountsError, Sta
 use crate::authorities::Trusted;
 use crate::issuing::Issuing;
 use crate::marks::MarkStore;
-use crate::rights::Rights;
+use crate::rights::{Move, Rights};
+use crate::security::{self, Counter};
 use crate::state::Table;
 use crate::tokens::{self, IssuedToken, TokenError, TokenStore, status};
 
@@ -77,7 +86,6 @@ impl AuditSchema for AuthorityAudit {
         permguard_host::audit::AUDIT_TOKEN_REFUSED,
         permguard_host::audit::AUDIT_ADMIN_KEY_OFFLINE,
         permguard_host::audit::AUDIT_TOKENS_COMPLETED,
-        actions::AUTHORITY_RECORDED,
     ];
 }
 
@@ -330,6 +338,11 @@ fn conflict(message: impl Into<String>) -> Refusal {
     refused(ErrorClass::Conflict, codes::common::CONFLICT, message)
 }
 
+/// The refusal of a state that could not be read or written, for a caller outside the facade.
+pub fn unavailable_refusal(internal: impl std::fmt::Display) -> Refusal {
+    unavailable(internal)
+}
+
 fn unavailable(internal: impl std::fmt::Display) -> Refusal {
     Refusal::Api(
         ApiError::new(
@@ -402,6 +415,16 @@ fn mutation_refusal(error: MutationError<AccountsError>) -> Refusal {
             .with_internal(error.to_string()),
         ),
     }
+}
+
+/// An operator's approval of `operations.dual_control` (Trust the CA, Who; Moving a Data Plane,
+/// step 4), as a membership's approval carries it: the principal is the caller's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approval {
+    pub reason: String,
+    /// RFC 3339, ahead of now.
+    pub expires_at: String,
 }
 
 /// One access key, as the API shows it: never its secret.
@@ -631,7 +654,11 @@ pub struct Parts {
     pub accounts: Arc<dyn AccountStore>,
     pub registry: Arc<dyn TokenStore>,
     pub rights: Arc<dyn Table<crate::rights::Entry>>,
+    /// The moves of Data Planes to another cluster, beside the rights.
+    pub moves: Arc<dyn Table<Move>>,
     pub authorities: Arc<dyn Table<Trusted>>,
+    /// The space's `security_seq`, until the Host keeps its row (WP-15, WP-17).
+    pub security: Arc<dyn Table<security::Taken>>,
     pub issuing: Issuing,
     pub tokens: Option<Signer<AccessTokenV1>>,
     pub lists: Option<Signer<StatusListTokenV1>>,
@@ -657,6 +684,10 @@ pub struct Parts {
     pub platform: Option<PlatformRecord>,
     /// `revocation.max_staleness`: what a change's `bounded_at` adds to its commit.
     pub max_staleness: u64,
+    /// `time.max_clock_skew`, in seconds: what the `expired` barrier of a move adds.
+    pub max_clock_skew: u64,
+    /// Whether `operations.dual_control` is in force: required by `regulated`, or added.
+    pub dual_control: bool,
 }
 
 /// The Authority Plane's facade: one per process, shared by both transports.
@@ -665,7 +696,9 @@ pub struct Authority {
     accounts: Arc<dyn AccountStore>,
     registry: Arc<dyn TokenStore>,
     rights: Rights,
+    moves: Arc<dyn Table<Move>>,
     authorities: Arc<dyn Table<Trusted>>,
+    counter: Counter,
     /// What its own listener verifies a client certificate against: the authorities, followed.
     listener: Arc<crate::listener::ListenerTrust>,
     issuing: Issuing,
@@ -690,6 +723,8 @@ pub struct Authority {
     admission: Arc<dyn Admission>,
     platform: Option<PlatformRecord>,
     max_staleness: u64,
+    max_clock_skew: u64,
+    dual_control: bool,
     limiter: Limiter,
     /// Whether the shared backend does not answer: no token is issued while it does not
     /// (BUG-0383). `None` on a volume.
@@ -735,6 +770,8 @@ impl Authority {
             marks: Mutex::new(marks),
             mark_store: parts.marks,
             rights: Rights::new(parts.rights, parts.own.clone()),
+            moves: parts.moves,
+            counter: Counter::new(parts.security),
             own: parts.own,
             accounts: parts.accounts,
             registry: parts.registry,
@@ -757,6 +794,8 @@ impl Authority {
             admission: parts.admission,
             platform: parts.platform,
             max_staleness: parts.max_staleness,
+            max_clock_skew: parts.max_clock_skew,
+            dual_control: parts.dual_control,
             signed: Mutex::default(),
             limiter: Limiter::default(),
             outage: None,
@@ -828,6 +867,74 @@ impl Authority {
         &self.authorities
     }
 
+    /// The moves of Data Planes to another cluster.
+    pub fn moves(&self) -> &Arc<dyn Table<Move>> {
+        &self.moves
+    }
+
+    /// Projects a security record of the change `applying` makes into the trail of `tenant`, the
+    /// owner's, `administration` for the platform's, before the change writes anything: a record
+    /// the trail does not take refuses the change, nothing written.
+    fn record_security(
+        &self,
+        applying: &Applying<'_>,
+        action: &'static str,
+        principal: &str,
+        tenant: Tenant,
+        target: &str,
+        facts: &[(&str, Fact<'_>)],
+    ) -> Result<(), Failure<AccountsError>> {
+        let mutations = self.mutations.as_ref().ok_or_else(|| {
+            Failure::Refused(AccountsError::Unavailable(
+                "no mutation journal is open on this process: nothing was applied".to_owned(),
+            ))
+        })?;
+        let resource = tenant_resource(tenant).to_string();
+        let operation_id = applying.operation_id();
+        let event = permguard_core::AuditEvent::new(action, Subject::Principal(principal))
+            .in_operation(operation_id.as_bytes(), permguard_core::AuditPhase::Intent)
+            .with_outcome(permguard_core::AuditOutcome::Ok)
+            .on(target)
+            .in_resource(&resource)
+            .with_facts(facts);
+        mutations.engine().project(&event).map_err(|error| {
+            Failure::Refused(AccountsError::Unavailable(format!(
+                "the security trail did not take the change's record: {error}"
+            )))
+        })
+    }
+
+    /// The operator's approval of `operations.dual_control`, as a membership's approval takes it:
+    /// a reason and an expiry ahead. Required while dual control is in force (`regulated`).
+    fn dual_control(
+        &self,
+        approval: Option<&Approval>,
+        now: u64,
+    ) -> Result<Option<(String, u64)>, Refusal> {
+        let read = approval
+            .map(|approval| {
+                let reason = approval.reason.trim();
+                if reason.is_empty() || reason.len() > 256 || reason.chars().any(char::is_control) {
+                    return Err(invalid("an approval's reason is 1 to 256 printable bytes"));
+                }
+                let expires_at = parse_time(&approval.expires_at, "the approval's `expires_at`")?;
+                if expires_at <= now {
+                    return Err(invalid("the approval has already expired"));
+                }
+                Ok((reason.to_owned(), expires_at))
+            })
+            .transpose()?;
+        if self.dual_control && read.is_none() {
+            return Err(refused(
+                ErrorClass::Validation,
+                codes::host::ASSURANCE_REFUSED,
+                "this change takes `operations.dual_control`, in force: give the operator's \
+                 approval, its reason and its expiry",
+            ));
+        }
+        Ok(read)
+    }
+
     fn now(&self) -> u64 {
         self.time.now_secs()
     }
@@ -873,7 +980,6 @@ impl Authority {
                 .chain(self.plane_operations.iter().map(String::as_str))
                 .collect::<Vec<_>>(),
             "permguard_edition": EDITION,
-            "permguard_authority_plane": self.own.to_string(),
             "permguard_status_lists": format!("{}/authority/v1/status-lists", self.issuer),
         })
     }

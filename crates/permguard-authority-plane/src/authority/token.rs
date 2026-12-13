@@ -501,6 +501,9 @@ impl Authority {
                 let entry = self.directory.tenant(tenant).ok_or_else(|| {
                     TokenRefusal::TenantUnknown(format!("`{tenant}` is no tenant"))
                 })?;
+                // Community's directory holds every tenant active; a directory Enterprise composes
+                // suspends one, and no token is issued for its principals (Extension points for
+                // Enterprise, `TenantDirectory`, Suspension).
                 if entry.state != TenantState::Active {
                     return Err(TokenRefusal::TenantFenced);
                 }
@@ -529,7 +532,16 @@ impl Authority {
         let grant = entry.destination(resource).ok_or_else(|| {
             TokenRefusal::InvalidTarget(format!("not a destination of {identifier}"))
         })?;
-        let granted = rights::effective(&grant.scopes, resource.kind(), |_, _| true);
+        // In `production` no access key holds a privileged operation, through any role, `admin`
+        // included (Configure): its token carries what is left.
+        let access_key = proved.attested.is_none();
+        let keyless = access_key
+            && self
+                .profile
+                .at_least(permguard_core::assurance::AssuranceProfile::Production);
+        let granted = rights::effective(&grant.scopes, resource.kind(), |_, operation| {
+            !(keyless && rights::check::privileged(operation))
+        });
         let details = asked(
             granted,
             request.scope.as_deref(),

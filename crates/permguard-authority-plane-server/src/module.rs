@@ -248,8 +248,14 @@ impl PlaneModule for AuthorityPlaneModule {
             ),
         );
         grpc.add_service(
-            crate::v1::attestation_service_server::AttestationServiceServer::new(served),
+            crate::v1::attestation_service_server::AttestationServiceServer::new(served.clone()),
         );
+        grpc.add_service(crate::v1::rights_service_server::RightsServiceServer::new(
+            served.clone(),
+        ));
+        grpc.add_service(crate::v1::roles_service_server::RolesServiceServer::new(
+            served,
+        ));
         grpc.routes().into_axum_router()
     }
 }

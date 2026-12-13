@@ -78,6 +78,8 @@ fn instance_feeding(
         accounts: Arc::new(PostgresAccounts::new(database.clone())),
         registry: Arc::new(PostgresTokens::new(database.clone())),
         rights: Arc::new(PostgresTable::new(database.clone(), crate::rights::STORE)),
+        moves: Arc::new(PostgresTable::new(database.clone(), crate::rights::MOVES)),
+        security: Arc::new(PostgresTable::new(database.clone(), crate::security::STORE)),
         authorities: Arc::new(PostgresTable::new(
             database.clone(),
             crate::authorities::STORE,
@@ -98,6 +100,8 @@ fn instance_feeding(
         policy: Arc::new(permguard_core::extension::TenantBound),
         admission: Arc::new(permguard_core::extension::AdmitAll),
         platform: None,
+        max_clock_skew: 30,
+        dual_control: false,
         max_staleness: 300,
     })
     .expect("the Authority is made")

@@ -21,14 +21,15 @@ use std::collections::BTreeMap;
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::extension::Owner;
-use permguard_core::identifier::{Identifier, Principal, Tenant};
-use permguard_core::{ApiError, ErrorClass, Fact, Subject, codes};
-use permguard_host::operations::mutation::{Applied, Failure};
+use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::security::SecuritySeq;
+use permguard_core::{ApiError, ErrorClass, Fact, codes};
+use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Authority, Refusal, actions, conflict, failure, invalid, not_found, resource, tenant_resource,
-    token_failure, unavailable,
+    Approval, Authority, Refusal, actions, conflict, failure, invalid, not_found, resource,
+    tenant_resource, token_failure, unavailable,
 };
 use crate::accounts::AccountsError;
 use crate::authorities::{self, Crl, State, Trusted};
@@ -84,7 +85,7 @@ impl AuthorityBody {
 
     /// The authority this body states, of `owner`, in `state`: its certificates read one by
     /// one, its prefixes in their canonical form.
-    fn read(&self, owner: &str, state: State) -> Result<Trusted, Refusal> {
+    pub fn read(&self, owner: &str, state: State) -> Result<Trusted, Refusal> {
         let anchors = x509::pem_certificates(&self.anchor.pem)
             .map_err(|why| invalid(format!("the anchor of `{}`: {why}", self.id)))?
             .iter()
@@ -151,6 +152,9 @@ pub struct SetAuthority {
     pub expected_revision: Option<u64>,
     #[serde(default)]
     pub allow_widen: bool,
+    /// Under `regulated`, the operator's approval of `operations.dual_control`.
+    #[serde(default)]
+    pub approval: Option<Approval>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
 }
@@ -163,6 +167,9 @@ pub struct StateChange {
     pub tenant: Option<String>,
     #[serde(default)]
     pub expected_revision: Option<u64>,
+    /// Under `regulated`, the operator's approval of `operations.dual_control`.
+    #[serde(default)]
+    pub approval: Option<Approval>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
 }
@@ -180,6 +187,9 @@ pub struct RetireAuthority {
     pub allow_widen: bool,
     #[serde(default)]
     pub expected_revision: Option<u64>,
+    /// Under `regulated`, the operator's approval of `operations.dual_control`.
+    #[serde(default)]
+    pub approval: Option<Approval>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
 }
@@ -239,6 +249,9 @@ pub struct ApplyAuthorities {
     pub dry_run: bool,
     #[serde(default)]
     pub allow_widen: bool,
+    /// Under `regulated`, the operator's approval of `operations.dual_control`.
+    #[serde(default)]
+    pub approval: Option<Approval>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
 }
@@ -342,9 +355,17 @@ impl Authority {
         } else {
             String::new()
         };
+        // A caller sees only the revisions of the owners it manages: the table's for a platform
+        // caller listing every owner, the owner's otherwise.
+        let revision = if every_owner && owner == Owner::Platform {
+            self.authorities.revision()
+        } else {
+            self.authorities.owner_revision(&owner_name)
+        }
+        .map_err(unavailable)?;
         Ok(AuthorityList {
             authorities: listed.iter().map(AuthorityBody::of).collect(),
-            revision: self.authorities.revision().map_err(unavailable)?,
+            revision,
             next_page_token,
         })
     }
@@ -434,6 +455,7 @@ impl Authority {
             &set,
             set.expected_revision,
             set.allow_widen,
+            set.approval.as_ref(),
             &|held: Option<&Trusted>| match held {
                 Some(held) if held.state == State::Retired => Err(coded(
                     ErrorClass::Conflict,
@@ -476,6 +498,7 @@ impl Authority {
             &(enable, &change),
             change.expected_revision,
             false,
+            change.approval.as_ref(),
             &|held: Option<&Trusted>| {
                 let held =
                     held.ok_or_else(|| AccountsError::NotFound(format!("no authority `{id}`")))?;
@@ -517,6 +540,7 @@ impl Authority {
             &retire,
             retire.expected_revision,
             retire.allow_widen,
+            retire.approval.as_ref(),
             &|held: Option<&Trusted>| {
                 let held =
                     held.ok_or_else(|| AccountsError::NotFound(format!("no authority `{id}`")))?;
@@ -547,6 +571,7 @@ impl Authority {
         request: &R,
         expected_revision: Option<u64>,
         allow_widen: bool,
+        approval: Option<&Approval>,
         next: &dyn Fn(Option<&Trusted>) -> Result<Trusted, AccountsError>,
     ) -> Result<AuthorityAnswer, Refusal> {
         let principal = self.admit_on(
@@ -565,6 +590,7 @@ impl Authority {
         let owner_name = authorities::owner_name(owner);
         let key = format!("{owner_name}/{id}");
         let now = self.now();
+        let approval = self.dual_control(approval, now)?;
         let (answer, _) = self.transact(
             &principal,
             authorities::DOMAIN,
@@ -582,15 +608,22 @@ impl Authority {
                     .cloned();
                 let after = next(before.as_ref()).map_err(failure)?;
                 let judged = self
-                    .judge(
-                        actor,
+                    .judge_authorities(
+                        Some(actor),
                         &owner_name,
                         expected_revision,
                         allow_widen,
                         &held,
                         std::slice::from_ref(&after),
+                        true,
                     )
                     .map_err(failure)?;
+                let taken = self.record_authorities(
+                    applying,
+                    &principal,
+                    &[(before.as_ref(), &after)],
+                    approval.as_ref(),
+                )?;
                 let revision = self
                     .authorities
                     .change(
@@ -599,6 +632,9 @@ impl Authority {
                         &principal,
                         now,
                     )
+                    .map_err(state_failure)?;
+                self.counter
+                    .keep(Some(applying), taken, &principal, now)
                     .map_err(state_failure)?;
                 let revoked = self.revoke_moved(&judged.after, &principal, now)?;
                 Ok(Applied {
@@ -624,7 +660,6 @@ impl Authority {
             },
         )?;
         self.follow_authorities();
-        self.record_authority(&principal, &owner_name, id).ok();
         Ok(answer)
     }
 
@@ -652,6 +687,11 @@ impl Authority {
             operations::ATTESTATIONS_WRITE,
             &Self::owner_resource(owner),
         )?;
+        let approval = if apply.dry_run {
+            None
+        } else {
+            self.dual_control(apply.approval.as_ref(), self.now())?
+        };
         let mut proposed = Vec::new();
         for body in &apply.document.authorities {
             let state = match body.state.as_deref() {
@@ -726,13 +766,14 @@ impl Authority {
         let (written, changes) = plan(&held).map_err(super::refusal_of)?;
         if apply.dry_run {
             let judged = self
-                .judge(
-                    actor,
+                .judge_authorities(
+                    Some(actor),
                     &owner_name,
                     Some(apply.document.revision),
                     apply.allow_widen,
                     &held,
                     &written,
+                    true,
                 )
                 .map_err(super::refusal_of)?;
             return Ok(ApplyAnswer {
@@ -777,15 +818,27 @@ impl Authority {
                 let held = self.authorities.all().map_err(state_failure)?;
                 let (written, changes) = plan(&held).map_err(failure)?;
                 let judged = self
-                    .judge(
-                        actor,
+                    .judge_authorities(
+                        Some(actor),
                         &owner_name,
                         Some(apply.document.revision),
                         apply.allow_widen,
                         &held,
                         &written,
+                        true,
                     )
                     .map_err(failure)?;
+                let recorded: Vec<(Option<&Trusted>, &Trusted)> = written
+                    .iter()
+                    .map(|after| {
+                        (
+                            held.iter().find(|before| before.key() == after.key()),
+                            after,
+                        )
+                    })
+                    .collect();
+                let taken =
+                    self.record_authorities(applying, &principal, &recorded, approval.as_ref())?;
                 let revision = self
                     .authorities
                     .change(
@@ -794,6 +847,9 @@ impl Authority {
                         &principal,
                         now,
                     )
+                    .map_err(state_failure)?;
+                self.counter
+                    .keep(Some(applying), taken, &principal, now)
                     .map_err(state_failure)?;
                 let revoked = self.revoke_moved(&judged.after, &principal, now)?;
                 Ok(Applied {
@@ -819,10 +875,6 @@ impl Authority {
             },
         )?;
         self.follow_authorities();
-        for change in &answer.changes {
-            self.record_authority(&principal, &owner_name, &change.id)
-                .ok();
-        }
         Ok(answer)
     }
 
@@ -831,14 +883,18 @@ impl Authority {
     /// from one passing to a shorter one unless `allow_widen` and the caller manages that one,
     /// the owner's revision the one expected, and an attested administrator left when there was
     /// one.
-    fn judge(
+    /// `actor` is `None` for `authority rights bootstrap`, offline, which manages every owner;
+    /// `lockout` is false there, since bootstrap is the way back.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn judge_authorities(
         &self,
-        actor: &Actor,
+        actor: Option<&Actor>,
         owner: &str,
         expected_revision: Option<u64>,
         allow_widen: bool,
         held: &[Trusted],
         written: &[Trusted],
+        lockout: bool,
     ) -> Result<Judged, AccountsError> {
         let owner_revision = self
             .authorities
@@ -918,7 +974,7 @@ impl Authority {
                         ),
                     ));
                 }
-                if !self.manages(actor, shorter.owner_ref()) {
+                if actor.is_some_and(|actor| !self.manages(actor, shorter.owner_ref())) {
                     return Err(coded(
                         ErrorClass::Conflict,
                         codes::iam::TRUST_WIDENING,
@@ -951,7 +1007,7 @@ impl Authority {
         let left = self
             .attested_administrators(&after)
             .map_err(|error| AccountsError::Unavailable(error.to_string()))?;
-        if before > 0 && left == 0 {
+        if lockout && before > 0 && left == 0 {
             return Err(coded(
                 ErrorClass::Conflict,
                 codes::iam::RIGHTS_LOCKOUT,
@@ -972,35 +1028,16 @@ impl Authority {
         &self,
         authorities: &[Trusted],
     ) -> Result<usize, crate::state::StateError> {
-        let authority = permguard_core::authz::Resource::plane(crate::PLANE);
-        Ok(self
-            .rights
-            .entries()?
-            .iter()
-            .filter(|entry| {
-                let Key::Identifier(identifier) = &entry.identifier else {
-                    return false;
-                };
-                identifier.tenant() == Some(Tenant::Administration)
-                    && identifier.principal() == Some(Principal::Identity)
-                    && entry.destination(&self.own).is_some_and(|grant| {
-                        crate::rights::effective(
-                            &grant.scopes,
-                            permguard_core::identifier::Kind::AuthorityPlane,
-                            |_, _| true,
-                        )
-                        .iter()
-                        .any(|detail| detail.covers(operations::RIGHTS_WRITE, &authority))
-                    })
-                    && authorities::attesting(authorities, identifier)
-                        .is_some_and(|(held, _)| held.state == State::Active)
-            })
-            .count())
+        Ok(crate::rights::check::attested_administrators(
+            &self.own,
+            &self.rights.entries()?,
+            authorities,
+        ))
     }
 
     /// Revokes every live token whose credential `after` no longer attests as it did: its
     /// identifier's authority moved to another, or is no longer `active`, or its anchor is out.
-    fn revoke_moved(
+    pub(super) fn revoke_moved(
         &self,
         after: &[Trusted],
         by: &str,
@@ -1054,55 +1091,95 @@ impl Authority {
         }
     }
 
-    /// Records the authority `id` of `owner`, whole, as it stands after a change: a replay
-    /// rebuilds it from the trail.
-    fn record_authority(&self, principal: &str, owner: &str, id: &str) -> Result<(), String> {
-        let Some(audit) = self.audit.clone() else {
-            return Ok(());
-        };
-        let held = self
-            .authorities
-            .get(&format!("{owner}/{id}"))
-            .map_err(|error| error.to_string())?;
-        let after = serde_json::to_string(&held).map_err(|error| error.to_string())?;
-        let (principal, owner, id) = (principal.to_owned(), owner.to_owned(), id.to_owned());
-        let record = async move {
-            let facts = [
-                ("owner", Fact::Text(&owner)),
-                ("id", Fact::Text(&id)),
-                ("after", Fact::Text(&after)),
+    /// Records each authority a change writes, whole before and after, its certificates whole,
+    /// with the space's next `security_seq`, in the trail of its owner's tenant, `administration`
+    /// for the platform's, before the change writes anything: a replay rebuilds it. Answers the
+    /// number taken, which the change keeps once it has written.
+    pub(super) fn record_authorities(
+        &self,
+        applying: &Applying<'_>,
+        principal: &str,
+        changes: &[(Option<&Trusted>, &Trusted)],
+        approval: Option<&(String, u64)>,
+    ) -> Result<SecuritySeq, Failure<AccountsError>> {
+        let taken = self.counter.next().map_err(state_failure)?;
+        let parts = changes.len() as u64;
+        for (part, (before, after)) in changes.iter().enumerate() {
+            let encode = |authority: &Trusted| {
+                recorded_form(authority).map_err(|error| {
+                    Failure::Refused(AccountsError::Invalid(format!(
+                        "the authority did not encode: {error}"
+                    )))
+                })
+            };
+            let before_text = before.map(encode).transpose()?;
+            let after_text = encode(after)?;
+            let mut facts: Vec<(&str, Fact<'_>)> = vec![
+                ("owner", Fact::Text(&after.owner)),
+                ("id", Fact::Text(&after.id)),
+                ("after", Fact::Text(&after_text)),
+                ("security_epoch", Fact::Uint(taken.epoch())),
+                ("security_number", Fact::Uint(taken.number())),
+                ("part", Fact::Uint(part as u64 + 1)),
+                ("parts", Fact::Uint(parts)),
             ];
-            let event = permguard_core::AuditEvent::new(
+            if let Some(text) = &before_text {
+                facts.push(("before", Fact::Text(text)));
+            }
+            if let Some((reason, expires_at)) = approval {
+                facts.push(("approval_reason", Fact::Text(reason)));
+                facts.push(("approval_expires_at", Fact::Uint(*expires_at)));
+            }
+            let tenant = match after.owner_ref() {
+                Owner::Platform => Tenant::Administration,
+                Owner::Tenant(tenant) => tenant,
+            };
+            self.record_security(
+                applying,
                 actions::AUTHORITY_RECORDED,
-                Subject::Principal(&principal),
-            )
-            .on("attestations")
-            .with_facts(&facts);
-            if let Err(error) = audit.record_event(&event).await {
-                tracing::warn!(
-                    event.name = "authority.attestation_unrecorded",
-                    component = crate::COMPONENT,
-                    error = %error,
-                    "an authority's change could not be recorded whole in the audit trail"
-                );
-            }
-        };
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => {
-                runtime.spawn(record);
-            }
-            Err(_) => tracing::warn!(
-                event.name = "authority.attestation_unrecorded",
-                component = crate::COMPONENT,
-                "an authority's change was made with no runtime to record it whole"
-            ),
+                principal,
+                tenant,
+                &after.key(),
+                &facts,
+            )?;
         }
-        Ok(())
+        Ok(taken)
     }
 }
 
+/// An authority as its record carries it, whole: every certificate and the CRL in DER, base64,
+/// the PEM armour taken off, since the trail refuses a fact shaped like a key or a certificate's
+/// armour; a replay puts the armour back.
+fn recorded_form(authority: &Trusted) -> Result<String, serde_json::Error> {
+    let armourless = |pem: &str| -> String {
+        pem.lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect::<String>()
+    };
+    let mut value = serde_json::to_value(authority)?;
+    if let Some(anchors) = value
+        .get_mut("anchors")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for anchor in anchors.iter_mut() {
+            if let Some(pem) = anchor.as_str() {
+                *anchor = serde_json::Value::String(armourless(pem));
+            }
+        }
+    }
+    if let Some(crl) = value
+        .get_mut("crl")
+        .and_then(|crl| crl.get_mut("pem"))
+        .filter(|pem| pem.is_string())
+    {
+        let der = armourless(crl.as_str().unwrap_or_default());
+        *crl = serde_json::Value::String(der);
+    }
+    serde_json::to_string(&value)
+}
+
 /// What judging a change found.
-struct Judged {
+pub(super) struct Judged {
     /// The authorities once it applies.
     after: Vec<Trusted>,
     /// The owner's revision before it.
@@ -1111,7 +1188,7 @@ struct Judged {
     prefixes: Vec<PrefixChange>,
 }
 
-fn state_failure(error: crate::state::StateError) -> Failure<AccountsError> {
+pub(super) fn state_failure(error: crate::state::StateError) -> Failure<AccountsError> {
     match error {
         crate::state::StateError::Invalid(detail) => {
             Failure::Refused(AccountsError::Invalid(detail))

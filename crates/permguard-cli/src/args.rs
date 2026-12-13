@@ -3181,12 +3181,21 @@ pub enum AuthorityAction {
         #[command(subcommand)]
         action: KeysOfAccountAction,
     },
-    /// The token in use: its subject, tenant, access key, elements, `jti` and expiry, never the
-    /// token.
+    /// The token in use and the scopes of the caller's own entry, never the token.
     #[command(
         after_help = "Examples:\n  permguard authority whoami\n  permguard authority whoami -o json"
     )]
     Whoami,
+    /// The rights table at runtime, and the first administrator given offline.
+    Rights {
+        #[command(subcommand)]
+        action: RightsAction,
+    },
+    /// The built-in roles, listed and read, none written.
+    Roles {
+        #[command(subcommand)]
+        action: RolesAction,
+    },
     /// Obtain, forget or revoke the configured client's token.
     #[command(
         args_conflicts_with_subcommands = true,
@@ -3368,6 +3377,159 @@ pub enum KeysOfAccountAction {
     },
 }
 
+/// An operator's approval of `operations.dual_control`, which a change takes while dual control is
+/// in force (`regulated`): its reason and its expiry.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct ApprovalArgs {
+    /// Why the change is approved, 1 to 256 printable bytes: `operations.dual_control`.
+    #[arg(long, value_name = "TEXT", requires = "approval_expires")]
+    pub approval_reason: Option<String>,
+    /// When the approval expires, RFC 3339, ahead of now.
+    #[arg(long, value_name = "TIME", requires = "approval_reason")]
+    pub approval_expires: Option<String>,
+}
+
+/// `permguard authority rights …`: the rights table, at runtime; its first administrator offline.
+#[derive(Debug, Subcommand)]
+pub enum RightsAction {
+    /// Every entry, each destination with its scopes, and the table's revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights list\n  permguard authority rights list --identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 -o json"
+    )]
+    List {
+        /// An identifier or a prefix: the entries that match it, longest first.
+        #[arg(long, value_name = "ID-OR-PREFIX")]
+        identifier: Option<String>,
+    },
+    /// The entry whose key is exactly the one given, with its destinations.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights get permguard://acme.com/global/eu-west-1/application/orders\n  permguard authority rights get permguard://acme.com/global/eu-west-1/data-plane/ -o json"
+    )]
+    Get {
+        /// The entry's key: an identifier, or a prefix ending with `/`.
+        identifier: String,
+    },
+    /// Replace the scopes of one destination of an entry, made when absent.
+    #[command(
+        after_help = "A moved Data Plane gets its new Control Plane only through a barrier: --barrier stopped, every replica stopped, or --barrier expired --expire-after <seconds> [--max-session <seconds>].
+
+Examples:\n  permguard authority rights set permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia --resource permguard://acme.com/global/eu-west-1/control-plane/billing --scope \"ledger-manager,ledger-pusher@plane/control/tenant/application/profile/native/*\"\n  permguard authority rights set permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --resource permguard://acme.com/global/eu-west-1/control-plane/payments --scope \"data-plane-member@plane/control/tenant/application/profile/native/zone/<zone id>/*\" --barrier expired --expire-after 3600"
+    )]
+    Set {
+        /// The entry's key: an identifier, or a prefix ending with `/`.
+        identifier: String,
+        /// The destination: a Plane's or a Host's identifier, or a prefix of them.
+        #[arg(long, value_name = "DESTINATION")]
+        resource: String,
+        /// `<roles>@<selector>`, roles comma separated; repeat for each selector.
+        #[arg(long = "scope", value_name = "ROLES@SELECTOR", required = true)]
+        scopes: Vec<String>,
+        /// The revision of the entry's owner the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// For a moved Data Plane: `stopped` or `expired`.
+        #[arg(long, value_parser = ["stopped", "expired"])]
+        barrier: Option<String>,
+        /// With `--barrier expired`: the Data Plane's `dataPlane.mirrors.expire_after`, in seconds.
+        #[arg(long, value_name = "SECONDS", requires = "barrier")]
+        expire_after: Option<u64>,
+        /// With `--barrier expired`: the longest session lease of its memberships at the old
+        /// Control Plane, in seconds; an hour when absent.
+        #[arg(long, value_name = "SECONDS", requires = "barrier")]
+        max_session: Option<u64>,
+        #[command(flatten)]
+        approval: ApprovalArgs,
+    },
+    /// Remove one destination of an entry, or the entry, printing what applies after it.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights delete permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --resource permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard authority rights delete permguard://acme.com/global/eu-west-1/application/tenants/application/invoices --allow-widen"
+    )]
+    Delete {
+        /// The entry's key: an identifier, or a prefix ending with `/`.
+        identifier: String,
+        /// The destination removed; the whole entry when absent.
+        #[arg(long, value_name = "DESTINATION")]
+        resource: Option<String>,
+        /// The revision of the entry's owner the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Apply a removal that lets a shorter entry or destination give what the removed one did not.
+        #[arg(long)]
+        allow_widen: bool,
+    },
+    /// Which entry and destination apply to an identifier, and what a token would carry.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights explain permguard://acme.com/global/eu-west-1/application/orders --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01\n  permguard authority rights explain permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
+    )]
+    Explain {
+        /// The identifier.
+        identifier: String,
+        /// The destination asked.
+        #[arg(long, value_name = "DESTINATION")]
+        resource: String,
+    },
+    /// Write the table but the built-in `admin` entry, with its revision, to a new file.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights export --out rights.yaml\n  permguard authority rights export --out rights.yaml -o json"
+    )]
+    Export {
+        /// The new file the table is written to.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Apply a file `export` wrote, in one change, against its revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights apply --file rights.yaml --dry-run\n  permguard authority rights apply --file rights.yaml --prune --allow-widen"
+    )]
+    Apply {
+        /// The file `export` wrote.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// Remove an entry the file lacks; never the built-in `admin` entry.
+        #[arg(long)]
+        prune: bool,
+        /// Print the difference and apply nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Apply a removal that widens what another entry or destination gives.
+        #[arg(long)]
+        allow_widen: bool,
+    },
+    /// Give the first administrator the Authority Plane's rights, offline, every replica stopped.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights bootstrap --volume /var/lib/permguard --authority acme-ca.yml --identifier permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario\n  permguard authority rights bootstrap --server-config /etc/permguard/authority-plane.yml --identifier permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario"
+    )]
+    Bootstrap {
+        /// The stopped server's configuration, on `postgresql-s3`, in place of --volume.
+        #[arg(long, value_name = "FILE")]
+        server_config: Option<PathBuf>,
+        /// The identity given the rights: `…/authority-plane/tenants/administration/identity/<name>`.
+        #[arg(long, value_name = "IDENTIFIER")]
+        identifier: String,
+        /// The authority that attests it, as `attestations set` reads it.
+        #[arg(long, value_name = "FILE")]
+        authority: Option<PathBuf>,
+    },
+}
+
+/// `permguard authority roles …`: the built-in roles.
+#[derive(Debug, Subcommand)]
+pub enum RolesAction {
+    /// Every built-in role with its operations and class.
+    #[command(
+        after_help = "Examples:\n  permguard authority roles list\n  permguard authority roles list -o json"
+    )]
+    List,
+    /// One built-in role.
+    #[command(
+        after_help = "Examples:\n  permguard authority roles get ledger-manager\n  permguard authority roles get authority-admin -o json"
+    )]
+    Get {
+        /// The role's name.
+        role: String,
+    },
+}
+
 /// `permguard authority attestations …`: the authorities, the platform's or one tenant's.
 #[derive(Debug, Subcommand)]
 pub enum AttestationsAction {
@@ -3408,6 +3570,8 @@ pub enum AttestationsAction {
         /// Let a shorter authority attest what a prefix taken away covered.
         #[arg(long)]
         allow_widen: bool,
+        #[command(flatten)]
+        approval: ApprovalArgs,
     },
     /// Disable an authority: it attests nothing and keeps its prefixes.
     #[command(
@@ -3422,6 +3586,8 @@ pub enum AttestationsAction {
         /// The owner's revision the change is made against.
         #[arg(long)]
         expected_revision: Option<u64>,
+        #[command(flatten)]
+        approval: ApprovalArgs,
     },
     /// Make a disabled authority active again.
     #[command(
@@ -3436,6 +3602,8 @@ pub enum AttestationsAction {
         /// The owner's revision the change is made against.
         #[arg(long)]
         expected_revision: Option<u64>,
+        #[command(flatten)]
+        approval: ApprovalArgs,
     },
     /// Retire an authority for good: its `id` is never used again.
     #[command(
@@ -3456,6 +3624,8 @@ pub enum AttestationsAction {
         /// The owner's revision the change is made against.
         #[arg(long)]
         expected_revision: Option<u64>,
+        #[command(flatten)]
+        approval: ApprovalArgs,
     },
     /// Write one owner's authorities, their certificates whole, to a new file.
     #[command(
@@ -3489,6 +3659,8 @@ pub enum AttestationsAction {
         /// Let a shorter authority attest what a prefix taken away covered.
         #[arg(long)]
         allow_widen: bool,
+        #[command(flatten)]
+        approval: ApprovalArgs,
     },
 }
 

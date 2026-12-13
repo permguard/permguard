@@ -763,6 +763,17 @@ pub const MIGRATIONS: &[Migration] = &[
         );
     ",
     },
+    Migration {
+        version: 25,
+        name: "the moves of data planes and the authority plane's security_seq",
+        // Two more tables of the Authority Plane's state (`req1-iam-community.md` Moving a Data
+        // Plane to another cluster, Restore and clone): the moves a removed Control Plane
+        // destination records, and the space's `security_seq` until the Host keeps its row.
+        statements: "
+        INSERT INTO permguard_authority_revisions (store, revision)
+            VALUES ('moves', 0), ('security', 0);
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

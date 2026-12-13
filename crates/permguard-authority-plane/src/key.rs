@@ -104,6 +104,90 @@ impl Key {
         }
     }
 
+    /// The kind every identifier it names is of, when it names one: an identifier's, or the
+    /// fourth segment of a prefix that reaches it.
+    pub fn kind(&self) -> Option<Kind> {
+        match self {
+            Self::Identifier(identifier) => Some(identifier.kind()),
+            Self::Prefix(_) => {
+                let path = self.path();
+                let named = path.get(1)?;
+                Kind::ALL.into_iter().find(|kind| kind.as_str() == named)
+            }
+        }
+    }
+
+    /// Whether it names, or lies above, a workload of `kind` itself, never a principal under it:
+    /// the identifier of one, or a prefix some identifier of that kind lies below.
+    pub fn reaches(&self, kind: Kind) -> bool {
+        match self {
+            Self::Identifier(identifier) => {
+                identifier.kind() == kind && identifier.principal().is_none()
+            }
+            Self::Prefix(_) => match self.path().as_slice() {
+                [] | [_] => true,
+                // Below `…/<kind>/` lie the named ones of a kind, and an Audit or Inventory
+                // Plane's successors; below `…/authority-plane/`, only principals.
+                [_, named, ..] => {
+                    named == kind.as_str()
+                        && matches!(
+                            kind,
+                            Kind::ControlPlane
+                                | Kind::DataPlane
+                                | Kind::Host
+                                | Kind::Application
+                                | Kind::AuditPlane
+                                | Kind::InventoryPlane
+                        )
+                }
+            },
+        }
+    }
+
+    /// Whether it names, or lies above, a Host or a Plane: what holds only member roles.
+    pub fn reaches_host_or_plane(&self) -> bool {
+        Kind::ALL
+            .into_iter()
+            .filter(|kind| *kind != Kind::Application)
+            .any(|kind| self.reaches(kind))
+    }
+
+    /// Whether it is a prefix above a tenant's branch, covering identifiers of a tenant from
+    /// outside `…/authority-plane/tenants/<t>/` and `…/application/tenants/<t>/`: such as
+    /// `…/application/` or `…/authority-plane/` (Manage the rights, Tenant branches).
+    pub fn above_tenants(&self) -> bool {
+        if matches!(self, Self::Identifier(_)) || self.tenant().is_some() {
+            return false;
+        }
+        let tenant_kind = |kind: &str| {
+            kind == Kind::AuthorityPlane.as_str() || kind == Kind::Application.as_str()
+        };
+        match self.path().as_slice() {
+            [] | [_] => true,
+            [_, kind] => tenant_kind(kind),
+            [_, kind, tenants] => tenant_kind(kind) && tenants == "tenants",
+            _ => false,
+        }
+    }
+
+    /// Whether it names, or lies above, a service account: one of `…/tenants/<t>/service-account/`.
+    pub fn reaches_service_accounts(&self) -> bool {
+        match self {
+            Self::Identifier(identifier) => {
+                identifier.principal()
+                    == Some(permguard_core::identifier::Principal::ServiceAccount)
+            }
+            Self::Prefix(_) => match self.path().as_slice() {
+                [] | [_] => true,
+                [_, kind, rest @ ..] if kind == Kind::AuthorityPlane.as_str() => match rest {
+                    [] | [_] | [_, _] => true,
+                    [_, _, principal, ..] => principal == "service-account",
+                },
+                _ => false,
+            },
+        }
+    }
+
     /// Whether it lies among the identifiers of `tenant` that the Authority Plane `own` vouches
     /// for: its principals, `<own>/tenants/<tenant>/…`, and the tenant's applications in any
     /// region, `…/application/tenants/<tenant>/…`. What a tenant's authority may attest.

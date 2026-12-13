@@ -1,0 +1,231 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Authority Plane's `security_seq` (`req1-iam-community.md` Restore and clone): each change of
+//! the rights or of the authorities, a security mutation, takes the next number of the space's
+//! counter in the operation that makes it, and the record of the change in the trail carries it.
+//!
+//! The counter is one item of a table of the Authority Plane's state, [`STORE`], raised inside the
+//! mutation's own operation: on PostgreSQL in its transaction, so a change rolled back takes no
+//! number; on a volume a frame of its own journal written after the change's. The Host's own row
+//! of each space's counter is WP-15's on a volume and WP-17's on PostgreSQL; the counter moves
+//! there with it.
+
+use std::sync::Arc;
+
+use permguard_core::security::SecuritySeq;
+use permguard_host::operations::mutation::Applying;
+use serde::{Deserialize, Serialize};
+
+use crate::state::{self, Item, StateError, Table};
+
+/// The table's name among the Authority Plane's state.
+pub const STORE: &str = "security";
+/// The directory of the table on a volume, below `planes/authority/`.
+pub const DIRECTORY: &str = "security";
+/// The key of the one item it holds.
+const KEY: &str = "security_seq";
+/// The owner the counter is kept under: the space's own state, no entry's or authority's, so no
+/// owner revision a caller reads moves with it.
+const SPACE: &str = "space";
+
+/// The last number a mutation took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Taken {
+    pub epoch: u64,
+    pub number: u64,
+}
+
+impl Item for Taken {
+    fn key(&self) -> String {
+        KEY.to_owned()
+    }
+
+    fn owner(&self) -> String {
+        SPACE.to_owned()
+    }
+
+    fn terms(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// The counter of the Authority Plane's space.
+#[derive(Debug, Clone)]
+pub struct Counter {
+    table: Arc<dyn Table<Taken>>,
+}
+
+impl Counter {
+    pub fn new(table: Arc<dyn Table<Taken>>) -> Self {
+        Self { table }
+    }
+
+    /// The table it is kept in.
+    pub fn table(&self) -> &Arc<dyn Table<Taken>> {
+        &self.table
+    }
+
+    /// The place the next mutation takes: the first of the space, or the next of the last taken.
+    pub fn next(&self) -> Result<SecuritySeq, StateError> {
+        match self.table.get(KEY)? {
+            None => Ok(SecuritySeq::FIRST),
+            Some(taken) => SecuritySeq::new(taken.epoch, taken.number)
+                .and_then(SecuritySeq::next)
+                .ok_or_else(|| {
+                    StateError::Unavailable("the space's security_seq is spent".to_owned())
+                }),
+        }
+    }
+
+    /// Keeps `taken` as the last number taken, inside the operation `applying` names.
+    pub fn keep(
+        &self,
+        applying: Option<&Applying<'_>>,
+        taken: SecuritySeq,
+        by: &str,
+        now: u64,
+    ) -> Result<(), StateError> {
+        self.table
+            .change(
+                applying,
+                vec![state::Written::put(Taken {
+                    epoch: taken.epoch(),
+                    number: taken.number(),
+                })],
+                by,
+                now,
+            )
+            .map(|_| ())
+    }
+}
+
+/// The security mutation types the Authority Plane makes, as `restore reconcile` replays them
+/// (Restore and clone): each a name, a version and a decoder of its record.
+pub const RIGHTS: &str = crate::authority::rights_actions::RECORDED;
+pub const AUTHORITIES: &str = crate::authority::actions::AUTHORITY_RECORDED;
+
+/// A security mutation of the Authority Plane, as its record replays it whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mutation {
+    /// An entry of the rights table as the change left it; `None` when it removed it.
+    Rights {
+        identifier: crate::key::Key,
+        after: Option<crate::rights::Entry>,
+    },
+    /// An authority as the change left it, its certificates whole.
+    Authority(crate::authorities::Trusted),
+}
+
+/// What a rights record replays: its `identifier` and its `after`, the entry whole or absent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RightsRecord {
+    identifier: crate::key::Key,
+    #[serde(default)]
+    after: Option<crate::rights::Entry>,
+}
+
+fn decode_rights(record: &[u8]) -> Result<Mutation, String> {
+    let read: RightsRecord = serde_json::from_slice(record).map_err(|error| error.to_string())?;
+    if read
+        .after
+        .as_ref()
+        .is_some_and(|entry| entry.identifier != read.identifier)
+    {
+        return Err("the entry recorded is not the one its record names".to_owned());
+    }
+    Ok(Mutation::Rights {
+        identifier: read.identifier,
+        after: read.after,
+    })
+}
+
+/// An authority's record: its certificates in DER, base64, the armour put back.
+fn decode_authority(record: &[u8]) -> Result<Mutation, String> {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(record).map_err(|error| error.to_string())?;
+    let armour = |label: &str, der: &str| {
+        let lines: Vec<String> = der
+            .as_bytes()
+            .chunks(64)
+            .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
+            .collect();
+        format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            lines.join("\n")
+        )
+    };
+    if let Some(anchors) = value
+        .get_mut("anchors")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for anchor in anchors.iter_mut() {
+            if let Some(der) = anchor.as_str() {
+                *anchor = serde_json::Value::String(armour("CERTIFICATE", der));
+            }
+        }
+    }
+    if let Some(crl) = value
+        .get_mut("crl")
+        .and_then(|crl| crl.get_mut("pem"))
+        .filter(|pem| pem.is_string())
+    {
+        let der = crl.as_str().unwrap_or_default().to_owned();
+        *crl = serde_json::Value::String(armour("X509 CRL", &der));
+    }
+    serde_json::from_value(value)
+        .map(Mutation::Authority)
+        .map_err(|error| error.to_string())
+}
+
+/// Registers the Authority Plane's security mutation types in `registry`.
+pub fn register(
+    registry: &mut permguard_core::security::MutationRegistry<Mutation>,
+) -> Result<(), permguard_core::security::RegistryError> {
+    use permguard_core::security::MutationType;
+    registry.register(MutationType {
+        name: RIGHTS,
+        version: 1,
+        decode: decode_rights,
+    })?;
+    registry.register(MutationType {
+        name: AUTHORITIES,
+        version: 1,
+        decode: decode_authority,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_host::storage::Dir;
+    use permguard_host::storage::journal::Options;
+
+    use super::*;
+    use crate::state::files::FileTable;
+
+    #[test]
+    fn each_mutation_takes_the_next_number_of_the_space() {
+        let root = std::env::temp_dir().join(format!("pg-authority-seq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch");
+        let dir = Dir::open(&root).expect("a directory");
+        let (table, _) =
+            FileTable::<Taken>::open(&dir, DIRECTORY, Options::default()).expect("opens");
+        let counter = Counter::new(table);
+        let first = counter.next().expect("read");
+        assert_eq!(first, SecuritySeq::FIRST);
+        counter.keep(None, first, "test", 1).expect("kept");
+        let second = counter.next().expect("read");
+        assert_eq!((second.epoch(), second.number()), (0, 2));
+        assert_eq!(
+            counter.table().owner_revision("platform").expect("read"),
+            0,
+            "no owner a caller reads moves with the counter"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -32,6 +32,8 @@ use serde_json::Value;
 const ISSUER: &str = "https://localhost:8443";
 /// The Authority Plane's identifier, the one URI SAN of its attestation.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+/// Its region, where the workloads the tests give rights to are named.
+const AUTHORITY_PLANE_ROOT: &str = "permguard://localhost/global/local";
 /// The Data Plane the accounts' tokens are asked for.
 const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
 
@@ -197,6 +199,7 @@ fn serve(
                 .into_iter()
                 .chain([
                     permguard_server::plane::SETTING_AUTHORITY_HTTP_ADDR,
+                    permguard_core::config::SETTING_ASSURANCE_PROFILE,
                     keys.cert,
                     keys.key,
                 ]),
@@ -206,6 +209,12 @@ fn serve(
                     root.to_string_lossy().into_owned(),
                 ),
                 (SETTING_AUTHORITY_URL.to_owned(), ISSUER.to_owned()),
+                // `development`: an access key, `admin`'s included, holds no privileged operation
+                // from `production` up (Configure), and this test manages accounts with it.
+                (
+                    permguard_core::config::SETTING_ASSURANCE_PROFILE.to_owned(),
+                    "development".to_owned(),
+                ),
                 // A listener of its own, or the Authority Plane is dormant: the test serves its
                 // routes on a listener it binds itself.
                 (
@@ -516,6 +525,53 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
         };
         let account = format!("billing-{scheme}");
+
+        // The rights table and the roles, over this transport (Manage the rights): an entry set,
+        // read, explained and removed, every change answering its revision and revocations.
+        let orders = format!("{AUTHORITY_PLANE_ROOT}/application/orders-{scheme}");
+        let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
+        let zone_scope = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+        let set = as_admin(&[
+            "authority",
+            "rights",
+            "set",
+            &orders,
+            "--resource",
+            &dataplanes,
+            "--scope",
+            zone_scope,
+        ]);
+        assert_eq!(set["answer"]["state"], "committed", "{set}");
+        let got = as_admin(&["authority", "rights", "get", &orders]);
+        assert_eq!(got["entry"]["grants"][0]["scopes"][0], zone_scope, "{got}");
+        let explained = as_admin(&[
+            "authority",
+            "rights",
+            "explain",
+            &orders,
+            "--resource",
+            &format!("{AUTHORITY_PLANE_ROOT}/data-plane/billing-dp-01"),
+        ]);
+        assert_eq!(explained["destination"], dataplanes.as_str(), "{explained}");
+        let roles = as_admin(&["authority", "roles", "list"]);
+        assert!(
+            roles["roles"]
+                .as_array()
+                .is_some_and(|roles| roles.len() > 10),
+            "{roles}"
+        );
+        let removed = as_admin(&["authority", "rights", "delete", &orders]);
+        assert_eq!(removed["changes"][0]["action"], "removed", "{removed}");
+        let unknown = run(
+            &admin_access_key,
+            &admin_key,
+            &["authority", "roles", "get", "root"],
+        );
+        assert!(!unknown.status.success());
+        assert!(
+            String::from_utf8_lossy(&unknown.stderr).contains("role_unknown"),
+            "{unknown:?}"
+        );
 
         let created = as_admin(&[
             "authority",
