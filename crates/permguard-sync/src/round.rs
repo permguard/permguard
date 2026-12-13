@@ -1008,7 +1008,8 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
                 &[(permguard_core::metrics::labels::OUTCOME, "empty")],
             );
             // A verified "nothing yet" is still a confirmation: the server
-            // answered, and the emptiness is its answer.
+            // answered, and the emptiness is its answer. The marker beside no ref is what makes
+            // the ledger `ledger_empty` rather than `ledger_not_mirrored` (BUG-0435).
             permguard_mirror::held::touch_synced(&mirror_path);
             context.metrics.set_aggregated(
                 &measure::MIRROR_AGE,

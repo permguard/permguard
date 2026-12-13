@@ -1324,6 +1324,9 @@ async fn a_ledger_this_plane_does_not_mirror_is_not_found() {
     assert_eq!(refused.code(), "ledger_not_served");
 }
 
+/// BUG-0435: a followed ledger no round has mirrored is refused `ledger_not_mirrored`, never
+/// `ledger_empty`; once a round confirmed with its coordinator that it has no history, it is
+/// `ledger_empty`. Both are unavailable, never a deny.
 #[tokio::test]
 async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     let root = scratch("empty").join("mirrors");
@@ -1350,9 +1353,18 @@ async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     let refused = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
-        .expect_err("there is nothing to decide with");
+        .expect_err("nothing was mirrored yet");
+    assert_eq!(refused.code(), "ledger_not_mirrored");
+    assert_eq!(refused.class(), permguard_core::ErrorClass::Unavailable);
 
+    // A round's coordinator answered that the ledger has no history.
+    permguard_data_plane::authz::store::touch_synced(&path);
+    let refused = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect_err("there is nothing to decide with");
     assert_eq!(refused.code(), "ledger_empty");
+    assert_eq!(refused.class(), permguard_core::ErrorClass::Unavailable);
 }
 
 #[tokio::test]

@@ -116,6 +116,10 @@ pub mod pdp_native {
     pub const LEDGER_DIVERGED: &str = "ledger_diverged";
     pub const LEDGER_INCOMPATIBLE: &str = "ledger_incompatible";
     pub const LEDGER_NOT_SERVED: &str = "ledger_not_served";
+    /// A ledger this plane follows and has not mirrored yet: no round verified a head of it nor
+    /// confirmed with its coordinator that it has no history (BUG-0435). Retryable, and never
+    /// `ledger_empty`, which says the ledger was mirrored and is empty.
+    pub const LEDGER_NOT_MIRRORED: &str = "ledger_not_mirrored";
 }
 
 /// `permguard.api.pdp.temporal.v1alpha1`.
@@ -657,6 +661,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         pdp_native::LEDGER_DIVERGED,
         pdp_native::LEDGER_INCOMPATIBLE,
         pdp_native::LEDGER_NOT_SERVED,
+        pdp_native::LEDGER_NOT_MIRRORED,
         pdp_temporal::EVENT_REQUIRED,
         pdp_temporal::EVENT_MALFORMED,
         pdp_temporal::EVENT_NOT_CANONICAL,

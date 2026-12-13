@@ -1092,6 +1092,12 @@
       "kind": "refusal",
       "class": "unavailable"
     },
+    "pdp_native.LEDGER_NOT_MIRRORED": {
+      "code": "ledger_not_mirrored",
+      "contract": "7-contracts/1-contract-pdp-native-v1.md",
+      "kind": "refusal",
+      "class": "unavailable"
+    },
     "pdp_native.LEDGER_NOT_SERVED": {
       "code": "ledger_not_served",
       "contract": "7-contracts/1-contract-pdp-native-v1.md",

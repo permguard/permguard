@@ -58,8 +58,12 @@ use permguard_objects::object::{self, Kind, Object};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The mirror holds no history yet: nothing has been applied to this
-    /// ledger, so there is nothing to decide with.
+    /// ledger, so there is nothing to decide with. A round confirmed it with
+    /// the ledger's coordinator.
     Empty,
+    /// The plane follows the ledger and has not mirrored it yet: no round has
+    /// verified a head of it nor confirmed it empty (BUG-0435).
+    NotMirrored,
     /// This engine is outside what the manifest allows, or the schema is not
     /// satisfied. Sticky on purpose — see [`super::block`].
     Incompatible(String),
@@ -82,6 +86,7 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Empty => write!(f, "the ledger has no history yet"),
+            Self::NotMirrored => write!(f, "this plane has not mirrored the ledger yet"),
             Self::Incompatible(detail)
             | Self::Damaged(detail)
             | Self::Unknown(detail)
@@ -217,10 +222,18 @@ pub fn head_with(mirror: &Path, enabled: &registry::Enabled) -> Result<Head, Ref
 /// One small file, read on every request on purpose: it is what makes a synchronization that
 /// advanced a ledger visible *now*, without trusting a cache to notice. Everything expensive —
 /// the commit, the manifest, the load gate — hangs off the commit this names, and is cached by it.
+///
+/// No ref is an empty ledger only once a round confirmed the mirror, its coordinator answering
+/// that the ledger has no history: until then the plane has not mirrored it, whatever the ledger
+/// holds on its coordinator (BUG-0435).
 pub fn checkpoint_of(mirror: &Path) -> Result<permguard_mirror::checkpoint::Checkpoint, Refusal> {
-    permguard_mirror::checkpoint::read(&FsStore::new(mirror), "refs/main")
+    match permguard_mirror::checkpoint::read(&FsStore::new(mirror), "refs/main")
         .map_err(Refusal::Damaged)?
-        .ok_or(Refusal::Empty)
+    {
+        Some(checkpoint) => Ok(checkpoint),
+        None if mirror.join(permguard_mirror::held::SYNCED_FILE).exists() => Err(Refusal::Empty),
+        None => Err(Refusal::NotMirrored),
+    }
 }
 
 /// The head of one **known** commit: the manifest, decoded, and the load gate run over it.
@@ -474,11 +487,32 @@ mod tests {
         );
     }
 
+    /// BUG-0435: a mirror with no ref is an empty ledger only once a round confirmed it with its
+    /// coordinator; before that, the plane has not mirrored it.
     #[test]
-    fn a_mirror_that_is_not_there_has_no_head() {
+    fn no_ref_is_an_empty_ledger_only_once_a_round_confirmed_it() {
         let refused =
             head(std::path::Path::new("/nonexistent/mirror")).expect_err("nothing to read");
+        assert_eq!(refused, Refusal::NotMirrored, "never confirmed");
 
-        assert_eq!(refused, Refusal::Empty, "no checkpoint is an empty ledger");
+        let mirror = std::env::temp_dir().join(format!(
+            "pg-snapshot-confirmed-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&mirror);
+        std::fs::create_dir_all(&mirror).expect("the mirror");
+        assert_eq!(
+            head(&mirror).expect_err("no ref"),
+            Refusal::NotMirrored,
+            "followed, never confirmed"
+        );
+        permguard_mirror::held::touch_synced(&mirror);
+        assert_eq!(
+            head(&mirror).expect_err("no ref"),
+            Refusal::Empty,
+            "confirmed with no history"
+        );
+        let _ = std::fs::remove_dir_all(&mirror);
     }
 }

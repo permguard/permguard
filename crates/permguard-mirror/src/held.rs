@@ -99,7 +99,8 @@ pub fn record(mirror_path: &Path, identity: &Identity) -> Result<(), String> {
 /// answer — advanced, unchanged, or legitimately empty — because freshness is
 /// about *confirmation*, not change: a ledger that never moves is perfectly
 /// fresh as long as somebody keeps asking. Never touched on failure, which is
-/// what lets its age mean something.
+/// what lets its age mean something. Beside no ref, it is what tells a ledger
+/// confirmed empty from one never mirrored (BUG-0435).
 pub const SYNCED_FILE: &str = "SYNCED";
 
 /// Marks this mirror as confirmed now.

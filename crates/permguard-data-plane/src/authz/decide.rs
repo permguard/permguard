@@ -411,6 +411,11 @@ impl Loading {
                 ErrorClass::Unavailable,
                 permguard_core::codes::pdp_native::LEDGER_EMPTY,
             ),
+            Refusal::NotMirrored => (
+                permguard_core::codes::pdp_native::LEDGER_NOT_MIRRORED,
+                ErrorClass::Unavailable,
+                permguard_core::codes::pdp_native::LEDGER_NOT_MIRRORED,
+            ),
             Refusal::Incompatible(_) | Refusal::BelowFloor(_) => (
                 permguard_core::codes::pdp_native::LEDGER_INCOMPATIBLE,
                 ErrorClass::Unavailable,
@@ -889,7 +894,7 @@ impl Decider {
 
         let head = match snapshot::head_with(&mirror.path, &self.enabled) {
             Ok(head) => Arc::new(head),
-            Err(Refusal::Empty) => return Warmed::Empty,
+            Err(Refusal::Empty | Refusal::NotMirrored) => return Warmed::Empty,
             Err(Refusal::Incompatible(detail)) => {
                 block::write(&mirror.path, &commit, &detail);
                 self.metrics.set_aggregated(

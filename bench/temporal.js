@@ -156,8 +156,9 @@ export const options = {
 };
 
 // A control-plane apply and the data-plane mirror are intentionally asynchronous. Do not turn
-// that deployment convergence into thousands of `ledger_empty` samples: prove the exact temporal
-// route is usable first, retrying only the one state that means the mirror has not arrived yet.
+// that deployment convergence into thousands of `ledger_not_mirrored` and `ledger_empty` samples:
+// prove the exact temporal route is usable first, retrying only the states that mean the mirror
+// has not arrived yet.
 // The probe is a history-only occurrence under its own pin and is therefore outside every
 // measured user's history.
 export function setup() {
@@ -184,7 +185,7 @@ export function setup() {
     } catch (_) {
       // The bounded diagnostic below is more useful than replacing it with a JSON parse error.
     }
-    if (answer.status !== 503 || code !== 'ledger_empty') {
+    if (answer.status !== 503 || (code !== 'ledger_not_mirrored' && code !== 'ledger_empty')) {
       fail(
         `temporal preflight failed: status=${answer.status} body=${String(answer.body).slice(0, 512)}`,
       );

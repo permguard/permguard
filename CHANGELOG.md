@@ -27,6 +27,10 @@ is cut.
 
 ### Fixed
 
+- **A ledger the Data Plane has not mirrored yet is refused `ledger_not_mirrored`, not `ledger_empty`.**
+  A ledger a coordinator lists and no round had mirrored, its pulls refused or abandoned, was refused `ledger_empty` ("the ledger has no history yet") while it had history on its coordinator.
+  It is now refused `ledger_not_mirrored`, `unavailable` and retryable like `ledger_empty`, until a round verifies a head of it.
+  `ledger_empty` now means mirrored and genuinely empty: it is answered only once a round's coordinator answered that the ledger has no history (BUG-0435).
 - **A mirror whose checkpoint does not parse is repaired at the next round.**
   A mirror's `refs/main` overwritten with garbage, truncated or emptied kept its ledger refused `ledger_damaged` for good, new commits included: every round failed reading it before it pulled anything.
   The next round now writes it again from the mirror's journal, the state last verified, and goes on from there, so a head below it is still refused as a rollback and another head at its counter as equivocation (`sync.checkpoint_repaired` at WARN).

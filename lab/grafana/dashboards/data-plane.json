@@ -1095,7 +1095,7 @@
     {
       "type": "timeseries",
       "title": "Refusals by reason",
-      "description": "malformed · ledger_not_served · ledger_empty · ledger_incompatible · ledger_damaged · profile_unknown.",
+      "description": "malformed · ledger_not_served · ledger_not_mirrored · ledger_empty · ledger_incompatible · ledger_damaged · profile_unknown.",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"

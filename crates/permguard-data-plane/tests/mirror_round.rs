@@ -1305,3 +1305,55 @@ async fn a_deleted_ledger_is_not_served_past_the_round_that_learns_of_it() {
         "nor by id"
     );
 }
+
+/// BUG-0435: a ledger its coordinator lists and no round has mirrored is refused
+/// `ledger_not_mirrored`, never `ledger_empty`: a round that could not pull it leaves it not
+/// mirrored, and only a round whose coordinator answered that the ledger has no history makes it
+/// an empty ledger.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ledger_no_round_mirrored_is_not_answered_empty() {
+    use permguard_data_plane::authz::snapshot::{Refusal, checkpoint_of};
+
+    let volume = scratch("never-mirrored");
+    let plane = plane::start(&volume).await;
+    let url = plane.url.clone();
+    // A ledger with no history on its coordinator.
+    provision(&url, "acme", &["main-ledger"]);
+    let root = volume.join("mirrors");
+    let task = || vec![tasks::task([0x11; 16], 1, "mirror", true)];
+
+    // Listed, and its pull abandoned at the deadline: followed, not mirrored.
+    let mut held = held_by(&url, task(), Vec::new(), false);
+    held.slow = Some(Duration::from_millis(1500));
+    let mut context = Arc::try_unwrap(over_tasks(&root, held)).unwrap_or_else(|_| panic!("one"));
+    context.deadline = Duration::from_millis(200);
+    let permits = Arc::clone(&context.permits);
+    let outcome = round::run(Arc::new(context)).await;
+    assert_eq!(outcome.failed, 1, "{outcome:?}");
+    let mirror = permguard_data_plane::authz::store::find(&root, "acme", "main-ledger")
+        .expect("the listed ledger is followed");
+    assert_eq!(
+        checkpoint_of(&mirror.path).expect_err("no ref"),
+        Refusal::NotMirrored
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while permits.available_permits() < 4 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the abandoned work ends");
+    assert_eq!(
+        checkpoint_of(&mirror.path).expect_err("no ref"),
+        Refusal::NotMirrored,
+        "the abandoned pull confirms nothing"
+    );
+
+    // A round whose coordinator answers that the ledger has no history: empty.
+    let outcome = round::run(over_tasks(&root, held_by(&url, task(), Vec::new(), false))).await;
+    assert_eq!(outcome.failed, 0, "{outcome:?}");
+    assert_eq!(
+        checkpoint_of(&mirror.path).expect_err("no ref"),
+        Refusal::Empty
+    );
+}

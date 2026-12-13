@@ -374,6 +374,7 @@
     "pdp_native.LEDGER_EMPTY": "ledger_empty",
     "pdp_native.LEDGER_EXPIRED": "ledger_expired",
     "pdp_native.LEDGER_INCOMPATIBLE": "ledger_incompatible",
+    "pdp_native.LEDGER_NOT_MIRRORED": "ledger_not_mirrored",
     "pdp_native.LEDGER_NOT_SERVED": "ledger_not_served",
     "pdp_native.LEDGER_REQUIRED": "ledger_required",
     "pdp_native.LOAD_AT_CAPACITY": "load_at_capacity",
