@@ -403,6 +403,11 @@ pub struct Verified {
     /// own stream covering its sequence, or one that appears twice (BUG-0141, BUG-0143).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<String>,
+    /// Each decision held at more than one place, identical but for its run, sequence and
+    /// predecessor, with every place: reported, never dropped, and no failure, each record being
+    /// proven by its own batch (BUG-0408).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub duplicated: Vec<String>,
     /// The resources of the Host batches that proved a tenant view's records, the canonical text
     /// each signs: what an archive's binding is checked against (BUG-0142).
     #[serde(skip)]
@@ -665,6 +670,8 @@ pub fn verify_under(
         host_batches.push(batch);
     }
     let compromised = screened.compromised;
+    // A decision a carry copied before copies named their original is held twice (BUG-0408).
+    let duplicated = crate::duplicated::duplicated(records, &["stream"], "id", "decision");
     let legacy: Vec<&Value> = proof
         .iter()
         .filter(|entry| {
@@ -733,6 +740,7 @@ pub fn verify_under(
                 compromised: compromised.into_iter().map(|(_, why)| why).collect(),
                 notes: screened.notes,
                 refused: Vec::new(),
+                duplicated,
                 resources: std::collections::BTreeSet::new(),
                 unresourced: false,
             }
@@ -753,6 +761,7 @@ pub fn verify_under(
                 compromised: compromised.into_iter().map(|(_, why)| why).collect(),
                 notes: screened.notes,
                 refused: inclusion.refused,
+                duplicated,
                 resources: inclusion.resources,
                 unresourced: inclusion.unresourced,
             }

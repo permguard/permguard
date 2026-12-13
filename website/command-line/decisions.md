@@ -112,6 +112,7 @@ permguard decisions verify --file decisions.json --keys data-plane-keys.json
 
 `decisions verify` reads a JSON or YAML archive that `decisions export` produced, without contacting a server.
 A verification that does not hold exits 2.
+A decision held at more than one place, identical but for its run, sequence and predecessor, as the copies releases 0.1.34 to 0.1.39 carried between runs, is listed under `duplicated` with every place it is held at; `events verify` does the same for an event, and neither fails for it.
 
 ## events
 

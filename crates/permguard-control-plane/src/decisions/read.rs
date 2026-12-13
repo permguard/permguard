@@ -1486,6 +1486,45 @@ mod host_reads {
         assert_eq!(copies(&page), vec![(carried.clone(), 1), (carried, 2)]);
     }
 
+    /// BUG-0408: a copy carried before copies named their original carries nothing that proves
+    /// it one, its id and body alike: the tenant view reads it beside its original, never
+    /// dropping a record on a likeness.
+    #[test]
+    fn a_carried_record_that_names_no_original_is_read_beside_it() {
+        let fixture = Fixture::new("unnamed-copy");
+        let mut copy: Value =
+            serde_json::from_slice(&host_record(0xa1, 0x01, 2)).expect("a record");
+        copy["stream"]["instance"] = json!(hex(&[0x04; 16]));
+        copy["seq"] = json!(1);
+        fixture.held.runs.lock().unwrap().push(Run {
+            resource: fixture.resource.clone(),
+            run: ConsumedRun {
+                producer: [0xa1; 16],
+                run: [0x04; 16],
+                acked: 1,
+                oldest_retained: 1,
+            },
+            records: vec![permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON")],
+        });
+
+        let page = fixture.read(&tenant(), &Window::default()).expect("a page");
+        let placed: Vec<(String, u64)> = page
+            .records
+            .iter()
+            .map(|record| {
+                (
+                    record["stream"]["instance"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    record["seq"].as_u64().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert!(placed.contains(&(hex(&[0x01; 16]), 2)), "{placed:?}");
+        assert!(placed.contains(&(hex(&[0x04; 16]), 1)), "{placed:?}");
+    }
+
     /// The tenant scope of `resource` by its ids.
     fn by_id(resource: &Resource) -> Scope {
         match resource {

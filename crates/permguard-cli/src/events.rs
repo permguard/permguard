@@ -160,6 +160,11 @@ pub struct Verified {
     /// What stands and is worth saying: a batch a revoked key signed before its compromise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Each event held at more than one place, identical but for its run, sequence and
+    /// predecessor, with every place: reported, never dropped, and no failure, each record being
+    /// proven by its own batch (BUG-0408).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicated: Vec<String>,
 }
 
 impl Verified {
@@ -540,6 +545,13 @@ pub fn check_under(scope: &ReadScope, read: &Read, document: Option<&KeyDocument
             .map(|(_, why)| why)
             .collect(),
         notes: screened.notes,
+        // An event a carry copied before copies named their original is held twice (BUG-0408).
+        duplicated: crate::duplicated::duplicated(
+            &read.records,
+            &["stream", "producer"],
+            "event_id",
+            "event",
+        ),
     }
 }
 

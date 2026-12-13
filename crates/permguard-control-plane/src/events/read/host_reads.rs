@@ -970,3 +970,34 @@ fn a_carried_event_is_read_once_where_its_original_is_held() {
         .expect("found");
     assert_eq!(instance_of(&found), hex(&[8; 16]));
 }
+
+/// BUG-0408: a copy carried before copies named their original carries nothing that proves it
+/// one, its id and body alike: the tenant view reads it beside its original, never dropping a
+/// record on a likeness.
+#[test]
+fn a_carried_event_that_names_no_original_is_read_beside_it() {
+    let fixture = Fixture::new("unnamed-copy");
+    let resource = Resource::ledger("data", ZONE, LEDGER);
+    let mut copy: serde_json::Value =
+        serde_json::from_slice(&host_record(1, 7, 2, LOGIN)).expect("a record");
+    copy["seq"] = json!(1);
+    copy["stream"]["producer"]["instance"] = json!(hex(&[8; 16]));
+    fixture.held.runs.lock().unwrap().push(Run {
+        resource,
+        run: ConsumedRun {
+            producer: [1; 16],
+            run: [8; 16],
+            acked: 1,
+            oldest_retained: 1,
+        },
+        records: vec![permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON")],
+    });
+
+    let page = fixture.read(&tenant(), &Filters::default(), &Window::default());
+    assert_eq!(
+        ids(&page),
+        [
+            "h-2-9-1", "h-2-9-2", "h-2-9-3", "h-1-7-1", "h-1-7-2", "h-1-7-2"
+        ]
+    );
+}

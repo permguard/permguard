@@ -234,6 +234,10 @@ impl Report for DecisionsReport {
             for note in &verified.notes {
                 writeln!(out, "  {} {note}", style::dim("note       "))?;
             }
+            // Held twice, said and not dropped (BUG-0408).
+            for duplicate in &verified.duplicated {
+                writeln!(out, "  {} {duplicate}", style::dim("duplicate  "))?;
+            }
         }
 
         writeln!(out)?;

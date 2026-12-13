@@ -92,6 +92,10 @@ is cut.
 - **A Host running both Planes reads its first decisions once.**
   The local `decisions.ship` task, first to cover a stream whose first run no membership fenced, rolled that run over and carried its records into its own run, while it reads every run, so its Control Plane, `decisions list`, `decisions export` and Permguard Admin showed each of those decisions twice.
   The local task no longer carries a run it reads itself; a membership's task still carries one, as before (BUG-0408).
+- **`decisions verify` and `events verify` name a decision or an event held twice.**
+  The copies releases 0.1.34 to 0.1.39 carried name no original, so a volume holding one still reads that decision twice, and the offline verification counted both as included without a word.
+  Nothing in such a copy proves it one, a decision's `id` being kept when a temporal occurrence is decided again, so no record is dropped.
+  The verification now lists, under `duplicated`, each decision by its `id` and each event by its `event_id` held at more than one place identical but for its run, sequence and predecessor, with every place; it still holds, each record being proven by its own batch (BUG-0408).
 - **A member restored `dr` from a backup taken while it shipped ships again.**
   A coordinator holding more of the run the restore ended than the snapshot kept, the case the restore's rollover exists for, stopped the subscription `ack_ahead`, and nothing of the stream, the successors included, shipped again.
   The restore now names the runs it ends, and such an answer counts the run as shipped, logged `host.stream.restore_ended_run_ahead` at WARN, so the successors ship; an answer past any other run is still `ack_ahead` (BUG-0410).

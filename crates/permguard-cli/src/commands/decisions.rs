@@ -1401,6 +1401,129 @@ mod host_verify {
         );
     }
 
+    /// `records`, carried into the run `run` as releases 0.1.34 to 0.1.39 wrote a copy: its run,
+    /// sequence and predecessor those of the new place, nothing naming the original.
+    fn carried_into(records: &[Value], run: &str) -> Vec<Value> {
+        let mut prev = GENESIS.to_owned();
+        records
+            .iter()
+            .enumerate()
+            .map(|(at, record)| {
+                let mut copy = record.clone();
+                copy["stream"]["instance"] = Value::from(run);
+                copy["seq"] = Value::from(at as u64 + 1);
+                copy["prev"] = Value::from(prev.clone());
+                prev = record::digest_of(&copy).expect("a digest");
+                copy
+            })
+            .collect()
+    }
+
+    /// Each run's records with its Host entry and one path per record, the runs in order.
+    fn proven(key: &Key, runs: &[(&str, Vec<Value>)]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+        let (mut records, mut proof, mut inclusion) = (Vec::new(), Vec::new(), Vec::new());
+        for (run, held) in runs {
+            let bytes: Vec<Vec<u8>> = held
+                .iter()
+                .map(|record| permguard_stream::jcs::canonicalize(record).expect("canonical"))
+                .collect();
+            let leaves: Vec<String> = held
+                .iter()
+                .map(|record| record::digest_of(record).expect("a digest"))
+                .collect();
+            let root = merkle::root(&leaves).expect("a root");
+            proof.push(sealed(
+                key,
+                permguard_core::domains::protected::DECISION_BATCH,
+                permguard_core::domains::digest::DECISION_RECORD,
+                &"01".repeat(16),
+                run,
+                1,
+                &bytes,
+            ));
+            inclusion.extend((0..held.len()).map(|at| {
+                serde_json::json!({
+                    "seq": at + 1,
+                    "leaf": leaves[at],
+                    "root": root,
+                    "path": merkle::path(&leaves, at).expect("a path"),
+                })
+            }));
+            records.extend(held.iter().cloned());
+        }
+        (records, proof, inclusion)
+    }
+
+    /// BUG-0408: a decision carried into another run before copies named their original is held
+    /// twice; the verification names it with both places, keeps both records, and still holds.
+    /// The marker carried with it is not compared.
+    #[test]
+    fn a_decision_carried_without_its_original_named_is_reported_and_both_are_kept() {
+        let key = Key::new("k1");
+        let (original, copy) = ("07".repeat(16), "08".repeat(16));
+        let (held, proof, inclusion) = proven(
+            &key,
+            &[
+                (original.as_str(), records()),
+                (copy.as_str(), carried_into(&records(), &copy)),
+            ],
+        );
+        let verified = verify(&tenant(), &held, &proof, &inclusion, Some(&[key.jwk()]));
+        assert_eq!(verified.included, Some(4), "{:?}", verified.refused);
+        assert_eq!(verified.not_included, Some(0));
+        assert!(verified.holds(), "a duplicate is no failure");
+        assert_eq!(verified.duplicated.len(), 1, "{:?}", verified.duplicated);
+        let said = &verified.duplicated[0];
+        assert!(
+            said.starts_with("decision `d-2` is held at 2 places"),
+            "{said}"
+        );
+        let host = "01".repeat(16);
+        assert!(
+            said.contains(&format!("`{host}/{original}` seq 2, `{host}/{copy}` seq 2")),
+            "{said}"
+        );
+
+        // A copy that names its original is the same decision held twice, and said so alike.
+        let mut named = carried_into(&records(), &copy);
+        named[1]["stream"]["carried_from"] = serde_json::json!({"instance": original, "seq": 2});
+        let (held, proof, inclusion) = proven(
+            &key,
+            &[(original.as_str(), records()), (copy.as_str(), named)],
+        );
+        let verified = verify(&tenant(), &held, &proof, &inclusion, Some(&[key.jwk()]));
+        assert!(verified.holds());
+        assert_eq!(verified.duplicated.len(), 1, "{:?}", verified.duplicated);
+    }
+
+    /// BUG-0408: two decisions under one `id` that differ in anything but their place, as a
+    /// temporal occurrence decided again, are two recordings: both kept, neither reported.
+    #[test]
+    fn two_decisions_alike_but_not_identical_are_both_kept_and_not_reported() {
+        let key = Key::new("k1");
+        let (first, second) = ("07".repeat(16), "08".repeat(16));
+        let mut again = records();
+        again[1]["latency_us"] = Value::from(144);
+        let (held, proof, inclusion) = proven(
+            &key,
+            &[
+                (first.as_str(), records()),
+                (second.as_str(), carried_into(&again, &second)),
+            ],
+        );
+        let verified = verify(&tenant(), &held, &proof, &inclusion, Some(&[key.jwk()]));
+        assert_eq!(verified.included, Some(4));
+        assert!(verified.holds());
+        assert!(verified.duplicated.is_empty(), "{:?}", verified.duplicated);
+    }
+
+    fn tenant() -> ReadScope {
+        ReadScope::Tenant {
+            zone: "acme".to_owned(),
+            ledger: "main".to_owned(),
+        }
+    }
+
     #[test]
     fn a_host_run_read_as_a_stream_is_attested_by_its_batch() {
         let key = Key::new("k1");
