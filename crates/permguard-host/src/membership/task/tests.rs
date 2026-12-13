@@ -446,6 +446,10 @@ async fn a_restart_behind_a_dead_session_waits_for_it_and_a_clone_outlasting_the
         Duration::from_secs(20),
     );
     let m = Side::new("graced-m", false);
+    // Building the two sides can outlast the seconds the clock was set ahead, on a loaded machine:
+    // set it ahead of the real time again, so nothing the member signed is in its future. It only
+    // moves forward, as the real time does.
+    wall.set(i64::try_from(permguard_core::time::unix_now() + 3).expect("in range"));
     let id = active(&c, &m, None).await;
     let original = loopback(&m, &c);
     let dead = member(&m, &original)
