@@ -22,6 +22,7 @@ mod config;
 mod confirm;
 mod decision_out;
 mod discover;
+mod duplicated;
 mod event_out;
 mod failure;
 mod inspect;

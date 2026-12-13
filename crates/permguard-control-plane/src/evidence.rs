@@ -49,6 +49,8 @@ pub fn plane() -> Resource {
 
 /// Refuses a caller granted nothing for `evidence.read` under the plane, before any lookup.
 pub fn admitted(authorization: &Authorization, actor: &Actor) -> Result<(), AccessDenial> {
+    // A tail that waits is admitted again at every reading: its token may have ended meanwhile.
+    authorization.token_stands(actor)?;
     authorization.may_act_under(actor, operations::EVIDENCE_READ, &plane())
 }
 

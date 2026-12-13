@@ -102,6 +102,8 @@ pub struct PostgresMutations {
     database: Database,
     /// Where the audit record of each phase is written.
     projection: Arc<dyn Projection>,
+    /// Whether the backend does not answer: no operation is begun while it does not (BUG-0383).
+    outage: permguard_host::backend::Outage,
 }
 
 impl std::fmt::Debug for PostgresMutations {
@@ -185,7 +187,16 @@ impl PostgresMutations {
         Self {
             database,
             projection,
+            outage: permguard_host::backend::Outage::default(),
         }
+    }
+
+    /// Begins no operation while `outage` is held, but one that cuts a credential off
+    /// (BUG-0383).
+    #[must_use]
+    pub fn with_outage(mut self, outage: permguard_host::backend::Outage) -> Self {
+        self.outage = outage;
+        self
     }
 
     /// Writes the audit record of `begin` at `phase`, inside the operation's transaction. A
@@ -396,13 +407,25 @@ impl From<SqlError> for Attempted {
     }
 }
 
-impl Engine for PostgresMutations {
-    fn run_bytes(
+impl PostgresMutations {
+    /// What [`Engine::run_bytes`] does, on the thread it is called on.
+    fn run_here(
         &self,
         begin: Begin,
         check: &mut dyn FnMut() -> bool,
         apply: &mut dyn FnMut(&Applying<'_>) -> Result<AppliedBytes, Declined>,
     ) -> Result<Ended, Stopped> {
+        // While the database or the bucket does not answer, nothing is changed: the operation is
+        // refused before it begins, as under a barrier. One that cuts a credential off is tried
+        // still, as a barrier lets it through, since it never waits (BUG-0383).
+        if let Some(reason) = self.outage.held()
+            && !permguard_host::operations::mutation::CUT_OFF_OPERATIONS.contains(&begin.operation)
+        {
+            return Err(Stopped::Quiesced(format!(
+                "the database or the bucket does not answer, and no change is made until both do: \
+                 {reason}"
+            )));
+        }
         let mut attempt = 0;
         // Optimistic first: most operations meet no other. One that keeps losing to others of its
         // domain stops racing them and queues: it holds the domain's scope, on any instance, for
@@ -454,6 +477,19 @@ impl Engine for PostgresMutations {
             Err(_) => "failed",
         });
         ended
+    }
+}
+
+impl Engine for PostgresMutations {
+    fn run_bytes(
+        &self,
+        begin: Begin,
+        check: &mut dyn FnMut() -> bool,
+        apply: &mut dyn FnMut(&Applying<'_>) -> Result<AppliedBytes, Declined>,
+    ) -> Result<Ended, Stopped> {
+        // The operation waits on the database, its turn and its pauses between attempts included,
+        // holding no worker of the runtime (BUG-0382).
+        crate::database::blocking(|| self.run_here(begin, check, apply))
     }
 
     fn replayed_bytes(&self, begin: &Begin) -> Result<Option<Ended>, Stopped> {

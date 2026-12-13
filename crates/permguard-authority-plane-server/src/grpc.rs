@@ -19,6 +19,11 @@ use crate::wire;
 
 /// The gRPC path of the token endpoint, which a caller asks without being authenticated first.
 pub(crate) const ISSUE_TOKEN_PATH: &str = "/permguard.authority.v1.TokenService/IssueToken";
+/// The gRPC paths of the key set and the status lists, which every verifier reads (BUG-0487).
+pub(crate) const GET_KEYS_PATH: &str = "/permguard.authority.v1.TokenService/GetKeys";
+pub(crate) const LIST_STATUS_LISTS_PATH: &str =
+    "/permguard.authority.v1.TokenService/ListStatusLists";
+pub(crate) const GET_STATUS_LIST_PATH: &str = "/permguard.authority.v1.TokenService/GetStatusList";
 
 type Answer<T> = Result<Response<T>, Status>;
 

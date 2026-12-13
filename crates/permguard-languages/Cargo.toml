@@ -81,6 +81,10 @@ name = "warm_footprint"
 required-features = ["dogwood", "evaluate"]
 
 [[test]]
+name = "dogwood_warnings"
+required-features = ["dogwood"]
+
+[[test]]
 name = "language_vectors"
 required-features = ["evaluate"]
 

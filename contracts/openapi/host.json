@@ -72,7 +72,7 @@
             }
           },
           "409": {
-            "description": "A backup is already prepared (`conflict`).",
+            "description": "A backup is already prepared (`conflict`); this process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -186,6 +186,16 @@
               }
             }
           },
+          "409": {
+            "description": "A credential was cut off while the backup was prepared: the backup is aborted, prepare it again (`conflict`); this process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
           "503": {
             "description": "This Host keeps no backups, or the record could not be written (`unavailable`); the principal is over its bound (`principal_bound_exceeded`).",
             "content": {
@@ -281,6 +291,16 @@
               }
             }
           },
+          "409": {
+            "description": "This process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
           "503": {
             "description": "This Host keeps no backups, or the record could not be written (`unavailable`); the principal is over its bound (`principal_bound_exceeded`).",
             "content": {
@@ -341,6 +361,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
                 }
               }
             }
@@ -1255,7 +1285,7 @@
           "category": "keys",
           "credential": "access token",
           "operation": "keys.read",
-          "target": "host"
+          "target": "host | plane/<data|control|authority>[/zone/<zone_id>[/ledger/<ledger_id>]]"
         }
       }
     },
@@ -1321,6 +1351,92 @@
           "plane": "host",
           "category": "keys",
           "credential": "no"
+        }
+      }
+    },
+    "/host/v1/keys/{ring}/states": {
+      "get": {
+        "operationId": "getKeyRingStates",
+        "summary": "Where each key of a ring stands",
+        "description": "Under `keys.read` on the Host (BUG-0439). The operator's view of a ring, beside its published set and never in it: what a peer verifies and pins, and the set's digest, stay `GET /host/v1/keys/{ring}`'s. Each key prepublished, active, retired-public or revoked, with when it changed and, for a prepublished key, when it falls due to take over; the archived keys counted; and the prepublished key past its window that the activation gate holds back, with the memberships that do not pin its epoch yet. `host.identity` answers its one active key.",
+        "parameters": [
+          {
+            "name": "ring",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ring id: `host.identity`, `host.operations`, `control.attest`, `data.attest` or `authority.tokens`.",
+            "x-grpc-field": "ring"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each key's state and the held activation, if any.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyRingStates"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No ring of that name is composed (`ring_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The ring could not be read (`ring_unreadable`), or the principal is over its bound (`principal_bound_exceeded`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.KeyService/GetKeyRingStates",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "keys",
+          "credential": "access token",
+          "operation": "keys.read",
+          "target": "host"
         }
       }
     },
@@ -1881,7 +1997,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); a selector, task or time is malformed, or `max_uses` is not 1 (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); a selector, task or time is malformed, or `max_uses` is not 1 (`invalid_argument`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2396,7 +2512,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the narrowing widens the request (`membership_widened`); a task no Plane of this Host acts in (`task_unserved`); an approval or evidence malformed, or bringing what no task requires (`invalid_argument`); a control without the evidence the appraisal policy wants (`assurance_refused`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the narrowing widens the request (`membership_widened`); a task no Plane of this Host acts in (`task_unserved`); an approval or evidence malformed, or bringing what no task requires (`invalid_argument`); a control without the evidence the appraisal policy wants (`assurance_refused`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3623,7 +3739,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the coordinator, invitation, token or scope is malformed (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the coordinator, invitation, token or scope is malformed (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5735,7 +5851,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason, the coordinator, invitation, token or scope is malformed, the drain timeout is out of 1 to 3600, or the invitation grants no `control` membership (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason, the coordinator, invitation, token or scope is malformed, the drain timeout is out of 1 to 3600, or the invitation grants no `control` membership (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6444,6 +6560,169 @@
         "description": "What `GET /host/v1/keys/{ring}` answers: one ring's public set with its digest and cache policy.",
         "x-grpc-message": "permguard.host.v1.GetKeyRingResponse"
       },
+      "KeyRingStates": {
+        "type": "object",
+        "properties": {
+          "ring": {
+            "type": "string",
+            "description": "The ring id.",
+            "x-grpc-field": "ring"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The ring epoch.",
+            "x-grpc-field": "epoch"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyState"
+            },
+            "description": "Each key prepublished, active, retired-public or revoked, oldest first.",
+            "x-grpc-field": "keys"
+          },
+          "archived": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many keys left the published set past their retention: counted, not listed.",
+            "x-grpc-field": "archived"
+          },
+          "held_activation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HeldActivation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The prepublished key past its window that waits for memberships to pin its epoch while the active key goes on signing; `null` when none is held back.",
+            "x-grpc-field": "held_activation"
+          }
+        },
+        "required": [
+          "ring",
+          "epoch",
+          "keys",
+          "archived",
+          "held_activation"
+        ],
+        "additionalProperties": false,
+        "description": "What `GET /host/v1/keys/{ring}/states` answers: where each key of a ring stands, for an operator (BUG-0439).",
+        "x-grpc-message": "permguard.host.v1.GetKeyRingStatesResponse"
+      },
+      "KeyState": {
+        "type": "object",
+        "properties": {
+          "kid": {
+            "type": "string",
+            "description": "The key, `<ring>:<thumbprint>`.",
+            "x-grpc-field": "kid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "prepublished",
+              "active",
+              "retired-public",
+              "revoked"
+            ],
+            "description": "Where the key stands: published ahead of its turn, signing, retired and still published for verification, or revoked.",
+            "x-grpc-field": "state"
+          },
+          "prepublished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was published; `null` for `host.identity`, which its chain dates.",
+            "x-grpc-field": "prepublished_at"
+          },
+          "due_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "For a prepublished key, when its window ends and it falls due to take over; `null` otherwise.",
+            "x-grpc-field": "due_at"
+          },
+          "activated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it began to sign; `null` before.",
+            "x-grpc-field": "activated_at"
+          },
+          "retired_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it stopped signing; `null` before.",
+            "x-grpc-field": "retired_at"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was revoked; `null` unless revoked.",
+            "x-grpc-field": "revoked_at"
+          }
+        },
+        "required": [
+          "kid",
+          "state",
+          "prepublished_at",
+          "due_at",
+          "activated_at",
+          "retired_at",
+          "revoked_at"
+        ],
+        "additionalProperties": false,
+        "description": "One key of a ring and where it stands (BUG-0439).",
+        "x-grpc-message": "permguard.host.v1.KeyState"
+      },
+      "HeldActivation": {
+        "type": "object",
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The epoch whose pin the memberships do not hold yet.",
+            "x-grpc-field": "epoch"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the key fell due.",
+            "x-grpc-field": "due_at"
+          },
+          "waiting": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The memberships it waits for, as UUID text.",
+            "x-grpc-field": "waiting"
+          }
+        },
+        "required": [
+          "epoch",
+          "due_at",
+          "waiting"
+        ],
+        "additionalProperties": false,
+        "description": "A prepublished key the activation gate holds back past its window (BUG-0439).",
+        "x-grpc-message": "permguard.host.v1.HeldActivation"
+      },
       "KeyBundlePage": {
         "type": "object",
         "properties": {
@@ -6720,7 +6999,7 @@
             "items": {
               "$ref": "#/components/schemas/HostDegraded"
             },
-            "description": "What the Host serves without.",
+            "description": "What the process serves without: the Host's capabilities, then every plane's and service's (BUG-0426).",
             "x-grpc-field": "degraded"
           },
           "components": {
@@ -7431,30 +7710,35 @@
           "max_body_bytes": {
             "type": "integer",
             "minimum": 1,
-            "description": "The largest message body, in bytes.",
+            "maximum": 9223372036854775807,
+            "description": "The largest message body, in bytes. A `decisions.ship` or `events.ship` task takes at least 372237 (BUG-0441): the largest ring statement a batch travels with (64 keys and a binding envelope at its bound), 4096 bytes for the batch's envelope, signature and framing, and one record at its stream's 262144-byte bound, base64url and quoted. Below it an invitation, a join or an approval is refused `invalid_argument`, naming the task, the value and the floor.",
             "x-grpc-field": "max_body_bytes"
           },
           "max_concurrency": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The most concurrent task sessions.",
             "x-grpc-field": "max_concurrency"
           },
           "max_rate_per_minute": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The most messages a minute.",
             "x-grpc-field": "max_rate_per_minute"
           },
           "max_batch_records": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The most records a batch carries.",
             "x-grpc-field": "max_batch_records"
           },
           "retention_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "How long the consumer keeps what it receives, in seconds.",
             "x-grpc-field": "retention_seconds"
           }
@@ -7892,30 +8176,35 @@
           "max_session_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The longest task session.",
             "x-grpc-field": "max_session_seconds"
           },
           "offline_grace_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "How long a member keeps serving unreached.",
             "x-grpc-field": "offline_grace_seconds"
           },
           "clock_skew_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "The clock skew tolerated.",
             "x-grpc-field": "clock_skew_seconds"
           },
           "dormant_after_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "Silence after which the membership is dormant.",
             "x-grpc-field": "dormant_after_seconds"
           },
           "revoke_after_seconds": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 9223372036854775807,
             "description": "Silence after which it is revoked: longer than dormancy.",
             "x-grpc-field": "revoke_after_seconds"
           }
@@ -8175,6 +8464,14 @@
             ],
             "description": "On a coordinator, where the member last said it is reached, labelled member-reported (iteration 05); `null` on a member and before the first report.",
             "x-grpc-field": "member_endpoints"
+          },
+          "task_leases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskLease"
+            },
+            "description": "On a member, for a live membership, each task of its manifest as the last lease this incarnation kept for it stands, by the offline grace the manifest signs (BUG-0437); empty on a coordinator, while pending and once the membership ended.",
+            "x-grpc-field": "task_leases"
           }
         },
         "required": [
@@ -8202,6 +8499,54 @@
         "additionalProperties": false,
         "description": "One membership, as an operator reads it: per task, the coordinator's last session and the member-reported progress (WP-4.4); dormancy arrives with WP-4.6.",
         "x-grpc-message": "permguard.host.v1.Member"
+      },
+      "TaskLease": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "description": "The task, as the manifest names it.",
+            "x-grpc-field": "task_id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unleased",
+              "live",
+              "grace",
+              "offline"
+            ],
+            "description": "`unleased`: no lease kept since this Host started, nothing bounds the task yet; `live`: its lease runs; `grace`: its lease expired and the offline grace runs; `offline`: past both, what a `policy.mirror` task mirrors is not served until a session leases it again.",
+            "x-grpc-field": "state"
+          },
+          "lease_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the lease kept expires or expired; `null` while `unleased`.",
+            "x-grpc-field": "lease_expires_at"
+          },
+          "grace_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the offline grace ends or ended, counted from the lease's issue; `null` while `unleased`.",
+            "x-grpc-field": "grace_until"
+          }
+        },
+        "required": [
+          "task_id",
+          "state",
+          "lease_expires_at",
+          "grace_until"
+        ],
+        "additionalProperties": false,
+        "description": "Where one task of a member's membership stands, by the last lease this incarnation kept and the offline grace the manifest in force signs (BUG-0437).",
+        "x-grpc-message": "permguard.host.v1.TaskLease"
       },
       "MemberEndpoints": {
         "type": "object",
@@ -11808,7 +12153,7 @@
             "type": "string",
             "minLength": 32,
             "maxLength": 32,
-            "description": "The origin Host, 32 hex digits.",
+            "description": "The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.",
             "x-grpc-field": "origin"
           },
           "run": {

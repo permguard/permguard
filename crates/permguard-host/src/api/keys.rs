@@ -7,6 +7,7 @@
 //! | --------------------------------------- | ------------------------- | ------------------------------------------ |
 //! | `GET /host/v1/keys`                     | `keys.read`               | every ring, its epoch and key-set digest   |
 //! | `GET /host/v1/keys/{ring}`              | none: public keys         | the published set, epoch, digest, binding  |
+//! | `GET /host/v1/keys/{ring}/states`       | `keys.read`               | each key's state, the held activation      |
 //! | `GET /host/v1/ring-bindings`            | `identity.read`           | every identity-signed binding held         |
 //! | `GET /host/v1/keys/bundle`              | `keys.read` on `resource` | one page of the verification bundle        |
 //! | `POST /host/v1/keys/{ring}/rotate`      | `keys.admin`              | a successor prepublished; a receipt        |
@@ -30,7 +31,7 @@ use super::replay::Plan;
 use super::{HostApi, Mutation, Receipt, Refusal};
 use super::{Planned, rfc3339};
 use crate::keys::bundle::{self, BundleError, MAX_MANIFEST_BYTES, PAGE_DEFAULT, PAGE_MAX, Source};
-use crate::keys::record::MAX_REASON_BYTES;
+use crate::keys::record::{MAX_REASON_BYTES, State};
 use crate::keys::ring::{
     AUDIT_REVOKE_PLANNED, AUDIT_REVOKED, AUDIT_ROTATED, DOMAIN, HOST_IDENTITY, HOST_OPERATIONS,
     REVOKE_PLAN, REVOKE_RUN, ROTATE, Ring, RingError, Statement,
@@ -100,6 +101,56 @@ pub struct RingView {
     /// How long a client may cache the set, in seconds.
     pub cache_max_age: u32,
     pub keys: Vec<KeyView>,
+}
+
+/// `GET /host/v1/keys/{ring}/states`: where each key of a ring stands, for an operator
+/// (BUG-0439). Beside the published set, never in it: what a peer verifies and pins is
+/// [`RingView`], and nothing here changes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingKeyStates {
+    pub ring: String,
+    /// The ring epoch.
+    pub epoch: u64,
+    /// Each key prepublished, active, retired-public or revoked, oldest first.
+    pub keys: Vec<KeyStateView>,
+    /// How many keys left the published set past their retention: counted, not listed.
+    pub archived: u64,
+    /// The prepublished key past its window that waits for memberships to pin its epoch while
+    /// the active key goes on signing; `null` when none is held back.
+    #[serde(default)]
+    pub held_activation: Option<HeldActivationView>,
+}
+
+/// One key of a ring and where it stands (BUG-0439).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyStateView {
+    pub kid: String,
+    /// `prepublished`, `active`, `retired-public` or `revoked`.
+    pub state: String,
+    /// When it was published, RFC 3339; `null` for `host.identity`, which its chain dates.
+    #[serde(default)]
+    pub prepublished_at: Option<String>,
+    /// For a prepublished key, when its window ends and it falls due to take over, RFC 3339;
+    /// `null` otherwise.
+    #[serde(default)]
+    pub due_at: Option<String>,
+    #[serde(default)]
+    pub activated_at: Option<String>,
+    #[serde(default)]
+    pub retired_at: Option<String>,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
+}
+
+/// A prepublished key the activation gate holds back past its window (BUG-0439).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldActivationView {
+    /// The epoch whose pin the memberships do not hold yet.
+    pub epoch: u64,
+    /// When the key fell due, RFC 3339.
+    pub due_at: String,
+    /// The memberships it waits for, as UUID text.
+    pub waiting: Vec<String>,
 }
 
 /// One ring binding.
@@ -275,6 +326,75 @@ impl HostApi {
                 .map(|bytes| URL_SAFE_NO_PAD.encode(bytes)),
             cache_max_age: u32::try_from(KEY_SET_MAX_AGE.as_secs()).unwrap_or(u32::MAX),
             keys: statement.keys.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// `GET /host/v1/keys/{ring}/states`, under `keys.read` (BUG-0439): each key of the ring and
+    /// where it stands, the archived ones counted, and the activation the gate holds back with
+    /// the memberships it waits for. `host.identity` answers its one active key: the keys it
+    /// held before are in the identity's succession records.
+    pub fn ring_key_states(&self, actor: &Actor, name: &str) -> Result<RingKeyStates, Refusal> {
+        let _admitted = self.admit(actor, operations::KEYS_READ)?;
+        if name == HOST_IDENTITY {
+            let statement = self.statement(name)?;
+            return Ok(RingKeyStates {
+                ring: statement.ring,
+                epoch: statement.epoch,
+                keys: statement
+                    .keys
+                    .into_iter()
+                    .map(|jwk| KeyStateView {
+                        kid: jwk.kid,
+                        state: State::Active.as_str().to_owned(),
+                        prepublished_at: None,
+                        due_at: None,
+                        activated_at: None,
+                        retired_at: None,
+                        revoked_at: None,
+                    })
+                    .collect(),
+                archived: 0,
+                held_activation: None,
+            });
+        }
+        let ring = self.keys.ring(name).ok_or_else(|| {
+            Refusal::new(
+                ErrorClass::NotFound,
+                codes::host::RING_UNKNOWN,
+                format!("no key ring `{name}` is composed in this process"),
+            )
+        })?;
+        let view = ring.view().map_err(|error| unreadable(name, error))?;
+        let ahead = ring.publish_ahead().as_secs();
+        let archived = view
+            .keys
+            .iter()
+            .filter(|key| key.state == State::Archived)
+            .count();
+        Ok(RingKeyStates {
+            ring: view.ring,
+            epoch: view.epoch,
+            keys: view
+                .keys
+                .into_iter()
+                .filter(|key| key.state != State::Archived)
+                .map(|key| KeyStateView {
+                    due_at: (key.state == State::Prepublished)
+                        .then(|| rfc3339(key.prepublished_at.saturating_add(ahead))),
+                    kid: key.kid,
+                    state: key.state.as_str().to_owned(),
+                    prepublished_at: Some(rfc3339(key.prepublished_at)),
+                    activated_at: key.activated_at.map(rfc3339),
+                    retired_at: key.retired_at.map(rfc3339),
+                    revoked_at: key.revoked_at.map(rfc3339),
+                })
+                .collect(),
+            archived: archived as u64,
+            held_activation: ring.held_activation().map(|held| HeldActivationView {
+                epoch: held.epoch,
+                due_at: rfc3339(held.due_at),
+                waiting: held.waiting,
+            }),
         })
     }
 

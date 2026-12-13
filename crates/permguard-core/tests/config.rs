@@ -524,6 +524,8 @@ fn test_an_issuer_that_offers_no_protection_is_refused() {
             (SETTING_PUBLIC_HTTP_ADDR, "0.0.0.0:5556"),
             (SETTING_ISSUER, "http://localhost:6443"),
             (SETTING_DEVELOPMENT_MODE, "true"),
+            // Development mode stands only under its own profile (BUG-0488).
+            (SETTING_ASSURANCE_PROFILE, "development"),
         ],
         &[],
         &[],
@@ -1369,6 +1371,26 @@ fn test_an_exempt_entry_that_is_not_an_address_is_refused() {
     assert!(refused.is_err(), "an unreadable exemption was accepted");
 }
 
+/// BUG-0495: a head bound below 8k, which hyper's HTTP/1 server panics on, is refused at start
+/// naming the setting; 8k itself is served.
+#[test]
+fn test_a_header_bound_below_8k_is_refused() {
+    let refused = Config::from_layers(
+        build_settings(),
+        NO_DECLARED,
+        Layers::new().with_file(pairs(&[(SETTING_LIMITS_HEADER_BYTES, "8191")])),
+    )
+    .expect_err("hyper cannot bound a head below 8k");
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains(SETTING_LIMITS_HEADER_BYTES) && said.contains("below 8192 bytes"),
+        "{said}"
+    );
+
+    let floor = config(&[(SETTING_LIMITS_HEADER_BYTES, "8k")], &[], &[]);
+    assert_eq!(floor.limits().header_bytes(), 8192);
+}
+
 /// A list with no identity to check it against is a list nothing can satisfy — a misconfiguration,
 /// refused at startup rather than discovered as every client getting 403.
 #[test]
@@ -1414,6 +1436,177 @@ fn test_the_allow_list_reads_every_entry_form() {
     let tls = config.public_tls().expect("the public surface has TLS");
 
     assert_eq!(tls.allow().len(), 3);
+}
+
+/// BUG-0418: an allow list written with no entry, or with an empty or blank one, is refused naming
+/// its key, in the file and in the environment, never read as no list: no list answers every
+/// certificate the client CA signed.
+#[test]
+fn test_an_allow_list_that_names_no_peer_is_refused() {
+    for (text, says) in [
+        ("admin:\n  allow: [\"\"]\n", "`admin.allow[0]` is empty"),
+        (
+            "admin:\n  allow: [\"cn:a\", \"  \"]\n",
+            "`admin.allow[1]` is empty",
+        ),
+        ("admin:\n  allow: []\n", "`admin.allow` lists no peer"),
+        (
+            "public:\n  tls:\n    allow: [\" \"]\n",
+            "`public.tls.allow[0]` is empty",
+        ),
+        (
+            "public:\n  tls:\n    allow: []\n",
+            "`public.tls.allow` lists no peer",
+        ),
+    ] {
+        let refused = format!(
+            "{:#}",
+            permguard_core::ConfigFile::parse(text).expect_err(text)
+        );
+        assert!(refused.contains(says), "{text}: {refused}");
+    }
+    for setting in [SETTING_ADMIN_ALLOW, SETTING_PUBLIC_TLS_ALLOW] {
+        let refused = Config::from_layers(
+            build_settings(),
+            NO_DECLARED,
+            Layers::new().with_file(pairs(&[
+                (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
+                (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
+                (setting, "  \n "),
+            ])),
+        )
+        .expect_err("a list of blank lines");
+        assert!(
+            format!("{refused:#}").contains("names no peer"),
+            "{setting}: {refused:#}"
+        );
+    }
+}
+
+/// BUG-0357: a Host id, a fingerprint or an endpoint holding a space or a line break would be read
+/// as more coordinators, endpoints or pins than the file has, so it is refused naming the key.
+#[test]
+fn test_a_host_list_value_that_is_not_one_word_is_refused() {
+    const ID: &str = "0198f2aa-0000-7000-8000-000000000001";
+    const PRINT: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+    for (text, says) in [
+        (
+            format!(
+                "host:\n  coordinator_endpoints:\n    - host_id: \"{ID} https://a:1\"\n      endpoints: [\"https://b:2\"]\n"
+            ),
+            "`host.coordinator_endpoints[0].host_id`",
+        ),
+        (
+            format!(
+                "host:\n  coordinator_endpoints:\n    - host_id: \"{ID}\\n{ID}\"\n      endpoints: [\"https://b:2\"]\n"
+            ),
+            "`host.coordinator_endpoints[0].host_id`",
+        ),
+        (
+            format!(
+                "host:\n  coordinator_endpoints:\n    - host_id: \"{ID}\"\n      endpoints: [\"https://a:1 https://b:2\"]\n"
+            ),
+            "`host.coordinator_endpoints[0].endpoints[0]`",
+        ),
+        (
+            format!(
+                "host:\n  peers:\n    - host_id: \"{ID}\\n{ID}\"\n      fingerprint: \"{PRINT}\"\n"
+            ),
+            "`host.peers[0].host_id`",
+        ),
+        (
+            format!("host:\n  peers:\n    - host_id: \"{ID}\"\n      fingerprint: \"{PRINT} x\"\n"),
+            "`host.peers[0].fingerprint`",
+        ),
+    ] {
+        let refused = format!(
+            "{:#}",
+            permguard_core::ConfigFile::parse(&text).expect_err(&text)
+        );
+        assert!(refused.contains(says), "{text}: {refused}");
+    }
+    let file = permguard_core::ConfigFile::parse(&format!(
+        "host:\n  coordinator_endpoints:\n    - host_id: \"{ID}\"\n      endpoints: [\"https://a:1\", \"https://b:2\"]\n"
+    ))
+    .expect("one word each");
+    assert!(file.settings().contains(&(
+        SETTING_HOST_COORDINATOR_ENDPOINTS.to_owned(),
+        format!("{ID} https://a:1 https://b:2")
+    )));
+}
+
+/// BUG-0416: a listener's TLS block split across layers is one block, merged key by key: the
+/// environment's client CA, CRL, client authentication and minimum version stand beside the file's
+/// certificate, and the other way round; the origins report names the layer of each key.
+#[test]
+fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
+    let split = config(
+        &[
+            (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
+            (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
+        ],
+        &[
+            (SETTING_PUBLIC_TLS_CLIENT_CA, "tls/clients.pem"),
+            (SETTING_PUBLIC_TLS_CRL, "tls/clients.crl"),
+            (SETTING_PUBLIC_TLS_CLIENT_AUTH, "optional"),
+            (SETTING_PUBLIC_TLS_MIN_VERSION, "1.2"),
+        ],
+        &[],
+    );
+    let tls = split.public_tls().expect("TLS");
+    assert!(
+        tls.client_ca()
+            .is_some_and(|path| path.ends_with("tls/clients.pem"))
+    );
+    assert!(
+        tls.crl()
+            .is_some_and(|path| path.ends_with("tls/clients.crl"))
+    );
+    assert_eq!(tls.client_auth().as_str(), "optional");
+    assert_eq!(tls.min_version(), permguard_core::TlsVersion::V1_2);
+    let origin = |key: &str| {
+        split
+            .supplied_settings()
+            .find(|(name, _, _)| *name == key)
+            .map(|(_, _, origin)| origin)
+    };
+    assert_eq!(origin(SETTING_PUBLIC_TLS_CERT), Some(SettingOrigin::File));
+    assert_eq!(
+        origin(SETTING_PUBLIC_TLS_CLIENT_CA),
+        Some(SettingOrigin::Environment)
+    );
+
+    // A certificate the environment rotates keeps the file's client CA.
+    let rotated = config(
+        &[
+            (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
+            (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
+            (SETTING_ADMIN_TLS_CLIENT_CA, "tls/clients.pem"),
+        ],
+        &[
+            (SETTING_ADMIN_TLS_CERT, "tls/next.pem"),
+            (SETTING_ADMIN_TLS_KEY, "tls/next.key"),
+        ],
+        &[],
+    );
+    let tls = rotated.admin_tls().expect("TLS");
+    assert!(tls.certificate().ends_with("tls/next.pem"));
+    assert!(
+        tls.client_ca()
+            .is_some_and(|path| path.ends_with("tls/clients.pem"))
+    );
+}
+
+/// BUG-0351: a file value the environment overrides is never read, so it cannot refuse the start;
+/// the value in force is the environment's.
+#[test]
+fn test_a_file_value_the_environment_overrides_is_never_read() {
+    let config = config(
+        &[(SETTING_LOG_LEVEL, "verbose")],
+        &[(SETTING_LOG_LEVEL, "debug")],
+        &[],
+    );
+    assert_eq!(config.log_level().as_str(), "debug");
 }
 
 #[test]
@@ -2193,6 +2386,7 @@ fn test_peer_sessions_default_by_the_listener_and_end_to_end_needs_mutual_tls() 
             (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
             (SETTING_ADMIN_PEER_SESSIONS, "end_to_end"),
             (SETTING_DEVELOPMENT_MODE, "true"),
+            (SETTING_ASSURANCE_PROFILE, "development"),
         ],
         &[],
         &[],
@@ -2214,8 +2408,9 @@ fn test_peer_sessions_default_by_the_listener_and_end_to_end_needs_mutual_tls() 
     );
 }
 
-/// WP-3.3: key versions are `vN`; the decision log needs the coordinator root; the old commitment
-/// key settings are refused with the new ones named.
+/// WP-3.3: key versions are `vN`; the old commitment key settings are refused with the new ones
+/// named. The decision log starts without a coordinator root, on the zone keys a member receives
+/// over `zone.secrets` (BUG-0344).
 #[test]
 fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
     let base = [(SETTING_TELEMETRY_ADDR, "0.0.0.0:5443")];
@@ -2250,11 +2445,8 @@ fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ];
-    let refused = format!("{:#}", with(&logging).expect_err("refused"));
-    assert!(
-        refused.contains(SETTING_SECRETS_COORDINATOR_ROOT_REF),
-        "{refused}"
-    );
+    let member = with(&logging).expect("a member keys with what it is delivered");
+    assert!(member.log_enabled() && member.secrets_coordinator_root_ref().is_none());
     let rooted = with(
         &[
             &logging[..],
@@ -2775,21 +2967,27 @@ fn test_the_shared_backend_is_told_where_its_database_and_bucket_are() {
         Ok(()) => String::new(),
         Err(error) => format!("{error:#}"),
     };
-    // What the backend needs, one at a time.
-    for missing in [
-        SETTING_STORAGE_POSTGRESQL_HOST,
-        SETTING_STORAGE_POSTGRESQL_DATABASE,
-        SETTING_STORAGE_POSTGRESQL_USER,
-        SETTING_STORAGE_S3_ENDPOINT,
-        SETTING_STORAGE_S3_REGION,
-        SETTING_STORAGE_S3_BUCKET,
-        SETTING_STORAGE_S3_ACCESS_KEY,
-        SETTING_STORAGE_S3_SECRET_REF,
+    // What the backend needs, one at a time, each by its key in the file and by its variable
+    // (BUG-0379).
+    for (key, missing) in [
+        ("storage.postgresql.host", SETTING_STORAGE_POSTGRESQL_HOST),
+        (
+            "storage.postgresql.database",
+            SETTING_STORAGE_POSTGRESQL_DATABASE,
+        ),
+        ("storage.postgresql.user", SETTING_STORAGE_POSTGRESQL_USER),
+        ("storage.s3.endpoint", SETTING_STORAGE_S3_ENDPOINT),
+        ("storage.s3.region", SETTING_STORAGE_S3_REGION),
+        ("storage.s3.bucket", SETTING_STORAGE_S3_BUCKET),
+        ("storage.s3.access_key", SETTING_STORAGE_S3_ACCESS_KEY),
+        ("storage.s3.secret_ref", SETTING_STORAGE_S3_SECRET_REF),
     ] {
         let (result, _) = with(&[(missing, "")], true);
         let refused = refusal(result);
         assert!(
-            refused.contains(&format!("needs {missing}")),
+            refused.contains(&format!(
+                "needs `{key}` in the configuration file or {missing} in the environment"
+            )),
             "{missing}: {refused}"
         );
     }
@@ -2842,7 +3040,33 @@ fn test_the_shared_backend_is_told_where_its_database_and_bucket_are() {
             false,
             true,
         ),
-    ] {
+    ]
+    .into_iter()
+    // A loopback address is `localhost` or a loopback IP written literally; a host name that
+    // starts like one, or a URL whose host follows user information, is not (BUG-0358).
+    .chain(
+        [
+            ("http://localhost:9000", false),
+            ("http://[::1]:9000", false),
+            ("http://127.0.0.1:9000/bucket", false),
+            ("http://127.example.invalid:9000", true),
+            ("http://localhost:1@10.0.0.1", true),
+            ("http://10.0.0.1:9000", true),
+        ]
+        .map(|(endpoint, refused)| (vec![(SETTING_STORAGE_S3_ENDPOINT, endpoint)], true, refused)),
+    )
+    .chain(
+        ["127.example.invalid", "localhost", "::1", "10.0.0.1"].map(|host| {
+            (
+                vec![
+                    (SETTING_STORAGE_POSTGRESQL_TLS, "disabled"),
+                    (SETTING_STORAGE_POSTGRESQL_HOST, host),
+                ],
+                true,
+                !matches!(host, "localhost" | "::1"),
+            )
+        }),
+    ) {
         let (result, _) = with(&changes, development);
         let text = refusal(result);
         let in_the_clear = text.contains("in the clear") || text.contains("https://host:port");

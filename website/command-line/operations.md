@@ -125,6 +125,31 @@ Several instances then serve behind one address, and any of them answers any req
 A Data Plane keeps its own volume, as always.
 
 Before the first start the operator creates the database, a user that may create tables in it, or in the schema `storage.postgresql.schema` names, which must exist, and the bucket.
+
+The database and the bucket are named under `storage.postgresql` and `storage.s3`, each key also as the variable beside it.
+A connection in the clear is accepted only under `development_mode`, and only to `localhost` or a loopback IP address written as one.
+
+| Key                               | Variable                                    | Default or meaning                                                                   |
+| --------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `storage.postgresql.host`         | `PERMGUARD_STORAGE_POSTGRESQL_HOST`         | required                                                                             |
+| `storage.postgresql.port`         | `PERMGUARD_STORAGE_POSTGRESQL_PORT`         | `5432`                                                                               |
+| `storage.postgresql.database`     | `PERMGUARD_STORAGE_POSTGRESQL_DATABASE`     | required                                                                             |
+| `storage.postgresql.user`         | `PERMGUARD_STORAGE_POSTGRESQL_USER`         | required: the role the process connects as                                           |
+| `storage.postgresql.password_ref` | `PERMGUARD_STORAGE_POSTGRESQL_PASSWORD_REF` | a secret reference to the role's password                                            |
+| `storage.postgresql.schema`       | `PERMGUARD_STORAGE_POSTGRESQL_SCHEMA`       | the schema the tables live in, which must exist                                      |
+| `storage.postgresql.ca`           | `PERMGUARD_STORAGE_POSTGRESQL_CA`           | the roots the database's certificate is verified against                             |
+| `storage.postgresql.pool`         | `PERMGUARD_STORAGE_POSTGRESQL_POOL`         | `16`: the connections kept open at most                                              |
+| `storage.postgresql.tls`          | `PERMGUARD_STORAGE_POSTGRESQL_TLS`          | `verified`; `disabled` only in development, to a loopback address                    |
+| `storage.s3.endpoint`             | `PERMGUARD_STORAGE_S3_ENDPOINT`             | required, `https://host:port`; `http://` only in development, to a loopback address  |
+| `storage.s3.region`               | `PERMGUARD_STORAGE_S3_REGION`               | required: the region the signatures name                                             |
+| `storage.s3.bucket`               | `PERMGUARD_STORAGE_S3_BUCKET`               | required                                                                             |
+| `storage.s3.prefix`               | `PERMGUARD_STORAGE_S3_PREFIX`               | what every key of the bucket starts with                                             |
+| `storage.s3.access_key`           | `PERMGUARD_STORAGE_S3_ACCESS_KEY`           | required: the access key id                                                          |
+| `storage.s3.secret_ref`           | `PERMGUARD_STORAGE_S3_SECRET_REF`           | required: a secret reference to the secret access key                                |
+| `storage.s3.session_token_ref`    | `PERMGUARD_STORAGE_S3_SESSION_TOKEN_REF`    | a secret reference to the session token of temporary credentials                     |
+| `storage.s3.ca`                   | `PERMGUARD_STORAGE_S3_CA`                   | the roots the object store's certificate is verified against                         |
+| `storage.s3.encryption`           | `PERMGUARD_STORAGE_S3_ENCRYPTION`           | `managed`, with the bucket's keys; `kms:<key>`; `none` only under `development_mode` |
+
 Permguard creates and upgrades its own tables at start, one instance at a time; a database whose tables are newer than the server refuses the start and is not changed.
 
 An instance is ready only while the database and the bucket answer.
@@ -140,10 +165,12 @@ The commands that work on a stopped server take its configuration, `--server-con
 | verify the audit trails apart            | `host audit copy --out <DIRECTORY>`, then the server's `audit verify` on the copy   |
 | rotate an evidence store's cursor root   | `evidence rotate-cursor-root --store decisions` or `events`, every instance stopped |
 
-`host backup`, `restore`, `migrate plan` and the other commands that read or write a volume answer `storage_backend_unsupported`.
+Given with `--volume` too, they still act on the database: the server reads no volume.
+`host backup`, `restore`, `migrate`, `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
 
 A Data Plane reaches the instances of its Control Plane at the endpoints its configuration names, `host.coordinator_endpoints`, or `PERMGUARD_HOST_COORDINATOR_ENDPOINTS`: one line `<host_id> <endpoint> ...` per Control Plane, each endpoint `https://<host>:<port>`.
 A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; whichever answers proves the same pinned identity.
+An endpoint where another Host answers is not passed over: the session is refused, and the refusal names that endpoint as one that did not prove the Control Plane's identity, so the entry is corrected or removed.
 
 ## host status and config
 
@@ -281,6 +308,7 @@ permguard host members control release [OPTIONS] --reason <REASON>
 | `--pin-fingerprint <FP>`           | `join`: the coordinator's epoch-1 fingerprint received out of band              |
 | `--name <NAME>`, `--group <GROUP>` | the member's name, `a-z`, `0-9`, `-`, `_`, `.`; a group, repeated for several   |
 | `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                      |
+| `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it      |
 | `--assurance-result <FILE>`        | `approve`: a closed JSON `AssuranceOffer` file                                  |
 | `--expected-revision <N>`          | the membership revision the operator read                                       |
 | `--reason <REASON>`                | the accountable reason for the transition                                       |
@@ -300,8 +328,15 @@ permguard host members control replace --invitation new-coordinator.json --pin-f
 
 Without `--pin-fingerprint`, `join` and `control replace` require an exact local pin for the coordinator's URL and Host id: see `host identity pin add`.
 
+A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 372237 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
+`invite create`, `join`, `control replace` and `approve` refuse a smaller one, exit `64`, naming the task, the value and that floor, before anything is signed.
+
 The tasks that mirror policies, ship decisions and events, import events and deliver zone keys are of the `control` kind: a member holds them with one coordinator, under the same Authority Plane, and a join that would add a second is refused `membership_conflict`.
 `control replace` checks the new invitation first, waits until every stream has shipped, revokes the coordinator in force and joins the new one; one that cannot ship in time is refused `control_not_drained` and changes nothing.
+
+On a member, `list` and `get` show each task of a live membership in `task_leases`, as the last lease this Host kept for it stands, with `lease_expires_at` and `grace_until`.
+A task is `unleased` until a session leases it, `live` while its lease runs, `grace` once the lease expired and until the offline grace the coordinator signed (`offline_grace_seconds`) ends, then `offline`.
+What an `offline` `policy.mirror` task mirrors is not served, and `host status` names every required task that is `offline` under `degraded` until a session leases it again.
 
 A Host started with `PERMGUARD_HOST_JOIN_INVITATION_FILE` and `PERMGUARD_HOST_JOIN_PIN_FINGERPRINT` joins on its own when it starts, with `PERMGUARD_HOST_JOIN_NAME` and `PERMGUARD_HOST_JOIN_GROUPS` when the invitation leaves them open.
 The pinned fingerprint proves the coordinator's identity, and the Host listeners' TLS still has to hold beneath it: each Host checks the other's certificate.
@@ -339,7 +374,7 @@ permguard host keys bundle export [OPTIONS] --resource <RESOURCE> --out <FILE>
 | Command         | What it does                                                                                         |
 | --------------- | ---------------------------------------------------------------------------------------------------- |
 | `list`          | lists the key rings the Host composes, with their epochs and key counts                              |
-| `show`          | prints one ring's public keys, epoch and binding                                                     |
+| `show`          | prints one ring's public keys, epoch and binding, and beside them where each key stands              |
 | `rotate`        | rotates a ring: its next key is prepublished, then activated                                         |
 | `revoke plan`   | plans a key's revocation, a terminal compromise transition, and writes its private confirmation file |
 | `revoke run`    | runs a planned key revocation                                                                        |
@@ -361,6 +396,11 @@ permguard host keys bundle export --resource plane/control/zone/z1 --out bundle.
 ```
 
 The bundle is the shape `ledgers import --bundle` and `backup verify --bundle` read.
+
+`show` prints the published set as a peer reads it, its `keys` carrying no state, and beside it `states`, read under `keys.read`.
+`states` lists each key `prepublished`, `active`, `retired-public` or `revoked` with when it changed, and for a prepublished key `due_at`, when it falls due to take over; archived keys are counted.
+On `host.operations` and `control.attest`, a prepublished key past `due_at` waits until every active membership pins its epoch: `held_activation` names the epoch and the memberships it waits for, as `host status` does under `degraded`.
+A caller without `keys.read` gets the published set alone, `states` `null`, and a warning.
 
 ## host audit
 
@@ -476,6 +516,9 @@ permguard host backup finalize --backup-token-file backup.token --snapshot-id sn
 
 `--backup-token-file` is the file `prepare` wrote, not `--token-file`, the bearer the command line authenticates with.
 
+A prepared backup never holds a credential's cut-off: revoking a token, deleting an access key, suspending or deleting an account and changing its scopes still apply.
+One that does makes `finalize` refuse the backup and abort it, since its snapshot may not hold the cut-off: prepare it again.
+
 ## host holds
 
 Legal and incident holds that keep a ledger, or every ledger of a zone, from garbage collection; offline, on a stopped server's volume.
@@ -484,6 +527,7 @@ Legal and incident holds that keep a ledger, or every ledger of a zone, from gar
 permguard host holds add [OPTIONS] --resource <RESOURCE> --owner <OWNER> --reason <REASON> <--expires-at <INSTANT>|--review-at <INSTANT>>
 permguard host holds list [OPTIONS]
 permguard host holds release [OPTIONS] <ID>
+permguard host holds verify [OPTIONS]
 ```
 
 | Flag                     | Meaning                                                                              |
@@ -500,6 +544,7 @@ permguard host holds list --volume ./volume
 ```
 
 `list` shows each hold as `active`, `review_due` or `expired`; `release` returns what it kept to the garbage collection's rules.
+A hold removed or changed outside `add` and `release`, as its index and the security trail recorded it, makes `list` refuse naming it, exit `65`, and the garbage collection keep everything; `verify` names every such hold and exits `2`.
 
 ## backup verify
 
@@ -542,6 +587,8 @@ permguard restore run --volume /var/lib/permguard --mode dr --confirm-file resto
 ```
 
 `plan` proves the fence, scans the volume and opens its keys; `run` is refused when the volume or its claim moved since, or when its `--mode` is not the plan's.
+A server started on the volume after the plan, or an offline command that opened its identity, moves it: raise the claim again with `volume claim` and plan again.
+A `dr` restore revokes every key of `authority.tokens`: the Host lost may have issued tokens, or revoked some, after the snapshot, so every access token issued before the restore is refused and clients obtain new ones with their access keys.
 
 ## migrate
 

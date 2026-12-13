@@ -3332,6 +3332,7 @@ dependencies = [
  "anyhow",
  "permguard-core",
  "rustls",
+ "x509-parser",
 ]
 
 [[package]]

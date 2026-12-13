@@ -16,6 +16,7 @@ fn parsed(base: &str) -> serde_json::Value {
     serde_json::to_value(document(
         base,
         "test-store",
+        crate::arrivals::Arrivals::default().max_wait_ms(),
         permguard_core::stages::Describer::detached("control-plane")
             .header(permguard_core::domains::interface::DECISIONS_NATIVE_V1)
             .expect("served"),

@@ -70,7 +70,8 @@ pub(crate) fn build(settings: &TlsSettings) -> Result<Built> {
     let mut config = match settings.client_ca() {
         Some(client_ca) => {
             let mut roots = RootCertStore::empty();
-            for certificate in load_certificates(client_ca)? {
+            let authorities = load_certificates(client_ca)?;
+            for certificate in authorities.iter().cloned() {
                 roots.add(certificate).with_context(|| {
                     format!("adding {} to the client authorities", client_ca.display())
                 })?;
@@ -82,7 +83,13 @@ pub(crate) fn build(settings: &TlsSettings) -> Result<Built> {
             );
 
             if let Some(path) = settings.crl() {
-                let revoked = load_revocations(path)?;
+                let revoked = permguard_tls::load_revocations_signed_by(path, &authorities)
+                    .with_context(|| {
+                        format!(
+                            "checking the revocation list against {}",
+                            client_ca.display()
+                        )
+                    })?;
 
                 // See the crate documentation: the client certificate is checked, the authority
                 // above it is trusted by configuration rather than by a list.

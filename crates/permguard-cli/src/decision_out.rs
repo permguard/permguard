@@ -234,6 +234,10 @@ impl Report for DecisionsReport {
             for note in &verified.notes {
                 writeln!(out, "  {} {note}", style::dim("note       "))?;
             }
+            // Held twice, said and not dropped (BUG-0408).
+            for duplicate in &verified.duplicated {
+                writeln!(out, "  {} {duplicate}", style::dim("duplicate  "))?;
+            }
         }
 
         writeln!(out)?;
@@ -266,7 +270,7 @@ impl Report for DecisionsReport {
 pub struct DecisionReport {
     /// The record, verbatim: what the producer signed, not a rendering of it.
     pub record: Value,
-    /// The keys its run's marker names, when the read held the marker (BUG-0344).
+    /// The keys its governing marker names, when the read held the marker (BUG-0344).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<crate::decisions::RunKeys>,
 }
@@ -596,6 +600,116 @@ mod tests {
         named.render_terminal(&mut out).expect("renders");
         let text = String::from_utf8_lossy(&out);
         assert!(text.contains("lab-a") && !text.contains("by pdp"), "{text}");
+    }
+
+    /// BUG-0344: `decisions list` and `get` name, beside each decision, the keys of the marker
+    /// that governs it, the last of its run at or before it, in the terminal and in JSON: a run
+    /// marked again under another key names each decision by its own, and a run marked before
+    /// fingerprints by its version alone.
+    #[test]
+    fn a_decision_is_named_by_the_keys_of_its_governing_marker() {
+        let marker = |run: &str, seq: u64, fingerprint: Option<&str>| {
+            let mut marker = json!({
+                "kind": "marker", "seq": seq, "stream": {"id": "01".repeat(16), "instance": run},
+                "commitments": {"alg": "HMAC-SHA256", "key_version": "v1"},
+            });
+            if let Some(fingerprint) = fingerprint {
+                marker["commitments"]["key_fingerprint"] = json!(format!("c{fingerprint}"));
+                marker["pseudonyms"] = json!({
+                    "alg": "HMAC-SHA256", "key_version": "v1",
+                    "key_fingerprint": format!("p{fingerprint}"),
+                });
+            }
+            marker
+        };
+        let decision = |run: &str, seq: u64| {
+            json!({
+                "kind": "decision", "seq": seq, "at": "2026-11-15T10:00:00Z", "decision": true,
+                "stream": {"id": "01".repeat(16), "instance": run},
+                "subject": {"type": "User", "id": "v1:9f2c"}, "action": {"name": "read"},
+                "resource": {"type": "Doc", "id": "d"}, "store": {"commit": "sha256:aa"},
+                "policies": [], "id": format!("{run}-{seq}"), "latency_us": 3,
+            })
+        };
+        let records = vec![
+            marker("run-1", 1, Some("1")),
+            decision("run-1", 2),
+            marker("run-1", 3, Some("2")),
+            decision("run-1", 4),
+            marker("run-0", 1, None),
+            decision("run-0", 2),
+        ];
+        let report = crate::decisions::report(
+            &permguard_client::decisions::ReadScope::Tenant {
+                zone: "z".to_owned(),
+                ledger: "l".to_owned(),
+            },
+            crate::decisions::Page {
+                records: records.clone(),
+                ..Default::default()
+            },
+            &crate::decisions::Filter::default(),
+            None,
+        );
+        let named = |at: usize| {
+            let keys = report.decisions[at].keys.clone().expect("named");
+            (
+                keys.commitments.and_then(|key| key.fingerprint),
+                keys.pseudonyms.map(|key| (key.version, key.fingerprint)),
+            )
+        };
+        assert_eq!(
+            named(0),
+            (
+                Some("c1".to_owned()),
+                Some(("v1".to_owned(), Some("p1".to_owned())))
+            )
+        );
+        assert_eq!(
+            named(1),
+            (
+                Some("c2".to_owned()),
+                Some(("v1".to_owned(), Some("p2".to_owned())))
+            ),
+            "marked again: the later marker governs what follows it only"
+        );
+        assert_eq!(named(2), (None, None), "a marker written before");
+
+        let json = serde_json::to_value(&report).expect("JSON");
+        assert_eq!(
+            json["decisions"][1]["keys"]["pseudonyms"],
+            json!({"version": "v1", "fingerprint": "p2"})
+        );
+        assert_eq!(
+            json["decisions"][1]["keys"]["commitments"],
+            json!({"version": "v1", "fingerprint": "c2"})
+        );
+        assert_eq!(
+            json["decisions"][2]["keys"]["commitments"],
+            json!({"version": "v1"})
+        );
+        let text = terminal(&report);
+        assert!(text.contains("pseudonym key  v1 p1"), "{text}");
+        assert!(text.contains("commitment key v1 c2"), "{text}");
+
+        // `get`: the markers read on the way govern the decision found.
+        let mut keys = crate::decisions::MarkerKeys::default();
+        keys.extend(&records[..2]);
+        keys.extend(&records[2..]);
+        let got = DecisionReport {
+            record: records[3].clone(),
+            keys: keys.governing(&records[3]),
+        };
+        let json = serde_json::to_value(&got).expect("JSON");
+        assert_eq!(json["keys"]["pseudonyms"]["fingerprint"], "p2");
+        assert_eq!(json["record"]["id"], "run-1-4");
+        let text = terminal(&got);
+        assert!(text.contains("pseudonym key  v1 p2"), "{text}");
+        assert!(!text.contains("p1"), "{text}");
+        assert!(
+            keys.governing(&decision("run-9", 2)).is_none(),
+            "no marker read, none named"
+        );
     }
 
     /// A record's outcome is its `outcome`, and a record written before the member existed reads

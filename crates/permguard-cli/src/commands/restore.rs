@@ -98,6 +98,9 @@ struct RestoreReport {
     /// What a `dr` restore did to the producer runs (WP-7.7).
     #[serde(skip_serializing_if = "Option::is_none")]
     streams: Option<StreamsReport>,
+    /// The `authority.tokens` keys a `dr` restore revoked (BUG-0400).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_keys_revoked: Option<Vec<String>>,
 }
 
 /// The producer runs a `dr` restore rolled over, and the forked streams it left to their operator.
@@ -125,6 +128,21 @@ impl Report for RestoreReport {
             for forked in &streams.forked {
                 writeln!(out, "left forked       {forked}")?;
             }
+            writeln!(out)?;
+        }
+        if let Some(revoked) = self
+            .token_keys_revoked
+            .as_ref()
+            .filter(|kids| !kids.is_empty())
+        {
+            for kid in revoked {
+                writeln!(out, "revoked           {kid}")?;
+            }
+            writeln!(
+                out,
+                "Every access token issued before the restore is refused: clients obtain new ones \
+                 with their access keys, as the snapshot holds them."
+            )?;
             writeln!(out)?;
         }
         writeln!(
@@ -195,13 +213,21 @@ pub(super) fn unhex16(text: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-/// What the plan stores for the run to read back: `<mode>\n<volume_id>\n<previous boot id>`.
-fn stored_target(mode: Mode, volume: &Volume, previous_boot_id: &[u8; 16]) -> String {
+/// What the plan stores for the run to read back:
+/// `<mode>\n<volume_id>\n<previous boot id>\n<the plan's boot id>`, the last the `BOOT` the plan's
+/// own open of the identity recorded, which the run finds on the volume when nothing opened it since.
+fn stored_target(
+    mode: Mode,
+    volume: &Volume,
+    previous_boot_id: &[u8; 16],
+    planned_boot_id: &[u8; 16],
+) -> String {
     format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         mode.as_str(),
         volume.id_hex(),
-        hex(previous_boot_id)
+        hex(previous_boot_id),
+        hex(planned_boot_id)
     )
 }
 
@@ -354,7 +380,7 @@ fn plan(
         Issue {
             kind: RESTORE,
             internal: RESTORE,
-            stored_target: stored_target(mode, &held, &boot.boot_id),
+            stored_target: stored_target(mode, &held, &boot.boot_id, &opened.boot_id()),
             target: held.id_hex(),
             revision: held.generation(),
             parameters: &[
@@ -443,6 +469,9 @@ fn run(
     not_restored(&held, mode)?;
     // The scan before anything writes: opening the identity, the journal or the plans store does.
     scan(&held, trace)?;
+    // The `BOOT` on the volume before this run's open of the identity records its own: the plan's,
+    // unless a start or an offline open came since (BUG-0402).
+    let found_boot = restore::previous_boot(&held).map_err(Failure::unavailable)?;
     let receipt = crate::confirm::read_bytes(
         confirm_file,
         "restore receipt",
@@ -456,6 +485,9 @@ fn run(
         config.time_max_clock_skew(),
     ));
     let mut opened = open_identity(&held, server_config)?;
+    if let Some(found) = &found_boot {
+        restore::put_back_boot(&held, found).map_err(Failure::unavailable)?;
+    }
     if mode == Mode::Clone {
         let suite = permguard_host::identity::suite_of(&held)
             .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
@@ -489,6 +521,7 @@ fn run(
         &replay,
         &planner,
         &receipt,
+        opened.host_id(),
         now,
         &permguard_host::api::plans::Standing::offline(),
     )
@@ -505,13 +538,19 @@ fn run(
         return Err(Failure::usage("--confirm-file is not a restore's receipt"));
     }
     let mut bound = plan.target.split('\n');
-    let (Some(planned), Some(volume_id), Some(previous), None) =
-        (bound.next(), bound.next(), bound.next(), bound.next())
+    let (Some(planned), Some(volume_id), Some(previous), Some(plan_boot), None) = (
+        bound.next(),
+        bound.next(),
+        bound.next(),
+        bound.next(),
+        bound.next(),
+    ) else {
+        return Err(Failure::usage("--confirm-file is not a restore's receipt"));
+    };
+    let (Some(previous_boot_id), Some(plan_boot_id)) = (unhex16(previous), unhex16(plan_boot))
     else {
         return Err(Failure::usage("--confirm-file is not a restore's receipt"));
     };
-    let previous_boot_id = unhex16(previous)
-        .ok_or_else(|| Failure::usage("--confirm-file is not a restore's receipt"))?;
     if planned != mode.as_str() {
         return Err(Failure::usage(format!(
             "the plan restores in `{planned}` mode, not `{}`",
@@ -529,6 +568,15 @@ fn run(
             held.generation()
         )));
     }
+    // The fence the plan proved holds only while no one opened the volume under its claim since:
+    // a start, or an offline open, recorded another `BOOT`, as `restore plan` would refuse.
+    if found_boot.map(|boot| boot.boot_id) != Some(plan_boot_id) {
+        return Err(Failure::usage(format!(
+            "a start or an offline open recorded a boot on the volume under the claim generation \
+             {} since the plan: raise it again with `volume claim` and plan again",
+            held.generation()
+        )));
+    }
     // Every ring the server composes, through the configured custody, before anything changes:
     // the restore verifies its keys first.
     let rings = permguard_offline::volume::rings(
@@ -540,6 +588,10 @@ fn run(
         Arc::clone(&time),
     )
     .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
+    // A revocation an earlier run stopped inside is finished or undone before this one revokes.
+    mutations
+        .recover(&permguard_host::keys::ring::Rings(&rings))
+        .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
 
     let plan_id =
         unhex16(&plan.plan_id).ok_or_else(|| Failure::internal("the plan's id is not 16 bytes"))?;
@@ -572,6 +624,12 @@ fn run(
         Mode::Dr => Some(roll_over_streams(&held, &opened, &rings, &time)?),
         Mode::Forensic | Mode::Clone => None,
     };
+    // The token keys too, before the marker: a crash between leaves the run to be done again,
+    // which revokes the key the first run made active, one that never signed.
+    let token_keys_revoked = match mode {
+        Mode::Dr => Some(revoke_token_keys(&mutations, &rings)?),
+        Mode::Forensic | Mode::Clone => None,
+    };
     let reset = match mode {
         // The marker is the rest of the transition, so it comes next: a crash before the plan is
         // spent leaves the marker, which refuses a second run and, for `forensic`, every start.
@@ -598,8 +656,9 @@ fn run(
             generation: held.generation(),
             previous_boot_id: hex(&previous_boot_id),
             plan_id: plan.plan_id.clone(),
-            reset: reset.as_ref().map(reset_report),
+            reset: reset.as_ref().map(|done| reset_report(done, &rings)),
             streams,
+            token_keys_revoked,
         },
         globals.output,
         trace,
@@ -622,6 +681,67 @@ fn rolled_over() -> [permguard_stream::engine::Descriptor; 2] {
 /// at its snapshot's last durable record and its successor opens under the boot id the restore's
 /// identity open recorded. Every producer directory is read first: one of a stream this restore
 /// does not know refuses it, nothing written.
+/// Revokes every published key of `authority.tokens` in a `dr` restore (BUG-0400). The Host lost
+/// may have issued tokens after the snapshot, and revoked some, that the restored Authority does
+/// not know: neither can be revoked, or refused, one by one, so every token a key of the ring
+/// signed is refused. The prepublished key goes too, which the Host lost may have activated and
+/// signed with; the active one last, replaced by a key generated now. Answers the kids revoked.
+fn revoke_token_keys(
+    mutations: &Mutations,
+    rings: &[Arc<permguard_host::keys::ring::Ring>],
+) -> Result<Vec<String>, Failure> {
+    use permguard_host::keys::record::State;
+    use permguard_host::keys::ring::{AUDIT_REVOKED, AUTHORITY_TOKENS, DOMAIN, REVOKE_RUN};
+    use permguard_host::operations::mutation::{Applied, Begin, Failure as Refused};
+
+    let Some(ring) = rings.iter().find(|ring| ring.id() == AUTHORITY_TOKENS) else {
+        return Ok(Vec::new());
+    };
+    let view = ring
+        .view()
+        .map_err(|error| Failure::unavailable(format!("reading `{AUTHORITY_TOKENS}`: {error}")))?;
+    let mut published: Vec<_> = view
+        .keys
+        .into_iter()
+        .filter(|key| key.state.is_published())
+        .collect();
+    published.sort_by_key(|key| key.state == State::Active);
+    let mut revoked = Vec::with_capacity(published.len());
+    for key in published {
+        let target = Some(key.kid.clone());
+        mutations
+            .run(
+                Begin {
+                    domain: DOMAIN,
+                    operation: REVOKE_RUN,
+                    action: AUDIT_REVOKED,
+                    initiator: Initiator::System(INITIATOR.to_owned()),
+                    request: None,
+                    target: target.clone(),
+                },
+                |applying| {
+                    let transition = ring
+                        .revoke(
+                            applying,
+                            &key.kid,
+                            "a dr restore: the Host lost may have signed tokens after the snapshot",
+                            None,
+                            ring.epoch(),
+                        )
+                        .map_err(|error| Refused::Refused(error.to_string()))?;
+                    Ok(Applied {
+                        revision: transition.epoch,
+                        target: target.clone(),
+                        value: (),
+                    })
+                },
+            )
+            .map_err(|error| Failure::unavailable(format!("revoking `{}`: {error}", key.kid)))?;
+        revoked.push(key.kid);
+    }
+    Ok(revoked)
+}
+
 fn roll_over_streams(
     held: &Volume,
     opened: &permguard_host::identity::Identity,

@@ -657,6 +657,9 @@
           "instance": {
             "type": "string",
             "description": "One continuous incarnation."
+          },
+          "carried_from": {
+            "$ref": "#/components/schemas/CarriedFrom"
           }
         },
         "required": [
@@ -1114,7 +1117,7 @@
           "max_wait_ms": {
             "type": "integer",
             "minimum": 0,
-            "description": "The longest a tail waits for its next event, in milliseconds; present once the wait is served."
+            "description": "The longest a tail waits for its next event, in milliseconds: 25 s at most, and 5 s under the surface's `limits.request_timeout`, so a wait ends in an answer; present once the wait is served."
           }
         },
         "required": [
@@ -1389,6 +1392,28 @@
             "description": "`sha256:` and the 64 lowercase hex characters of the SHA-256 of the list token's bytes."
           }
         },
+        "x-grpc-message": null,
+        "x-grpc-note": "Part of the event record, which gRPC carries as JSON bytes (never re-encoded as protobuf, so the digests hold): an element of `records` in permguard.control.v1.IngestBatchRequest, permguard.control.v1.ListRecordsResponse and the `record` of permguard.control.v1.GetRecordResponse."
+      },
+      "CarriedFrom": {
+        "type": "object",
+        "description": "Where a record carried into another incarnation was first written: present only on such a copy, its ids and body unchanged. The tenant view reads the record once, where it was first written when the server holds that place.",
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "The incarnation the record was first written in."
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its sequence there."
+          }
+        },
+        "required": [
+          "instance",
+          "seq"
+        ],
+        "additionalProperties": false,
         "x-grpc-message": null,
         "x-grpc-note": "Part of the event record, which gRPC carries as JSON bytes (never re-encoded as protobuf, so the digests hold): an element of `records` in permguard.control.v1.IngestBatchRequest, permguard.control.v1.ListRecordsResponse and the `record` of permguard.control.v1.GetRecordResponse."
       }

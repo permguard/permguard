@@ -870,6 +870,39 @@ fn a_task_refuses_a_zero_concurrency_or_rate() {
         let refused = task(edit).check().expect_err(limit).0;
         assert!(refused.contains(limit), "{limit}: {refused}");
     }
+    // BUG-0361: every limit up to `MAX_BOUND`, which the record carries, and none above it.
+    let widest = task(|limits| {
+        *limits = Limits {
+            max_body_bytes: MAX_BOUND,
+            max_concurrency: MAX_BOUND,
+            max_rate_per_minute: MAX_BOUND,
+            max_batch_records: MAX_BOUND,
+            retention_seconds: MAX_BOUND,
+        }
+    });
+    widest.check().expect("the widest limits");
+    widest.limits.value().expect("encodes");
+    let beyond: [Zeroed<Limits>; 5] = [
+        ("max_body_bytes", |limits| {
+            limits.max_body_bytes = MAX_BOUND + 1
+        }),
+        ("max_concurrency", |limits| {
+            limits.max_concurrency = MAX_BOUND + 1
+        }),
+        ("max_rate_per_minute", |limits| {
+            limits.max_rate_per_minute = u64::MAX
+        }),
+        ("max_batch_records", |limits| {
+            limits.max_batch_records = MAX_BOUND + 1
+        }),
+        ("retention_seconds", |limits| {
+            limits.retention_seconds = MAX_BOUND + 1
+        }),
+    ];
+    for (limit, edit) in beyond {
+        let refused = task(edit).check().expect_err(limit).0;
+        assert!(refused.contains(limit), "{limit}: {refused}");
+    }
 }
 
 /// BUG-0093: no bound of a lease policy is zero, each named in its refusal, so a manifest read
@@ -901,6 +934,18 @@ fn a_lease_policy_refuses_every_zero_bound() {
             LeasePolicy::read(zero.value().expect("encodes")).is_err(),
             "{bound}: read back"
         );
+        // BUG-0361: and none above what the manifest carries.
+        let mut beyond = policy();
+        let raised = match bound {
+            "max_session_seconds" => &mut beyond.max_session_seconds,
+            "offline_grace_seconds" => &mut beyond.offline_grace_seconds,
+            "clock_skew_seconds" => &mut beyond.clock_skew_seconds,
+            "dormant_after_seconds" => &mut beyond.dormant_after_seconds,
+            _ => &mut beyond.revoke_after_seconds,
+        };
+        *raised = MAX_BOUND + 1;
+        let refused = beyond.check().expect_err(bound).0;
+        assert!(refused.contains(bound), "{bound}: {refused}");
     }
 }
 

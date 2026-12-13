@@ -267,6 +267,8 @@ struct Bench {
     authority: Authority,
     accounts: Arc<Pausing>,
     tokens: Arc<FileTokens>,
+    /// Held while the backend does not answer, as the composition holds it (BUG-0383).
+    outage: permguard_host::backend::Outage,
     root: std::path::PathBuf,
 }
 
@@ -336,10 +338,12 @@ fn bench_under(tag: &str, profile: AssuranceProfile) -> Bench {
         plane_operations: [EDGE_READ, EDGE_WRITE].map(str::to_owned).into(),
     })
     .expect("the Authority is made");
+    let outage = permguard_host::backend::Outage::default();
     Bench {
-        authority,
+        authority: authority.with_outage(outage.clone()),
         accounts,
         tokens,
+        outage,
         root,
     }
 }
@@ -551,6 +555,30 @@ fn the_bench_issues_a_token_and_a_suspension_suspends_it() {
     let held = bench.accounts.get("billing").expect("read").expect("held");
     assert_eq!(held.status, Status::Suspended);
     assert_eq!(tokens::DOMAIN, "authority.tokens");
+}
+
+/// BUG-0383: while the database or the bucket does not answer, no token is issued, refused
+/// `unavailable` before the client is even authenticated; once both answer, it is issued.
+#[test]
+fn no_token_is_issued_while_the_backend_does_not_answer() {
+    let bench = bench("outage");
+    let (access_key, secret) = account_with_key(&bench, "billing", 1);
+    bench.outage.hold("S3: connection refused".to_owned());
+    let refused = bench
+        .authority
+        .issue_token(&request(&access_key, &secret), "192.0.2.1");
+    let Err(TokenRefusal::Unavailable(detail)) = refused else {
+        panic!("refused as unavailable, not {refused:?}");
+    };
+    assert!(detail.contains("S3: connection refused"), "{detail}");
+    assert_eq!(valid_tokens(&bench, "billing"), 0);
+
+    bench.outage.release();
+    bench
+        .authority
+        .issue_token(&request(&access_key, &secret), "192.0.2.1")
+        .expect("issued once the backend answers");
+    assert_eq!(valid_tokens(&bench, "billing"), 1);
 }
 
 /// Iteration 06, D16 and D17: a token asked over a connection presenting a client certificate is

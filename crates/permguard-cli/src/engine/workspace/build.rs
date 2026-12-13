@@ -8,7 +8,7 @@
 //! identity through the cascade, and builds the trees. Duplicates are
 //! ambiguity and reject, naming every path involved.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_objects::digest::Digest;
 use permguard_objects::manifest::Manifest;
@@ -170,6 +170,7 @@ pub(crate) fn build_snapshot(
             ids_seen: &mut ids_seen,
             aliases_seen: &mut aliases_seen,
             artifact_files: BTreeMap::new(),
+            refused_artifacts: BTreeSet::new(),
             policy_sources: Vec::new(),
             artifacts: BTreeMap::new(),
             problems: &mut problems,
@@ -189,6 +190,10 @@ pub(crate) fn build_snapshot(
         // Cardinality and requirement, from the registry rather than from a rule written here: an
         // author cannot redefine either, and a walker that decided them would be a second opinion
         // about what a partition holds.
+        // A required artifact missing, or refused by its own check, is a problem listed beside the
+        // others rather than the one refusal the build stops at, and "none" is said only when no
+        // file of it is there (BUG-0376).
+        let mut incomplete = false;
         for (artifact, required) in &declared {
             let held = context
                 .artifact_files
@@ -196,10 +201,14 @@ pub(crate) fn build_snapshot(
                 .map(Vec::len)
                 .unwrap_or_default();
             if *required && held == 0 {
-                return Err(err(format!(
-                    "the partition `{partition_name}` declares `{}` and the sources hold none",
-                    artifact.name()
-                )));
+                incomplete = true;
+                if !context.refused_artifacts.contains(artifact.name()) {
+                    context.problems.push(format!(
+                        "the partition `{partition_name}` declares `{}` and the sources hold none",
+                        artifact.name()
+                    ));
+                }
+                continue;
             }
             if held > 1
                 && !matches!(
@@ -232,14 +241,18 @@ pub(crate) fn build_snapshot(
         // lowers its policies against an action schema *and* an event schema *and* its macros, and
         // a check handed one of the four would be checking something the plane will not serve.
         let artifacts = std::mem::take(&mut context.artifacts);
-        if let Err(error) = plugin.validate_bundle(partition_name, &named, &artifacts, partition) {
+        if incomplete {
+            // The set-level check of a bundle without its required artifact would only say again
+            // what is listed above.
+        } else if let Err(error) =
+            plugin.validate_bundle(partition_name, &named, &artifacts, partition)
+        {
             problems.push(error);
         } else {
             // The check push acceptance and every plane's load run, reported here where the
             // author can act on it: the same code, never refused at this end, since the profile
             // that refuses warnings is the deployment's.
-            let schema = permguard_languages::registry::schema_of(plugin, &artifacts);
-            for warning in plugin.set_warnings(&named, schema) {
+            for warning in plugin.bundle_warnings(&named, &artifacts) {
                 warnings.push(format!("partition `{partition_name}`: {warning}"));
             }
         }
@@ -331,6 +344,9 @@ struct PartitionContext<'a> {
     aliases_seen: &'a mut BTreeMap<String, String>,
     /// The files of each registered artifact type, for the cardinality check after the walk.
     artifact_files: BTreeMap<&'static str, Vec<String>>,
+    /// The artifact types a file was present for and refused by its own check, which is listed
+    /// as a problem: the sources hold one, and it is that refusal the author reads (BUG-0376).
+    refused_artifacts: BTreeSet<&'static str>,
     /// Every policy's `(source file, verbatim bytes)`, for the set-level semantic check.
     policy_sources: Vec<(String, Vec<u8>)>,
     /// The bundle the set-level check is run against.
@@ -440,7 +456,7 @@ fn build_directory(
                          entry `{entry}` hides it: a hidden policy is one nobody enforces, so \
                          anchor the entry to the root (`/{}`), move the file, or remove it",
                         context.partition,
-                        entry.trim_start_matches('/')
+                        at_any_depth(entry).trim_start_matches('/')
                     ));
                 }
             }
@@ -528,6 +544,7 @@ fn build_directory(
             if let Err(error) = permguard_languages::registry::validate_artifact(artifact, &source)
             {
                 context.problems.push(format!("{child_fs}: {error}"));
+                context.refused_artifacts.insert(artifact.name());
                 continue;
             }
             context
@@ -782,8 +799,25 @@ fn readable_under(context: &PartitionContext<'_>, path: &str, is_dir: bool) -> R
 /// Whether `entry` is a name entry, matching at any depth, rather than a path anchored to the
 /// workspace root.
 fn name_entry(entry: &str) -> bool {
+    let entry = at_any_depth(entry);
     let entry = entry.strip_suffix('/').unwrap_or(entry);
     !entry.starts_with('/') && !entry.contains('/')
+}
+
+/// An entry with its leading `**/` dropped when a name follows it: `.gitignore` reads `**/x` as
+/// `x`, at any depth, so `**/tests` and `**/*.cedar` are the name entries `tests` and `*.cedar`,
+/// and meet their guard (BUG-0374). Any other entry is returned as it is.
+fn at_any_depth(entry: &str) -> &str {
+    let mut rest = entry;
+    while let Some(after) = rest.strip_prefix("**/") {
+        rest = after;
+    }
+    let name = rest.strip_suffix('/').unwrap_or(rest);
+    if name.is_empty() || name.contains('/') || name == "**" {
+        entry
+    } else {
+        rest
+    }
 }
 
 /// Whether `.permguardignore` excuses this path.
@@ -808,9 +842,10 @@ pub(crate) fn hiding_entry<'a>(ignores: &'a [String], path: &str, is_dir: bool) 
     ignores
         .iter()
         .find(|entry| {
+            let entry = at_any_depth(entry);
             let (entry, folder_only) = match entry.strip_suffix('/') {
                 Some(folder) => (folder, true),
-                None => (entry.as_str(), false),
+                None => (entry, false),
             };
             let (entry, anchored) = match entry.strip_prefix('/') {
                 Some(rooted) => (rooted, true),
@@ -1069,6 +1104,36 @@ mod ignore_tests {
         assert!(!super::name_entry("/tests/"));
         assert!(!super::name_entry("cedar/doc"));
         assert!(super::name_entry("tests/"));
+    }
+
+    /// BUG-0374: `**/` before a name reads as the name, at any depth, as `.gitignore` reads it,
+    /// so the entry is a name entry and meets the guard that keeps a partition's policies.
+    #[test]
+    fn a_name_after_any_depth_is_a_name_entry() {
+        for entry in ["**/tests", "**/tests/", "**/*.cedar", "**/**/tests"] {
+            assert!(super::name_entry(entry), "{entry}");
+        }
+        for entry in ["**/cedar/tests", "/**/tests", "cedar/**/tests"] {
+            assert!(!super::name_entry(entry), "{entry}");
+        }
+        let same =
+            |entry: &str, path: &str, is_dir: bool| ignored(&entries(&[entry]), path, is_dir);
+        for (path, is_dir) in [
+            ("cedar/tests", true),
+            ("cedar/tests/t.cedar", false),
+            ("tests", true),
+            ("cedar/test", true),
+        ] {
+            assert_eq!(
+                same("**/tests", path, is_dir),
+                same("tests", path, is_dir),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            same("**/*.cedar", "cedar/documents.cedar", false),
+            same("*.cedar", "cedar/documents.cedar", false)
+        );
     }
 }
 

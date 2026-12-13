@@ -162,6 +162,9 @@ pub struct CatalogFacade {
     /// What exports a zone or a ledger (WP-7.10); `None` when the Host composes no
     /// `host.operations` signer, and then every export is refused `unavailable`.
     pub exports: Option<Arc<exports::Exports>>,
+    /// Every ledger's store, from which a re-homed ledger its re-home has not filled is told
+    /// (BUG-0390); `None` in a composition that holds no ledger, where none can be.
+    pub ledgers: Option<Arc<dyn crate::store::Ledgers>>,
 }
 
 /// The domain of the catalog's mutations (WP-7.3a): what recovery asks of zones and ledgers.
@@ -224,6 +227,24 @@ pub struct Change<'a> {
     pub request_id: &'a str,
     pub request: serde_json::Value,
     pub name: Option<&'a str>,
+    /// The part of a request that makes several changes, a re-home's ledger by its index: the
+    /// journal keys it `{request_id}`, `PART`, `{index}`, which no caller's `request_id` can be.
+    pub part: Option<usize>,
+}
+
+/// What joins a request id and its part in the journal's key: a control character, which
+/// `CatalogFacade::begin` refuses in every `request_id` a caller names, so a part of one request
+/// is never another caller's change (BUG-0349).
+const PART: char = '\u{1f}';
+
+impl Change<'_> {
+    /// The key the journal holds this change under.
+    fn journal_key(&self) -> String {
+        match self.part {
+            None => self.request_id.to_owned(),
+            Some(part) => format!("{}{PART}{part}", self.request_id),
+        }
+    }
 }
 
 /// The intent target of a catalog operation (WP-7.3a): a record by its ids, or, for a create
@@ -417,6 +438,25 @@ pub fn ledger_resource(zone_id: &str, ledger_id: &str) -> permguard_core::authz:
 }
 
 impl CatalogFacade {
+    /// `ledger` as `GetLedger` and `ListLedgers` answer it: without the operation that wrote it,
+    /// and `import_incomplete` when its re-home has not filled it (BUG-0390), from one read of its
+    /// roots. A store that cannot answer fails the read, never reads as a filled ledger.
+    pub(crate) fn answered(&self, ledger: Ledger) -> Result<Ledger, crate::refusal::Refusal> {
+        let mut ledger = ledger.public();
+        if let Some(ledgers) = &self.ledgers {
+            let store = ledgers.ledger(&ledger.zone_id, &ledger.id);
+            ledger.import_incomplete =
+                imports::incomplete(store.as_ref(), &ledger).map_err(|error| {
+                    ApiError::new(
+                        ErrorClass::Internal,
+                        codes::common::INTERNAL,
+                        format!("reading the ledger's roots: {error}"),
+                    )
+                })?;
+        }
+        Ok(ledger)
+    }
+
     /// The transaction and the start of one catalog mutation: refused before anything when the
     /// request id is empty or the Host composes no transaction. The request is bound to the
     /// operation and to the request as sent, so a retry is recognised before anything is
@@ -482,7 +522,7 @@ impl CatalogFacade {
                 action: mutation.action,
                 initiator: Initiator::Principal(principal.to_string()),
                 request: Some(RequestKey {
-                    request_id: change.request_id.to_owned(),
+                    request_id: change.journal_key(),
                     digest,
                 }),
                 target,
@@ -556,8 +596,11 @@ impl CatalogFacade {
                         target: Some(value.target()),
                         value,
                     }),
-                    // A write that failed may have landed: recovery asks the record.
-                    Err(error @ CatalogError::Backend { .. }) => Err(Failure::Indeterminate(error)),
+                    // A write that failed may have landed: recovery asks the record. One the
+                    // storage refused before writing did not, and is closed as failed (BUG-0345).
+                    Err(
+                        error @ (CatalogError::Backend { .. } | CatalogError::Unavailable { .. }),
+                    ) => Err(Failure::Indeterminate(error)),
                     Err(error) => Err(Failure::Refused(error)),
                 }
             },
@@ -722,25 +765,16 @@ impl CatalogFacade {
 impl CatalogFacade {
     /// Sets the holdings gauges from what the catalog actually holds — read
     /// back rather than incremented, so the gauges cannot drift from disk.
-    /// Called at composition and after every mutation; the catalog is local
-    /// and the counts are a directory listing.
+    /// Called at composition and after every mutation, so its cost is the
+    /// backend's one count, never a read per zone (BUG-0484).
     pub fn refresh_holdings(&self) {
         if !self.metrics.is_recording() {
             return;
         }
-        let Ok(zones) = self.catalog.list_zones() else {
+        let Ok((zones, ledgers)) = self.catalog.holdings() else {
             return;
         };
-        let ledgers = zones
-            .iter()
-            .map(|zone| {
-                self.catalog
-                    .list_ledgers(&Selector::Id(zone.id.clone()))
-                    .map(|list| list.len())
-                    .unwrap_or(0)
-            })
-            .sum::<usize>();
-        self.metrics.set(&ZONES, &[], zones.len() as f64);
+        self.metrics.set(&ZONES, &[], zones as f64);
         self.metrics.set(&LEDGERS, &[], ledgers as f64);
     }
 
@@ -850,6 +884,21 @@ pub(crate) fn api_error(error: CatalogError) -> ApiError {
                  expected: read it again and retry"
             ),
         ),
+        // Refused before anything was written (BUG-0345): a retry once space returns is served.
+        CatalogError::Refused { detail } => ApiError::new(
+            ErrorClass::Unavailable,
+            codes::common::UNAVAILABLE,
+            "the catalog's storage refused the write, below its floor or past its quota: nothing \
+             was changed",
+        )
+        .with_internal(detail.clone()),
+        // The database did not answer (BUG-0452): a retry later is served.
+        CatalogError::Unavailable { detail } => ApiError::new(
+            ErrorClass::Unavailable,
+            codes::common::UNAVAILABLE,
+            "the catalog store does not answer: retrying later is reasonable",
+        )
+        .with_internal(detail.clone()),
         CatalogError::Backend { detail } => {
             // The generic sentence is the wire's; the detail — which may name paths — is the log's.
             ApiError::new(

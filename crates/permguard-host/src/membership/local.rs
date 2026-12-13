@@ -63,6 +63,9 @@ pub const LOCAL_MAX_BODY_BYTES: u64 = 1024 * 1024;
 /// (BUG-0258).
 pub const LOCAL_SHIP_BYTES: u64 = super::record::MAX_BODY_BYTES as u64;
 
+/// The most records a batch of a local task carries: its limits' `max_batch_records`.
+pub const LOCAL_BATCH_RECORDS: u64 = 1000;
+
 /// Whether `task` is the local task.
 pub fn is_local(task: &MirrorTask) -> bool {
     task.membership_id == LOCAL_MEMBERSHIP && task.task_id == LOCAL_TASK
@@ -103,6 +106,8 @@ impl LocalMirrors {
             resource: Resource::plane("control").to_string(),
             required: true,
             max_body_bytes: LOCAL_MAX_BODY_BYTES,
+            max_concurrency: 1,
+            max_rate_per_minute: u64::MAX,
         }
     }
 
@@ -224,7 +229,7 @@ impl MirrorSession for LocalSession {
                 max_body_bytes: LOCAL_MAX_BODY_BYTES,
                 max_concurrency: 1,
                 max_rate_per_minute: u64::MAX,
-                max_batch_records: 1000,
+                max_batch_records: LOCAL_BATCH_RECORDS,
                 retention_seconds: 0,
             },
             channel_binding: [0; 32],
@@ -354,7 +359,7 @@ impl LocalShipping {
                 max_body_bytes: LOCAL_MAX_BODY_BYTES,
                 max_concurrency: 1,
                 max_rate_per_minute: u64::MAX,
-                max_batch_records: 1000,
+                max_batch_records: LOCAL_BATCH_RECORDS,
                 retention_seconds: 0,
             },
             channel_binding: [0; 32],
@@ -461,7 +466,12 @@ impl LocalShipping {
         resource: &str,
     ) -> Result<usize, String> {
         let mut count = 0;
-        while let Some(shipment) = self.engine.next(subscription, resource, LOCAL_SHIP_BYTES)? {
+        while let Some(shipment) = self.engine.next(
+            subscription,
+            resource,
+            LOCAL_SHIP_BYTES,
+            LOCAL_BATCH_RECORDS,
+        )? {
             let context = self.context(subscription.task_type, subscription.epoch, resource);
             match handler.handle(&context, &shipment.body) {
                 Ok(answer) => {
@@ -648,6 +658,8 @@ mod tests {
             resource: "plane/control/zone/acme/*".to_owned(),
             required: false,
             max_body_bytes: 1024,
+            max_concurrency: 4,
+            max_rate_per_minute: 600,
         };
         let mirrors = LocalMirrors::new(
             Some(Arc::new(Members(membership.clone()))),
@@ -687,6 +699,8 @@ mod tests {
             resource: "plane/control".to_owned(),
             required: true,
             max_body_bytes: 1024,
+            max_concurrency: 4,
+            max_rate_per_minute: 600,
         };
         let guarded = LocalMirrors::new(
             Some(Arc::new(Members(forged))),
@@ -840,8 +854,10 @@ mod tests {
             _subscription: &Subscribed<'_>,
             _resource: &str,
             max_bytes: u64,
+            max_records: u64,
         ) -> Result<Option<crate::composition::Shipment>, String> {
             assert_eq!(max_bytes, LOCAL_SHIP_BYTES);
+            assert_eq!(max_records, LOCAL_BATCH_RECORDS);
             let mut sent = self.sent.lock().expect("the count");
             if *sent == 2 {
                 return Ok(None);

@@ -80,6 +80,8 @@ pub struct AuthorityStores {
     /// accounts and writes the tokens in one of its units, so an instance that changes them
     /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
     pub database: permguard_postgres::Database,
+    /// Whether the backend does not answer: no token is issued while it does not (BUG-0383).
+    pub outage: permguard_host::backend::Outage,
 }
 
 fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
@@ -242,7 +244,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             return None;
         }
     }
-    let offline = admin::take_offline_mark(dir.path());
+    let offline = admin::offline_mark(dir.path());
     let signer = |what: &str| {
         tracing::warn!(
             event.name = "authority.unsigned",
@@ -304,7 +306,10 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         },
         plane_operations,
     }) {
-        Ok(authority) => Arc::new(authority),
+        Ok(authority) => Arc::new(match &shared {
+            Some(stores) => authority.with_outage(stores.outage.clone()),
+            None => authority,
+        }),
         Err(error) => {
             fail("its status lists do not read", &error);
             return None;
@@ -334,15 +339,38 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         });
     }
     if let (Some(access_key), Some(audit)) = (offline, audit) {
+        let plane_dir = dir.path().to_path_buf();
         tokio::spawn(async move {
-            let facts = [("access_key", permguard_core::Fact::Text(&access_key))];
+            let facts = [("access_key_id", permguard_core::Fact::Text(&access_key))];
             let event = permguard_core::AuditEvent::new(
                 permguard_host::audit::AUDIT_ADMIN_KEY_OFFLINE,
                 permguard_core::Subject::System("offline"),
             )
             .on("sa:admin")
             .with_facts(&facts);
-            let _ = audit.record_event(&event).await;
+            // The mark goes once its record is in the trail; a record not written is said, and
+            // the next start writes it (BUG-0348).
+            match audit.record_event(&event).await {
+                Ok(()) => {
+                    if let Err(error) = admin::clear_offline_mark(&plane_dir) {
+                        tracing::warn!(
+                            event.name = "authority.admin_key.offline_mark_kept",
+                            component = crate::COMPONENT,
+                            error = %error,
+                            "the offline key is recorded and its mark could not be removed: the \
+                             next start records it again"
+                        );
+                    }
+                }
+                Err(refused) => tracing::warn!(
+                    event.name = "authority.admin_key.offline_unrecorded",
+                    component = crate::COMPONENT,
+                    access_key = %access_key,
+                    error = %refused,
+                    "the key made offline for `admin` could not be recorded in the audit trail: \
+                     the next start tries again"
+                ),
+            }
         });
     }
     tracing::info!(
@@ -406,6 +434,47 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
              material (authorityPlane.public.http.tls or public.tls)",
             profile.as_str()
         );
+    }
+    readable_by_verifiers(config)
+}
+
+/// A Host verifying this Authority Plane's tokens in another process fetches its key set and
+/// status lists with no certificate: a listener that requires one closes them to it, and that
+/// Host then refuses every token, or keeps honouring a revoked one until its list expires
+/// (BUG-0487). `client_auth: optional` keeps them open, and every other route still asks for a
+/// certificate or a token.
+fn readable_by_verifiers(config: &permguard_core::Config) -> anyhow::Result<()> {
+    use permguard_core::planes::settings::{PlaneEndpointKeys, PlaneSettingKeys, tls_for};
+
+    let endpoints: [(&str, PlaneEndpointKeys); 2] = [
+        (
+            "authorityPlane.public.http",
+            PlaneSettingKeys::AUTHORITY.http(),
+        ),
+        (
+            "authorityPlane.public.grpc",
+            PlaneSettingKeys::AUTHORITY.grpc(),
+        ),
+    ];
+    for (section, keys) in endpoints {
+        let Some(address) = permguard_core::planes::PlaneAddress::setting(keys.enabled, keys.addr)
+            .resolve(config)?
+        else {
+            continue;
+        };
+        if let Some(tls) = tls_for(config, keys.tls)?
+            && tls.is_mutual()
+            && tls.client_auth() == permguard_core::ClientAuth::Required
+        {
+            anyhow::bail!(
+                "the Authority Plane listener {section} ({address}) requires a client \
+                 certificate, so a Host verifying its tokens elsewhere cannot fetch its key set \
+                 and status lists: set its client_auth to `optional` ({}, or \
+                 public.tls.client_auth for a listener that takes public.tls), which keeps them \
+                 open and asks every other route for a certificate or a token",
+                keys.tls.client_auth
+            );
+        }
     }
     Ok(())
 }
@@ -516,7 +585,7 @@ mod dormancy_tests {
 
     use super::dormant;
 
-    fn config_with(pairs: &[(&str, &str)]) -> Config {
+    pub(super) fn config_with(pairs: &[(&str, &str)]) -> Config {
         let mut declared: Vec<&str> = AUTHORITY_SETTINGS.to_vec();
         declared.extend(PlaneSettingKeys::AUTHORITY.settings());
         Config::from_layers(
@@ -560,5 +629,48 @@ mod dormancy_tests {
             (SETTING_AUTHORITY_EXTERNAL, "false"),
         ]);
         assert!(!dormant(&here));
+    }
+}
+
+/// BUG-0487: a Host verifying the tokens elsewhere fetches the key set and the lists with no
+/// certificate, so a listener that requires one is refused before anything binds.
+#[cfg(test)]
+mod verifier_tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::planes::settings::{
+        SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_GRPC_TLS_CERT,
+        SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA,
+        SETTING_AUTHORITY_GRPC_TLS_KEY, SETTING_AUTHORITY_HTTP_ADDR,
+        SETTING_AUTHORITY_HTTP_TLS_CERT, SETTING_AUTHORITY_HTTP_TLS_KEY,
+    };
+
+    use super::dormancy_tests::config_with;
+    use super::startup_check;
+
+    const LISTENERS: [(&str, &str); 6] = [
+        (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
+        (SETTING_AUTHORITY_HTTP_TLS_CERT, "tls/server.pem"),
+        (SETTING_AUTHORITY_HTTP_TLS_KEY, "tls/server.key"),
+        (SETTING_AUTHORITY_GRPC_ADDR, "127.0.0.1:8444"),
+        (SETTING_AUTHORITY_GRPC_TLS_CERT, "tls/server.pem"),
+        (SETTING_AUTHORITY_GRPC_TLS_KEY, "tls/server.key"),
+    ];
+
+    #[test]
+    fn a_listener_requiring_a_client_certificate_is_refused_naming_its_setting() {
+        let mut pairs = LISTENERS.to_vec();
+        pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA, "tls/ca.pem"));
+        let refused = startup_check(&config_with(&pairs)).expect_err("required by default");
+        let message = format!("{refused:#}");
+        assert!(message.contains("authorityPlane.public.grpc"), "{message}");
+        assert!(
+            message.contains(SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH),
+            "{message}"
+        );
+
+        pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, "optional"));
+        startup_check(&config_with(&pairs)).expect("optional keeps the key set open");
+        startup_check(&config_with(&LISTENERS)).expect("no client CA, nothing required");
     }
 }

@@ -169,6 +169,7 @@ fn test_a_deployment_with_only_the_host_listener_is_legal() {
     settings.push((SETTING_TELEMETRY_ADDR, "off"));
     settings.push((SETTING_ADMIN_ADDR, "127.0.0.1:5444"));
     settings.push((SETTING_DEVELOPMENT_MODE, "true"));
+    settings.push((SETTING_ASSURANCE_PROFILE, "development"));
     config(&settings)
         .validate()
         .expect("the Host listener is a listener");
@@ -223,6 +224,34 @@ fn test_the_effective_configuration_never_carries_the_rest_of_the_environment() 
             .any(|(key, _, origin)| *key == SETTING_PUBLIC_HTTP_ADDR
                 && *origin == SettingOrigin::File)
     );
+}
+
+/// BUG-0488: development mode lifts refusals a `production` or `regulated` profile promises, so
+/// it is refused under them, naming both settings, before any refusal it would lift is reached.
+#[test]
+fn test_development_mode_is_refused_under_a_production_profile() {
+    for profile in ["production", "regulated"] {
+        let why = refusal(&serving(&[
+            (SETTING_ASSURANCE_PROFILE, profile),
+            (SETTING_DEVELOPMENT_MODE, "true"),
+            (SETTING_STORAGE_S3_ENCRYPTION, "none"),
+        ]));
+        assert!(
+            why.contains(SETTING_DEVELOPMENT_MODE) && why.contains(SETTING_ASSURANCE_PROFILE),
+            "{profile}: {why}"
+        );
+        assert!(why.contains(&format!("`{profile}`")), "{profile}: {why}");
+    }
+    let laptop = serving(&[
+        (SETTING_ASSURANCE_PROFILE, "development"),
+        (SETTING_DEVELOPMENT_MODE, "true"),
+    ]);
+    if let Err(error) = laptop.validate() {
+        assert!(
+            !format!("{error:#}").contains(SETTING_DEVELOPMENT_MODE),
+            "development mode stands under the development profile: {error:#}"
+        );
+    }
 }
 
 #[test]

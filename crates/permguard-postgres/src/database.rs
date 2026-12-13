@@ -268,14 +268,40 @@ pub fn again(error: &SqlError) -> bool {
     )
 }
 
+/// Whether this thread runs a task of a multi-thread runtime: one of its workers, which the
+/// runtime can be moved off while the thread blocks.
+fn on_worker() -> bool {
+    tokio::task::try_id().is_some()
+        && tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        })
+}
+
+/// Runs `wait`, which blocks until the database or the pool answers, holding no worker of the
+/// runtime: on a worker, the worker's other tasks move to another thread for as long as it
+/// waits. A database that accepts and never answers would otherwise hold every worker, and the
+/// listeners they drive, health and readiness among them (BUG-0382).
+pub(crate) fn blocking<T>(wait: impl FnOnce() -> T) -> T {
+    if on_worker() {
+        tokio::task::block_in_place(wait)
+    } else {
+        wait()
+    }
+}
+
 /// Runs `work`, which calls the synchronous client, where the client may block: on this thread
-/// when it drives no asynchronous task, and on a thread of its own otherwise. The client blocks
-/// on a runtime it owns, which a thread already inside a runtime may not do; the caller's thread
-/// waits either way, as it waits on a file. `None` when no thread could be had for it, or the
-/// work panicked.
+/// when it drives no asynchronous task or is a worker the runtime moves off ([`blocking`]), and
+/// on a thread of its own otherwise. The client blocks on a runtime it owns, which a thread
+/// still inside a runtime may not do; the caller's thread waits either way, as it waits on a
+/// file. `None` when no thread could be had for it, or the work panicked.
 fn apart<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
     if tokio::runtime::Handle::try_current().is_err() {
         return Some(work());
+    }
+    if on_worker() {
+        return tokio::task::block_in_place(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
+        });
     }
     std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -433,8 +459,16 @@ impl Drop for Held {
 
 impl Drop for Pool {
     fn drop(&mut self) {
+        // Every client closed apart, the readiness one too: a client blocks on its runtime as it
+        // closes, which panics inside an asynchronous task, as a start refused after its backend
+        // was opened drops it (BUG-0368).
         let free = std::mem::take(self.free.get_mut().unwrap_or_else(PoisonError::into_inner));
-        let _ = apart(move || drop(free));
+        let health = self
+            .health
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let _ = apart(move || drop((free, health)));
     }
 }
 
@@ -482,6 +516,18 @@ impl Unit {
             ended: std::sync::atomic::AtomicBool::new(false),
             failed: Mutex::new(None),
         })
+    }
+
+    /// What a statement of the unit failed with, when the database could not serialize it with
+    /// another's or chose it as a deadlock's victim: a failure running the unit again cures.
+    fn raced(&self) -> Option<SqlError> {
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        let (code, detail) = failed.as_ref()?;
+        let error = SqlError::Failed {
+            code: code.clone(),
+            detail: detail.clone(),
+        };
+        again(&error).then_some(error)
     }
 
     /// Runs `ask` on the unit's connection.
@@ -935,6 +981,11 @@ impl Database {
                                     .map_err(|error| DbError::Unavailable(error.to_string()))?
                             {
                                 heard(notification.payload());
+                                // Asked after each one too: notifications that never pause for
+                                // the wait would keep a stopping process listening (BUG-0432).
+                                if stopped() {
+                                    return Ok(());
+                                }
                             }
                         }
                         Ok(())
@@ -993,10 +1044,11 @@ impl Database {
                     pool.config.pool, pool.config.wait
                 )));
             }
-            let _ = pool
-                .returned
-                .wait_timeout(open, left)
-                .unwrap_or_else(PoisonError::into_inner);
+            let _ = blocking(|| {
+                pool.returned
+                    .wait_timeout(open, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+            });
         }
     }
 
@@ -1115,6 +1167,10 @@ impl Database {
     /// holder that is gone within half a minute, so a holder whose host died lets the scope go
     /// rather than holding it until the server's own keepalives notice (iteration 03, X171).
     pub fn try_hold(&self, scope: &str, wait: Duration) -> Result<Option<Hold>, DbError> {
+        blocking(|| self.try_hold_here(scope, wait))
+    }
+
+    fn try_hold_here(&self, scope: &str, wait: Duration) -> Result<Option<Hold>, DbError> {
         let hold = Hold {
             held: Mutex::new(self.take()?),
         };
@@ -1140,11 +1196,12 @@ impl Database {
     /// scope, one waits on the database at a time, holding one connection, and the others wait
     /// in the process, holding none. The answer holds the scope and the queue's turn.
     pub fn hold_queued(&self, scope: &str) -> Result<Queued<'_>, DbError> {
-        let turn = self
-            .pool
-            .queued
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let turn = blocking(|| {
+            self.pool
+                .queued
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
         Ok(Queued {
             _hold: self.hold_within(scope, self.pool.config.scope_wait / 2)?,
             _turn: turn,
@@ -1226,6 +1283,15 @@ impl Database {
         scope: Option<&str>,
         work: &dyn Fn(&Unit) -> Result<T, Failure<E>>,
     ) -> Result<Result<T, E>, DbError> {
+        blocking(|| self.run_here(isolation, scope, work))
+    }
+
+    fn run_here<T, E>(
+        &self,
+        isolation: Isolation,
+        scope: Option<&str>,
+        work: &dyn Fn(&Unit) -> Result<T, Failure<E>>,
+    ) -> Result<Result<T, E>, DbError> {
         // Inside a unit of work of this thread, the work is part of it: it is not committed
         // here and not run again. What it refuses keeps nothing, as when it runs alone: the
         // unit goes back to where the work began, and goes on from there.
@@ -1241,6 +1307,9 @@ impl Database {
                     unit.batch_execute(&format!("RELEASE SAVEPOINT {JOINED}"))?;
                     Ok(Ok(value))
                 }
+                // A refusal that follows a statement the database could not serialize is that
+                // failure's: the unit it joined is run again, not kept without it (BUG-0433).
+                Err(Failure::Refused(_)) if let Some(raced) = unit.raced() => Err(raced.into()),
                 Err(Failure::Refused(refusal)) => {
                     unit.back_to(JOINED)?;
                     Ok(Err(refusal))
@@ -1287,8 +1356,15 @@ impl Database {
                     // The unit is this thread's while the work runs: a store the work calls
                     // reads and writes in it, on its connection, and is kept or not with it.
                     let inside = self.enter(&unit);
-                    let worked = work(&unit);
+                    let mut worked = work(&unit);
                     drop(inside);
+                    // A refusal that follows a statement the database could not serialize is
+                    // that failure's, and the unit is run again (BUG-0433).
+                    if matches!(worked, Err(Failure::Refused(_)))
+                        && let Some(raced) = unit.raced()
+                    {
+                        worked = Err(Failure::Db(raced));
+                    }
                     let value = worked.map_err(|failure| match failure {
                         Failure::Db(error) => Failure::Db(error),
                         Failure::Refused(refusal) => Failure::Refused(Ok(refusal)),

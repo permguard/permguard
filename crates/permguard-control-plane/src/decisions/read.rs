@@ -27,7 +27,9 @@ use serde_json::Value;
 use permguard_core::authz::Resource;
 use permguard_decisions::{merkle, record};
 use permguard_host::composition::{ConsumedRun, StreamConsumer};
-use permguard_stream::cursor::{Cursor, CursorError, Position, filter_digest};
+use permguard_stream::cursor::{
+    Cursor, CursorError, Position, filter_digest, open_watermark, seal_watermark,
+};
 use permguard_stream::engine::batch::{SealedBatch, digest_string};
 
 use crate::decisions::cursorkey::CursorKeys;
@@ -40,6 +42,9 @@ use super::store::{DecisionStore, Scope, read_segment};
 /// Inside every offset's signature, so a position in the decision log presented against the event
 /// log is a stable refusal rather than a read of the wrong evidence.
 pub const API: &str = permguard_core::domains::interface::DECISIONS_NATIVE_V1;
+
+/// Where a carried record names the place it was first written (BUG-0398).
+const CARRIED_FROM: &[&str] = &["stream", "carried_from"];
 
 /// The decision log declares no filters, and says so explicitly.
 ///
@@ -165,6 +170,38 @@ pub struct HostRun {
     pub resource: Resource,
     pub run: ConsumedRun,
     pub key: String,
+}
+
+/// Whether `record`, read from a run of `producer`, is a copy carried into it from a run `runs`
+/// still holds at the sequence the copy names under the members `path` (BUG-0398): the reader holds the
+/// original, so it reads that one alone. A coordinator, which never received the original, reads
+/// the copy; a read of one run holds no other run, so it returns every record of it.
+pub(crate) fn carried_copy_held(
+    record: &Value,
+    path: &[&str],
+    producer: &[u8; 16],
+    runs: &[HostRun],
+) -> bool {
+    let Some(from) = path
+        .iter()
+        .try_fold(record, |value, member| value.get(member))
+    else {
+        return false;
+    };
+    let (Some(run), Some(seq)) = (
+        from.get("instance")
+            .and_then(Value::as_str)
+            .and_then(unhex16),
+        from.get("seq").and_then(Value::as_u64),
+    ) else {
+        return false;
+    };
+    runs.iter().any(|held| {
+        held.run.producer == *producer
+            && held.run.run == run
+            && held.run.oldest_retained.max(1) <= seq
+            && seq <= held.run.acked
+    })
 }
 
 /// The cursor stream a consumer run's position is kept under.
@@ -369,9 +406,17 @@ pub fn read_with(
         .for_resource(&stream)
         .map_err(|error| ReadError::Unavailable(error.to_string()))?;
     let filters = filters();
+    // The export's bound, when this read is one: a watermark this server sealed for exactly this
+    // read, or refused like a `from` of another (BUG-0490).
+    let until = window
+        .until
+        .as_deref()
+        .map(|token| open_watermark(token, key, API, &stream, &filters))
+        .transpose()
+        .map_err(ReadError::Offset)?;
 
     let oldest_available = {
-        let mut beginning = Cursor::beginning(API, &stream, &filters, window.until.clone());
+        let mut beginning = Cursor::beginning(API, &stream, &filters, until.clone());
         beginning.advance(
             &stream,
             Position {
@@ -389,7 +434,7 @@ pub fn read_with(
         Some(token) => Cursor::open_any(token, key, API, &stream, &filters, keys.now())
             .map_err(ReadError::Offset)?,
         None => {
-            let mut beginning = Cursor::beginning(API, &stream, &filters, window.until.clone());
+            let mut beginning = Cursor::beginning(API, &stream, &filters, until.clone());
             beginning.advance(
                 &stream,
                 Position {
@@ -409,12 +454,12 @@ pub fn read_with(
     // been answered. So a cursor carrying no bound may take one — that is the second page of an
     // export declaring what it is — and a cursor already carrying one must be presented with the
     // same one. Changing it afterwards, or dropping it, is a different read.
-    match (&cursor.until, &window.until) {
+    match (&cursor.until, &until) {
         (Some(held), Some(asked)) if held != asked => {
             return Err(ReadError::Offset(CursorError::WrongFilters));
         }
         (Some(_), None) => return Err(ReadError::Offset(CursorError::WrongFilters)),
-        _ => cursor.until.clone_from(&window.until),
+        _ => cursor.until.clone_from(&until),
     }
 
     let limit = window.records();
@@ -554,6 +599,11 @@ pub fn read_with(
             let value: Value = serde_json::from_slice(&record).map_err(|error| {
                 ReadError::Unavailable(format!("a record of the Host's stream: {error}"))
             })?;
+            // A copy of a record this view reads where it was first written (BUG-0398).
+            if carried_copy_held(&value, CARRIED_FROM, &run.producer, &host_runs) {
+                next = seq + 1;
+                continue;
+            }
             let size = record.len() as u64;
             if !records.is_empty() && bytes + size > byte_budget {
                 bound_by_bytes = true;
@@ -578,7 +628,7 @@ pub fn read_with(
     }
 
     let observed_frontier = cursor.frontier.clone();
-    let more = permguard_stream::more(window, &observed_frontier, &end);
+    let more = permguard_stream::more(until.as_ref(), &observed_frontier, &end);
 
     let (proof, inclusion) = if window.proof {
         // One source a page: a legacy stream's or the consumer's runs (WP-6.3a), so paths never
@@ -610,7 +660,8 @@ pub fn read_with(
         // The snapshot a bounded read is of: the one it was given, or every producer's end at
         // this page, never the frontier this page reached, which a later page has always passed
         // (BUG-0029, BUG-0151). The events read answers the same.
-        high_watermark: window.until.clone().unwrap_or_else(|| end.clone()).encode(),
+        high_watermark: seal_watermark(until.as_ref().unwrap_or(&end), key, API, &stream, &filters)
+            .map_err(ReadError::Offset)?,
         more,
         proof,
         inclusion,
@@ -696,7 +747,9 @@ pub const HOST_FORMAT: &str = "host-batch-v1";
 
 /// The sealed batch of every consumer run's records in the page, each once, and each record's
 /// RFC 6962 path to the root its batch's envelope signs, its leaves digested under `domain`: what
-/// the decision and the event reads both prove a Host record with (WP-6.2b).
+/// the decision and the event reads both prove a Host record with (WP-6.2b). Each run's batches
+/// are read once for the page, so a page costs what it holds, not what its runs held before it
+/// (BUG-0413).
 pub fn host_proof(
     host: Option<&StreamConsumer>,
     runs: &[HostRun],
@@ -704,80 +757,119 @@ pub fn host_proof(
     origins: &[Option<usize>],
     domain: &str,
 ) -> Result<(Vec<Value>, Vec<Value>), ReadError> {
-    let mut proof = Vec::new();
-    let mut inclusion = Vec::new();
-    // `(run index, first, last)` of each batch already in the proof, with its leaves and root.
-    let mut batches: Vec<(usize, u64, u64, Vec<String>, String)> = Vec::new();
+    // The sequence of each record a run proves, by run.
+    let mut seqs: Vec<(usize, u64)> = Vec::new();
     for (record, origin) in records.iter().zip(origins) {
         let Some(index) = origin else {
             continue;
         };
-        let held = &runs[*index];
         let seq = record
             .get("seq")
             .and_then(Value::as_u64)
             .ok_or_else(|| ReadError::Unavailable("a record names no sequence".to_owned()))?;
-        let known = batches
+        seqs.push((*index, seq));
+    }
+    // Each run's batches covering them, read and decoded once.
+    let mut held: Vec<(usize, Vec<HostBatch>)> = Vec::new();
+    for &(index, _) in &seqs {
+        if held.iter().any(|(run, _)| *run == index) {
+            continue;
+        }
+        let host =
+            host.ok_or_else(|| ReadError::Unavailable("no consumer is composed".to_owned()))?;
+        let run = &runs[index];
+        let wanted: Vec<u64> = seqs
             .iter()
-            .position(|(run, first, last, ..)| run == index && (*first..=*last).contains(&seq));
-        let at = match known {
-            Some(at) => at,
-            None => {
-                let host = host
-                    .ok_or_else(|| ReadError::Unavailable("no consumer is composed".to_owned()))?;
-                let bytes = host
-                    .batch(&held.resource, &held.run.producer, &held.run.run, seq)
-                    .map_err(ReadError::Unavailable)?
-                    .ok_or_else(|| {
-                        ReadError::Unavailable(format!(
-                            "no batch covers sequence {seq} of run {}: a proof missing part of \
-                             itself must not be returned as one",
-                            hex(&held.run.run)
-                        ))
-                    })?;
-                let sealed = SealedBatch::decode(&bytes)
-                    .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-                let envelope = sealed
-                    .envelope_unverified()
-                    .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-                let mut leaves = Vec::with_capacity(sealed.records.len());
-                for encoded in &sealed.records {
-                    use base64::Engine as _;
-                    let record = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                        .decode(encoded)
-                        .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-                    leaves.push(digest_string(domain, &record));
-                }
-                proof.push(serde_json::json!({
-                    "format": HOST_FORMAT,
-                    "signature": sealed.signature,
-                }));
-                batches.push((
-                    *index,
-                    envelope.first_seq,
-                    envelope.last_seq,
-                    leaves,
-                    envelope.merkle_root,
-                ));
-                batches.len() - 1
-            }
-        };
-        let (_, first, _, leaves, root) = &batches[at];
-        let position = (seq - first) as usize;
-        let path = merkle::path(leaves, position).ok_or_else(|| {
+            .filter(|(at, _)| *at == index)
+            .map(|(_, seq)| *seq)
+            .collect();
+        let decoded = host
+            .batches(&run.resource, &run.run.producer, &run.run.run, &wanted)
+            .map_err(ReadError::Unavailable)?
+            .iter()
+            .map(|bytes| HostBatch::decode(bytes, domain))
+            .collect::<Result<Vec<_>, _>>()?;
+        held.push((index, decoded));
+    }
+    let mut proof = Vec::new();
+    let mut inclusion = Vec::new();
+    // `(run index, position in its run's batches)` of each batch already in the proof.
+    let mut proved: Vec<(usize, usize)> = Vec::new();
+    for (index, seq) in seqs {
+        let batches = held
+            .iter()
+            .find(|(run, _)| *run == index)
+            .map(|(_, batches)| batches.as_slice())
+            .unwrap_or_default();
+        let at = batches
+            .iter()
+            .position(|batch| (batch.first..=batch.last).contains(&seq))
+            .ok_or_else(|| {
+                ReadError::Unavailable(format!(
+                    "no batch covers sequence {seq} of run {}: a proof missing part of itself \
+                     must not be returned as one",
+                    hex(&runs[index].run.run)
+                ))
+            })?;
+        let batch = &batches[at];
+        if !proved.contains(&(index, at)) {
+            proved.push((index, at));
+            proof.push(serde_json::json!({
+                "format": HOST_FORMAT,
+                "signature": batch.signature,
+            }));
+        }
+        let position = (seq - batch.first) as usize;
+        let path = merkle::path(&batch.leaves, position).ok_or_else(|| {
             ReadError::Unavailable(format!("no inclusion path for sequence {seq}"))
         })?;
         inclusion.push(
             serde_json::to_value(Inclusion {
                 seq,
-                leaf: leaves[position].clone(),
-                root: root.clone(),
+                leaf: batch.leaves[position].clone(),
+                root: batch.root.clone(),
                 path,
             })
             .map_err(|error| ReadError::Unavailable(error.to_string()))?,
         );
     }
     Ok((proof, inclusion))
+}
+
+/// A sealed batch as a proof uses it: the span it covers, its signature, and its records'
+/// leaves under the read's domain with the root they make.
+struct HostBatch {
+    first: u64,
+    last: u64,
+    signature: Value,
+    leaves: Vec<String>,
+    root: String,
+}
+
+impl HostBatch {
+    fn decode(bytes: &[u8], domain: &str) -> Result<Self, ReadError> {
+        use base64::Engine as _;
+        let sealed = SealedBatch::decode(bytes)
+            .map_err(|error| ReadError::Unavailable(error.to_string()))?;
+        let envelope = sealed
+            .envelope_unverified()
+            .map_err(|error| ReadError::Unavailable(error.to_string()))?;
+        let mut leaves = Vec::with_capacity(sealed.records.len());
+        for encoded in &sealed.records {
+            let record = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|error| ReadError::Unavailable(error.to_string()))?;
+            leaves.push(digest_string(domain, &record));
+        }
+        Ok(Self {
+            first: envelope.first_seq,
+            last: envelope.last_seq,
+            signature: serde_json::to_value(sealed.signature)
+                .map_err(|error| ReadError::Unavailable(error.to_string()))?,
+            leaves,
+            root: envelope.merkle_root,
+        })
+    }
 }
 
 /// The exclusive end of a scope right now: one past its highest sequence.
@@ -959,6 +1051,9 @@ mod host_reads {
         runs: Mutex<Vec<Run>>,
         /// Whether its reads answer records past a run's acknowledgement too.
         past_acked: std::sync::atomic::AtomicBool,
+        /// The lookups asked of it: of one batch, and of a page's batches.
+        batch_lookups: std::sync::atomic::AtomicUsize,
+        batches_lookups: std::sync::atomic::AtomicUsize,
     }
 
     impl Held {
@@ -1074,11 +1169,40 @@ mod host_reads {
             run: &[u8; 16],
             seq: u64,
         ) -> Result<Option<Vec<u8>>, String> {
+            self.batch_lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let runs = self.runs.lock().unwrap();
             Ok(runs
                 .iter()
                 .find(|held| held.run.producer == *producer && held.run.run == *run)
                 .and_then(|held| Self::batch_of(held, seq)))
+        }
+
+        fn batches(
+            &self,
+            _: &Resource,
+            producer: &[u8; 16],
+            run: &[u8; 16],
+            seqs: &[u64],
+        ) -> Result<Vec<Vec<u8>>, String> {
+            self.batches_lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let runs = self.runs.lock().unwrap();
+            let Some(held) = runs
+                .iter()
+                .find(|held| held.run.producer == *producer && held.run.run == *run)
+            else {
+                return Ok(Vec::new());
+            };
+            let mut found: Vec<Vec<u8>> = Vec::new();
+            for seq in seqs {
+                if let Some(bytes) = Self::batch_of(held, *seq)
+                    && found.last() != Some(&bytes)
+                {
+                    found.push(bytes);
+                }
+            }
+            Ok(found)
         }
     }
 
@@ -1153,6 +1277,8 @@ mod host_reads {
                     run(&Resource::ledger("data", "z", "l"), 0xc3, 0x03, 4),
                 ]),
                 past_acked: std::sync::atomic::AtomicBool::new(false),
+                batch_lookups: std::sync::atomic::AtomicUsize::new(0),
+                batches_lookups: std::sync::atomic::AtomicUsize::new(0),
             });
             // Shipped whole: what a legacy stream read reads.
             store
@@ -1269,6 +1395,134 @@ mod host_reads {
                 },
             )
             .expect("bound to the ids, not to the names it was asked by");
+    }
+
+    /// BUG-0398: a record carried into another run names where it was first written; the tenant
+    /// view reads it there when this consumer holds that place, as the Control Plane of a Host
+    /// running both Planes does, and reads the copy where it does not, as a coordinator; a read of
+    /// the copy's run alone returns every record of it.
+    #[test]
+    fn the_tenant_view_reads_a_carried_record_once_where_its_original_is_held() {
+        let fixture = Fixture::new("carried");
+        let mut copy: Value =
+            serde_json::from_slice(&host_record(0xa1, 0x04, 1)).expect("a record");
+        copy["stream"]["carried_from"] = json!({"instance": hex(&[0x01; 16]), "seq": 2});
+        fixture.held.runs.lock().unwrap().push(Run {
+            resource: fixture.resource.clone(),
+            run: ConsumedRun {
+                producer: [0xa1; 16],
+                run: [0x04; 16],
+                acked: 2,
+                oldest_retained: 1,
+            },
+            records: vec![
+                permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON"),
+                host_record(0xa1, 0x04, 2),
+            ],
+        });
+        let placed = |page: &Page| -> Vec<(String, u64)> {
+            page.records
+                .iter()
+                .map(|record| {
+                    (
+                        record["stream"]["instance"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        record["seq"].as_u64().unwrap_or_default(),
+                    )
+                })
+                .collect()
+        };
+        let (original, carried) = (hex(&[0x01; 16]), hex(&[0x04; 16]));
+        let copies = |page: &Page| {
+            placed(page)
+                .into_iter()
+                .filter(|(instance, _)| *instance == carried)
+                .collect::<Vec<_>>()
+        };
+
+        // The original held: the copy is left out, the record after it read.
+        let page = fixture.read(&tenant(), &Window::default()).expect("a page");
+        assert!(placed(&page).contains(&(original.clone(), 2)));
+        assert_eq!(copies(&page), vec![(carried.clone(), 2)]);
+
+        // A read of the copy's run alone returns all of it.
+        let stream = Scope::Stream {
+            pdp_id: hex(&[0xa1; 16]),
+            instance: carried.clone(),
+        };
+        let page = fixture.read(&stream, &Window::default()).expect("a page");
+        assert_eq!(
+            placed(&page),
+            vec![(carried.clone(), 1), (carried.clone(), 2)]
+        );
+
+        // The original's place no longer held, pruned below it: the copy is read.
+        fixture
+            .held
+            .runs
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|held| held.run.run == [0x01; 16])
+            .expect("held")
+            .run
+            .oldest_retained = 3;
+        let page = fixture.read(&tenant(), &Window::default()).expect("a page");
+        assert_eq!(
+            copies(&page),
+            vec![(carried.clone(), 1), (carried.clone(), 2)]
+        );
+
+        // A coordinator, which never received the original run: the copy is read.
+        fixture
+            .held
+            .runs
+            .lock()
+            .unwrap()
+            .retain(|held| held.run.run != [0x01; 16]);
+        let page = fixture.read(&tenant(), &Window::default()).expect("a page");
+        assert_eq!(copies(&page), vec![(carried.clone(), 1), (carried, 2)]);
+    }
+
+    /// BUG-0408: a copy carried before copies named their original carries nothing that proves
+    /// it one, its id and body alike: the tenant view reads it beside its original, never
+    /// dropping a record on a likeness.
+    #[test]
+    fn a_carried_record_that_names_no_original_is_read_beside_it() {
+        let fixture = Fixture::new("unnamed-copy");
+        let mut copy: Value =
+            serde_json::from_slice(&host_record(0xa1, 0x01, 2)).expect("a record");
+        copy["stream"]["instance"] = json!(hex(&[0x04; 16]));
+        copy["seq"] = json!(1);
+        fixture.held.runs.lock().unwrap().push(Run {
+            resource: fixture.resource.clone(),
+            run: ConsumedRun {
+                producer: [0xa1; 16],
+                run: [0x04; 16],
+                acked: 1,
+                oldest_retained: 1,
+            },
+            records: vec![permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON")],
+        });
+
+        let page = fixture.read(&tenant(), &Window::default()).expect("a page");
+        let placed: Vec<(String, u64)> = page
+            .records
+            .iter()
+            .map(|record| {
+                (
+                    record["stream"]["instance"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    record["seq"].as_u64().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert!(placed.contains(&(hex(&[0x01; 16]), 2)), "{placed:?}");
+        assert!(placed.contains(&(hex(&[0x04; 16]), 1)), "{placed:?}");
     }
 
     /// The tenant scope of `resource` by its ids.
@@ -1648,6 +1902,17 @@ mod host_reads {
             .expect("a page");
         assert_eq!(page.records.len(), 3);
         assert_eq!(page.proof.len(), 2, "records 1-2 and 3, each batch once");
+        // BUG-0413: the run's batches are asked once for the page, never one by one.
+        let asked = |count: &std::sync::atomic::AtomicUsize| {
+            count.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!(
+            (
+                asked(&fixture.held.batches_lookups),
+                asked(&fixture.held.batch_lookups)
+            ),
+            (1, 0)
+        );
         for entry in &page.proof {
             assert_eq!(entry["format"], json!(HOST_FORMAT));
             assert!(entry["signature"]["payload"].is_string());
@@ -1832,7 +2097,7 @@ mod host_reads {
                 },
             )
             .expect("a page");
-        let until = Frontier::decode(&first.high_watermark).expect("a frontier");
+        let until = first.high_watermark.clone();
         let mut seen = named(&first);
         let (mut from, mut more) = (Some(first.next.clone()), first.more);
         for _ in 0..20 {
@@ -1859,6 +2124,76 @@ mod host_reads {
             more = page.more;
         }
         assert_eq!(seen, all, "every record of the snapshot, once, in order");
+    }
+
+    /// BUG-0490: an `until` is a watermark this server sealed for exactly this read. Another
+    /// scope's, one edited, one written by hand in the unsealed form, or garbage, is refused
+    /// `forged`, never read as a bound this scope can never reach.
+    #[test]
+    fn an_until_not_sealed_for_this_read_is_refused() {
+        let fixture = Fixture::new("until");
+        let first = fixture
+            .read(
+                &tenant(),
+                &Window {
+                    limit_records: 1,
+                    ..Window::default()
+                },
+            )
+            .expect("a page");
+        let stream = Scope::Stream {
+            pdp_id: "plane-a".to_owned(),
+            instance: "i-1".to_owned(),
+        };
+        let foreign = fixture
+            .read(&stream, &Window::default())
+            .expect("a page")
+            .high_watermark;
+        let (payload, mac) = first
+            .high_watermark
+            .strip_prefix("w1.")
+            .and_then(|rest| rest.split_once('.'))
+            .expect("a sealed watermark");
+        let mut held: Value =
+            serde_json::from_slice(&B64.decode(payload).expect("base64")).expect("JSON");
+        let covered = held["frontier"]["covered"]
+            .as_object_mut()
+            .expect("a frontier");
+        let stream_key = covered.keys().next().cloned().expect("a producer");
+        covered.insert(stream_key.clone(), json!(1));
+        let edited = format!(
+            "w1.{}.{mac}",
+            B64.encode(serde_json::to_vec(&held).expect("JSON"))
+        );
+        let unsealed = B64.encode(
+            serde_json::to_vec(&json!({"v": 1, "covered": {stream_key: 1}})).expect("JSON"),
+        );
+        for until in [foreign, edited, unsealed, "garbage".to_owned()] {
+            let Err(refused) = fixture.read(
+                &tenant(),
+                &Window {
+                    until: Some(until.clone()),
+                    ..Window::default()
+                },
+            ) else {
+                panic!("{until} was read as a bound");
+            };
+            assert!(
+                matches!(refused, ReadError::Offset(CursorError::UntilNotIssued)),
+                "{until}: {refused:?}"
+            );
+        }
+        let bounded = fixture
+            .read(
+                &tenant(),
+                &Window {
+                    from: Some(first.next.clone()),
+                    until: Some(first.high_watermark.clone()),
+                    ..Window::default()
+                },
+            )
+            .expect("its own bound");
+        assert!(!bounded.more, "its own bound is reached");
     }
 
     /// WP-6.1b: a cursor standing in a run behind what the consumer still holds is answered,

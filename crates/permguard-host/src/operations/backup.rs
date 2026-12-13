@@ -17,7 +17,9 @@
 //! and the collections. Reads and decisions go on, and so do the writers outside the transaction —
 //! the audit trail, the stream engine's journals and views, the decision spool, the mirrors —
 //! which the barrier does not pause. The key rings' maintenance waits for the barrier to lower
-//! (BUG-0207), and a push or an archive import is refused before it writes anything (BUG-0208).
+//! (BUG-0207), so does the writing of the leases a member is granted, which it reads from memory
+//! meanwhile (BUG-0475), and a push or an archive import is refused before it writes anything
+//! (BUG-0208).
 //! Verification, not the barrier, decides whether a snapshot is application-consistent: a journal
 //! of a writer outside the barrier grown past the inventory is a prefix and passes, and the clock's
 //! high-water mark may have been refreshed (BUG-0206); a journal of a store the barrier holds —
@@ -708,6 +710,8 @@ pub enum Refused {
     InvalidSnapshotId(String),
     /// The barrier, the signing ring or the volume could not serve it.
     Unavailable(String),
+    /// A credential was cut off while the backup was prepared: it is aborted (BUG-0389).
+    Spoiled,
 }
 
 impl std::fmt::Display for Refused {
@@ -717,6 +721,10 @@ impl std::fmt::Display for Refused {
             Self::Unknown => f.write_str("no prepared backup answers to this token"),
             Self::InvalidSnapshotId(detail) => write!(f, "the snapshot id: {detail}"),
             Self::Unavailable(detail) => f.write_str(detail),
+            Self::Spoiled => f.write_str(
+                "a credential was cut off while the backup was prepared, and the snapshot may not \
+                 hold it: the backup is aborted, prepare it again",
+            ),
         }
     }
 }
@@ -1054,6 +1062,22 @@ impl Backups {
         now: u64,
     ) -> Result<Ended, Refused> {
         check_snapshot_id(snapshot_id)?;
+        // A cut-off that passed the barrier may be in the snapshot or not: the backup is aborted.
+        if mutations.barrier_spoiled() {
+            self.end(
+                mutations,
+                initiator,
+                Ending::Token(token),
+                ABORT,
+                ABORTED_ACTION,
+                State {
+                    state: ABORTED.to_owned(),
+                    at: now,
+                    snapshot_id: None,
+                },
+            )?;
+            return Err(Refused::Spoiled);
+        }
         self.end(
             mutations,
             initiator,

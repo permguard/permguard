@@ -63,6 +63,29 @@ impl MemoryProducer {
         });
     }
 
+    /// Ends the current run of `resource` and opens its successor holding copies of its last
+    /// `count` records, as the stream engine carries a run into a fenced one (BUG-0115): records
+    /// the Plane never appended there.
+    pub fn carry(&self, resource: &Resource, count: usize) {
+        let run = self.new_run();
+        let mut streams = self
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let runs = streams.entry(resource.to_string()).or_default();
+        let Some(last) = runs.last_mut() else {
+            return;
+        };
+        last.ended = true;
+        let records = last.records[last.records.len().saturating_sub(count)..].to_vec();
+        runs.push(HeldRun {
+            run,
+            records,
+            low_watermark: 1,
+            ended: false,
+        });
+    }
+
     /// Deletes the records of `resource`'s run at `index` below `seq`.
     pub fn delete_below(&self, resource: &Resource, index: usize, seq: u64) {
         let mut streams = self

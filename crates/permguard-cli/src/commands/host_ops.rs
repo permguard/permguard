@@ -12,6 +12,7 @@
 use std::process::ExitCode;
 
 use permguard_client::host::Operations;
+use permguard_core::codes;
 use permguard_host::api::audit::{AuditCheckpointQuery, AuditExportQuery, AuditQuery};
 use permguard_host::api::keys::{KeyBundleQuery, PlanKeyRevoke, RotateRing, RunKeyRevoke};
 use permguard_host::api::plans::ApprovePlan;
@@ -53,6 +54,16 @@ fn fill(reserved: Reserved, value: &impl Serialize) -> Result<(), Failure> {
     reserved.fill(&serde_json::to_vec_pretty(value).map_err(Failure::internal)?)
 }
 
+/// What `host keys show` prints: the published set as a peer reads it, and beside it, never in
+/// it, where each key stands (BUG-0439).
+#[derive(Serialize)]
+struct RingShown {
+    #[serde(flatten)]
+    published: permguard_host::api::keys::RingView,
+    /// `null` when the caller holds no `keys.read`.
+    states: Option<permguard_host::api::keys::RingKeyStates>,
+}
+
 /// `permguard host keys …`.
 pub(super) fn keys(
     globals: &Globals,
@@ -63,7 +74,23 @@ pub(super) fn keys(
     match action {
         KeysAction::List => render_json(&host.rings().map_err(failed)?, globals, trace)?,
         KeysAction::Show { ring } => {
-            render_json(&host.ring(&ring).map_err(failed)?, globals, trace)?
+            let published = host.ring(&ring).map_err(failed)?;
+            // Each key's state is the operator's view, under `keys.read`, beside the published
+            // set a peer reads without a grant (BUG-0439): a caller refused it still sees the set.
+            let states = match host.ring_key_states(&ring) {
+                Ok(states) => Some(states),
+                Err(refused)
+                    if [codes::common::UNAUTHENTICATED, codes::common::FORBIDDEN]
+                        .contains(&refused.reason.as_str()) =>
+                {
+                    crate::trace::warn(format!(
+                        "the state of each key needs `keys.read` on the Host: {refused}"
+                    ));
+                    None
+                }
+                Err(failure) => return Err(failed(failure)),
+            };
+            render_json(&RingShown { published, states }, globals, trace)?
         }
         KeysAction::Rotate {
             ring,
@@ -890,6 +917,12 @@ mod tests {
             unreachable!()
         }
         fn ring(&self, _: &str) -> Result<RingView, ClientFailure> {
+            unreachable!()
+        }
+        fn ring_key_states(
+            &self,
+            _: &str,
+        ) -> Result<permguard_host::api::keys::RingKeyStates, ClientFailure> {
             unreachable!()
         }
         fn rotate_ring(&self, _: &str, _: &RotateRing) -> Result<RingRotated, ClientFailure> {

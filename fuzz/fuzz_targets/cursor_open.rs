@@ -4,10 +4,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use permguard_stream::cursor::{Cursor, CursorKey};
+use permguard_stream::cursor::{self, Cursor, CursorKey};
 
-// A read cursor arrives as text from any caller; it must be refused, never trusted, unless this
-// server sealed it for exactly this read.
+// A read cursor, and an export's bound, arrive as text from any caller; each must be refused,
+// never trusted, unless this server sealed it for exactly this read.
 fuzz_target!(|data: &[u8]| {
     let Ok(token) = std::str::from_utf8(data) else {
         return;
@@ -31,4 +31,12 @@ fuzz_target!(|data: &[u8]| {
             now,
         );
     }
+    // The bound an export echoes as `until` (BUG-0490): refused unless sealed for this read too.
+    let _ = cursor::open_watermark(
+        token,
+        &key,
+        "permguard.fuzz.v1",
+        "zone-a/ledger-a",
+        "filters",
+    );
 });

@@ -586,7 +586,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
             "content": {
               "application/json": {
                 "schema": {
@@ -777,7 +777,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
             "content": {
               "application/json": {
                 "schema": {
@@ -892,7 +892,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1009,7 +1009,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1126,7 +1126,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1317,7 +1317,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1508,7 +1508,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1635,7 +1635,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
             "content": {
               "application/json": {
                 "schema": {

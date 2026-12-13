@@ -27,7 +27,7 @@ use permguard_host::storage::write::{allocate, read_view, release, replace_view}
 use super::super::anchor::{ANCHOR, Anchor, envelope_digest};
 use super::super::batch::SealedBatch;
 use super::super::codec::{encode, uint};
-use super::super::retention::{Audit, MAX_PRUNE_BATCHES, Pruned};
+use super::super::retention::{Audit, Pruned, prune_bound};
 use super::super::run::RunStatement;
 use super::super::state::Base;
 use super::super::{RecordCodec, Retention, StreamError, record_digest};
@@ -109,7 +109,7 @@ impl<C: RecordCodec> Producer<C> {
                 }
             }
         }
-        let mut budget = MAX_PRUNE_BATCHES;
+        let mut budget = prune_bound();
         let mut planned = Vec::new();
         for (run, fence, last_seq, _) in &runs {
             let Some(safe) = truncate_safe_of(&subscriptions, run, *fence) else {

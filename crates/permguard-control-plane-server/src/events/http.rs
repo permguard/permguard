@@ -187,6 +187,7 @@ async fn document(State(facade): State<EventFacade>) -> Response {
             &facade.base_url,
             &facade.base_url,
             &facade.accepted_types(),
+            facade.arrivals.max_wait_ms(),
             header,
         ))
         .into_response(),
@@ -198,7 +199,9 @@ async fn document(State(facade): State<EventFacade>) -> Response {
 #[derive(Debug, Default)]
 struct Asked {
     from: Option<String>,
-    until: Option<permguard_stream::Frontier>,
+    /// The export's bound as presented: the read opens it with its own key, scope and filters
+    /// (BUG-0490).
+    until: Option<String>,
     limit_records: Option<usize>,
     limit_bytes: Option<u64>,
     proof: bool,
@@ -233,7 +236,7 @@ fn asked_of(query: Option<&str>, names: &[&str]) -> Result<Asked, ApiError> {
     let mut asked = Asked::default();
     if names.contains(&"from") {
         asked.from = query.value("from");
-        asked.until = query.frontier("until")?;
+        asked.until = crate::query::until_of(query.value("until"))?;
         asked.limit_records = query.limit_records()?;
         asked.limit_bytes = query.number("limit_bytes")?;
         asked.proof = query.flag("proof")?;
@@ -622,6 +625,13 @@ mod openapi {
         for value in &values {
             doc.check_json("Record", value);
         }
+        // A record carried into another run names where it was first written (BUG-0398); the
+        // place is closed, as the producer is.
+        let mut carried = values[0].clone();
+        carried["stream"]["producer"]["carried_from"] = json!({"instance": "inst-1", "seq": 3});
+        doc.check_json("Record", &carried);
+        carried["stream"]["producer"]["carried_from"]["extra"] = json!(1);
+        assert!(!doc.accepts_json("Record", &carried));
         // The producer and stream identities, as a typed value serialises them.
         doc.check("Stream", &stream());
         doc.check("Producer", &stream().producer);
@@ -783,6 +793,7 @@ mod openapi {
             "http://plane.example",
             "plane.example",
             &[permguard_languages::event::EVENT_TYPE],
+            permguard_control_plane::arrivals::Arrivals::default().max_wait_ms(),
             permguard_core::stages::Describer::detached("control-plane")
                 .header(permguard_core::domains::interface::EVENTS_NATIVE_V1ALPHA1)
                 .expect("served"),
@@ -795,6 +806,7 @@ mod openapi {
                 "http://plane.example",
                 "plane.example",
                 &[permguard_languages::event::EVENT_TYPE],
+                permguard_control_plane::arrivals::Arrivals::default().max_wait_ms(),
                 permguard_core::stages::Header::of(
                     &permguard_core::stages::Registered {
                         id: permguard_core::domains::interface::EVENTS_NATIVE_V1ALPHA1,

@@ -78,6 +78,9 @@ pub struct Listener<'a> {
     /// Paths whose `Authorization: Basic` is the route's own client credential (an OAuth token
     /// endpoint), passed to it unread by the boundary.
     client_authentication: Vec<String>,
+    /// Paths answered to anybody on a listener that admits a connection without a certificate
+    /// only for a token, beside the probes and the discovery documents.
+    readable_by_anyone: Vec<String>,
     /// An ingress or a sidecar terminates TLS in front of this listener (`upstream_tls`).
     upstream_tls: bool,
     /// The proxies whose forwarding header names the client (Iteration 06, D12).
@@ -98,6 +101,15 @@ impl<'a> Listener<'a> {
     /// endpoint's `client_secret_basic`: the boundary passes it unread there and only there.
     pub fn client_authentication(mut self, paths: impl IntoIterator<Item = String>) -> Self {
         self.client_authentication = paths.into_iter().collect();
+
+        self
+    }
+
+    /// Paths whose documents anybody may read, served to a caller with neither a certificate nor
+    /// a token where the listener otherwise refuses one (BUG-0487): a path, or a prefix ending in
+    /// `/`.
+    pub fn readable_by_anyone(mut self, paths: impl IntoIterator<Item = String>) -> Self {
+        self.readable_by_anyone = paths.into_iter().collect();
 
         self
     }
@@ -166,6 +178,7 @@ impl<'a> Listener<'a> {
             authenticator,
             streaming,
             client_authentication,
+            readable_by_anyone,
             upstream_tls,
             trusted_proxies,
         } = self;
@@ -266,7 +279,8 @@ impl<'a> Listener<'a> {
                     PROBE_PATHS
                         .iter()
                         .map(|path| (*path).to_owned())
-                        .chain(std::iter::once("/.well-known/".to_owned())),
+                        .chain(std::iter::once("/.well-known/".to_owned()))
+                        .chain(readable_by_anyone),
                 )
             } else {
                 layer
@@ -326,29 +340,18 @@ impl<'a> Listener<'a> {
                 .layer(DefaultBodyLimit::max(limits.body_bytes()))
                 .layer(StreamingExempt::new(
                     RequestBodyLimitLayer::new(limits.body_bytes()),
-                    streaming,
+                    streaming.clone(),
                 ))
                 // The limit's own answer is a bare `413` with a line of text: refused here with the
-                // surface's error body instead, like every other refusal (BUG-0160). An answer a
-                // handler already gave as JSON, its own `413`, is left as it is.
-                .layer(axum::middleware::from_fn(
-                    move |request: http::Request<Body>, next: axum::middleware::Next| async move {
-                        let grpc = request
-                            .headers()
-                            .get(http::header::CONTENT_TYPE)
-                            .and_then(|value| value.to_str().ok())
-                            .is_some_and(|value| value.starts_with("application/grpc"));
-                        let response = next.run(request).await;
-                        let json = response
-                            .headers()
-                            .get(http::header::CONTENT_TYPE)
-                            .and_then(|value| value.to_str().ok())
-                            .is_some_and(|value| value.starts_with("application/json"));
-                        if response.status() == StatusCode::PAYLOAD_TOO_LARGE && !json {
-                            return crate::gate::body_too_large(body_bytes, grpc);
-                        }
-                        response
-                    },
+                // surface's error body instead, like every other refusal (BUG-0160), and a body
+                // past it refused so that the client hears it (BUG-0395).
+                .layer(StreamingExempt::new(
+                    axum::middleware::from_fn(
+                        move |request: http::Request<Body>, next: axum::middleware::Next| {
+                            refuse_too_large(body_bytes, request, next)
+                        },
+                    ),
+                    streaming,
                 ))
                 // A body that stops arriving is bounded by the header's own deadline, between two
                 // of its frames, not by the request's: a connection that sends its head and
@@ -487,6 +490,7 @@ impl Surface {
             authenticator: None,
             streaming: Vec::new(),
             client_authentication: Vec::new(),
+            readable_by_anyone: Vec::new(),
             upstream_tls: false,
             trusted_proxies: permguard_core::proxies::TrustedProxies::default(),
         }
@@ -659,14 +663,6 @@ const PROBE_PATHS: &[&str] = &[
     "/grpc.health.v1.Health/Check",
 ];
 
-/// How often an idle HTTP/2 connection is pinged to check the peer is still on the other end.
-///
-/// Not a configured limit: it is a livability detail, not a defence, and there is no deployment whose
-/// correctness turns on whether a dead peer's streams are reclaimed in twenty seconds or forty. Thirty
-/// seconds reclaims them promptly without a quiet connection generating a PING every few seconds for
-/// as long as it stays open.
-const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
-
 /// Bounds what a client may do to a connection before it becomes a request.
 ///
 /// Everything a request goes through — the timeout, the body limit, the concurrency ceiling — starts
@@ -691,7 +687,14 @@ fn bound_connections<A: axum_server::Address>(
         .header_read_timeout(limits.header_timeout())
         // The head, bounded in bytes as well as in time: a client that sends fast can otherwise
         // make this buffer whatever hyper's default happens to be, per connection, repeatedly.
-        .max_buf_size(limits.header_bytes())
+        // Never below hyper's own floor, which it enforces with a panic per connection: the
+        // configuration refuses a smaller value, and a `Limits` built in code gets the floor
+        // (BUG-0495).
+        .max_buf_size(
+            limits
+                .header_bytes()
+                .max(permguard_core::limits::MIN_HEADER_BYTES),
+        )
         // And in fields, the setting of one name for both protocols (BUG-0329): hyper's parser
         // refuses a head past it with a bare `431`, before any request exists.
         .max_headers(limits.header_fields() as usize);
@@ -712,7 +715,7 @@ fn bound_connections<A: axum_server::Address>(
         // check a *quiet* connection is still there, which has nothing to do with how long a client
         // gets to send a request head, and it must be longer than the time allowed for the answer or
         // a peer with a slow link gets hung up on between the ping and its reply.
-        .keep_alive_interval(Some(KEEP_ALIVE_INTERVAL))
+        .keep_alive_interval(Some(permguard_core::limits::KEEP_ALIVE_INTERVAL))
         .keep_alive_timeout(limits.header_timeout());
 }
 
@@ -789,5 +792,135 @@ where
         // A refusal to set the option leaves the connection as it was: slower, never unserved.
         let _ = stream.set_nodelay(true);
         self.0.accept(stream, service)
+    }
+}
+
+/// Bounds the bodies of `router`'s routes at `limit`, below the bound of the surface that serves
+/// them: for the routes of a plane whose surface carries a larger ceiling for its protocol batches
+/// (BUG-0496). A body past `limit` is refused `413 body_too_large` naming it, before it is read
+/// whole, as the surface refuses one past its own.
+pub fn bound_body(router: Router, limit: usize) -> Router {
+    router
+        .layer(DefaultBodyLimit::max(limit))
+        .layer(RequestBodyLimitLayer::new(limit))
+        .layer(axum::middleware::from_fn(
+            move |request: http::Request<Body>, next: axum::middleware::Next| {
+                refuse_too_large(limit, request, next)
+            },
+        ))
+}
+
+/// How much of a body declared past the limit is read and discarded before the refusal, and for how
+/// long at most (BUG-0395).
+///
+/// A `413` answered before the body is read, on a connection then closed with the body still
+/// arriving, makes the kernel reset the connection, and a client still sending sees the reset
+/// rather than the answer: an outage, where the answer was `body_too_large`. Reading the rest of a
+/// body that overshot by a little lets the answer through; a larger one, or one that does not
+/// arrive in time, is cut off as before. What is read is discarded, never buffered.
+const LINGER_BYTES: u64 = 4 * 1024 * 1024;
+const LINGER_TIME: Duration = Duration::from_secs(5);
+
+/// A body past `limit`, refused with the surface's error body naming `limit`.
+///
+/// Over HTTP a body that declares its length past `limit` is refused before it reaches a handler,
+/// once the rest of it is read off the connection (`LINGER_BYTES`). Over gRPC, where a body
+/// declares no length, the body is counted as it is read, and a request whose body went past
+/// `limit` is answered `INVALID_ARGUMENT` `body_too_large` rather than whatever the service made of
+/// a body that broke off (BUG-0395). Otherwise the limit layers' own bare `413` is answered with
+/// the error body; an answer a handler already gave as JSON, its own `413`, is left as it is.
+async fn refuse_too_large(
+    limit: usize,
+    request: http::Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let grpc = request
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/grpc"));
+    if grpc {
+        let exceeded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let request = request.map(|body| {
+            Body::new(Counted {
+                inner: body,
+                remaining: limit,
+                exceeded: Arc::clone(&exceeded),
+            })
+        });
+        let response = next.run(request).await;
+        if exceeded.load(std::sync::atomic::Ordering::Acquire) {
+            return crate::gate::body_too_large(limit, true);
+        }
+        return response;
+    }
+    let declared = request
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if let Some(declared) = declared.filter(|declared| *declared > limit as u64) {
+        if declared <= LINGER_BYTES {
+            let mut body = request.into_body();
+            let _ = tokio::time::timeout(LINGER_TIME, async {
+                use http_body_util::BodyExt as _;
+                while let Some(Ok(_)) = body.frame().await {}
+            })
+            .await;
+        }
+        return crate::gate::body_too_large(limit, false);
+    }
+    let response = next.run(request).await;
+    let json = response
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if response.status() == StatusCode::PAYLOAD_TOO_LARGE && !json {
+        return crate::gate::body_too_large(limit, grpc);
+    }
+    response
+}
+
+/// A gRPC request body counted as it is read: past `remaining` it breaks off, and says so in
+/// `exceeded` for the answer to report (BUG-0395).
+struct Counted {
+    inner: Body,
+    remaining: usize,
+    exceeded: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl http_body::Body for Counted {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let frame = std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_frame(context));
+        if let Some(Ok(frame)) = &frame
+            && let Some(data) = frame.data_ref()
+        {
+            match self.remaining.checked_sub(data.len()) {
+                Some(left) => self.remaining = left,
+                None => {
+                    self.exceeded
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    return std::task::Poll::Ready(Some(Err(axum::Error::new(
+                        "the request body is larger than `limits.body_bytes`",
+                    ))));
+                }
+            }
+        }
+        std::task::Poll::Ready(frame)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
     }
 }

@@ -222,13 +222,13 @@
     },
     {
       "crate": "permguard-stream",
-      "source": "crates/permguard-stream/src/frontier.rs",
-      "item": "Frontier::decode",
-      "entry": "permguard_stream::frontier::Frontier::decode",
+      "source": "crates/permguard-stream/src/cursor.rs",
+      "item": "open_watermark",
+      "entry": "permguard_stream::cursor::open_watermark",
       "max_input_bytes": 8388608,
-      "limit": "no length check at the decoder: over HTTP the request line and header limits, over gRPC a message field inside the gRPC decoding ceiling, the larger of the NOTP batch floor and `transport.body_bytes` (default 8 MiB)",
+      "limit": "no length check at the decoder: over HTTP the request line and header limits, over gRPC a message field inside the gRPC decoding ceiling, the larger of the NOTP batch floor and `transport.body_bytes` (default 8 MiB); the key, MAC and canonical form are checked before any member is trusted (BUG-0490)",
       "enforced_at_decoder": false,
-      "fuzz": "text_tokens"
+      "fuzz": "cursor_open"
     },
     {
       "crate": "permguard-stream",
@@ -1716,6 +1716,16 @@
       "source": "crates/permguard-host/src/holds/files.rs",
       "item": "FileHolds::open",
       "reason": "the holds' own directory on the Host's volume, written by this process or the offline CLI under the volume's lock; every read of the contract (`list`, `get`, `verify`) is bounded (`MAX_HOLD_BYTES`, `MAX_INDEX_BYTES`), and a hold that does not read is refused or a finding, never skipped or trusted"
+    },
+    {
+      "source": "crates/permguard-host/src/holds/files.rs",
+      "item": "VolumeTrail::open",
+      "reason": "`host/audit/` on the Host's own volume, opened creating nothing and reading no bytes (BUG-0365); the `security` trail of `host` is read through `trail::read_written`, each record through `AuditRecord::decode`, registered and fuzzed"
+    },
+    {
+      "source": "crates/permguard-host/src/holds/trail.rs",
+      "item": "verify",
+      "reason": "the Host's own holds and the `security` trail of `host` that recorded them (BUG-0365): the holds through the store's bounded reads, the trail's records through `AuditRecord::decode`, registered and fuzzed; nothing it reads is acted on but the findings"
     },
     {
       "source": "crates/permguard-host/src/operations/backup.rs",

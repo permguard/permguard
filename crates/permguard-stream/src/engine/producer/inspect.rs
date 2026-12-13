@@ -19,8 +19,9 @@ use super::seal::spans_of;
 use super::ship::{subscriptions_held, truncate_safe_of};
 use super::{Physical, Producer, SubscriptionState};
 
-/// One run as the journal holds it: `(run, fence, last_seq, ended)`.
-pub(super) type JournalRun = ([u8; 16], Option<[u8; 16]>, u64, bool);
+/// One run as the journal holds it: `(run, fence, last_seq, ended, claimed)`, `claimed` the
+/// sealed watermark its successor's signed statement names, 0 for none (BUG-0116).
+pub(super) type JournalRun = ([u8; 16], Option<[u8; 16]>, u64, bool, u64);
 
 impl<C: RecordCodec> Producer<C> {
     /// The stream of `resource` this producer holds, never one it would open anew: the open one,
@@ -60,7 +61,7 @@ impl<C: RecordCodec> Producer<C> {
     }
 
     /// Each run `physical`'s journal holds, from STATE's base on, `(run, fence, last_seq,
-    /// ended)`, read under one guard and writing nothing (after the review).
+    /// ended, claimed)`, read under one guard and writing nothing (after the review).
     pub(super) fn journal_runs(physical: &Physical) -> Result<Vec<JournalRun>, StreamError> {
         let writer = physical.writer();
         let statement = |envelope: &[u8]| {
@@ -78,17 +79,25 @@ impl<C: RecordCodec> Producer<C> {
                 held.fence.map(|fence| fence.membership_id),
                 base.last_seq,
                 base.ended,
+                0,
             ));
         }
         for frame in writer.journal.frames()? {
             match frame.kind {
                 super::RUN_OPEN => {
                     let held = statement(&frame.payload)?;
+                    if let Some(claimed) = held.predecessor_sealed_seq
+                        && let Some(previous) = runs.last_mut()
+                        && held.predecessor.is_some_and(|end| end.run_id == previous.0)
+                    {
+                        previous.4 = claimed;
+                    }
                     runs.push((
                         held.run_id,
                         held.fence.map(|fence| fence.membership_id),
                         0,
                         false,
+                        0,
                     ));
                 }
                 super::RECORDS => {
@@ -204,7 +213,7 @@ impl<C: RecordCodec> Inspect for Producer<C> {
             .as_ref()
             .map(|state| (state.run_id, state.signed_seq));
         let mut runs = Vec::new();
-        for (run, fence, last_seq, ended) in Self::journal_runs(&physical)? {
+        for (run, fence, last_seq, ended, claimed) in Self::journal_runs(&physical)? {
             let low_watermark =
                 Self::anchor_of(&physical, &run)?.map_or(1, |anchor| anchor.low_watermark);
             // What STATE counted never moves back, whatever batch files remain (BUG-0116).
@@ -215,7 +224,8 @@ impl<C: RecordCodec> Inspect for Producer<C> {
                 run: hex(&run),
                 ended,
                 last_seq,
-                sealed: Self::sealed_of(&physical, &run)?.max(counted),
+                // Nor what its successor's signed statement says was sealed.
+                sealed: Self::sealed_of(&physical, &run)?.max(counted).max(claimed),
                 acknowledged: truncate_safe_of(&subscriptions, &run, fence),
                 low_watermark,
             });

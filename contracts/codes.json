@@ -24,6 +24,12 @@
       "kind": "refusal",
       "class": "conflict"
     },
+    "catalog.IMPORT_INCOMPLETE": {
+      "code": "import_incomplete",
+      "contract": "7-contracts/7-contract-catalog-discovery.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
     "catalog.INVALID_NAME": {
       "code": "invalid_name",
       "contract": "7-contracts/7-contract-catalog-discovery.md",
@@ -137,6 +143,12 @@
       "contract": "6-command-line/1-command-line.md",
       "kind": "local",
       "class": "internal"
+    },
+    "client.NAME_UNPORTABLE": {
+      "code": "name_unportable",
+      "contract": "6-command-line/1-command-line.md",
+      "kind": "local",
+      "class": "validation"
     },
     "client.PLAINTEXT_EXPECTED": {
       "code": "plaintext_expected",
@@ -1074,6 +1086,12 @@
       "kind": "refusal",
       "class": "unavailable"
     },
+    "pdp_native.LEDGER_DIVERGED": {
+      "code": "ledger_diverged",
+      "contract": "7-contracts/1-contract-pdp-native-v1.md",
+      "kind": "refusal",
+      "class": "unavailable"
+    },
     "pdp_native.LEDGER_EXPIRED": {
       "code": "ledger_expired",
       "contract": "7-contracts/1-contract-pdp-native-v1.md",
@@ -1082,6 +1100,12 @@
     },
     "pdp_native.LEDGER_INCOMPATIBLE": {
       "code": "ledger_incompatible",
+      "contract": "7-contracts/1-contract-pdp-native-v1.md",
+      "kind": "refusal",
+      "class": "unavailable"
+    },
+    "pdp_native.LEDGER_NOT_MIRRORED": {
+      "code": "ledger_not_mirrored",
       "contract": "7-contracts/1-contract-pdp-native-v1.md",
       "kind": "refusal",
       "class": "unavailable"

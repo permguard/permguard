@@ -58,6 +58,10 @@ pub struct Ledger {
     /// A re-homed ledger's provenance (WP-7.10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<permguard_core::Provenance>,
+    /// On `GetLedger` and `ListLedgers`: a re-homed ledger its re-home has not filled yet, which
+    /// serves no pull and takes no push until the same import run again fills it (BUG-0390).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub import_incomplete: bool,
     /// On `GetLedger` only: the members assigned to serve it and what was observed of them
     /// (WP-4.4, TC-5); assignment and member-reported observations, not a guarantee.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

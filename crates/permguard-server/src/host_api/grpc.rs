@@ -96,6 +96,33 @@ fn ring_out(view: api::RingView) -> Result<v1::GetKeyRingResponse, Status> {
     })
 }
 
+/// Where each key of a ring stands, as gRPC carries it (BUG-0439).
+fn key_states_out(states: api::RingKeyStates) -> v1::GetKeyRingStatesResponse {
+    v1::GetKeyRingStatesResponse {
+        ring: states.ring,
+        epoch: states.epoch,
+        keys: states
+            .keys
+            .into_iter()
+            .map(|key| v1::KeyState {
+                kid: key.kid,
+                state: key.state,
+                prepublished_at: key.prepublished_at,
+                due_at: key.due_at,
+                activated_at: key.activated_at,
+                retired_at: key.retired_at,
+                revoked_at: key.revoked_at,
+            })
+            .collect(),
+        archived: states.archived,
+        held_activation: states.held_activation.map(|held| v1::HeldActivation {
+            epoch: held.epoch,
+            due_at: held.due_at,
+            waiting: held.waiting,
+        }),
+    }
+}
+
 /// One plan of the plans store as gRPC carries it.
 fn plan_out(plan: api::plans::PlanView) -> Result<v1::OperationPlan, Status> {
     Ok(v1::OperationPlan {
@@ -420,6 +447,18 @@ impl KeyService for Served {
             .ring(&request.into_inner().ring)
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(ring_out(view)?))
+    }
+
+    async fn get_key_ring_states(
+        &self,
+        request: Request<v1::GetKeyRingStatesRequest>,
+    ) -> Answer<v1::GetKeyRingStatesResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let states = self
+            .api
+            .ring_key_states(&actor, &request.into_inner().ring)
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(key_states_out(states)))
     }
 
     async fn rotate_key_ring(

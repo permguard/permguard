@@ -22,8 +22,11 @@
 //! A re-home of several ledgers checks every name free first, then creates and fills them one by
 //! one: a crash, or a ledger of the same name created meanwhile through the catalog, stops it
 //! after some, never replacing anything. The same `request_id` resumes it within the replay
-//! window, each ledger's create replayed and its objects landed write-once; after it, the
-//! ledgers already created are the operator's to delete or keep.
+//! window, each ledger's create replayed and its objects landed write-once. An import of the same
+//! archive resumes it too, whatever its `request_id`: a ledger whose provenance names this
+//! archive and its source ledger, and a head of which is not yet a root, was created and not
+//! filled, and its objects and roots are landed (BUG-0390). A ledger it filled keeps its name
+//! taken.
 
 use permguard_core::encoding::hex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -226,8 +229,10 @@ pub(crate) async fn import_with(
     let _importing = exports.importing.lock().await;
     let imported = match request.mode {
         Mode::Archive => {
-            // One request id names one import, whichever mode used it first (BUG-0187).
+            // One request id names one import, whichever mode used it first and in whichever
+            // zone (BUG-0187).
             refuse_if_rehomed(facade, actor, request).await?;
+            refuse_if_kept_elsewhere(exports.archives.as_ref(), &zone, request)?;
             let (record, replayed) = keep(exports.archives.as_ref(), &zone, request, &verified)?;
             // A retry answered with the archive it kept records nothing again.
             if !replayed {
@@ -473,18 +478,20 @@ fn keep(
 }
 
 /// The refusal of an `archive` import whose `request_id` a re-home already used: a re-home journals
-/// its id per ledger, `{id}#{index}`, and the journal refuses that id asked for anything else, so
-/// asking it for `{id}#0` with this archive's request finds the re-home (BUG-0187).
+/// its id per ledger, as the parts of its request, and the journal refuses a part asked for
+/// anything else, so asking it for the first part with this archive's request finds the re-home
+/// (BUG-0187). A part is a key no caller's `request_id` can be, so what a plain change journalled,
+/// `{id}#0` included, is never taken for a re-home (BUG-0349).
 async fn refuse_if_rehomed(
     facade: &CatalogFacade,
     actor: &Actor,
     request: &Request<'_>,
 ) -> Result<(), Refusal> {
-    let first = format!("{}#0", request.request_id);
     let probe = super::Change {
-        request_id: &first,
+        request_id: request.request_id,
         request: serde_json::json!({ "archive": request.request_id }),
         name: None,
+        part: Some(0),
     };
     match facade
         .replayed::<Ledger>(actor, super::LEDGER_CREATE, &probe)
@@ -496,6 +503,68 @@ async fn refuse_if_rehomed(
             Err(reused_by_rehome(request.request_id, "another ledger"))
         }
         Err(other) => Err(other),
+    }
+}
+
+/// The refusal of an import whose `request_id` an archive kept in another zone: the store keeps one
+/// archive a request id in each zone, and an import asks them all, so one id names one import
+/// across the zones (BUG-0187). The archive is another zone's, and is not named.
+fn refuse_if_kept_elsewhere(
+    archives: &dyn ArchiveStore,
+    zone: &Zone,
+    request: &Request<'_>,
+) -> Result<(), Refusal> {
+    let elsewhere = archives
+        .zones_keeping(request.request_id)
+        .map_err(internal)?
+        .iter()
+        .any(|held| *held != zone.id);
+    if elsewhere {
+        return Err(ApiError::new(
+            ErrorClass::Conflict,
+            codes::host::REQUEST_ID_REUSED,
+            format!(
+                "the request `{}` already kept an archive of another import: a new import names \
+                 a new `request_id`",
+                request.request_id
+            ),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// The answer an earlier release journalled for a part of a re-home, under `{id}#{index}`: a retry
+/// of that same request, inside the replay window, still learns the ledger it created. Anything
+/// else under that key is a change a caller named, never this import's, and refuses nothing
+/// (BUG-0349).
+async fn replayed_before_parts(
+    facade: &CatalogFacade,
+    actor: &Actor,
+    change: &super::Change<'_>,
+) -> Result<Option<Ledger>, Refusal> {
+    let Some(part) = change.part else {
+        return Ok(None);
+    };
+    let earlier = format!("{}#{part}", change.request_id);
+    // A key past the bound was never journalled: the earlier release refused it.
+    if earlier.len() > permguard_host::api::MAX_REQUEST_ID_BYTES {
+        return Ok(None);
+    }
+    let asked = super::Change {
+        request_id: &earlier,
+        request: change.request.clone(),
+        name: change.name,
+        part: None,
+    };
+    match facade.replayed(actor, super::LEDGER_CREATE, &asked).await {
+        Err(Refusal::Api(error))
+            if error.code() == codes::host::REQUEST_ID_REUSED
+                || error.code() == codes::host::REQUEST_IN_FLIGHT =>
+        {
+            Ok(None)
+        }
+        answered => answered,
     }
 }
 
@@ -512,6 +581,54 @@ fn reused_by_rehome(request_id: &str, what: &str) -> Refusal {
     .into()
 }
 
+/// Whether `ledger` is one a re-home of this archive's `source` created and did not fill: its
+/// provenance this archive's and that ledger's, and a head of the source not yet kept as a root,
+/// which a re-home does last, once the head's closure landed (BUG-0390).
+fn unfilled(
+    exports: &Exports,
+    zone: &Zone,
+    ledger: &Ledger,
+    verified: &Verified,
+    source: &exports::ExportedLedger,
+) -> Result<bool, Refusal> {
+    let Some(provenance) = &ledger.provenance else {
+        return Ok(false);
+    };
+    if provenance.manifest_digest != verified.manifest_digest
+        || provenance.source_ledger_id != source.id
+    {
+        return Ok(false);
+    }
+    let roots = exports
+        .ledgers
+        .ledger(&zone.id, &ledger.id)
+        .roots()
+        .map_err(internal)?;
+    Ok(source.refs.iter().any(|named| !roots.contains(&named.head)))
+}
+
+/// Whether `ledger` is a re-homed one its re-home has not filled yet (BUG-0390): a head its
+/// catalog provenance names is not kept as a root in `store`, which a re-home keeps last, once the
+/// head's closure landed. One read of the roots, never a walk of the objects; a ledger created
+/// here, or one re-homed before its provenance recorded its heads, is never incomplete.
+pub(crate) fn incomplete(
+    store: &dyn crate::store::LedgerStore,
+    ledger: &Ledger,
+) -> Result<bool, crate::store::StoreError> {
+    let Some(provenance) = ledger
+        .provenance
+        .as_ref()
+        .filter(|provenance| !provenance.heads.is_empty())
+    else {
+        return Ok(false);
+    };
+    let roots: BTreeSet<String> = store.roots()?.iter().map(ToString::to_string).collect();
+    Ok(provenance
+        .heads
+        .iter()
+        .any(|named| !roots.contains(&named.head)))
+}
+
 /// Creates a ledger per source ledger, its provenance recorded, and lands its objects.
 async fn rehome(
     facade: &CatalogFacade,
@@ -522,7 +639,8 @@ async fn rehome(
     verified: &Verified,
 ) -> Result<Vec<Ledger>, Refusal> {
     let manifest = &verified.manifest;
-    // One request id names one import, whichever mode used it first (BUG-0187).
+    // One request id names one import, whichever mode used it first and in whichever zone
+    // (BUG-0187).
     if let Some((record, _)) = exports
         .archives
         .kept_by(&zone.id, request.request_id)
@@ -539,6 +657,7 @@ async fn rehome(
         )
         .into());
     }
+    refuse_if_kept_elsewhere(exports.archives.as_ref(), zone, request)?;
     if request.name.is_some() && manifest.ledgers.len() != 1 {
         return Err(invalid(
             "a name re-homes a one-ledger archive: the ledgers of a zone keep their names",
@@ -554,11 +673,10 @@ async fn rehome(
                 .map_or_else(|| ledger.name.clone(), str::to_owned)
         })
         .collect();
-    let request_ids: Vec<String> = (0..names.len())
-        .map(|index| format!("{}#{index}", request.request_id))
-        .collect();
+    // Each ledger is a part of the request, journalled apart from every id a caller names
+    // (BUG-0349).
     let change = |index: usize| super::Change {
-        request_id: &request_ids[index],
+        request_id: request.request_id,
         request: serde_json::json!({
             "zone": zone.id,
             "name": names[index],
@@ -566,15 +684,18 @@ async fn rehome(
             "ledger": manifest.ledgers[index].id,
         }),
         name: Some(&names[index]),
+        part: Some(index),
     };
-    // What this request already created, a retry's to resume rather than to refuse.
+    // What this request already created, a retry's to resume rather than to refuse, an earlier
+    // release's journal included.
     let mut replayed = Vec::new();
     for index in 0..names.len() {
-        replayed.push(
-            facade
-                .replayed(actor, super::LEDGER_CREATE, &change(index))
-                .await?,
-        );
+        let asked = change(index);
+        let done = match facade.replayed(actor, super::LEDGER_CREATE, &asked).await? {
+            Some(done) => Some(done),
+            None => replayed_before_parts(facade, actor, &asked).await?,
+        };
+        replayed.push(done);
     }
     // Every other name free before anything is written; what the catalog creates meanwhile, or a
     // crash, can still stop the loop below after some (see the module's note).
@@ -582,16 +703,29 @@ async fn rehome(
         .catalog
         .list_ledgers(&Selector::Id(zone.id.clone()))
         .map_err(super::api_error)?;
-    if let Some(taken) = names
-        .iter()
-        .zip(&replayed)
-        .filter(|(_, replayed)| replayed.is_none())
-        .map(|(name, _)| name)
-        .find(|name| held.iter().any(|ledger| &ledger.name == *name))
-    {
+    for (index, replayed) in replayed.iter_mut().enumerate() {
+        if replayed.is_some() {
+            continue;
+        }
+        let Some(ledger) = held.iter().find(|ledger| ledger.name == names[index]) else {
+            continue;
+        };
+        // A ledger a re-home of this archive created and did not fill (BUG-0390): resumed, as
+        // the request that created it would be, whatever request id names this one.
+        if unfilled(exports, zone, ledger, verified, &manifest.ledgers[index])? {
+            tracing::warn!(
+                event.name = "zone.import_resumed",
+                component = "control-plane",
+                zone = %zone.id,
+                ledger = %ledger.id,
+                "a re-home of this archive created the ledger and did not fill it: resumed"
+            );
+            *replayed = Some(ledger.clone());
+            continue;
+        }
         return Err(conflict(format!(
-            "the zone `{}` holds a ledger named `{taken}`: an import never replaces one",
-            zone.name
+            "the zone `{}` holds a ledger named `{}`: an import never replaces one",
+            zone.name, names[index]
         ))
         .into());
     }
@@ -603,7 +737,8 @@ async fn rehome(
                 component = "control-plane",
                 zone = %zone.id,
                 created = %created.iter().map(|ledger| ledger.name.as_str()).collect::<Vec<_>>().join(","),
-                "a re-home stopped after creating some ledgers: the same request id resumes it"
+                "a re-home stopped after creating some ledgers: an import of the same archive \
+                 resumes it"
             );
         }
     };
@@ -717,6 +852,8 @@ mod tests {
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
         let zone = catalog.create_zone("target").expect("a zone");
         let ring = crate::handles::ring_for_tests(&root.join("ring"));
+        let ledgers: Arc<dyn crate::store::Ledgers> =
+            Arc::new(crate::store::FileLedgers::new(root.join("zones")));
         let target = CatalogFacade {
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
@@ -728,8 +865,9 @@ mod tests {
             disclosure: Disclosure::Full,
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
+            ledgers: Some(Arc::clone(&ledgers)),
             exports: Some(Arc::new(Exports::new(
-                Arc::new(crate::store::FileLedgers::new(root.join("zones"))),
+                ledgers,
                 Arc::new(FileArchives::new(root.join("zones"))),
                 crate::handles::export_signer_for_tests(ring),
                 [9; 16],
@@ -1052,6 +1190,229 @@ mod tests {
         );
     }
 
+    /// The code a refusal answers.
+    fn code(refused: &Refusal) -> &'static str {
+        match refused {
+            Refusal::Api(error) => error.code(),
+            Refusal::Denied(_) => "denied",
+        }
+    }
+
+    /// BUG-0187: one `request_id` names one import across the zones: an id an archive kept in one
+    /// zone is `409 request_id_reused` to an archive import or a re-home in another, keeping and
+    /// creating nothing there, and an id a re-home used in one zone is the same to an archive in
+    /// another; the first import is still answered to its retry.
+    #[tokio::test]
+    async fn an_import_id_is_never_reused_across_zones() {
+        let fixture = fixture("import-id-across-zones");
+        let check = under(&fixture.ring);
+        let other = fixture
+            .target
+            .catalog
+            .create_zone("another")
+            .expect("another zone");
+        let import = |zone: &str, mode: Mode, name: &'static str, id: &'static str| {
+            let (fixture, check, zone) = (&fixture, &check, zone.to_owned());
+            async move {
+                import_with(
+                    &fixture.target,
+                    &actor(),
+                    &zone,
+                    &request(fixture, mode, Some(name), id),
+                    check,
+                )
+                .await
+            }
+        };
+        let archives = FileArchives::new(fixture.root.join("zones"));
+        let ledgers_of = |zone: &str| {
+            fixture
+                .target
+                .catalog
+                .list_ledgers(&Selector::Id(zone.to_owned()))
+                .expect("listed")
+                .len()
+        };
+
+        let first = import(&fixture.zone.id, Mode::Archive, "evidence", "rid-a")
+            .await
+            .expect("kept")
+            .archive
+            .expect("an archive");
+        for (mode, name) in [
+            (Mode::Archive, "evidence"),
+            (Mode::Archive, "evidence-two"),
+            (Mode::ReHome, "rehomed"),
+        ] {
+            let refused = import(&other.id, mode, name, "rid-a")
+                .await
+                .expect_err("the id kept an archive in another zone");
+            assert_eq!(status(refused.clone()), 409, "{mode:?} {name}");
+            assert_eq!(
+                code(&refused),
+                codes::host::REQUEST_ID_REUSED,
+                "{refused:?}"
+            );
+            assert!(
+                !format!("{refused:?}").contains(&first.name),
+                "another zone's archive is not named: {refused:?}"
+            );
+        }
+        assert!(
+            archives.archived(&other.id).expect("listed").is_empty(),
+            "no archive kept in the other zone"
+        );
+        assert_eq!(
+            ledgers_of(&other.id),
+            0,
+            "no ledger created in the other zone"
+        );
+        let retried = import(&fixture.zone.id, Mode::Archive, "evidence", "rid-a")
+            .await
+            .expect("the first import is answered to its retry")
+            .archive
+            .expect("an archive");
+        assert_eq!(retried, first);
+
+        import(&fixture.zone.id, Mode::ReHome, "rehomed", "rid-b")
+            .await
+            .expect("re-homed");
+        let refused = import(&other.id, Mode::Archive, "evidence-three", "rid-b")
+            .await
+            .expect_err("the id re-homed a ledger in another zone");
+        assert_eq!(
+            code(&refused),
+            codes::host::REQUEST_ID_REUSED,
+            "{refused:?}"
+        );
+        assert!(archives.archived(&other.id).expect("listed").is_empty());
+    }
+
+    /// BUG-0349: an id and the same id followed by `#0` are two requests. A plain ledger create
+    /// under `cc#0` refuses neither an archive import nor a re-home under `cc`; the refusal that
+    /// names a re-home is given when a re-home used the id.
+    #[tokio::test]
+    async fn a_plain_create_id_with_a_part_suffix_is_not_an_import() {
+        let fixture = fixture("import-id-part-suffix");
+        let check = under(&fixture.ring);
+        for (id, name) in [("cc#0", "plain-cc"), ("dd#0", "plain-dd")] {
+            super::super::ledgers::create(&fixture.target, &actor(), &fixture.zone.id, name, id)
+                .await
+                .expect("a plain create");
+        }
+        let kept = import_with(
+            &fixture.target,
+            &actor(),
+            &fixture.zone.id,
+            &request(&fixture, Mode::Archive, Some("evidence-cc"), "cc"),
+            &check,
+        )
+        .await
+        .expect("kept: no import used `cc`");
+        assert_eq!(kept.archive.expect("an archive").name, "evidence-cc");
+        let rehomed = import_with(
+            &fixture.target,
+            &actor(),
+            &fixture.zone.id,
+            &request(&fixture, Mode::ReHome, Some("rehomed-dd"), "dd"),
+            &check,
+        )
+        .await
+        .expect("re-homed: no import used `dd`");
+        assert_eq!(rehomed.ledgers.len(), 1);
+
+        let refused = import_with(
+            &fixture.target,
+            &actor(),
+            &fixture.zone.id,
+            &request(&fixture, Mode::Archive, Some("evidence-dd"), "dd"),
+            &check,
+        )
+        .await
+        .expect_err("a re-home used `dd`");
+        assert_eq!(code(&refused), codes::host::REQUEST_ID_REUSED);
+        assert!(
+            format!("{refused:?}").contains("the request `dd` already re-homed"),
+            "{refused:?}"
+        );
+        // The plain create under `dd#0` is still its own change: its retry learns its answer.
+        let again = super::super::ledgers::create(
+            &fixture.target,
+            &actor(),
+            &fixture.zone.id,
+            "plain-dd",
+            "dd#0",
+        )
+        .await
+        .expect("the plain create learns its own first answer");
+        assert_eq!(again.name, "plain-dd");
+    }
+
+    /// BUG-0349: a re-home an earlier release journalled, its ledger under `{id}#0`, is still
+    /// answered to its retry inside the replay window: the ledger it created, never `name_taken`.
+    #[tokio::test]
+    async fn a_rehome_an_earlier_release_journalled_is_answered_to_its_retry() {
+        let fixture = fixture("rehome-earlier-journal");
+        let check = under(&fixture.ring);
+        let asked = request(&fixture, Mode::ReHome, None, "earlier");
+        let verified = verify(&asked, &check).expect("verified");
+        let source = &verified.manifest.ledgers[0];
+        // What an earlier release journalled and wrote: the ledger created under `earlier#0`,
+        // then filled.
+        let created = super::super::ledgers::create_rehomed(
+            &fixture.target,
+            &actor(),
+            &fixture.zone,
+            &source.name,
+            &Provenance {
+                manifest_digest: verified.manifest_digest.clone(),
+                source_host_id: hex(&verified.manifest.host_id),
+                source_zone_id: verified.manifest.zone_id.clone(),
+                source_ledger_id: source.id.clone(),
+                exported_at: verified.manifest.exported_at,
+                heads: source
+                    .refs
+                    .iter()
+                    .map(|named| permguard_core::ImportedHead {
+                        r#ref: named.name.clone(),
+                        head: named.head.to_string(),
+                    })
+                    .collect(),
+            },
+            super::super::Change {
+                request_id: "earlier#0",
+                request: serde_json::json!({
+                    "zone": fixture.zone.id,
+                    "name": source.name,
+                    "imported": verified.manifest_digest,
+                    "ledger": source.id,
+                }),
+                name: Some(&source.name),
+                part: None,
+            },
+        )
+        .await
+        .expect("created as an earlier release did");
+        let store = fixture
+            .target
+            .exports
+            .as_ref()
+            .expect("transfers")
+            .ledgers
+            .ledger(&fixture.zone.id, &created.id);
+        for bytes in verified.objects[0].values() {
+            store.publish_object(bytes).expect("landed");
+        }
+        let heads: Vec<_> = source.refs.iter().map(|named| named.head.clone()).collect();
+        store.keep_roots(&heads).expect("kept as roots");
+
+        let retried = import_with(&fixture.target, &actor(), &fixture.zone.id, &asked, &check)
+            .await
+            .expect("the retry is answered");
+        assert_eq!(retried.ledgers.len(), 1);
+        assert_eq!(retried.ledgers[0].id, created.id, "the ledger it created");
+    }
+
     /// WP-7.10: a `re-home` import creates a new ledger under this Host, its provenance in its
     /// catalog record, its objects landed and no ref, so it serves only once an operator pushes;
     /// a name the zone holds is refused before anything is written.
@@ -1140,6 +1501,216 @@ mod tests {
         .await
         .expect("another name");
         assert_ne!(again.ledgers[0].id, ledger.id);
+    }
+
+    /// BUG-0390: a re-home stopped after creating its ledger, before its objects and roots landed,
+    /// is resumed by an import of the same archive under a new request id; a ledger it filled, or
+    /// one of the same name it did not create, keeps the name taken.
+    #[tokio::test]
+    async fn an_import_of_the_same_archive_resumes_a_rehome_stopped_before_its_objects() {
+        let fixture = fixture("rehome-stopped");
+        let check = under(&fixture.ring);
+        let (held, check) = (&fixture, &check);
+        let import = move |name: Option<&'static str>, id: &'static str| async move {
+            import_with(
+                &held.target,
+                &actor(),
+                &held.zone.id,
+                &request(held, Mode::ReHome, name, id),
+                check,
+            )
+            .await
+        };
+        let imported = import(None, "r-1").await.expect("imported");
+        let ledger = imported.ledgers[0].clone();
+        let directory = fixture
+            .root
+            .join("zones")
+            .join(&fixture.zone.id)
+            .join("ledgers")
+            .join(&ledger.id);
+        // What a crash right after the ledger's create leaves: the record, no object, no root.
+        for kept in ["objects", "roots"] {
+            std::fs::remove_dir_all(directory.join(kept)).expect("removed");
+        }
+        let store = crate::store::FileObjectStore::new(&directory);
+        assert!(store.roots().expect("read").is_empty());
+
+        let resumed = import(None, "r-2").await.expect("resumed");
+        assert_eq!(resumed.ledgers.len(), 1);
+        assert_eq!(resumed.ledgers[0].id, ledger.id, "the ledger it created");
+        assert_eq!(store.list_objects().expect("listed").len(), 4);
+        assert!(!store.roots().expect("read").is_empty(), "its heads kept");
+        assert_eq!(
+            crate::gc::reachable(&store).expect("walked").len(),
+            4,
+            "the imported history whole"
+        );
+
+        let refused = import(None, "r-3")
+            .await
+            .expect_err("filled: the name is taken");
+        assert_eq!(status(refused), 409);
+        fixture
+            .target
+            .catalog
+            .create_ledger(&Selector::Id(fixture.zone.id.clone()), "plain")
+            .expect("a ledger of the catalog");
+        let refused = import(Some("plain"), "r-4")
+            .await
+            .expect_err("not this archive's: the name is taken");
+        assert_eq!(status(refused), 409);
+    }
+
+    /// BUG-0390: a ledger a re-home created and did not fill is answered `import_incomplete` by
+    /// `GetLedger` and `ListLedgers`, beside an ordinary ledger that is not; the same import run
+    /// again fills it, and it is answered as any other ledger.
+    #[tokio::test]
+    async fn a_ledger_its_rehome_did_not_fill_is_answered_incomplete_until_it_is_filled() {
+        let fixture = fixture("rehome-incomplete");
+        let check = under(&fixture.ring);
+        let (held, check) = (&fixture, &check);
+        let import = move |id: &'static str| async move {
+            import_with(
+                &held.target,
+                &actor(),
+                &held.zone.id,
+                &request(held, Mode::ReHome, None, id),
+                check,
+            )
+            .await
+        };
+        let told = |name: String| {
+            let facade = &fixture.target;
+            let zone = fixture.zone.id.clone();
+            move || {
+                let got = super::super::ledgers::get_served(facade, &actor(), &zone, &name)
+                    .expect("got")
+                    .ledger
+                    .import_incomplete;
+                let listed = super::super::ledgers::list(
+                    facade,
+                    &actor(),
+                    &zone,
+                    super::super::ListWindow::of(None, None),
+                )
+                .expect("listed")
+                .into_iter()
+                .find(|ledger| ledger.name == name)
+                .expect("listed")
+                .import_incomplete;
+                assert_eq!(got, listed, "get and list agree");
+                got
+            }
+        };
+        let ledger = import("r-1").await.expect("imported").ledgers[0].clone();
+        fixture
+            .target
+            .catalog
+            .create_ledger(&Selector::Id(fixture.zone.id.clone()), "plain")
+            .expect("a ledger of the catalog");
+        let imported = told(ledger.name.clone());
+        let plain = told("plain".to_owned());
+        assert!(!imported(), "a filled ledger is an ordinary one");
+        assert!(!plain());
+
+        // What a crash right after the ledger's create leaves: the record, no object, no root.
+        let directory = fixture
+            .root
+            .join("zones")
+            .join(&fixture.zone.id)
+            .join("ledgers")
+            .join(&ledger.id);
+        for kept in ["objects", "roots"] {
+            std::fs::remove_dir_all(directory.join(kept)).expect("removed");
+        }
+        assert!(imported(), "not filled: answered incomplete");
+        assert!(!plain(), "the other ledger stays ordinary");
+        let wire = serde_json::to_value(
+            super::super::ledgers::get_served(
+                &fixture.target,
+                &actor(),
+                &fixture.zone.id,
+                &ledger.name,
+            )
+            .expect("got"),
+        )
+        .expect("serializes");
+        assert_eq!(wire["import_incomplete"], true, "{wire}");
+        assert_eq!(wire["state"], "active", "{wire}");
+
+        import("r-2").await.expect("resumed");
+        assert!(!imported(), "filled by the same import run again");
+        let wire = serde_json::to_value(
+            super::super::ledgers::get_served(
+                &fixture.target,
+                &actor(),
+                &fixture.zone.id,
+                &ledger.name,
+            )
+            .expect("got"),
+        )
+        .expect("serializes");
+        assert!(wire.get("import_incomplete").is_none(), "{wire}");
+    }
+
+    /// BUG-0390: a re-homed ledger is incomplete while any head its provenance names is not a
+    /// root, one of two included; a ledger with no provenance, or one whose provenance recorded
+    /// no head, never is.
+    #[test]
+    fn a_rehomed_ledger_is_incomplete_while_a_head_it_names_is_not_a_root() {
+        let root = std::env::temp_dir().join(format!(
+            "permguard-import-incomplete-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = crate::store::FileObjectStore::new(&root);
+        let (one, two) = (Digest::compute(b"one"), Digest::compute(b"two"));
+        let ledger = |heads: &[&Digest]| Ledger {
+            id: "l".to_owned(),
+            zone_id: "z".to_owned(),
+            name: "imported".to_owned(),
+            default_ref: "main".to_owned(),
+            created_at: 1,
+            updated_at: 1,
+            revision: 1,
+            operation: None,
+            state: permguard_core::LedgerState::Active,
+            provenance: Some(Provenance {
+                manifest_digest: "sha256:00".to_owned(),
+                source_host_id: hex(&[7; 16]),
+                source_zone_id: "sz".to_owned(),
+                source_ledger_id: "sl".to_owned(),
+                exported_at: 1,
+                heads: heads
+                    .iter()
+                    .enumerate()
+                    .map(|(index, head)| permguard_core::ImportedHead {
+                        r#ref: format!("r{index}"),
+                        head: head.to_string(),
+                    })
+                    .collect(),
+            }),
+            import_incomplete: false,
+        };
+        let both = ledger(&[&one, &two]);
+        assert!(incomplete(&store, &both).expect("read"), "no root kept");
+        store.keep_roots(std::slice::from_ref(&one)).expect("kept");
+        assert!(incomplete(&store, &both).expect("read"), "one of two");
+        store.keep_roots(std::slice::from_ref(&two)).expect("kept");
+        assert!(!incomplete(&store, &both).expect("read"), "both kept");
+
+        assert!(
+            !incomplete(&store, &ledger(&[])).expect("read"),
+            "no head recorded"
+        );
+        let plain = Ledger {
+            provenance: None,
+            ..ledger(&[&Digest::compute(b"never kept")])
+        };
+        assert!(!incomplete(&store, &plain).expect("read"), "created here");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// WP-7.10: an import needs `catalog.write` and `policy.push` on the zone; either alone is

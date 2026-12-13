@@ -71,6 +71,11 @@ struct Held {
     /// The `observed_at` of the last record appended, in epoch seconds: no later record is
     /// observed before it. Read from the stream's tail on the first append after opening.
     last_observed: Option<i64>,
+    /// The ledger's turn-taker, and the last ordinal it was accounted for: started at, handed to
+    /// a submission, or skipped. An append placed past the next one names those between to it
+    /// as skipped, since no submission was handed them (BUG-0407).
+    sequencer: Arc<crate::temporal::sequencer::Sequencer>,
+    handed: u64,
 }
 
 /// The largest number of records one flush covers.
@@ -395,7 +400,8 @@ impl Streams {
         // The ledger owns the durable order, so new submissions start after its recovered tail.
         // Engine histories are rebuilt lazily by `Submitter::ensure_history` before an occurrence
         // is applied; opening a ledger must not claim that policy state has already been replayed.
-        let _ = self.sequencers.of(zone, ledger, host.last());
+        let handed = host.last();
+        let sequencer = self.sequencers.of(zone, ledger, handed);
 
         let mut open = self
             .open
@@ -408,6 +414,8 @@ impl Streams {
                 legacy,
                 host,
                 pressure: None,
+                sequencer,
+                handed,
             }))
         })))
     }
@@ -657,6 +665,16 @@ impl Streams {
         match held.host.append(records, self.max_record_bytes()) {
             Ok(placed) => {
                 held.last_observed = floor;
+                // Ordinals between the last one accounted for and this append's first were never
+                // handed to a submission: copies the stream engine carried into a fenced run, or
+                // records an append made durable before it failed. No turn is taken for them, so
+                // the sequencer passes over them rather than waiting for ever (BUG-0407).
+                if let (Some((first, _)), Some((last, _))) = (placed.first(), placed.last()) {
+                    if first.ordinal > held.handed.saturating_add(1) {
+                        held.sequencer.skip(held.handed + 1, first.ordinal - 1);
+                    }
+                    held.handed = held.handed.max(last.ordinal);
+                }
                 self.metrics.count(&super::measure::FLUSHES, &[]);
                 self.metrics
                     .observe(&super::measure::BATCH_RECORDS, &[], covered as f64);
@@ -1531,6 +1549,60 @@ mod tests {
                 Reading::Distribution { count, .. } => count as f64,
             })
             .sum()
+    }
+
+    /// BUG-0407: the copies the stream engine carries into a fenced run take ordinals no
+    /// submission was handed. The next submission's turn comes at once, and the sequencer's mark
+    /// covers the carried ordinals.
+    #[test]
+    fn a_submission_after_a_carried_run_is_given_its_turn() {
+        let root = scratch("carried");
+        let producer = Arc::new(crate::temporal::testing::MemoryProducer::default());
+        let streams = Streams::with_group_commit(
+            root.join("events"),
+            root.join("planes"),
+            HostSide {
+                producer: StreamProducer::over(Arc::clone(&producer) as Arc<_>),
+                host_id: [0xab; 16],
+            },
+            Bounds::default(),
+            Duration::ZERO,
+        )
+        .expect("the floor is registered");
+        let sequencer = streams.sequencer("acme", "main").expect("the ledger opens");
+        let applied = |seq| {
+            drop(
+                sequencer
+                    .turn_within(seq, Duration::from_secs(5))
+                    .expect("its turn comes"),
+            );
+        };
+        for id in 1..=3 {
+            let (Written::Appended { seq, .. }, _) = streams
+                .append("acme", "main", occurrence(id))
+                .expect("durable")
+            else {
+                panic!("a fresh occurrence");
+            };
+            applied(seq);
+        }
+        producer.carry(
+            &permguard_core::authz::Resource::ledger(crate::PLANE, "acme", "main"),
+            3,
+        );
+
+        let (Written::Appended { seq, .. }, _) = streams
+            .append("acme", "main", occurrence(4))
+            .expect("durable")
+        else {
+            panic!("a fresh occurrence");
+        };
+        assert_eq!(seq, 7, "after the three carried copies");
+        let turn = sequencer
+            .turn_within(seq, Duration::from_millis(500))
+            .expect("its turn is not held behind the carried copies");
+        drop(turn);
+        assert_eq!(sequencer.applied_through(), 7);
     }
 
     /// Sixty submissions arriving together are written together and flushed far fewer times.

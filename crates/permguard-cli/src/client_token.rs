@@ -35,12 +35,29 @@ fn access_key(globals: &Globals, store: &Store) -> Option<String> {
         .filter(|key| !key.is_empty())
 }
 
-/// Where the Authority Plane is: `--authority-endpoint` or `auth.client.authority_endpoint`.
-pub fn authority_endpoint(globals: &Globals, store: &Store) -> Option<String> {
-    globals.authority_endpoint.clone().or_else(|| {
-        crate::target::setting_value("auth.client.authority_endpoint", store)
-            .map(|(value, _)| value)
-    })
+/// Where the Authority Plane is: `--authority-endpoint` or `auth.client.authority_endpoint`, read
+/// as an endpoint and refused naming where it was given, the flag, the variable or the
+/// configuration file, rather than as a URL whose origin the operator has to guess (BUG-0371).
+pub fn authority_endpoint(globals: &Globals, store: &Store) -> Result<Option<String>, Failure> {
+    let (value, said) = match &globals.authority_endpoint {
+        Some(value) => (value.clone(), "--authority-endpoint".to_owned()),
+        None => match crate::target::setting_value("auth.client.authority_endpoint", store) {
+            Some((value, crate::settings::Origin::Environment)) => {
+                (value, "PERMGUARD_AUTHORITY_ENDPOINT".to_owned())
+            }
+            Some((value, _)) => (
+                value,
+                format!(
+                    "`auth.client.authority_endpoint` in {}",
+                    store.path().display()
+                ),
+            ),
+            None => return Ok(None),
+        },
+    };
+    permguard_client::Endpoint::parse(&value)
+        .map_err(|error| Failure::usage(format!("{said}: {error}")))?;
+    Ok(Some(value))
 }
 
 /// The scope a command's token asks: `PERMGUARD_CLIENT_SCOPE` or `auth.client.scope`, comma or
@@ -51,15 +68,22 @@ fn scope(store: &Store) -> Option<String> {
         .filter(|scope| !scope.trim().is_empty())
 }
 
-/// The Authority Plane's own connection: never a Plane's server name, its own authority when one
-/// is stated, and never a bearer.
+/// The Authority Plane's own connection: never a Plane's server name, its own server name and its
+/// own authority when one is stated (BUG-0494), and never a bearer.
 pub fn authority_tls(
     globals: &Globals,
     store: &Store,
     trace: &Trace,
 ) -> Result<TlsOptions, Failure> {
     let mut tls = crate::target::base_tls(globals, store, trace)?;
-    tls.server_name = None;
+    tls.server_name = crate::target::server_name_of(
+        (
+            "--authority-tls-server-name",
+            globals.authority_tls_server_name.as_ref(),
+        ),
+        "auth.client.tls_server_name",
+        store,
+    )?;
     tls.token = None;
     let authority = match &globals.authority_tls_ca_file {
         Some(flag) if flag.is_absolute() => Some(flag.clone()),
@@ -139,7 +163,7 @@ fn source(
     let Some((access_key, secret)) = credentials(globals, store)? else {
         return Ok(None);
     };
-    let endpoint = authority_endpoint(globals, store).ok_or_else(|| {
+    let endpoint = authority_endpoint(globals, store)?.ok_or_else(|| {
         Failure::usage(
             "the client obtains its tokens at the Authority Plane: --authority-endpoint or \
              auth.client.authority_endpoint",
@@ -193,6 +217,12 @@ pub fn token(
     Ok(Some(issued.token))
 }
 
+/// Whether this run sent the configured client's token, the one token another can be obtained
+/// for: a token file is sent as it is, and a refusal of it is final (BUG-0467).
+pub fn sent_obtained() -> bool {
+    SENT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// After a command failed: when a surface refused the client's token this run sent, revoked,
 /// suspended or expired, the kept copy is dropped, and the next command obtains another rather
 /// than sending it again.
@@ -213,7 +243,7 @@ pub fn kept(globals: &Globals, store: &Store) -> Result<Option<(Issued, PathBuf)
     let Some(path) = client_cache(globals, store)? else {
         return Ok(None);
     };
-    Ok(read_kept(&path, 0).map(|issued| (issued, path)))
+    Ok(read_kept(&path, Some(0)).map(|issued| (issued, path)))
 }
 
 /// Where the configured client's token is kept: `None` without a client or a home directory.
@@ -221,7 +251,7 @@ pub fn client_cache(globals: &Globals, store: &Store) -> Result<Option<PathBuf>,
     let Some((access_key, secret)) = credentials(globals, store)? else {
         return Ok(None);
     };
-    let endpoint = authority_endpoint(globals, store).ok_or_else(|| {
+    let endpoint = authority_endpoint(globals, store)?.ok_or_else(|| {
         Failure::usage(
             "the client obtains its tokens at the Authority Plane: --authority-endpoint or \
              auth.client.authority_endpoint",
@@ -422,12 +452,17 @@ fn private_directory(directory: &Path) -> bool {
     }
 }
 
+/// The kept token while it serves as it did when obtained: until the margin
+/// [`permguard_client::token_source::ahead_of`] gave it before its end, half a short lifetime
+/// rather than a fixed minute, so a short-lived token is reused by the next commands rather than
+/// obtained again for each (BUG-0466).
 fn read_cached(path: &Path) -> Option<Issued> {
-    read_kept(path, REFRESH_AHEAD.as_secs())
+    read_kept(path, None)
 }
 
-/// The token kept at `path` while more than `ahead` seconds of it remain.
-fn read_kept(path: &Path, ahead: u64) -> Option<Issued> {
+/// The token kept at `path` while more than `ahead` seconds of it remain; `None` reads the margin
+/// it was kept with, at most [`REFRESH_AHEAD`], which a file kept before it was recorded is.
+fn read_kept(path: &Path, ahead: Option<u64>) -> Option<Issued> {
     if !path.parent().is_some_and(private_directory) {
         return None;
     }
@@ -435,6 +470,13 @@ fn read_kept(path: &Path, ahead: u64) -> Option<Issued> {
     let value: serde_json::Value = serde_json::from_slice(held.expose()).ok()?;
     let token = value["token"].as_str()?;
     let expires_at = value["expires_at"].as_u64()?;
+    let ahead = ahead.unwrap_or_else(|| {
+        value["ahead"]
+            .as_u64()
+            .map_or(REFRESH_AHEAD.as_secs(), |kept| {
+                kept.min(REFRESH_AHEAD.as_secs())
+            })
+    });
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -470,7 +512,12 @@ fn write_cached(path: &Path, issued: &Issued) {
     let Ok(token) = std::str::from_utf8(issued.token.expose()) else {
         return;
     };
-    let body = serde_json::json!({"token": token, "expires_at": issued.expires_at}).to_string();
+    let body = serde_json::json!({
+        "token": token,
+        "expires_at": issued.expires_at,
+        "ahead": issued.ahead,
+    })
+    .to_string();
     let mut suffix = [0u8; 8];
     if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut suffix).is_err() {
         return;
@@ -505,6 +552,53 @@ fn write_cached(path: &Path, issued: &Issued) {
 #[cfg(test)]
 mod tests {
     use super::{cache_name, own_file_refusal, read_secret_file, secret_file_refusal};
+
+    /// BUG-0466: a token kept with the margin of a short lifetime, 40 s obtained with 20 s ahead,
+    /// is reused while more than that margin remains, as the client holds it within one command;
+    /// a token kept before the margin was recorded keeps the minute it had.
+    #[cfg(unix)]
+    #[test]
+    fn a_short_lived_kept_token_is_reused_until_half_its_lifetime() {
+        use permguard_client::tls::Credential;
+        use permguard_client::token_source::{Issued, ahead_of};
+
+        let dir = std::env::temp_dir().join(format!(
+            "permguard-cli-kept-token-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("tokens").join("kept.json");
+        let now = permguard_core::time::unix_now();
+        let issued = Issued {
+            token: Credential::new(b"header.payload.signature".to_vec()),
+            expires_at: now + 30,
+            ahead: ahead_of(40),
+        };
+        super::write_cached(&path, &issued);
+        let kept = super::read_cached(&path).expect("reused: 30 s left, 20 s ahead");
+        assert_eq!((kept.expires_at, kept.ahead), (now + 30, 20));
+        assert!(
+            super::read_kept(&path, Some(0)).is_some(),
+            "kept while it has not expired"
+        );
+
+        // As a file kept before the margin was recorded: a minute ahead, so 30 s left is not.
+        std::fs::write(
+            &path,
+            serde_json::json!({"token": "header.payload.signature", "expires_at": now + 30})
+                .to_string(),
+        )
+        .expect("written");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("its owner's");
+        }
+        assert!(super::read_kept(&path, Some(0)).is_some(), "readable");
+        assert!(super::read_cached(&path).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     const READER: u32 = 65532;
 

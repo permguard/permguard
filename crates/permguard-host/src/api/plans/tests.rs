@@ -517,6 +517,7 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
         &api.replay,
         &offline_planner,
         &offline.envelope,
+        [1; 16],
         now,
         &Standing::offline(),
     )
@@ -575,15 +576,27 @@ async fn a_receipt_of_another_host_identity_runs_nothing() {
         .presented_plan(&planner, &before_the_reset.receipt, now)
         .expect_err("a receipt of the retired identity");
     assert_eq!(code(&refused), codes::host::PLAN_UNKNOWN);
-    // The plan is held and would be presented, were the identity not compared.
+    // The plan is held and would be run on the identity it names; on this one, every run step
+    // refuses it, the offline ones included, which read the plan through `held_plan` (BUG-0346).
     held_plan(
         &api.replay,
         &planner,
         &before_the_reset.envelope,
+        retired,
         now,
         &api.standing(),
     )
     .expect("held, unconsumed, complete");
+    let offline_run = held_plan(
+        &api.replay,
+        &planner,
+        &before_the_reset.envelope,
+        this,
+        now,
+        &api.standing(),
+    )
+    .expect_err("a receipt of the retired identity, read by an offline run");
+    assert_eq!(code(&offline_run), codes::host::PLAN_UNKNOWN);
     let own = issue(this);
     api.presented_plan(&planner, &own.receipt, now)
         .expect("a receipt of this identity is presented");

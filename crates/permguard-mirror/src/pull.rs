@@ -15,7 +15,9 @@
 
 use std::collections::BTreeSet;
 
-use permguard_notp::{ExpectedRef, FetchObjectsRequest, NegotiatePullRequest};
+use permguard_notp::{
+    ExpectedRef, FetchObjectsRequest, NegotiatePullRequest, NegotiatePullResponse,
+};
 use permguard_objects::digest::Digest;
 use permguard_objects::object::{self, Object};
 
@@ -109,7 +111,36 @@ pub fn fetch_closure_expecting(
             &expected.key_set_digest,
         )?;
     }
+    fetch_from(store, objects_root, checkpoint, remote, tracked, expected)
+}
 
+/// [`fetch_closure_expecting`] with no checkpoint: the head the coordinator presents now, signed
+/// under `expected`, taken in place of the one held whatever its counter (BUG-0445).
+///
+/// Only for a mirror whose coordinator was restored from a snapshot since it was last verified,
+/// as the membership's re-anchor says: the checkpoint names a history the coordinator lost, and
+/// holding to it would refuse every head the coordinator signs from now on. And for a mirror whose
+/// checkpoint does not parse and that holds no other verified state to continue from, pulled as
+/// one never verified (BUG-0431).
+pub fn fetch_closure_reanchoring(
+    store: &dyn Store,
+    objects_root: &str,
+    remote: &dyn Remote,
+    tracked: &TrackedRef,
+    expected: &Expected,
+) -> Result<VerifiedHead, String> {
+    fetch_from(store, objects_root, None, remote, tracked, Some(expected))
+}
+
+/// Negotiate from `checkpoint`, verify, fetch and prove.
+fn fetch_from(
+    store: &dyn Store,
+    objects_root: &str,
+    checkpoint: Option<Checkpoint>,
+    remote: &dyn Remote,
+    tracked: &TrackedRef,
+    expected: Option<&Expected>,
+) -> Result<VerifiedHead, String> {
     let have = match &checkpoint {
         Some(checkpoint) => vec![
             Digest::parse(&checkpoint.head).map_err(|_| "the checkpoint is corrupt".to_owned())?,
@@ -131,8 +162,8 @@ pub fn fetch_closure_expecting(
     let negotiated = remote.negotiate_pull(&NegotiatePullRequest {
         r#ref: tracked.r#ref.clone(),
         at: None,
-        have,
-        checkpoint: held,
+        have: have.clone(),
+        checkpoint: held.clone(),
     })?;
 
     // Provenance and freshness before anything else moves.
@@ -172,32 +203,62 @@ pub fn fetch_closure_expecting(
     }
 
     // Fetch in batches within the advertised limits.
-    let mut fetched = 0usize;
-    let missing: Vec<Digest> = negotiated
-        .missing
-        .iter()
-        .filter(|digest| !crate::objects::has(store, objects_root, digest))
-        .cloned()
-        .collect();
-    for chunk in missing.chunks(negotiated.max_batch_objects.max(1) as usize) {
-        let answer = remote.fetch(&FetchObjectsRequest {
-            digests: chunk.to_vec(),
-            // The transport states what it accepts and undoes it.
-            accept_compression: None,
-            transfer_id: negotiated.transfer_id,
-        })?;
-        for bytes in answer.objects {
-            let digest = crate::objects::put(store, objects_root, &bytes)?;
-            if !chunk.contains(&digest) {
-                return Err(format!("the server sent {digest}, which was not asked for"));
-            }
-            fetched += 1;
-        }
-    }
+    let mut fetched = fetch_missing(store, objects_root, remote, &negotiated)?;
 
-    // The whole closure must be present and hash-verified.
+    // The whole closure must be present and hash-verified. An object held here that no longer
+    // matches its digest, damaged at rest, is removed, and it or one missing is fetched again
+    // from the coordinator, which still holds it: a negotiation from what the checkpoint names
+    // would count it as held and never send it (BUG-0431). Each is fetched again once; one still
+    // damaged or missing after that stops the pull.
     let head = statement.digest.clone();
-    let closure = walk_local(store, objects_root, &head)?;
+    let mut repaired = BTreeSet::new();
+    let closure = loop {
+        let (digest, damaged) = match walk(store, objects_root, &head, &BTreeSet::new()) {
+            Ok(closure) => break closure,
+            Err(Walk::Corrupt(digest)) => (digest, true),
+            Err(Walk::Missing(digest)) => (digest, false),
+            Err(Walk::Failed(error)) => return Err(error),
+        };
+        let what = if damaged { "corrupt" } else { "missing" };
+        if !repaired.insert(digest.clone()) {
+            return Err(format!(
+                "local object {digest} is {what}, and fetching it again did not repair it"
+            ));
+        }
+        if damaged {
+            crate::objects::remove(store, objects_root, &digest)?;
+        }
+        let again = remote.negotiate_pull(&NegotiatePullRequest {
+            r#ref: tracked.r#ref.clone(),
+            at: None,
+            have: Vec::new(),
+            checkpoint: held.clone(),
+        })?;
+        if again.head != negotiated.head
+            || again.counter != negotiated.counter
+            || again.ref_digest != negotiated.ref_digest
+        {
+            return Err(format!(
+                "local object {digest} is {what}; the coordinator moved while it was asked again, \
+                 and the next pull fetches it"
+            ));
+        }
+        fetched += fetch_missing(store, objects_root, remote, &again)?;
+    };
+    // History only moves forward: a newer head continues the one held, whatever its counter
+    // says (BUG-0481).
+    if let Some(held) = have.first()
+        && checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| statement.counter > checkpoint.counter)
+        && !closure.contains(held)
+    {
+        return Err(format!(
+            "{}: the head at counter {} does not descend from the head {held} held",
+            verify::NOT_A_DESCENDANT,
+            statement.counter
+        ));
+    }
 
     Ok(VerifiedHead {
         head,
@@ -236,6 +297,21 @@ pub fn fetch_imported(
             "the server answered another state than the imported head the ledger names".to_owned(),
         );
     }
+    let fetched = fetch_missing(store, objects_root, remote, &negotiated)?;
+    walk_local(store, objects_root, head)?;
+    Ok(fetched)
+}
+
+/// Fetches what `negotiated` answered missing and the store does not hold, in batches within the
+/// advertised limits; answers how many objects arrived. A server may answer a batch in part, as
+/// one that answers within a message bound does (BUG-0443): what it left out is asked again, and an
+/// answer that brings nothing asked is refused rather than asked forever.
+fn fetch_missing(
+    store: &dyn Store,
+    objects_root: &str,
+    remote: &dyn Remote,
+    negotiated: &NegotiatePullResponse,
+) -> Result<usize, String> {
     let mut fetched = 0usize;
     let missing: Vec<Digest> = negotiated
         .missing
@@ -244,20 +320,32 @@ pub fn fetch_imported(
         .cloned()
         .collect();
     for chunk in missing.chunks(negotiated.max_batch_objects.max(1) as usize) {
-        let answer = remote.fetch(&FetchObjectsRequest {
-            digests: chunk.to_vec(),
-            accept_compression: None,
-            transfer_id: negotiated.transfer_id,
-        })?;
-        for bytes in answer.objects {
-            let digest = crate::objects::put(store, objects_root, &bytes)?;
-            if !chunk.contains(&digest) {
-                return Err(format!("the server sent {digest}, which was not asked for"));
+        let mut pending = chunk.to_vec();
+        while !pending.is_empty() {
+            let answer = remote.fetch(&FetchObjectsRequest {
+                digests: pending.clone(),
+                // The transport states what it accepts and undoes it.
+                accept_compression: None,
+                transfer_id: negotiated.transfer_id,
+            })?;
+            let mut arrived = BTreeSet::new();
+            for bytes in answer.objects {
+                let digest = crate::objects::put(store, objects_root, &bytes)?;
+                if !pending.contains(&digest) {
+                    return Err(format!("the server sent {digest}, which was not asked for"));
+                }
+                arrived.insert(digest);
+                fetched += 1;
             }
-            fetched += 1;
+            if arrived.is_empty() {
+                return Err(format!(
+                    "the server answered none of the {} objects asked",
+                    pending.len()
+                ));
+            }
+            pending.retain(|digest| !arrived.contains(digest));
         }
     }
-    walk_local(store, objects_root, head)?;
     Ok(fetched)
 }
 
@@ -340,15 +428,43 @@ pub fn walk_region_local(
     start: &Digest,
     stop: &BTreeSet<Digest>,
 ) -> Result<BTreeSet<Digest>, String> {
+    walk(store, objects_root, start, stop).map_err(|failed| match failed {
+        Walk::Corrupt(digest) => format!("local object {digest} is corrupt"),
+        Walk::Missing(digest) => format!("the closure is incomplete: {digest} is missing"),
+        Walk::Failed(error) => error,
+    })
+}
+
+/// Why a walk of the local closure stopped.
+enum Walk {
+    /// An object held here is not the object its digest names: damaged at rest.
+    Corrupt(Digest),
+    /// An object of the closure this store does not hold.
+    Missing(Digest),
+    Failed(String),
+}
+
+/// [`walk_region_local`], telling a damaged object from every other failure.
+fn walk(
+    store: &dyn Store,
+    objects_root: &str,
+    start: &Digest,
+    stop: &BTreeSet<Digest>,
+) -> Result<BTreeSet<Digest>, Walk> {
     let mut region = BTreeSet::new();
     let mut queue = vec![start.clone()];
     while let Some(digest) = queue.pop() {
         if stop.contains(&digest) || region.contains(&digest) {
             continue;
         }
-        let bytes = crate::objects::get(store, objects_root, &digest)?
-            .ok_or_else(|| format!("the closure is incomplete: {digest} is missing"))?;
-        let decoded = object::decode(&bytes).map_err(|error| format!("{digest}: {error}"))?;
+        let bytes = match crate::objects::read(store, objects_root, &digest) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Err(Walk::Missing(digest)),
+            Err(crate::objects::Unread::Corrupt) => return Err(Walk::Corrupt(digest)),
+            Err(crate::objects::Unread::Store(error)) => return Err(Walk::Failed(error)),
+        };
+        let decoded =
+            object::decode(&bytes).map_err(|error| Walk::Failed(format!("{digest}: {error}")))?;
         region.insert(digest);
         match decoded {
             Object::Commit(commit) => {

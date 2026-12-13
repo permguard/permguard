@@ -27,6 +27,10 @@ use crate::wire;
 
 /// The token endpoint's path: where `Authorization: Basic` is the client's own credential.
 pub const TOKEN_PATH: &str = "/authority/v1/token";
+/// The key set every verifier fetches.
+pub const KEYS_PATH: &str = "/authority/v1/keys";
+/// The index of the status lists; each list is under it.
+pub const STATUS_LISTS_PATH: &str = "/authority/v1/status-lists";
 /// The most bytes a token request's form takes.
 const MAX_TOKEN_FORM_BYTES: usize = 16 * 1024;
 
@@ -41,9 +45,9 @@ pub(crate) fn routes(served: Served) -> Router {
     Router::new()
         .route("/.well-known/oauth-authorization-server", get(metadata))
         .route(TOKEN_PATH, post(token))
-        .route("/authority/v1/keys", get(keys))
-        .route("/authority/v1/status-lists", get(status_lists))
-        .route("/authority/v1/status-lists/{id}", get(status_list))
+        .route(KEYS_PATH, get(keys))
+        .route(STATUS_LISTS_PATH, get(status_lists))
+        .route(&format!("{STATUS_LISTS_PATH}/{{id}}"), get(status_list))
         .route("/authority/v1/tokens", get(list_tokens))
         .route("/authority/v1/tokens/{jti}/revoke", post(revoke_token))
         .route(

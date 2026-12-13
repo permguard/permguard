@@ -116,10 +116,12 @@ pub fn inventory(store: &dyn Store) -> Result<Vec<InventoryRecord>, String> {
             if reached.contains(&digest) {
                 continue;
             }
+            // Reached by being named, whether or not it reads: a damaged object a tree names is
+            // still the head's, listed `corrupt` by its kind alone (BUG-0353).
+            reached.insert(digest.clone());
             let Ok(Some(bytes)) = get(store, &digest) else {
                 continue;
             };
-            reached.insert(digest.clone());
             match object::decode(&bytes) {
                 Ok(Object::Commit(commit)) => {
                     // A commit's name is what its author called the change.

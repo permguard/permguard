@@ -273,7 +273,8 @@ impl NotpFacade {
 
     /// Resolves the ledger a request names — name or id, like every surface —
     /// and answers its identity plus its process-shared store. A push to an archived ledger is
-    /// refused `ledger_archived` (WP-7.3b); a pull or a fetch keeps reading it.
+    /// refused `ledger_archived` (WP-7.3b); a pull or a fetch keeps reading it. Every access to a
+    /// re-homed ledger its re-home has not filled is refused `import_incomplete` (BUG-0390).
     fn resolve(
         &self,
         zone: &str,
@@ -297,6 +298,23 @@ impl NotpFacade {
         }
 
         let store = self.ledgers.ledger(&zone.id, &ledger.id);
+        // A re-homed ledger its re-home has not filled serves nothing and takes nothing: no part
+        // of the imported history is answered as if it were whole, and no push starts a history
+        // that leaves it behind (BUG-0390).
+        if crate::catalog::imports::incomplete(store.as_ref(), &ledger)
+            .map_err(|error| api_error(error.into()))?
+        {
+            return Err(ApiError::new(
+                ErrorClass::Conflict,
+                permguard_core::codes::catalog::IMPORT_INCOMPLETE,
+                format!(
+                    "the re-home that created the ledger `{}` has not filled it: it serves no \
+                     pull and takes no push until it is; if that import stopped, run it again, \
+                     the same archive as the same ledger, and it fills this one",
+                    ledger.name
+                ),
+            ));
+        }
 
         Ok((
             LedgerIdentity {
@@ -540,23 +558,25 @@ impl NotpFacade {
         request: &FetchObjectsRequest,
     ) -> Result<FetchObjectsResponse, crate::refusal::Refusal> {
         self.authorize_read(actor, zone, ledger)?;
-        self.fetch_as(&Self::caller_of(actor), zone, ledger, request)
+        self.fetch_as(&Self::caller_of(actor), zone, ledger, request, None)
             .map_err(Into::into)
     }
 
-    /// A fetch, for a caller the surface already authorized.
+    /// A fetch, for a caller the surface already authorized; its objects within `max_bytes` when
+    /// the surface carries no more (BUG-0443).
     pub(crate) fn fetch_as(
         &self,
         caller: &str,
         zone: &str,
         ledger: &str,
         request: &FetchObjectsRequest,
+        max_bytes: Option<usize>,
     ) -> Result<FetchObjectsResponse, ApiError> {
         let started = std::time::Instant::now();
         let result = (|| {
             let (identity, store) = self.resolve(zone, ledger, Access::Read)?;
             let engine = self.engine(caller, identity, store.as_ref());
-            let mut response = engine.fetch(request).map_err(api_error)?;
+            let mut response = engine.fetch_within(request, max_bytes).map_err(api_error)?;
             if self.compression && request.accept_compression.as_deref() == Some(compress::DEFLATE)
             {
                 response.objects = response
@@ -837,6 +857,13 @@ pub(crate) fn api_error(error: EngineError) -> ApiError {
             permguard_core::codes::common::UNAVAILABLE,
             format!("the head statement cannot be signed now: {message}"),
         ),
+        // The database or the bucket did not answer (BUG-0452): a retry later is served.
+        EngineError::StoreUnavailable { detail } => ApiError::new(
+            ErrorClass::Unavailable,
+            permguard_core::codes::common::UNAVAILABLE,
+            "the ledger store does not answer: retrying later is reasonable",
+        )
+        .with_internal(detail),
         EngineError::Internal { detail } => ApiError::new(
             ErrorClass::Internal,
             permguard_core::codes::notp::NOTP_FAILED,
@@ -982,5 +1009,40 @@ mod tests {
         assert_eq!(answer.class(), ErrorClass::Unavailable);
         assert_eq!(answer.code(), permguard_core::codes::common::UNAVAILABLE);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// BUG-0452: a database or a bucket that does not answer is answered `unavailable`, which a
+    /// retry later serves, by the ledger store and by the catalog alike; a store that failed is
+    /// still `internal`.
+    #[test]
+    fn a_store_that_does_not_answer_is_unavailable_and_one_that_failed_internal() {
+        let unanswered = api_error(EngineError::from(crate::store::StoreError::Unavailable {
+            detail: "the object store: connection refused".to_owned(),
+        }));
+        assert_eq!(unanswered.class(), ErrorClass::Unavailable);
+        assert_eq!(
+            unanswered.code(),
+            permguard_core::codes::common::UNAVAILABLE
+        );
+        let failed = api_error(EngineError::from(crate::store::StoreError::Backend {
+            detail: "the object store: unreadable".to_owned(),
+        }));
+        assert_eq!(failed.class(), ErrorClass::Internal);
+        assert_eq!(failed.code(), permguard_core::codes::notp::NOTP_FAILED);
+
+        let unanswered = crate::catalog::api_error(CatalogError::Unavailable {
+            detail: "PostgreSQL is not available: connection closed".to_owned(),
+        });
+        assert_eq!(unanswered.class(), ErrorClass::Unavailable);
+        assert_eq!(
+            unanswered.code(),
+            permguard_core::codes::common::UNAVAILABLE
+        );
+        let failed = crate::catalog::api_error(CatalogError::backend("unreadable"));
+        assert_eq!(failed.class(), ErrorClass::Internal);
+        assert_eq!(
+            failed.code(),
+            permguard_core::codes::catalog::CATALOG_FAILED
+        );
     }
 }

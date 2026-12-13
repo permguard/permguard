@@ -1656,26 +1656,87 @@ fn a_cached_statement_of_another_ring_is_signed_again() {
     }
 
     // The same head and counter under another ref state, a record rewritten beside the
-    // engine: the statement names the state, so it is signed again. The cache first holds the
-    // statement of the ring in force, so only the state differs.
+    // engine: a state this plane never signed, so it is not signed again (BUG-0481).
     fixture.engine().get_ref("main", &signer).unwrap();
     let state = fixture.store.read_ref("main").unwrap().unwrap();
-    let previous = Digest::compute(b"another history");
+    write_ref(
+        &fixture,
+        &state.head,
+        state.counter,
+        &Digest::compute(b"another history"),
+    );
+    assert!(fixture.engine().get_ref("main", &signer).is_err());
+}
+
+/// Writes the ref `main` of the files store beside the engine, as a hand on the store would.
+fn write_ref(fixture: &Fixture, head: &Digest, counter: u64, previous: &Digest) {
     std::fs::write(
         fixture.root.as_path().join("refs").join("main"),
         format!(
-            "{{\"version\":1,\"head\":\"{}\",\"counter\":{},\"previous\":\"{previous}\"}}\n",
-            state.head, state.counter
+            "{{\"version\":1,\"head\":\"{head}\",\"counter\":{counter},\"previous\":\"{previous}\"}}\n"
         ),
     )
     .unwrap();
-    let (moved, resigned) = fixture.engine().get_ref("main", &signer).unwrap();
-    let statement = SignedHead::decode(&resigned)
+}
+
+/// BUG-0481: a ref store moved behind the plane to an older head, at a higher counter and naming
+/// the current state as its previous, is neither signed nor served; the state one push past the
+/// one signed last, a crash having lost its statement, is.
+#[test]
+fn a_ref_store_moved_behind_the_plane_is_not_signed() {
+    let fixture = Fixture::new("ref-tampered");
+    let signer = fixture.signer();
+    let (objects, first) = build_commit("permit(principal, action, resource);", vec![]);
+    // An edit of the one path carries its id.
+    let id = || Some(derive_policy_id(b"permit(principal, action, resource);"));
+    push(&fixture, &objects, &first, None);
+    let (objects, second) = build_commit_with_id(
+        "forbid(principal, action, resource);",
+        vec![first.clone()],
+        id(),
+    );
+    push(&fixture, &objects, &second, Some(first.clone()));
+    let (_, signed_second) = fixture.engine().get_ref("main", &signer).unwrap();
+    let state = fixture.store.read_ref("main").unwrap().unwrap();
+
+    // One write to the ref store: the first head again, past the current counter.
+    write_ref(
+        &fixture,
+        &first,
+        state.counter + 1,
+        &state.ref_digest().unwrap(),
+    );
+    let refused = fixture
+        .engine()
+        .get_ref("main", &signer)
+        .expect_err("a state nobody pushed");
+    assert!(refused.to_string().contains("did not sign"), "{refused}");
+
+    // A push that landed and lost its statement to a crash: its state continues the one signed
+    // last, so it is signed.
+    write_ref(
+        &fixture,
+        &state.head,
+        state.counter,
+        state.previous_ref_digest.as_ref().unwrap(),
+    );
+    let (objects, third) = build_commit_with_id(
+        "permit(principal, action, resource);",
+        vec![second.clone()],
+        id(),
+    );
+    push(&fixture, &objects, &third, Some(second.clone()));
+    fixture
+        .store
+        .write_signature("main", &signed_second)
+        .unwrap();
+    let (current, statement) = fixture.engine().get_ref("main", &signer).unwrap();
+    assert_eq!(current.head, third);
+    let statement = SignedHead::decode(&statement)
         .unwrap()
         .statement_unverified()
         .unwrap();
-    assert_eq!(statement.ref_digest, moved.ref_digest().unwrap());
-    assert_ne!(statement.ref_digest, state.ref_digest().unwrap());
+    assert_eq!(statement.digest, third);
 }
 
 /// WP-7.1: a negotiation naming a state that is not the current one conflicts before anything
@@ -2603,4 +2664,160 @@ fn an_object_no_ref_reaches_is_collected_on_postgresql_and_s3() {
         })
         .unwrap();
     assert_eq!(fetched.objects.len(), objects.len());
+}
+
+/// A ledger store whose statement cache cannot be written while `refusing`, as a `signatures/`
+/// directory the server may not write; everything else is the files store's.
+struct Uncachable {
+    inner: FileObjectStore,
+    refusing: std::sync::atomic::AtomicBool,
+}
+
+type Stored<T> = std::result::Result<T, permguard_control_plane::store::StoreError>;
+
+impl LedgerStore for Uncachable {
+    fn has_object(&self, digest: &Digest) -> bool {
+        self.inner.has_object(digest)
+    }
+    fn publish_object(
+        &self,
+        bytes: &[u8],
+    ) -> Stored<(
+        Digest,
+        permguard_objects::object::Object,
+        permguard_control_plane::store::Landed,
+    )> {
+        self.inner.publish_object(bytes)
+    }
+    fn get_object(&self, digest: &Digest) -> Stored<Option<Vec<u8>>> {
+        self.inner.get_object(digest)
+    }
+    fn list_objects(&self) -> Stored<Vec<permguard_control_plane::store::StoredObject>> {
+        self.inner.list_objects()
+    }
+    fn remove_object(&self, digest: &Digest) -> Stored<u64> {
+        self.inner.remove_object(digest)
+    }
+    fn keep_roots(&self, heads: &[Digest]) -> Stored<()> {
+        self.inner.keep_roots(heads)
+    }
+    fn roots(&self) -> Stored<Vec<Digest>> {
+        self.inner.roots()
+    }
+    fn read_ref(&self, name: &str) -> Stored<Option<permguard_control_plane::store::RefState>> {
+        self.inner.read_ref(name)
+    }
+    fn ref_operation(&self, name: &str) -> Stored<Option<String>> {
+        self.inner.ref_operation(name)
+    }
+    fn list_refs(&self) -> Stored<Vec<(String, permguard_control_plane::store::RefState)>> {
+        self.inner.list_refs()
+    }
+    fn update_ref(
+        &self,
+        applying: &permguard_host::operations::mutation::Applying<'_>,
+        name: &str,
+        expected: Option<&ExpectedRef>,
+        new: &Digest,
+    ) -> Stored<permguard_control_plane::store::RefUpdate> {
+        self.inner.update_ref(applying, name, expected, new)
+    }
+    fn make_ref_durable(&self, name: &str) -> Stored<()> {
+        self.inner.make_ref_durable(name)
+    }
+    fn make_durable(&self, digests: &std::collections::BTreeSet<Digest>) -> Stored<()> {
+        self.inner.make_durable(digests)
+    }
+    fn sweep_temporaries(&self, older_than: std::time::Duration) -> Stored<usize> {
+        self.inner.sweep_temporaries(older_than)
+    }
+    fn verify_at_load(&self) -> Stored<usize> {
+        self.inner.verify_at_load()
+    }
+    fn write_signature(&self, name: &str, envelope: &[u8]) -> Stored<()> {
+        if self.refusing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(permguard_control_plane::store::StoreError::Backend {
+                detail: "atomic replace: Permission denied (os error 13)".to_owned(),
+            });
+        }
+        self.inner.write_signature(name, envelope)
+    }
+    fn read_signature(&self, name: &str) -> Stored<Option<Vec<u8>>> {
+        self.inner.read_signature(name)
+    }
+    fn transfers(&self) -> Stored<permguard_control_plane::transfer::Transfers<'_>> {
+        self.inner.transfers()
+    }
+    fn stored_bytes(&self) -> Stored<u64> {
+        self.inner.stored_bytes()
+    }
+}
+
+/// BUG-0447: a push whose head statement cannot be cached is answered with its head and the
+/// statement signed for it, and a read one push past the cache is answered too; a second push
+/// before the cache can be written leaves the ref's reads refused, which a push once it can be
+/// written ends.
+#[test]
+fn a_push_whose_statement_cannot_be_cached_is_answered_with_it() {
+    let mut fixture = Fixture::new("uncachable");
+    let store = std::sync::Arc::new(Uncachable {
+        inner: FileObjectStore::new(&fixture.root),
+        refusing: std::sync::atomic::AtomicBool::new(false),
+    });
+    fixture.store = store.clone();
+    let signer = fixture.signer();
+    let counter_of = |envelope: &[u8]| {
+        SignedHead::decode(envelope)
+            .unwrap()
+            .statement_unverified()
+            .unwrap()
+            .counter
+    };
+    let id = || Some(derive_policy_id(b"permit(principal, action, resource);"));
+    let (objects, first) = build_commit("permit(principal, action, resource);", vec![]);
+    push(&fixture, &objects, &first, None);
+
+    store
+        .refusing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (objects, second) = build_commit_with_id(
+        "forbid(principal, action, resource);",
+        vec![first.clone()],
+        id(),
+    );
+    let answered = push(&fixture, &objects, &second, Some(first.clone()));
+    assert_eq!(answered.head, second);
+    assert_eq!(counter_of(&answered.statement), 2, "signed for the push");
+    let (state, statement) = fixture
+        .engine()
+        .get_ref("main", &signer)
+        .expect("one push past the cache is signed again");
+    assert_eq!((state.head, counter_of(&statement)), (second.clone(), 2));
+
+    let (objects, third) = build_commit_with_id(
+        "permit(principal, action, resource);",
+        vec![second.clone()],
+        id(),
+    );
+    let answered = push(&fixture, &objects, &third, Some(second.clone()));
+    assert_eq!(counter_of(&answered.statement), 3);
+    fixture
+        .engine()
+        .get_ref("main", &signer)
+        .expect_err("two pushes past the cache");
+
+    store
+        .refusing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let (objects, fourth) = build_commit_with_id(
+        "forbid(principal, action, resource);",
+        vec![third.clone()],
+        id(),
+    );
+    push(&fixture, &objects, &fourth, Some(third.clone()));
+    let (state, statement) = fixture
+        .engine()
+        .get_ref("main", &signer)
+        .expect("the cache written again");
+    assert_eq!((state.head, counter_of(&statement)), (fourth, 4));
 }

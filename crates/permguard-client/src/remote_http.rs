@@ -46,15 +46,12 @@ pub struct HttpRemote {
     failed: RefCell<Option<crate::failure::Failure>>,
 }
 
-#[derive(Debug, Deserialize)]
-struct IdAnswer {
-    id: String,
-}
-
-/// What a checkout reads of a ledger's record: its id, and the heads a re-home imported.
+/// What a checkout reads of a ledger's record: its id and its zone's, and the heads a re-home
+/// imported.
 #[derive(Debug, Deserialize)]
 struct LedgerAnswer {
     id: String,
+    zone_id: String,
     #[serde(default)]
     provenance: Option<permguard_core::Provenance>,
 }
@@ -250,17 +247,18 @@ pub(crate) fn split_prefix(url: &str) -> Result<(String, String), String> {
 
 impl Remote for HttpRemote {
     fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
-        let zone_body = self.get_json(&format!("{}/catalog/v1/zones/{zone}", self.prefix))?;
-        let zone_id = serde_json::from_slice::<IdAnswer>(&zone_body)
-            .map_err(|error| format!("the zone answer does not parse: {error}"))?
-            .id;
+        // The ledger alone, its zone named as given: the ledger names its zone's id, and a grant
+        // on the one ledger, the scope a pull is authorized under, need not read the zone's own
+        // record (BUG-0485).
         let ledger_body = self.get_json(&format!(
-            "{}/catalog/v1/zones/{zone_id}/ledgers/{ledger}",
-            self.prefix
+            "{}/catalog/v1/zones/{}/ledgers/{}",
+            self.prefix,
+            crate::encode::value(zone),
+            crate::encode::value(ledger)
         ))?;
         let ledger = serde_json::from_slice::<LedgerAnswer>(&ledger_body)
             .map_err(|error| format!("the ledger answer does not parse: {error}"))?;
-        let ledger_id = ledger.id;
+        let (zone_id, ledger_id) = (ledger.zone_id, ledger.id);
         *self.imported.borrow_mut() = ledger
             .provenance
             .map(|provenance| provenance.heads)

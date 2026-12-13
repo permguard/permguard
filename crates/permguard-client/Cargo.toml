@@ -25,6 +25,8 @@ grpc = [
     "dep:tonic-prost",
     "dep:permguard-contracts",
     "dep:tokio",
+    # The TCP connector the channel's connect bound wraps with the TLS handshake (BUG-0444).
+    "dep:hyper-util",
 ]
 # Surfaces.
 catalog = []

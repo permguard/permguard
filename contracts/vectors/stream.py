@@ -11,6 +11,9 @@ successor after a fork naming its predecessor and the approved plan, both COSE_S
 their digests, a run end, a group of records, a record digest and two STATEs.
 Ed25519 is deterministic, so every byte is fixed.
 
+BUG-0116 adds an ordinary rollover's successor naming how far its predecessor was sealed
+(`predecessor_sealed_seq`, label 12), the predecessor sealed through its last record.
+
 WP-5.2 adds two sealed batches of the genesis run, chained, each a flattened JWS over the RFC 8785
 canonical JSON envelope under a `data.attest` key (the RFC 8032 section 7.1 test 1 key), the
 signer spans naming that key, and a cutover pending at the next sequence.
@@ -74,6 +77,10 @@ successor = cbor({1: "data", 2: "decisions", 3: 1, 4: RESOURCE, 5: PRODUCER, 6: 
                   7: BOOT, 8: 1_800_000_100, 9: end, 11: approval})
 genesis_envelope = sign1(RUN, KID, genesis)
 successor_envelope = sign1(RUN, KID, successor)
+ROLLOVER_ID = bytes([0x33] * 16)
+rollover = cbor({1: "data", 2: "decisions", 3: 1, 4: RESOURCE, 5: PRODUCER, 6: ROLLOVER_ID,
+                 7: BOOT, 8: 1_800_000_100, 9: end, 10: fence, 12: 2})
+rollover_envelope = sign1(RUN, KID, rollover)
 group = cbor({1: 1, 2: records})
 state = cbor({1: RUN_ID, 2: sha(RUN_DIGEST, genesis_envelope), 3: 3, 4: 2, 5: 1, 6: 1, 7: 1})
 state_pending = cbor({1: RUN_ID, 2: sha(RUN_DIGEST, genesis_envelope), 3: 3, 4: 2, 5: 0, 6: 0,
@@ -168,6 +175,8 @@ out = {"comment": "Stream engine records (WP-5.1 to WP-5.4); see README.md and s
                    "digest": sha(RUN_DIGEST, genesis_envelope).hex()},
        "successor": {"run_id": SUCCESSOR_ID.hex(), "payload": successor.hex(),
                      "cose_sign1": successor_envelope.hex(), "approval": approval.hex()},
+       "rollover": {"run_id": ROLLOVER_ID.hex(), "payload": rollover.hex(),
+                    "cose_sign1": rollover_envelope.hex(), "predecessor_sealed_seq": 2},
        "run_end": cbor(end).hex(),
        "records": [record.decode() for record in records],
        "last_record_digest": last_digest.hex(),

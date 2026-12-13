@@ -16,6 +16,7 @@
 //! | `a_request_keeps_one_archive`        | a second archive under one request id is answered the first |
 //! | `a_zone_keeps_one_archive_a_name`    | a second archive of one name is refused, nothing written    |
 //! | `zones_keep_their_own`               | a name and a request id are a zone's, not the store's       |
+//! | `the_zones_keeping_a_request_id`     | every zone that keeps an archive under a request id         |
 //! | `requests_together_keep_one`         | of the keeps of one request id at once, one is kept         |
 //! | `names_together_keep_one`            | of the keeps of one name at once, one is kept               |
 
@@ -40,6 +41,7 @@ pub fn run(make: &dyn Fn() -> Arc<dyn ArchiveStore>) {
     a_request_keeps_one_archive(make().as_ref());
     a_zone_keeps_one_archive_a_name(make().as_ref());
     zones_keep_their_own(make().as_ref());
+    the_zones_keeping_a_request_id(make().as_ref());
     requests_together_keep_one(make().as_ref());
     names_together_keep_one(make().as_ref());
 }
@@ -145,6 +147,21 @@ fn zones_keep_their_own(store: &dyn ArchiveStore) {
             .map(|(record, _)| record.id),
         Some(record(2, "backup").id)
     );
+}
+
+fn the_zones_keeping_a_request_id(store: &dyn ArchiveStore) {
+    assert!(store.zones_keeping("import-1").expect("read").is_empty());
+    assert_eq!(keep(store, OTHER, 1, "backup", "import-1"), Keeping::Kept);
+    assert_eq!(keep(store, ZONE, 2, "audit", "import-2"), Keeping::Kept);
+    assert_eq!(store.zones_keeping("import-1").expect("read"), [OTHER]);
+    assert_eq!(keep(store, ZONE, 3, "backup", "import-1"), Keeping::Kept);
+    assert_eq!(
+        store.zones_keeping("import-1").expect("read"),
+        [ZONE, OTHER],
+        "in the order of their ids"
+    );
+    assert_eq!(store.zones_keeping("import-2").expect("read"), [ZONE]);
+    assert!(store.zones_keeping("import-3").expect("read").is_empty());
 }
 
 /// Releases `TOGETHER` callers at once on `call` and answers what each was answered.

@@ -783,6 +783,27 @@ impl Physical {
                 runs[at].last_seq
             )));
         }
+        // A successor's signed statement names how far its predecessor was sealed when it opened:
+        // batches that no longer reach it are gone, and the range is not sealed again, whether or
+        // not a later run has sealed anything yet (BUG-0116).
+        for (index, run) in runs.iter().enumerate().skip(1) {
+            let previous = &runs[index - 1];
+            if let Some(claimed) = run.statement.predecessor_sealed_seq
+                && run
+                    .statement
+                    .predecessor
+                    .is_some_and(|end| end.run_id == previous.statement.run_id)
+                && watermarks[index - 1] < claimed
+            {
+                return Err(StreamError::Corruption(format!(
+                    "run {}: its successor's signed statement says it was sealed through \
+                     {claimed}, and its batches reach {}: the batches it was sealed with are \
+                     missing, and it is not sealed again",
+                    hex(&previous.statement.run_id),
+                    watermarks[index - 1]
+                )));
+            }
+        }
         let (run, sealed) = (&runs[at], watermarks[at]);
         // The head before the next batch, and the frame its first record is in.
         let mut head = GENESIS_HEAD.to_owned();

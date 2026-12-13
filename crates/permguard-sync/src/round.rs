@@ -31,7 +31,7 @@ use permguard_mirror::FsStore;
 use permguard_mirror::pull::TrackedRef;
 
 use permguard_mirror::held::Identity;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::layout::{self, Mirror};
 use crate::measure;
@@ -54,6 +54,9 @@ pub struct Outcome {
     /// Coordinators that did not answer at all — the reason nothing was reaped
     /// for them.
     pub unreachable: usize,
+    /// Coordinators that answered and refused the round, by source key, with the refusal: up,
+    /// and nothing reaped for them either (BUG-0434, BUG-0435).
+    pub refused: std::collections::BTreeMap<String, String>,
     /// Pairs of names more than one mirror answers to, which the decision path refuses until an
     /// alias names the authority they mean.
     pub contested: usize,
@@ -63,9 +66,18 @@ pub struct Outcome {
     /// Failures by the coordinator that listed the mirror, folded into `sources`
     /// once the round is over; of no interest after that.
     pub failed_by_server: std::collections::BTreeMap<String, usize>,
+    /// Of those failures, the mirrors present and damaged, by label and by the coordinator that
+    /// listed them, folded into `sources` likewise (BUG-0431).
+    pub damaged_by_server: std::collections::BTreeMap<String, Vec<String>>,
     /// The coordinators this round's `policy.mirror` tasks named, by source key, and whether any
     /// of their tasks is required (WP-7.2a): what readiness waits for.
     pub coordinators: Vec<(String, bool)>,
+    /// The coordinators, by source key, whose listing stayed incomplete this round: the ledgers
+    /// past the ones they named are neither mirrored nor reaped (BUG-0448).
+    pub incomplete: Vec<String>,
+    /// The coordinators, by source key, a required task of which `mirrors.tasks` leaves out:
+    /// awaited all the same, and said so (BUG-0424).
+    pub left_out: Vec<String>,
     /// What became of reap candidates this round, each `(action, mirror)`, the mirror by its label
     /// (WP-7.2d): `mirror.tombstoned`, `mirror.restored` or `mirror.reaped`, for the audit trail.
     pub candidacy: Vec<(&'static str, String)>,
@@ -81,8 +93,13 @@ pub struct SourceOutcome {
     pub url: String,
     /// Whether it answered discovery at all.
     pub answered: bool,
+    /// What it refused this round's listing with, when it did: it is up, and said no.
+    pub refused: Option<String>,
     /// Mirrors it offered that were not mirrored this round.
     pub failed: usize,
+    /// Of those, the mirrors present and damaged, by label: refused `ledger_damaged` rather than
+    /// serving what they last verified (BUG-0431).
+    pub damaged: Vec<String>,
 }
 
 impl SourceOutcome {
@@ -104,9 +121,13 @@ impl Outcome {
     }
 
     /// Whether the round was a success for the loop's own record: nothing
-    /// failed, every server answered, nothing was contested.
+    /// failed, every server answered and listed whole, nothing was contested.
     pub fn label_success(&self) -> bool {
-        self.failed == 0 && self.unreachable == 0 && self.contested == 0
+        self.failed == 0
+            && self.unreachable == 0
+            && self.refused.is_empty()
+            && self.contested == 0
+            && self.incomplete.is_empty()
     }
 }
 
@@ -203,12 +224,15 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         ignored.extend(tasks.ignored_memberships());
         if held.is_empty() {
             // Not a failure: a plane not yet enrolled holds no task, and refuses every ledger as
-            // one it does not serve. Said every round, so it is never mistaken for a quiet plane.
+            // one it does not serve; one whose membership is suspended holds no active task, and
+            // keeps serving the mirrors it has, which no round moves (BUG-0438). Said every round,
+            // so it is never mistaken for a quiet plane.
             warn!(
                 event.name = "sync.no_task",
                 component = COMPONENT,
-                "this Host holds no `policy.mirror` task: it mirrors and serves nothing until it is \
-                 enrolled with a Control Plane's Host (`permguard host members join`)"
+                "this Host holds no active `policy.mirror` task: it mirrors nothing, and serves only \
+                 the mirrors it already holds, until it is enrolled with a Control Plane's Host \
+                 (`permguard host members join`) or its membership is resumed"
             );
         }
         context.selections.report_unmatched(&held);
@@ -261,23 +285,51 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                     // what it no longer serves.
                     if complete {
                         answered.push(key.clone());
+                    } else {
+                        warn!(
+                            event.name = "sync.listing_incomplete",
+                            component = COMPONENT,
+                            server = key.as_str(),
+                            mirrors = found.len(),
+                            "the coordinator's listing is not complete: the ledgers past the ones \
+                             it named are not mirrored, and nothing it serves is removed"
+                        );
+                        outcome.incomplete.push(key.clone());
                     }
                     served.extend(found);
                 }
-                Err(error) => {
-                    outcome.unreachable += 1;
-                    warn!(
-                        event.name = "sync.server_unreachable",
-                        component = COMPONENT,
-                        server = key.as_str(),
-                        error = %error,
-                        "the coordinator did not answer: nothing it serves is removed on its account"
-                    );
-                }
+                Err(error) => match &error.refused {
+                    Some(code) => {
+                        warn!(
+                            event.name = "sync.server_refused",
+                            component = COMPONENT,
+                            server = key.as_str(),
+                            code = code.as_str(),
+                            error = %error,
+                            "the coordinator refused the round: nothing it serves is removed on \
+                             its account"
+                        );
+                        outcome.refused.insert(key.clone(), error.detail);
+                    }
+                    None => {
+                        outcome.unreachable += 1;
+                        warn!(
+                            event.name = "sync.server_unreachable",
+                            component = COMPONENT,
+                            server = key.as_str(),
+                            error = %error,
+                            "the coordinator did not answer: nothing it serves is removed on its \
+                             account"
+                        );
+                    }
+                },
             }
             outcome.coordinators.push((key, coordinator.required));
         }
         for (key, required) in left_out {
+            if !outcome.left_out.contains(&key) {
+                outcome.left_out.push(key.clone());
+            }
             match outcome
                 .coordinators
                 .iter_mut()
@@ -331,6 +383,11 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     let (reaped, candidacy) = reap(&context, &wanted, &answered, &listed_whole, &known);
     outcome.reaped = reaped;
     outcome.candidacy = candidacy;
+    // Once this round's sessions leased what they could: the mirrors of a task past its offline
+    // grace are not served until its coordinator leases it again (BUG-0437).
+    if let Some(tasks) = &context.tasks {
+        mark_lapsed(&context.root, &tasks.lapsed_tasks());
+    }
     // Two mirrors answering to one name are refused at the decision path: said here too, every
     // round, so the contest is seen before a request is refused over it (WP-7.2a).
     for ((zone, ledger), claimants) in permguard_mirror::held::contests(&context.root) {
@@ -347,7 +404,8 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                 &ledger
             ),
             "more than one mirror answers to this ledger's names: neither is served until one of \
-             them is no longer followed (`mirrors.tasks`, `mirrors.local`); mirrors of two \
+             them is no longer followed, the `zones` and `ledgers` of `mirrors.tasks` or \
+             `mirrors.local` leaving it out of all but one task; mirrors of two \
              authorities are told apart by an alias in `mirrors.aliases`, and two of one \
              authority, a ledger deleted or replaced under the same names, by the round that \
              removes the one its coordinator deleted or replaced"
@@ -371,7 +429,13 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         .into_iter()
         .map(|url| SourceOutcome {
             answered: answered.iter().any(|answered| answered == &url),
+            refused: outcome.refused.get(&url).cloned(),
             failed: outcome.failed_by_server.get(&url).copied().unwrap_or(0),
+            damaged: outcome
+                .damaged_by_server
+                .get(&url)
+                .cloned()
+                .unwrap_or_default(),
             url,
         })
         .collect();
@@ -398,6 +462,12 @@ impl Outcome {
         for (server, failed) in tally.failed_by_server {
             *self.failed_by_server.entry(server).or_default() += failed;
         }
+        for (server, damaged) in tally.damaged_by_server {
+            self.damaged_by_server
+                .entry(server)
+                .or_default()
+                .extend(damaged);
+        }
     }
 }
 
@@ -414,6 +484,15 @@ async fn join(running: &mut Vec<(String, tokio::task::JoinHandle<(Mirror, Attemp
             Ok((_, Attempt::Failed)) => {
                 tally.failed += 1;
                 *tally.failed_by_server.entry(server).or_default() += 1;
+            }
+            Ok((mirror, Attempt::Damaged)) => {
+                tally.failed += 1;
+                *tally.failed_by_server.entry(server.clone()).or_default() += 1;
+                tally
+                    .damaged_by_server
+                    .entry(server)
+                    .or_default()
+                    .push(mirror.label());
             }
             // A panicking mirror is a bug, and it must not take the loop with it; it is a
             // failure of the server's round like any other.
@@ -440,6 +519,7 @@ struct Tally {
     blocked: usize,
     failed: usize,
     failed_by_server: std::collections::BTreeMap<String, usize>,
+    damaged_by_server: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// How one mirror's round ended.
@@ -451,6 +531,8 @@ enum Attempt {
     Blocked,
     /// Not mirrored.
     Failed,
+    /// Present, and damaged: not mirrored, and refused rather than served (BUG-0431).
+    Damaged,
 }
 
 /// One ledger a coordinator's task listed: where it goes, who told us, and what it is called —
@@ -540,7 +622,7 @@ async fn listed(
     coordinator: &Coordinator,
     selections: &super::source::TaskSelections,
     mirrored: &std::collections::BTreeMap<String, Vec<permguard_notp::LedgerIds>>,
-) -> Result<Listed, String> {
+) -> Result<Listed, super::task::Unlisted> {
     let mut found = Vec::new();
     let mut deleted = Vec::new();
     let mut complete = true;
@@ -550,7 +632,10 @@ async fn listed(
         let session = tasks
             .open_mirror(task)
             .await
-            .map_err(|refusal| format!("opening task `{}`: {refusal}", task.task_id))?;
+            .map_err(|refusal| super::task::Unlisted {
+                refused: super::task::refused_by_coordinator(&refusal),
+                detail: format!("opening task `{}`: {refusal}", task.task_id),
+            })?;
         // The set the membership pins as the session opened, its binding verified under the
         // coordinator's identity: a task without one has nothing its statements could verify
         // under, and none of its ledgers is mirrored (WP-7.2b).
@@ -562,10 +647,10 @@ async fn listed(
                 "the membership pins no coordinator `control.attest` set this Host can verify: \
                  none of the task's ledgers is mirrored"
             );
-            return Err(format!(
+            return Err(super::task::Unlisted::from(format!(
                 "task `{}`: its membership pins no verifiable coordinator `control.attest` set",
                 task.task_id
-            ));
+            )));
         };
         let session: super::task::Shared = Arc::new(tokio::sync::Mutex::new(session));
         sessions.push((task.clone(), Arc::clone(&session)));
@@ -678,6 +763,57 @@ pub fn task_label(task: &permguard_host::composition::MirrorTask) -> String {
     )
 }
 
+/// Marks every mirror a task of `lapsed` listed as lapsed, and clears the mark of every other
+/// (BUG-0437): the coordinator signed how long its policies are served unreached.
+pub(crate) fn mark_lapsed(
+    root: &std::path::Path,
+    lapsed: &[permguard_host::composition::LapsedTask],
+) {
+    for mirror in permguard_mirror::held::mirrors(root) {
+        let lapse = mirror.identity.task.as_deref().and_then(|label| {
+            lapsed.iter().find(|task| {
+                label
+                    == format!(
+                        "{}/{}",
+                        permguard_host::identity::record::uuid_text(&task.membership_id),
+                        task.task_id
+                    )
+            })
+        });
+        let Some(task) = lapse else {
+            permguard_mirror::held::clear_lapsed(&mirror.path);
+            continue;
+        };
+        if permguard_mirror::held::lapsed(&mirror.path).is_some() {
+            continue;
+        }
+        let reason = format!(
+            "its coordinator has not leased its task `{}` since the offline grace its lease \
+             policy signs (`offline_grace_seconds`) ended at {}",
+            task.task_id,
+            permguard_core::time::to_rfc3339(i64::try_from(task.since).unwrap_or(i64::MAX))
+        );
+        warn!(
+            event.name = "sync.mirror_lapsed",
+            component = COMPONENT,
+            ledger = mirror.log_id().as_str(),
+            reason = reason.as_str(),
+            "a mirror's task is past its offline grace: it is not served until its coordinator \
+             leases the task again"
+        );
+        if let Err(error) = permguard_mirror::held::mark_lapsed(&mirror.path, &reason) {
+            error!(
+                event.name = "sync.mirror_lapse_unrecorded",
+                component = COMPONENT,
+                ledger = mirror.log_id().as_str(),
+                error = error.as_str(),
+                "a mirror past its task's offline grace could not be marked: the next round tries \
+                 again"
+            );
+        }
+    }
+}
+
 /// Mirrors one ledger, within its deadline, and prepares it for serving.
 async fn mirror_one(context: &Context, served: &Served) -> Attempt {
     let mirror = &served.mirror;
@@ -693,6 +829,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
 
     let identity = served.identity.clone();
     let via = served.via.clone();
+    let label = mirror.label();
     let runtime = tokio::runtime::Handle::current();
     // Held by the work, not by the wait: see `Context::permits`.
     let permit = match Arc::clone(&context.permits).acquire_owned().await {
@@ -716,8 +853,48 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             coordinator,
             revision,
         } = via;
-        // The state in force first: views a crash left behind the journal are rewritten.
-        super::state::recover(&path)?;
+        // A checkpoint that does not parse is a view damaged at rest, refused `ledger_damaged`
+        // until it is repaired (BUG-0431).
+        let unparseable = match permguard_mirror::checkpoint::stored(&store, "refs/main")? {
+            permguard_mirror::checkpoint::Stored::Unparseable(error) => Some(error),
+            _ => None,
+        };
+        // The state in force first: views a crash left behind the journal are rewritten, and a
+        // checkpoint that does not parse with them.
+        let held = super::state::recover(&path)?;
+        // The coordinator restored from a snapshot since this mirror was verified, as its
+        // membership's re-anchor says: the head it signs now replaces the history it lost
+        // (BUG-0445).
+        let reanchor = held.as_ref().is_some_and(|held| {
+            permguard_host::membership::reanchored_since(held.revision, revision)
+        });
+        // A checkpoint that did not parse, and no journal state to write it again from: nothing on
+        // the volume names a state to continue from. The mirror is pulled as one never verified,
+        // bound to the authority and the `control.attest` set its membership pins, and the switch
+        // replaces the damaged view.
+        let unanchored = unparseable.is_some() && held.is_none();
+        if let Some(error) = unparseable {
+            if unanchored {
+                warn!(
+                    event.name = "sync.checkpoint_unreadable",
+                    component = COMPONENT,
+                    ledger = label.as_str(),
+                    error = error.as_str(),
+                    "the mirror's checkpoint did not parse and its journal holds no state: it is \
+                     pulled as a mirror never verified, bound to what its membership pins, and \
+                     refused `ledger_damaged` until then"
+                );
+            } else {
+                warn!(
+                    event.name = "sync.checkpoint_repaired",
+                    component = COMPONENT,
+                    ledger = label.as_str(),
+                    error = error.as_str(),
+                    "the mirror's checkpoint did not parse: it is written again from the mirror's \
+                     journal, the state last verified, and the round goes on from there"
+                );
+            }
+        }
         let remote = super::task::TaskRemote::new(
             session,
             runtime,
@@ -726,34 +903,63 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             max_body_bytes,
             &ring,
         );
-        let verified = super::task::verified_pull(&store, &tracked, &remote, &ring, coordinator)?;
-        super::state::commit(
-            &path,
-            &super::state::MirrorState {
-                revision,
-                authority: verified.authority_host_id,
-                zone: tracked.zone_id.clone(),
-                ledger: tracked.ledger_id.clone(),
-                reference: verified.reference.clone(),
-                head: verified.head.clone(),
-                counter: verified.counter,
-                ref_digest: verified.ref_digest.clone(),
-                ring_epoch: verified.ring_epoch,
-                key_set_digest: ring.key_set_digest,
-                verified_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|since| since.as_secs())
-                    .unwrap_or_default(),
-                closure_digest: super::state::closure_digest(&verified.closure),
-                verified: verified.statement.clone(),
-                ring_binding: ring.binding.clone(),
-            },
+        let verified = super::task::verified_pull(
+            &store,
+            &tracked,
+            &remote,
+            &ring,
+            coordinator,
+            reanchor || unanchored,
         )?;
-        Ok((verified.counter, verified.fetched))
+        let state = super::state::MirrorState {
+            revision,
+            authority: verified.authority_host_id,
+            zone: tracked.zone_id.clone(),
+            ledger: tracked.ledger_id.clone(),
+            reference: verified.reference.clone(),
+            head: verified.head.clone(),
+            counter: verified.counter,
+            ref_digest: verified.ref_digest.clone(),
+            ring_epoch: verified.ring_epoch,
+            key_set_digest: ring.key_set_digest,
+            verified_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since| since.as_secs())
+                .unwrap_or_default(),
+            closure_digest: super::state::closure_digest(&verified.closure),
+            verified: verified.statement.clone(),
+            ring_binding: ring.binding.clone(),
+        };
+        // What the mirror held before, when the re-anchor replaced it.
+        let replaced = match held {
+            Some(held) if reanchor => {
+                super::state::reanchor(&path, &state)?;
+                (held.head != state.head).then_some((held.counter, held.head))
+            }
+            _ => {
+                super::state::commit(&path, &state)?;
+                None
+            }
+        };
+        Ok((verified.counter, verified.fetched, replaced))
     });
 
     match tokio::time::timeout(context.deadline, work).await {
-        Ok(Ok((counter, fetched))) => {
+        Ok(Ok((counter, fetched, replaced))) => {
+            if let Some((held_counter, held_head)) = replaced {
+                warn!(
+                    event.name = "sync.mirror_reanchored",
+                    component = COMPONENT,
+                    server = server,
+                    ledger = mirror.label().as_str(),
+                    counter = counter,
+                    replaced.counter = held_counter,
+                    replaced.head = %held_head,
+                    "the coordinator was restored from a snapshot and re-anchored its membership: \
+                     the mirror follows the head it signs now, in place of the one it lost"
+                );
+            }
+            permguard_mirror::held::clear_diverged(&mirror_path);
             context.metrics.count(
                 &measure::MIRRORS,
                 &[(
@@ -802,7 +1008,8 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
                 &[(permguard_core::metrics::labels::OUTCOME, "empty")],
             );
             // A verified "nothing yet" is still a confirmation: the server
-            // answered, and the emptiness is its answer.
+            // answered, and the emptiness is its answer. The marker beside no ref is what makes
+            // the ledger `ledger_empty` rather than `ledger_not_mirrored` (BUG-0435).
             permguard_mirror::held::touch_synced(&mirror_path);
             context.metrics.set_aggregated(
                 &measure::MIRROR_AGE,
@@ -820,11 +1027,58 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
 
             Attempt::Current
         }
+        // A coordinator that presents a history this mirror does not continue: what the mirror
+        // holds is a commit its coordinator no longer stands behind, and it is not served until a
+        // round verifies again — after a restore, once the coordinator re-anchors the membership
+        // (BUG-0445).
+        Ok(Err(error)) if permguard_mirror::verify::diverged(&error) => {
+            context.metrics.count(
+                &measure::MIRRORS,
+                &[(permguard_core::metrics::labels::OUTCOME, "diverged")],
+            );
+            if let Err(marking) = permguard_mirror::held::mark_diverged(&mirror_path, &error) {
+                error!(
+                    event.name = "sync.mirror_unmarked",
+                    component = COMPONENT,
+                    ledger = mirror.label().as_str(),
+                    error = %marking,
+                    "the divergence could not be recorded: the mirror is still served"
+                );
+            }
+            error!(
+                event.name = "sync.mirror_diverged",
+                component = COMPONENT,
+                server = server,
+                ledger = mirror.label().as_str(),
+                error = %error,
+                "the coordinator presents a history this mirror does not continue: the ledger is \
+                 not served until it verifies again; a coordinator restored from a snapshot \
+                 re-anchors it with its next revision of the membership"
+            );
+
+            Attempt::Failed
+        }
         Ok(Err(error)) => {
             context.metrics.count(
                 &measure::MIRRORS,
                 &[(permguard_core::metrics::labels::OUTCOME, "failed")],
             );
+            // What the mirror holds is still served only when it can be read: one damaged — an
+            // object, or a checkpoint that does not parse — that this round could not repair is
+            // refused, and said so (BUG-0431).
+            if matches!(warm(context, served).await, Attempt::Damaged) {
+                warn!(
+                    event.name = "sync.mirror_failed",
+                    component = COMPONENT,
+                    server = server,
+                    ledger = mirror.label().as_str(),
+                    error = %error,
+                    "the mirror did not advance, and what it holds is damaged: it is refused \
+                     `ledger_damaged` until a round fetches it whole"
+                );
+
+                return Attempt::Damaged;
+            }
             warn!(
                 event.name = "sync.mirror_failed",
                 component = COMPONENT,
@@ -841,6 +1095,20 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
                 &measure::MIRRORS,
                 &[(permguard_core::metrics::labels::OUTCOME, "timeout")],
             );
+            // As for a pull that failed: a damaged mirror is refused, and said so (BUG-0431).
+            if matches!(warm(context, served).await, Attempt::Damaged) {
+                warn!(
+                    event.name = "sync.mirror_timeout",
+                    component = COMPONENT,
+                    server = server,
+                    ledger = mirror.label().as_str(),
+                    deadline.seconds = context.deadline.as_secs(),
+                    "the mirror ran out of its deadline, and what it holds is damaged: it is \
+                     refused `ledger_damaged` until a round fetches it whole"
+                );
+
+                return Attempt::Damaged;
+            }
             warn!(
                 event.name = "sync.mirror_timeout",
                 component = COMPONENT,
@@ -956,10 +1224,11 @@ async fn warm(context: &Context, served: &Served) -> Attempt {
                 component = COMPONENT,
                 ledger = served.mirror.label().as_str(),
                 error = detail.as_str(),
-                "the mirror is present and could not be read for serving"
+                "the mirror is present and could not be read for serving: it is refused \
+                 `ledger_damaged` until a round fetches it whole"
             );
 
-            Attempt::Failed
+            Attempt::Damaged
         }
     }
 }

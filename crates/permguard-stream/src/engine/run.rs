@@ -6,13 +6,18 @@
 //!
 //! | Record          | Shape                                                                                   |
 //! | --------------- | --------------------------------------------------------------------------------------- |
-//! | run statement   | COSE_Sign1 `permguard.stream.run.v1` under the producer's `host.operations` key, payload {1 plane, 2 stream_type, 3 descriptor_version, 4 resource, 5 producer_host_id, 6 run_id, 7 producer_boot_id, 8 opened_at, 9? predecessor, 10? fence, 11? approval} |
+//! | run statement   | COSE_Sign1 `permguard.stream.run.v1` under the producer's `host.operations` key, payload {1 plane, 2 stream_type, 3 descriptor_version, 4 resource, 5 producer_host_id, 6 run_id, 7 producer_boot_id, 8 opened_at, 9? predecessor, 10? fence, 11? approval, 12? predecessor_sealed_seq} |
 //! | run end         | {1 run_id, 2 last_seq, 3 last_record_digest}: a predecessor, and the TERMINAL frame     |
 //! | fence           | {1 membership_id, 2 task_id, 3 epoch}                                                   |
 //!
 //! A genesis run names no predecessor; an ordinary rollover names the run it ends; a successor
 //! after a fork names it too and carries the digest of the operator-approved plan that
 //! authorizes it (`approval`, WP-3.9). A standalone Host's run carries no fence.
+//!
+//! A successor whose predecessor was sealed in part or whole names how far
+//! (`predecessor_sealed_seq`, BUG-0116): signed with the rest, it is what proves an ended run was
+//! sealed while no later run has sealed a batch yet, so its batches removed are found, and never
+//! sealed again. A statement of an earlier release carries none.
 
 use permguard_core::domains::{digest, protected};
 use permguard_core::keys::Sign as _;
@@ -125,6 +130,9 @@ pub struct RunStatement {
     pub fence: Option<Fence>,
     /// The digest of the operator-approved plan a successor after a fork carries.
     pub approval: Option<[u8; 32]>,
+    /// The predecessor's last sequence sealed in a signed batch when this run opened, when any
+    /// was (BUG-0116): at least 1, at most the predecessor's `last_seq`.
+    pub predecessor_sealed_seq: Option<u64>,
 }
 
 impl RunStatement {
@@ -147,6 +155,9 @@ impl RunStatement {
         }
         if let Some(approval) = &self.approval {
             pairs.push((11, Value::Bytes(approval.to_vec())));
+        }
+        if let Some(sealed) = self.predecessor_sealed_seq {
+            pairs.push((12, uint(sealed)?));
         }
         encode(pairs)
     }
@@ -173,11 +184,22 @@ impl RunStatement {
                 .optional_bytes(11)?
                 .map(|bytes| super::codec::fixed::<32>(bytes, "an approval"))
                 .transpose()?,
+            predecessor_sealed_seq: map.optional_uint(12)?,
         };
         map.finish()?;
         if statement.approval.is_some() && statement.predecessor.is_none() {
             return Err(StreamError::Invalid(
                 "an approval authorizes a successor, which names its predecessor".to_owned(),
+            ));
+        }
+        if let Some(sealed) = statement.predecessor_sealed_seq
+            && statement
+                .predecessor
+                .is_none_or(|predecessor| sealed == 0 || sealed > predecessor.last_seq)
+        {
+            return Err(StreamError::Invalid(
+                "a predecessor's sealed sequence is one of its records, from 1 to its last"
+                    .to_owned(),
             ));
         }
         Ok(statement)

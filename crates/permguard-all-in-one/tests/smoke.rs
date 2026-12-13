@@ -80,6 +80,65 @@ fn an_unknown_permguard_variable_fails_startup_by_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Starts the binary on `config`, in a scratch directory of its own, and answers whether it
+/// started and what it said on stderr. A process still running after a minute was not refused:
+/// it is stopped and reported as started, so a start that is wrongly allowed fails the test
+/// rather than hanging it.
+fn refused_start(tag: &str, config: &str) -> (bool, String) {
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+
+    let dir =
+        std::env::temp_dir().join(format!("permguard-all-in-one-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    std::fs::write(dir.join("config.yml"), config).expect("the configuration is written");
+    let mut child = binary()
+        .arg(dir.join("config.yml"))
+        .env("PERMGUARD_WORKING_DIR", &dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the binary runs");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let exited = loop {
+        if let Some(status) = child.try_wait().expect("the binary is waited for") {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut said = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut said);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    (exited.is_none_or(|status| status.success()), said)
+}
+
+/// BUG-0464: a malformed `authority.operations` stops the start whatever Planes this process
+/// runs, its own Authority Plane external included.
+#[test]
+fn a_malformed_authority_operation_stops_the_start_beside_an_external_authority() {
+    let (started, said) = refused_start(
+        "external-operations",
+        concat!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n",
+            "runtime:\n  planes: [control, data]\n",
+            "authority:\n  external: true\n  url: https://sts.example\n  operations: [control.x]\n",
+            "controlPlane:\n  public:\n    http: 127.0.0.1:0\n",
+            "dataPlane:\n  public:\n    http: 127.0.0.1:0\n",
+        ),
+    );
+    assert!(!started, "{said}");
+    assert!(said.contains("names `control.x`"), "{said}");
+    assert!(!said.contains("panicked"), "{said}");
+}
+
 #[test]
 fn the_composed_runtime_starts_serves_and_stops() {
     use std::io::Read as _;

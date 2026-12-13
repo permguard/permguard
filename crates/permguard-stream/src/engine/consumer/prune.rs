@@ -22,7 +22,7 @@ use permguard_core::encoding::hex;
 use super::super::anchor::{ANCHOR, Anchor, envelope_digest};
 use super::super::batch::SealedBatch;
 use super::super::producer::{RECORDS, Spans, decode_group};
-use super::super::retention::{Audit, MAX_PRUNE_BATCHES, Pruned};
+use super::super::retention::{Audit, Pruned, prune_bound};
 use super::super::{RecordCodec, Retention, StreamError, StreamKey};
 use super::store::RunFiles;
 use super::{
@@ -90,13 +90,17 @@ impl<C: RecordCodec> Consumer<C> {
         resource: &Resource,
     ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
         let component = self.descriptor.key(resource, [0; 16])?.resource_component();
-        self.runs_under(Some(&component))
+        self.runs_under(Some((&component, resource)))
     }
 
-    fn runs_under(&self, only: Option<&str>) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
+    /// The runs held, of one resource when `only` names it with its directory.
+    fn runs_under(
+        &self,
+        only: Option<(&str, &Resource)>,
+    ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
         let mut found = Vec::new();
         for component in self.runs.components()? {
-            if only.is_some_and(|only| only != component) {
+            if only.is_some_and(|(only, _)| only != component) {
                 continue;
             }
             for producer in self.runs.producers(&component)? {
@@ -110,11 +114,18 @@ impl<C: RecordCodec> Consumer<C> {
                     let Some(held) = self.runs.peek(&component, &producer, &run)? else {
                         continue;
                     };
-                    let Some(resource) = resource_of(held.as_ref())? else {
-                        continue;
+                    let resource = match resource_of(held.as_ref())? {
+                        Some(resource) => Resource::parse(&resource)
+                            .map_err(|error| StreamError::Corruption(error.to_string()))?,
+                        // A run started past its beginning holds no batch until the origin ships
+                        // again (BUG-0128): its directory is the resource asked for, by its digest.
+                        None => match only {
+                            Some((_, resource)) if held.view(super::START)?.is_some() => {
+                                resource.clone()
+                            }
+                            _ => continue,
+                        },
                     };
-                    let resource = Resource::parse(&resource)
-                        .map_err(|error| StreamError::Corruption(error.to_string()))?;
                     let key = self.descriptor.key(&resource, producer_id)?;
                     if key.resource_component() != component {
                         return Err(StreamError::Corruption(format!(
@@ -207,7 +218,7 @@ impl<C: RecordCodec> Consumer<C> {
                 if last < held.oldest_retained {
                     continue;
                 }
-                if first != expected || last > bound || files.len() == MAX_PRUNE_BATCHES {
+                if first != expected || last > bound || files.len() == prune_bound() {
                     break;
                 }
                 expected = last + 1;

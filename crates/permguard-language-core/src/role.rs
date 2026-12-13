@@ -182,6 +182,28 @@ pub trait Language: Send + Sync {
         self.validate_set(policies, schema)
     }
 
+    /// The warnings of a whole partition, drawn from **every artifact it carries**.
+    ///
+    /// The generalisation of [`Language::set_warnings`], as [`Language::validate_bundle`] is of
+    /// [`Language::validate_set`], and the one `validate`, push acceptance and load ask: a runtime
+    /// whose validator reads an action schema, an event schema and a macro library, Dogwood's,
+    /// warns of what only all of them together say (BUG-0381). The default finds this runtime's
+    /// single schema in `artifacts` and defers to `set_warnings`.
+    fn bundle_warnings(
+        &self,
+        policies: &[(&str, &[u8])],
+        artifacts: &std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> Vec<Warning> {
+        let schema = self
+            .artifacts()
+            .iter()
+            .find(|held| held.role() == crate::artifact::ArtifactRole::Schema)
+            .and_then(|held| artifacts.get(held.name()))
+            .map(Vec::as_slice);
+
+        self.set_warnings(policies, schema)
+    }
+
     /// The alias this source declares through the language's own marker —
     /// Cedar's `@alias("…")`, Rego's `# METADATA custom.alias`. The ingest
     /// path needs it too: it checks that the annotation mirrors the source.
@@ -284,5 +306,33 @@ pub fn identity_alias(alias: &str) -> Result<(), String> {
             "the alias `{alias}` is not an identity: use a-z, 0-9, `.`, `-` and `_`, 1 to 128 \
              bytes, starting and ending with a letter or a digit"
         )
-    })
+    })?;
+    // A workspace keeps a policy in a file named after its alias, so an alias Windows reads as a
+    // device would make the ledger one no Windows checkout can clone or pull (BUG-0427).
+    if permguard_objects::grammar::windows_device_name(alias) {
+        return Err(format!(
+            "the alias `{alias}` is a name Windows reserves for a device (`con`, `prn`, `aux`, \
+             `nul`, `com1` to `com9`, `lpt1` to `lpt9`, with any extension): a workspace keeps \
+             the policy in a file named after its alias, which no Windows checkout can hold; \
+             choose another alias"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// BUG-0427: an alias Windows reads as a device is refused, named, on every platform; one
+    /// that only starts like one is an identity.
+    #[test]
+    fn an_alias_windows_reads_as_a_device_is_refused() {
+        for alias in ["lpt9", "con", "con.backup", "nul.v2", "com1"] {
+            let refused = super::identity_alias(alias).expect_err(alias);
+            assert!(refused.contains(&format!("`{alias}`")), "{refused}");
+            assert!(refused.contains("Windows"), "{refused}");
+        }
+        for alias in ["readers", "console", "lpt10", "com"] {
+            assert_eq!(super::identity_alias(alias), Ok(()), "{alias}");
+        }
+    }
 }

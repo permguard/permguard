@@ -22,7 +22,7 @@ use permguard_core::catalog::{
 use permguard_host::identity::record::{uuid_text, uuid_v7};
 use postgres::Row;
 
-use crate::database::{Database, Failure, Unit};
+use crate::database::{Database, DbError, Failure, Unit};
 
 type Step<T> = Result<T, Failure<CatalogError>>;
 
@@ -41,6 +41,17 @@ const LEDGER: &str = "id, zone_id, name, default_ref, created_at, updated_at, re
 #[derive(Debug, Clone)]
 pub struct PostgresCatalog {
     database: Database,
+}
+
+/// A database that did not answer is unavailable, as its error says, not a failure of the
+/// catalog (BUG-0452).
+fn unanswered(error: DbError) -> CatalogError {
+    match error {
+        DbError::Unavailable(_) => CatalogError::Unavailable {
+            detail: error.to_string(),
+        },
+        error => CatalogError::backend(error),
+    }
 }
 
 fn refused<T>(error: CatalogError) -> Step<T> {
@@ -94,6 +105,7 @@ fn ledger_of(row: &Row) -> Step<Ledger> {
             _ => return Err(unread("a ledger's state")),
         },
         provenance,
+        import_incomplete: false,
     })
 }
 
@@ -260,9 +272,7 @@ impl PostgresCatalog {
     }
 
     fn unit<T>(&self, work: impl Fn(&Unit) -> Step<T>) -> Result<T, CatalogError> {
-        self.database
-            .transaction(work)
-            .map_err(CatalogError::backend)?
+        self.database.transaction(work).map_err(unanswered)?
     }
 
     /// Writes `ledger` over the row of its id and answers it.
@@ -374,7 +384,7 @@ impl PostgresCatalog {
                 }
                 Ok(())
             })
-            .map_err(|error| CatalogError::backend(error.to_string()))?
+            .map_err(unanswered)?
     }
 }
 
@@ -470,18 +480,23 @@ impl Catalog for PostgresCatalog {
             }
             mark_name(unit, ZONE_NAMES, &found.name, found.revision)?;
             // Its ledgers leave their paths under the old name with it: a zone that takes that
-            // name later creates its ledgers above them.
+            // name later creates its ledgers above them. They take the paths under the new name
+            // above every revision a ledger reached there, as a ledger created there would: a
+            // change read from a ledger deleted under that path never matches them (BUG-0146).
             for row in unit.query(
-                "SELECT name, revision FROM permguard_ledgers WHERE zone_id = $1",
+                "SELECT id, name, revision FROM permguard_ledgers WHERE zone_id = $1",
                 &[&found.id],
             )? {
-                let ledger: String = row.get(0);
-                mark_name(
-                    unit,
-                    LEDGER_PATHS,
-                    &path(&found.name, &ledger),
-                    number(&row, 1)?,
-                )?;
+                let (id, ledger): (String, String) = (row.get(0), row.get(1));
+                let revision = number(&row, 2)?;
+                mark_name(unit, LEDGER_PATHS, &path(&found.name, &ledger), revision)?;
+                let floor = first_revision_for(unit, LEDGER_PATHS, &path(name, &ledger))?;
+                if revision < floor {
+                    unit.execute(
+                        "UPDATE permguard_ledgers SET revision = $2 WHERE id = $1",
+                        &[&id, &stored(floor)?],
+                    )?;
+                }
             }
             found.name = name.to_owned();
             found.updated_at = permguard_core::time::unix_now();
@@ -563,6 +578,7 @@ impl Catalog for PostgresCatalog {
                 operation: write.operation.map(str::to_owned),
                 state: LedgerState::Active,
                 provenance: write.provenance.cloned(),
+                import_incomplete: false,
             };
             let provenance = ledger
                 .provenance
@@ -607,6 +623,19 @@ impl Catalog for PostgresCatalog {
             .iter()
             .map(ledger_of)
             .collect()
+        })
+    }
+
+    fn holdings(&self) -> Result<(usize, usize), CatalogError> {
+        self.unit(|unit| {
+            let row = unit.query_one(
+                "SELECT (SELECT COUNT(*) FROM permguard_zones),
+                        (SELECT COUNT(*) FROM permguard_ledgers)",
+                &[],
+            )?;
+            let count =
+                |column| usize::try_from(number(&row, column)?).map_err(|_| unread("a count"));
+            Ok((count(0)?, count(1)?))
         })
     }
 
@@ -745,5 +774,25 @@ impl Catalog for PostgresCatalog {
             found.operation = write.operation.map(str::to_owned);
             Self::rewrite(unit, found)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BUG-0452: a database that does not answer leaves the catalog unavailable, which a retry
+    /// later serves; one that answered unreadably is a failure of the catalog.
+    #[test]
+    fn a_database_that_does_not_answer_leaves_the_catalog_unavailable() {
+        let unavailable = unanswered(DbError::Unavailable("connection closed".to_owned()));
+        assert!(
+            matches!(&unavailable, CatalogError::Unavailable { detail } if detail.contains("connection closed")),
+            "{unavailable:?}"
+        );
+        assert!(matches!(
+            unanswered(DbError::Record("a row".to_owned())),
+            CatalogError::Backend { .. }
+        ));
     }
 }

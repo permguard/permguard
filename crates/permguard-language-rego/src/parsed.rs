@@ -466,36 +466,22 @@ pub fn check_set(modules: &[(&str, &Parsed)]) -> Result<(), String> {
             edges.entry(from).or_default().extend(to);
         }
     }
-    // Rules that read their own package by a computed name can read each other in any order, a
-    // chain the static graph cannot follow: as many of them as read it, at most, so that many is
-    // the bound's measure (BUG-0236).
-    for (node, under) in edges
-        .iter()
-        .filter(|(node, _)| node.starts_with(PACKAGE_NODE))
+    if let Some(chain) = longest_chain(&all, &edges)
+        && chain.rules > MAX_RULE_DEPTH
     {
-        let reading = under
-            .iter()
-            .filter(|rule| edges.get(*rule).is_some_and(|reads| reads.contains(node)))
-            .count();
-        if reading > MAX_RULE_DEPTH {
-            return Err(format!(
-                "rego: {reading} rules read `{}` by a computed name and can read each other in a \
-                 chain, more than the {MAX_RULE_DEPTH} a partition may: the evaluator recurses \
-                 once per link",
-                &node[PACKAGE_NODE.len()..]
-            ));
-        }
-    }
-    let mut memo: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    for start in &all {
-        let deepest = depth_of(start, &edges, &mut memo);
-        if deepest > MAX_RULE_DEPTH {
-            return Err(format!(
-                "rego: the rule `{start}` reads a chain of {deepest} rules depending on each other, \
+        let (start, rules) = (chain.start, chain.rules);
+        return Err(match chain.computed {
+            Some(package) => format!(
+                "rego: the rule `{start}` can read a chain of {rules} rules depending on each \
+                 other, through `{package}` read by a computed name, more than the \
+                 {MAX_RULE_DEPTH} a partition may: the evaluator recurses once per link"
+            ),
+            None => format!(
+                "rego: the rule `{start}` reads a chain of {rules} rules depending on each other, \
                  more than the {MAX_RULE_DEPTH} a partition may: the evaluator recurses once per \
                  link"
-            ));
-        }
+            ),
+        });
     }
     Ok(())
 }
@@ -504,51 +490,141 @@ pub fn check_set(modules: &[(&str, &Parsed)]) -> Result<(), String> {
 /// no rule path can take.
 const PACKAGE_NODE: &str = "\u{0}";
 
-/// The longest chain of rules from `rule`, itself included; a rule already on the path ends it,
-/// so a cycle, which the engine refuses itself, is counted once. Walked with a stack of its own,
-/// never the caller's: a chain of any length is measured, never followed into an overflow
-/// (BUG-0236).
-fn depth_of(
-    rule: &str,
+/// The longest chain of rules a partition can put on the evaluator's stack at once.
+struct Chain {
+    /// A rule the chain starts from.
+    start: String,
+    /// How many rules it holds.
+    rules: usize,
+    /// The package it reads by a computed name, when it goes through one.
+    computed: Option<String>,
+}
+
+/// The longest chain of rules depending on each other, over the graph of what each rule reads.
+///
+/// Rules that read each other in a cycle can all be on the stack at once: a cycle through a package
+/// read by a computed name (`data.p[k]`) is one the engine cannot see before it runs, so it follows
+/// it as deep as the rules in it go, across packages too (BUG-0236). Each strongly connected group
+/// of the graph therefore weighs as many rules as it holds, and the chain is the heaviest path
+/// through the groups. A package node is no rule of its own. Walked with stacks of its own, never
+/// the caller's: a graph of any size is measured, never followed into an overflow.
+fn longest_chain(
+    rules: &BTreeSet<String>,
     edges: &std::collections::BTreeMap<String, BTreeSet<String>>,
-    memo: &mut std::collections::BTreeMap<String, usize>,
-) -> usize {
-    if let Some(known) = memo.get(rule) {
-        return *known;
+) -> Option<Chain> {
+    let names: BTreeSet<&str> = rules
+        .iter()
+        .chain(edges.keys())
+        .chain(edges.values().flatten())
+        .map(String::as_str)
+        .collect();
+    let names: Vec<&str> = names.into_iter().collect();
+    let id = |name: &str| names.binary_search(&name).ok();
+    let adjacent: Vec<Vec<usize>> = names
+        .iter()
+        .map(|name| {
+            edges
+                .get(*name)
+                .map(|next| next.iter().filter_map(|to| id(to)).collect())
+                .unwrap_or_default()
+        })
+        .collect();
+    let package = |node: usize| names[node].starts_with(PACKAGE_NODE);
+
+    // Every group is found after the groups it reads, so their chains are known by then.
+    let groups = components(&adjacent);
+    let mut group_of = vec![0; names.len()];
+    for (group, members) in groups.iter().enumerate() {
+        for &member in members {
+            group_of[member] = group;
+        }
     }
-    let children = |of: &str| -> Vec<String> {
-        edges
-            .get(of)
-            .map(|next| next.iter().cloned().collect())
-            .unwrap_or_default()
-    };
-    // (rule, the rules it reads, the next to visit, the deepest chain below it so far)
-    let mut stack: Vec<(String, Vec<String>, usize, usize)> =
-        vec![(rule.to_owned(), children(rule), 0, 0)];
-    let mut path: BTreeSet<String> = BTreeSet::from([rule.to_owned()]);
-    while let Some(top) = stack.last_mut() {
-        if top.2 < top.1.len() {
-            let next = top.1[top.2].clone();
-            top.2 += 1;
-            if let Some(known) = memo.get(&next) {
-                top.3 = top.3.max(*known);
-            } else if !path.contains(&next) {
-                path.insert(next.clone());
-                let below = children(&next);
-                stack.push((next, below, 0, 0));
-            }
+    let mut longest: Vec<(usize, Option<usize>)> = Vec::with_capacity(groups.len());
+    let mut worst: Option<(usize, usize)> = None;
+    for (group, members) in groups.iter().enumerate() {
+        let held = members.iter().filter(|&&member| !package(member)).count();
+        let computed = members
+            .iter()
+            .copied()
+            .find(|&member| members.len() > 1 && package(member));
+        let below = members
+            .iter()
+            .flat_map(|&member| &adjacent[member])
+            .map(|&next| group_of[next])
+            .filter(|&read| read != group)
+            .filter_map(|read| longest.get(read).copied())
+            .max_by_key(|(rules, _)| *rules)
+            .unwrap_or((0, None));
+        longest.push((held + below.0, computed.or(below.1)));
+        if held > 0 && worst.is_none_or(|(_, rules)| held + below.0 > rules) {
+            worst = Some((group, held + below.0));
+        }
+    }
+    let (group, rules) = worst?;
+    let start = groups[group]
+        .iter()
+        .filter(|&&member| !package(member))
+        .map(|&member| names[member])
+        .min()?
+        .to_owned();
+    let computed = longest[group]
+        .1
+        .map(|node| names[node][PACKAGE_NODE.len()..].to_owned());
+    Some(Chain {
+        start,
+        rules,
+        computed,
+    })
+}
+
+/// The strongly connected groups of a graph given as the nodes each node reads (Tarjan's
+/// algorithm, with a stack of its own), every group after the groups it reads.
+fn components(adjacent: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    const UNSEEN: usize = usize::MAX;
+    let count = adjacent.len();
+    let (mut index, mut low, mut held) = (vec![UNSEEN; count], vec![0; count], vec![false; count]);
+    let (mut next, mut open, mut groups) = (0, Vec::new(), Vec::new());
+    for root in 0..count {
+        if index[root] != UNSEEN {
             continue;
         }
-        let (done, _, _, deepest) = stack.pop().unwrap_or_default();
-        // A package node stands for the rules under it and is no link of its own.
-        let depth = deepest + usize::from(!done.starts_with(PACKAGE_NODE));
-        path.remove(&done);
-        memo.insert(done, depth);
-        if let Some(parent) = stack.last_mut() {
-            parent.3 = parent.3.max(depth);
+        // The nodes being visited, each with the next of the nodes it reads to visit.
+        let mut visiting = vec![(root, 0)];
+        (index[root], low[root], held[root]) = (next, next, true);
+        next += 1;
+        open.push(root);
+        while let Some((node, at)) = visiting.last_mut() {
+            let node = *node;
+            if let Some(&read) = adjacent[node].get(*at) {
+                *at += 1;
+                if index[read] == UNSEEN {
+                    (index[read], low[read], held[read]) = (next, next, true);
+                    next += 1;
+                    open.push(read);
+                    visiting.push((read, 0));
+                } else if held[read] {
+                    low[node] = low[node].min(index[read]);
+                }
+                continue;
+            }
+            visiting.pop();
+            if let Some(&(parent, _)) = visiting.last() {
+                low[parent] = low[parent].min(low[node]);
+            }
+            if low[node] == index[node] {
+                let mut group = Vec::new();
+                while let Some(member) = open.pop() {
+                    held[member] = false;
+                    group.push(member);
+                    if member == node {
+                        break;
+                    }
+                }
+                groups.push(group);
+            }
         }
     }
-    memo.get(rule).copied().unwrap_or(1)
+    groups
 }
 
 /// Refuses a module that calls a built-in outside [`ALLOWED_BUILTINS`].

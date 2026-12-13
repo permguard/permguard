@@ -17,10 +17,15 @@
 //!   5 list_ledgers    zone and ledger empty; body empty, or answer ListLedgersAnswer (WP-7.2a)
 //!                     ListLedgersRequest (BUG-0192)
 //!
-//! ListLedgersRequest = {1 held: [{1 zone_id, 2 ledger_id}]}
+//! ListLedgersRequest = {1 held: [{1 zone_id, 2 ledger_id}], ? 2 after: {1 zone_id, 2 ledger_id}}
 //! ListLedgersAnswer  = {1 ledgers: [{1 zone_id, 2 zone_name, 3 ledger_id, 4 ledger_name}],
 //!                       2 complete, ? 3 deleted: [{1 zone_id, 2 ledger_id}]}
 //! ```
+//!
+//! A listing is answered in pages (BUG-0446, BUG-0448): each holds at most
+//! [`MAX_LISTED_LEDGERS`] ledgers and what one task answer carries, and `complete` false says more
+//! follow. The member asks the next page with `after`, the ids of the last ledger it was given; a
+//! coordinator that predates paging refuses `after`, and its listing stays the first page.
 //!
 //! A listing asked with a [`ListLedgersRequest`] names the ledgers the member mirrors under the
 //! task, and its answer carries `deleted`: those among them the coordinator deleted, from their
@@ -166,22 +171,45 @@ fn ids_of(value: &Value) -> Result<Vec<LedgerIds>> {
 }
 
 /// The body of a `list_ledgers` that asks which of the ledgers the member mirrors were deleted
-/// (BUG-0192): their ids, sorted, each once, at most [`MAX_LISTED_LEDGERS`].
+/// (BUG-0192): their ids, sorted, each once, at most [`MAX_LISTED_LEDGERS`]; and, for a page past
+/// the first, the ids of the last ledger the previous page named (BUG-0446, BUG-0448).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListLedgersRequest {
     pub held: Vec<LedgerIds>,
+    pub after: Option<LedgerIds>,
 }
 
 impl ListLedgersRequest {
     pub fn encode(&self) -> Result<Vec<u8>> {
-        Ok(cbor::encode(&map(vec![(1, ids_value(&self.held))]))?)
+        let mut pairs = vec![(1, ids_value(&self.held))];
+        // Absent from a first page, so a coordinator that predates paging reads it.
+        if let Some(after) = &self.after {
+            pairs.push((
+                2,
+                map(vec![
+                    (1, Value::Text(after.zone_id.clone())),
+                    (2, Value::Text(after.ledger_id.clone())),
+                ]),
+            ));
+        }
+        Ok(cbor::encode(&map(pairs))?)
     }
 
     pub fn decode(input: &[u8]) -> Result<Self> {
         let value = cbor::decode_canonical(input)?;
-        let pairs = closed(&value, &[1])?;
+        let pairs = closed(&value, &[1, 2])?;
+        let after = field(pairs, 2)
+            .map(|after| {
+                let pairs = closed(after, &[1, 2])?;
+                Ok::<_, WireError>(LedgerIds {
+                    zone_id: text(need(pairs, 1)?)?,
+                    ledger_id: text(need(pairs, 2)?)?,
+                })
+            })
+            .transpose()?;
         Ok(Self {
             held: ids_of(need(pairs, 1)?)?,
+            after,
         })
     }
 }

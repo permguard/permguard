@@ -42,9 +42,17 @@
 //! against a run rebuilt from the journal instead of a prefix missing the abandoned sequence. The
 //! record is durable either way, so a restart rebuilds it too — but a decision is never served
 //! from the hole in the meantime.
+//!
+//! A sequence the plane never handed to a submission has no turn to wait for: the copies the
+//! stream engine carries into a fenced run (BUG-0115), or records an append made durable before it
+//! failed. The ledger names them to the sequencer with [`Sequencer::skip`], and the mark passes
+//! over them when it reaches them (BUG-0407). And no submission waits for its turn past its bound:
+//! one that does gives it up, refused, and is skipped in turn, so a wait the ledger cannot end
+//! never holds a blocking permit for good.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// One ledger's applied position.
 struct State {
@@ -52,6 +60,22 @@ struct State {
     through: u64,
     /// One application is in progress, including recovery of an older sequence.
     active: bool,
+    /// Sequences no turn will be taken for, `first -> last` inclusive, passed over by the mark
+    /// once it reaches them.
+    skipped: BTreeMap<u64, u64>,
+}
+
+impl State {
+    /// Moves the mark over every skipped range it has reached.
+    fn pass_skipped(&mut self) {
+        while let Some((&first, &last)) = self.skipped.first_key_value() {
+            if first > self.through.saturating_add(1) {
+                break;
+            }
+            self.skipped.remove(&first);
+            self.through = self.through.max(last);
+        }
+    }
 }
 
 /// The turn-taking for one `(zone, ledger)`.
@@ -72,6 +96,7 @@ impl Sequencer {
             state: Mutex::new(State {
                 through: applied_through,
                 active: false,
+                skipped: BTreeMap::new(),
             }),
             moved: Condvar::new(),
         }
@@ -123,6 +148,58 @@ impl Sequencer {
         }
     }
 
+    /// [`Sequencer::turn`], waiting at most `bound`: `None` once it has passed, `seq` given up and
+    /// skipped so that no later sequence waits for it (BUG-0407). Its record is durable and not
+    /// applied: the caller marks its history for replay, as for every sequence it abandons.
+    pub fn turn_within(self: &Arc<Self>, seq: u64, bound: Duration) -> Option<Turn> {
+        let deadline = Instant::now().checked_add(bound);
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        while state.active || state.through.saturating_add(1) < seq {
+            let left = match deadline {
+                Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+                None => Duration::MAX,
+            };
+            if left.is_zero() {
+                state.skipped.insert(seq, seq);
+                state.pass_skipped();
+                drop(state);
+                self.moved.notify_all();
+                return None;
+            }
+            state = match self.moved.wait_timeout(state, left) {
+                Ok((state, _)) => state,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+        state.active = true;
+
+        Some(Turn {
+            sequencer: Arc::clone(self),
+            seq,
+        })
+    }
+
+    /// Names the sequences `first..=last`, which no turn will be taken for: the ledger holds them
+    /// and the plane never handed them to a submission (BUG-0407).
+    pub fn skip(&self, first: u64, last: u64) {
+        if first > last {
+            return;
+        }
+        {
+            let mut state = match self.state.lock() {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let held = state.skipped.entry(first).or_insert(last);
+            *held = (*held).max(last);
+            state.pass_skipped();
+        }
+        self.moved.notify_all();
+    }
+
     /// The highest sequence this ledger has given a turn to.
     pub fn applied_through(&self) -> u64 {
         match self.state.lock() {
@@ -139,6 +216,7 @@ impl Sequencer {
             };
             state.through = state.through.max(seq);
             state.active = false;
+            state.pass_skipped();
         }
         self.moved.notify_all();
     }
@@ -236,6 +314,44 @@ mod tests {
         assert_eq!(turn.seq(), 42);
         drop(turn);
         assert_eq!(sequencer.applied_through(), 42);
+    }
+
+    /// BUG-0407: sequences no turn will be taken for are passed over once the mark reaches them,
+    /// not before: a skipped range ahead of a pending turn waits for it.
+    #[test]
+    fn skipped_sequences_are_passed_over_in_their_place() {
+        let sequencer = Arc::new(Sequencer::starting_at(2));
+        sequencer.skip(4, 6);
+        assert_eq!(sequencer.applied_through(), 2, "3 has not had its turn");
+        drop(sequencer.turn(3));
+        assert_eq!(sequencer.applied_through(), 6);
+        sequencer.skip(7, 8);
+        assert_eq!(sequencer.applied_through(), 8, "reached at once");
+        let turn = sequencer
+            .turn_within(9, std::time::Duration::from_millis(100))
+            .expect("not waiting for a skipped sequence");
+        drop(turn);
+        assert_eq!(sequencer.applied_through(), 9);
+    }
+
+    /// BUG-0407: a turn that does not come within its bound is given up, and stops no sequence
+    /// after it once the one it waited for is applied.
+    #[test]
+    fn a_turn_not_given_within_its_bound_is_given_up_and_skipped() {
+        let sequencer = Arc::new(Sequencer::starting_at(0));
+        let first = sequencer.turn(1);
+        assert!(
+            sequencer
+                .turn_within(2, std::time::Duration::from_millis(50))
+                .is_none(),
+            "1 is still applying"
+        );
+        drop(first);
+        assert_eq!(sequencer.applied_through(), 2, "2 was given up");
+        let turn = sequencer
+            .turn_within(3, std::time::Duration::from_millis(100))
+            .expect("3 does not wait for 2");
+        drop(turn);
     }
 
     /// A submission that fails between the journal and the history must not stop the ledger.

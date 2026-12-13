@@ -12,11 +12,10 @@ use permguard_core::catalog::Selector;
 use permguard_objects::Digest;
 use permguard_objects::manifest::HistoryScope;
 use permguard_objects::semver::{Constraint, Version};
-use permguard_stream::frontier::Frontier;
 use permguard_stream::name::StreamPosition;
 
 // Every short text token a request can carry: a digest, a version or a range, a history scope,
-// a frontier, a stream position, a zone or ledger selector, and the error class an answer names.
+// a stream position, a zone or ledger selector, and the error class an answer names.
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
@@ -25,7 +24,6 @@ fuzz_target!(|data: &[u8]| {
     let _ = Version::parse(text);
     let _ = Constraint::parse(text);
     let _ = HistoryScope::parse(text);
-    let _ = Frontier::decode(text);
     let _ = StreamPosition::parse(text);
     let _ = Selector::parse(text);
     let _ = authz::Resource::parse(text);

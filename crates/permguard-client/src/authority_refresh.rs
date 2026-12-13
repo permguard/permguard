@@ -894,6 +894,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
+    /// BUG-0451: after the Authority Plane rotates and revokes its active key, a remote Host's
+    /// first token of the new key is not judged until the fetch it asks for, never refused as
+    /// not valid, and is served within the boundary's wait; a token naming an unknown key a
+    /// moment before does not hold that fetch back, and is itself refused once fetched.
+    #[tokio::test]
+    async fn a_token_of_a_key_rotated_in_is_served_once_its_key_set_is_fetched() {
+        let directory = scratch("rotate");
+        let (ca, config) = pki(&directory);
+        let authority = Arc::new(TestAuthority::new());
+        let port = serve(Arc::clone(&authority), config).await;
+        let source = Source {
+            url: format!("https://localhost:{port}"),
+            ca: Some(ca),
+            allow_http: false,
+        };
+        let tls = Fetcher::of(&source).expect("the fetcher");
+        let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+        let refreshing = tokio::spawn(run(
+            Arc::clone(&trust),
+            source,
+            tls,
+            permguard_core::Metrics::default(),
+            Arc::new(permguard_host::time::TimeGuard::system(
+                permguard_core::config::DEFAULT_TIME_MAX_CLOCK_SKEW,
+            )),
+        ));
+        let authenticator = TokenAuthenticator {
+            trust: Arc::clone(&trust) as Arc<dyn Trust>,
+            inner: Arc::new(permguard_host::authz::PrincipalMapper::empty()),
+            time: Arc::new(permguard_host::time::TimeGuard::system(
+                permguard_core::config::DEFAULT_TIME_MAX_CLOCK_SKEW,
+            )),
+        };
+        // What the boundary does with a token not judged yet: asks again for two seconds.
+        let settle = |token: String| {
+            let authenticator = &authenticator;
+            async move {
+                let mut answer = authenticator.authenticate(None, Some(&token));
+                for _ in 0..20 {
+                    if !answer.as_ref().is_err_and(|denial| denial.is_pending()) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    answer = authenticator.authenticate(None, Some(&token));
+                }
+                answer
+            }
+        };
+        let scopes: &[(&[&str], &str)] = &[(&["decision.evaluate"], "plane/data/*")];
+        assert!(matches!(
+            settle(authority.token("billing", scopes)).await,
+            Ok(Actor::Authenticated(_))
+        ));
+
+        // A token of a key the Authority Plane does not publish: not judged until the fetch it
+        // asked for, then refused as not valid.
+        // `{"typ":"at+jwt","alg":"EdDSA","kid":"authority.tokens:unknown"}.{"sub":"sa:x"}`.
+        let forged = "eyJ0eXAiOiJhdCtqd3QiLCJhbGciOiJFZERTQSIsImtpZCI6ImF1dGhvcml0eS50b2tlbnM6dW5rbm93biJ9.eyJzdWIiOiJzYTp4In0.AAAA".to_owned();
+        let refused = settle(forged).await.expect_err("an unknown key");
+        assert_eq!(refused.http_status(), 401, "{refused}");
+
+        authority.rotate();
+        let token = authority.token("billing", scopes);
+        let first = authenticator
+            .authenticate(None, Some(&token))
+            .expect_err("the new key is not held yet");
+        assert!(first.is_pending(), "never `401`: {first}");
+        assert!(
+            matches!(settle(token).await, Ok(Actor::Authenticated(_))),
+            "served once the key set is fetched, a minute after another unknown key or not"
+        );
+        refreshing.abort();
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
     /// A fetch the transport rules refuse holds nothing: an authority the Host does not trust, a
     /// redirect, and plain HTTP outside `development`.
     #[tokio::test]

@@ -15,8 +15,13 @@
 //! |                           | carrying `terminal_head`, or not its last `covering` digest      |
 //! | the records               | a record the journal holds at a sealed sequence that is not the  |
 //! |                           | batch's                                                          |
+//! | a run's successor         | its statement naming another run, an end the journal does not    |
+//! |                           | hold, or a sealed watermark the run's batches do not reach       |
 //!
-//! Records past the last batch are unsealed, and noted.
+//! Records past the last batch are unsealed, and noted. A producer's run statements are signed
+//! under `host.operations`, not under the ring the batches are: given that ring's keys, each is
+//! verified and one that does not verify is a finding; without them they are read as the journal
+//! holds them, and noted (BUG-0116).
 //!
 //! A batch signed by a key the document revoked stands when it was signed before the key's
 //! `compromised_at` (or, with none recorded, before its revocation), and is noted. Signed at or
@@ -256,9 +261,34 @@ struct Run<'a> {
     records: &'a BTreeMap<u64, Vec<u8>>,
 }
 
-/// One run as the producer's journal holds it: its id, the stream its statement names and its
-/// records by sequence.
-type JournalRun = ([u8; 16], KeyView, BTreeMap<u64, Vec<u8>>);
+/// One run as the producer's journal holds it.
+struct JournalRun {
+    id: [u8; 16],
+    /// The stream its statement names, and the descriptor version.
+    key: KeyView,
+    version: u32,
+    /// Where its statement says the run before it ended, and how far that run was sealed.
+    predecessor: Option<(super::run::RunEnd, Option<u64>)>,
+    /// Opened below the journal's first frame, as STATE's base names it.
+    from_base: bool,
+    /// Its records, by sequence.
+    records: BTreeMap<u64, Vec<u8>>,
+}
+
+impl JournalRun {
+    fn of(statement: super::run::RunStatement, from_base: bool) -> Self {
+        Self {
+            id: statement.run_id,
+            key: KeyView::of(&statement.key),
+            version: statement.key.version,
+            predecessor: statement
+                .predecessor
+                .map(|end| (end, statement.predecessor_sealed_seq)),
+            from_base,
+            records: BTreeMap::new(),
+        }
+    }
+}
 
 /// A view file as the check reads it.
 enum View {
@@ -325,12 +355,44 @@ fn statement_of(envelope: &[u8]) -> Result<super::run::RunStatement, StreamError
     )
 }
 
+/// The statement `envelope` carries; verified under `run_keys` when there are any, one that does
+/// not verify a finding `what` names, and read as it is so every other check still runs.
+fn statement_checked(
+    envelope: &[u8],
+    run_keys: &[Jwk],
+    what: &str,
+    report: &mut Report,
+) -> Result<super::run::RunStatement, StreamError> {
+    let statement = statement_of(envelope)?;
+    if !run_keys.is_empty()
+        && let Err(error) = super::run::RunStatement::verify_among(envelope, run_keys)
+    {
+        report.findings.push(format!(
+            "{what}: its run statement does not verify under the `host.operations` keys given: \
+             {error}"
+        ));
+    }
+    Ok(statement)
+}
+
 /// Checks the stream directory `path`, a producer's or a consumer run's, its batches verified
 /// under `keys` and the descriptor among `descriptors` they name. An error is a directory or file
 /// that cannot be read; anything damaged or altered inside it is a finding (after the review).
 pub fn verify_directory(
     path: &Path,
     keys: &Keys,
+    descriptors: &[Descriptor],
+) -> Result<Report, StreamError> {
+    verify_directory_under(path, keys, &[], descriptors)
+}
+
+/// [`verify_directory`], a producer's run statements verified under `run_keys`, its
+/// `host.operations` public keys; none reads them as the journal holds them, and notes it
+/// (BUG-0116).
+pub fn verify_directory_under(
+    path: &Path,
+    keys: &Keys,
+    run_keys: &[Jwk],
     descriptors: &[Descriptor],
 ) -> Result<Report, StreamError> {
     let dir = Dir::open(path)?;
@@ -395,6 +457,7 @@ pub fn verify_directory(
             state_bytes.is_some(),
             state_damaged,
             keys,
+            run_keys,
             descriptors,
             &mut report,
         )?;
@@ -423,6 +486,7 @@ fn verify_producer(
     state_held: bool,
     state_damaged: bool,
     keys: &Keys,
+    run_keys: &[Jwk],
     descriptors: &[Descriptor],
     report: &mut Report,
 ) -> Result<(), StreamError> {
@@ -433,27 +497,30 @@ fn verify_producer(
     // The runs the journal holds, from STATE's base on, each with the stream its statement names.
     let mut runs: Vec<JournalRun> = Vec::new();
     if let Some(base) = state.as_ref().and_then(|state| state.base.as_ref()) {
-        match statement_of(&base.statement) {
-            Ok(statement) => runs.push((
-                statement.run_id,
-                KeyView::of(&statement.key),
-                BTreeMap::new(),
-            )),
+        match statement_checked(&base.statement, run_keys, "STATE's base", report) {
+            Ok(statement) => runs.push(JournalRun::of(statement, true)),
             Err(error) => report
                 .findings
                 .push(format!("STATE's base names no run: {error}")),
         }
     }
+    let opens = frames.iter().any(|frame| frame.kind == RUN_OPEN);
+    if run_keys.is_empty() && (opens || !runs.is_empty()) {
+        report.notes.push(
+            "the run statements are read as the journal holds them: no `host.operations` keys \
+             were given to verify them"
+                .to_owned(),
+        );
+    }
     for frame in frames {
         match frame.kind {
-            RUN_OPEN => match statement_of(&frame.payload) {
-                Ok(statement) => {
-                    runs.push((
-                        statement.run_id,
-                        KeyView::of(&statement.key),
-                        BTreeMap::new(),
-                    ));
-                }
+            RUN_OPEN => match statement_checked(
+                &frame.payload,
+                run_keys,
+                &format!("frame {}", frame.index),
+                report,
+            ) {
+                Ok(statement) => runs.push(JournalRun::of(statement, false)),
                 Err(error) => {
                     report
                         .findings
@@ -462,7 +529,7 @@ fn verify_producer(
                 }
             },
             RECORDS => {
-                let Some((_, _, records)) = runs.last_mut() else {
+                let Some(JournalRun { records, .. }) = runs.last_mut() else {
                     // The run these records continue is named by the STATE that does not read:
                     // its batches are still checked, without the journal beside them.
                     if state_damaged {
@@ -491,9 +558,9 @@ fn verify_producer(
         }
     }
     // One stream: every run's, and the directory's producer.
-    if let Some((_, key, _)) = runs.first() {
+    if let Some(JournalRun { key, .. }) = runs.first() {
         report.stream = format!("{}/{}/{}", key.plane, key.stream_type, key.resource);
-        if runs.iter().any(|(_, other, _)| other != key) {
+        if runs.iter().any(|run| run.key != *key) {
             report
                 .findings
                 .push("the journal's runs name more than one stream".to_owned());
@@ -516,7 +583,10 @@ fn verify_producer(
     // Each run's id, what its batches reach and its last record: a run the seal passed holds
     // batches through its end (BUG-0116).
     let mut reached: Vec<([u8; 16], u64, u64)> = Vec::new();
-    for (id, key, records) in &runs {
+    for JournalRun {
+        id, key, records, ..
+    } in &runs
+    {
         let name = hex(id);
         let run_dir = match batches {
             Some(batches) if run_dirs.contains(&name) => Some(batches.subdir(&name, false)?),
@@ -552,9 +622,57 @@ fn verify_producer(
         ));
         report.runs += 1;
     }
+    // Each run's successor names where it ended and how far it was sealed, under the producer's
+    // signature: what its journal holds ends there, and its batches reach that far (BUG-0116).
+    let mut claimed = vec![0u64; runs.len()];
+    for (index, run) in runs.iter().enumerate() {
+        let Some((end, sealed)) = &run.predecessor else {
+            continue;
+        };
+        let Some(previous) = index.checked_sub(1).map(|at| &runs[at]) else {
+            continue;
+        };
+        if end.run_id != previous.id {
+            report.findings.push(format!(
+                "run {}: its statement succeeds run {}, and the journal holds run {} before it",
+                hex(&run.id),
+                hex(&end.run_id),
+                hex(&previous.id)
+            ));
+            continue;
+        }
+        let last = previous.records.keys().next_back().copied();
+        if last.is_some_and(|last| last != end.last_seq)
+            || (last.is_none() && !previous.from_base && end.last_seq > 0)
+        {
+            report.findings.push(format!(
+                "run {}: its journal ends at sequence {}, and its successor's statement says it \
+                 ended at {}",
+                hex(&previous.id),
+                last.unwrap_or(0),
+                end.last_seq
+            ));
+        } else if let Some(record) = previous.records.get(&end.last_seq)
+            && let Some(descriptor) = descriptors.iter().find(|descriptor| {
+                descriptor.plane == previous.key.plane
+                    && descriptor.stream_type == previous.key.stream_type
+                    && descriptor.version == previous.version
+            })
+            && super::record_digest(descriptor.record_domain, record) != end.last_record_digest
+        {
+            report.findings.push(format!(
+                "run {}: the journal's record {} is not the last one its successor's statement \
+                 names",
+                hex(&previous.id),
+                end.last_seq
+            ));
+        }
+        claimed[index - 1] = sealed.unwrap_or(0);
+    }
     // The seal moves to a run only once every run before it is sealed through its end: a run
-    // that a later one's batches or STATE passed, and whose batches do not reach its last record,
-    // lost batches it was sealed with, and whatever it holds past them is no longer covered.
+    // whose batches do not reach what its successor says was sealed, or that a later one's
+    // batches or STATE passed and whose batches do not reach its last record, lost batches it
+    // was sealed with, and whatever it holds past them is no longer covered.
     for (index, (id, sealed, last)) in reached.iter().enumerate() {
         let later = &reached[index + 1..];
         let passed = later.iter().any(|(_, sealed, _)| *sealed > 0)
@@ -565,6 +683,13 @@ fn verify_producer(
                 "run {}: the seal passed it, and its batches reach {sealed} of its {last} \
                  record(s): the batches it was sealed with are missing",
                 hex(id)
+            ));
+        } else if *sealed < claimed[index] {
+            report.findings.push(format!(
+                "run {}: its successor's statement says it was sealed through {}, and its \
+                 batches reach {sealed}: the batches it was sealed with are missing",
+                hex(id),
+                claimed[index]
             ));
         }
     }
@@ -577,7 +702,7 @@ fn verify_producer(
                 .push(format!("`batches/{name}` names no run"));
             continue;
         };
-        if runs.iter().any(|(held, _, _)| *held == id) {
+        if runs.iter().any(|run| run.id == id) {
             continue;
         }
         let run_dir = batches
@@ -618,7 +743,7 @@ fn verify_producer(
             &Run {
                 role: "producer",
                 id,
-                key: runs.first().map(|(_, key, _)| key.clone()),
+                key: runs.first().map(|run| run.key.clone()),
                 batches: Some(&run_dir),
                 anchor_dir: Some(&run_dir),
                 records: &empty,

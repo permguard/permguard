@@ -30,6 +30,7 @@ pub async fn create(
         request_id,
         request: serde_json::json!({ "name": name }),
         name: Some(name),
+        part: None,
     };
     facade
         .mutate(
@@ -92,6 +93,7 @@ pub async fn rename(
             "expected_revision": expected_revision,
         }),
         name: Some(name),
+        part: None,
     };
     // A retry learns the first answer before the zone is resolved, which that answer may have
     // renamed (after the review); the admission check comes first, as it does for a lookup.
@@ -142,6 +144,7 @@ pub async fn delete(
         request_id,
         request: serde_json::json!({ "zone": zone, "expected_revision": expected_revision }),
         name: None,
+        part: None,
     };
     // A retry learns the first answer before the zone, which that answer deleted, is resolved.
     facade

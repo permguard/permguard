@@ -62,7 +62,8 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// A decision stream of six records sealed two a batch under `data.attest`, copied off its
-/// volume: answers the copy and the `data.attest` keys written beside it.
+/// volume: answers the copy and the `data.attest` keys written beside it; the
+/// `host.operations` keys are written beside them, `host-operations.json`.
 fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
     let root = scratch(tag);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
@@ -100,6 +101,11 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
     };
     let operations = ring(HOST_OPERATIONS);
     let attest = ring(DATA_ATTEST);
+    std::fs::write(
+        root.join("host-operations.json"),
+        operations.export_document().expect("the ring exports"),
+    )
+    .expect("written");
     let producer = Streams::open(&volume, &identity, operations, Arc::clone(&time))
         .expect("the engine opens")
         .register_producer(permguard_decisions::stream::descriptor(), Text)
@@ -150,17 +156,29 @@ fn app() -> App {
 }
 
 async fn verify(directory: &Path, keys: &Path) -> (anyhow::Result<()>, String) {
-    let action = Cli::try_parse_from([
+    verify_with(directory, keys, None).await
+}
+
+async fn verify_with(
+    directory: &Path,
+    keys: &Path,
+    run_keys: Option<&Path>,
+) -> (anyhow::Result<()>, String) {
+    let mut args = vec![
         "demo-x".to_owned(),
         "streams".to_owned(),
         "verify".to_owned(),
         directory.display().to_string(),
         "--keys".to_owned(),
         keys.display().to_string(),
-    ])
-    .expect("the command parses")
-    .action()
-    .expect("an action");
+    ];
+    if let Some(run_keys) = run_keys {
+        args.extend(["--run-keys".to_owned(), run_keys.display().to_string()]);
+    }
+    let action = Cli::try_parse_from(args)
+        .expect("the command parses")
+        .action()
+        .expect("an action");
     let mut out = Vec::new();
     let result = app().dispatch_to(&action, &mut out).await;
     (result, String::from_utf8(out).expect("text"))
@@ -202,6 +220,29 @@ async fn an_altered_record_in_a_copied_stream_exits_two() {
     let unreadable = copy.join("no-such-keys.json");
     let (result, _) = verify(&copy, &unreadable).await;
     let failed = result.expect_err("no keys");
+    assert_eq!(
+        permguard_server::app::exit_code_of(&failed),
+        ExitCode::FAILURE
+    );
+}
+
+/// BUG-0116: `--run-keys` takes the producer's `host.operations` keys and verifies every run
+/// statement under them; without it the report says the statements were read unverified, and a
+/// document of another ring is refused, exit `1`.
+#[tokio::test]
+async fn the_run_statements_verify_under_the_run_keys_given() {
+    let (copy, keys) = sealed_stream("run-keys");
+    let run_keys = keys.with_file_name("host-operations.json");
+    let (result, report) = verify(&copy, &keys).await;
+    result.expect("verified");
+    assert!(report.contains("no `host.operations` keys"), "{report}");
+    let (result, report) = verify_with(&copy, &keys, Some(&run_keys)).await;
+    result.expect("verified");
+    assert!(!report.contains("no `host.operations` keys"), "{report}");
+    assert!(report.contains("verified:"), "{report}");
+
+    let (result, _) = verify_with(&copy, &keys, Some(&keys)).await;
+    let failed = result.expect_err("keys of another ring");
     assert_eq!(
         permguard_server::app::exit_code_of(&failed),
         ExitCode::FAILURE

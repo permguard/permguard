@@ -158,7 +158,7 @@ async fn a_silent_member_is_suspended_then_revoked_at_the_thresholds() {
     // The member's copy is never the dormancy's: only its coordinator measures it.
     assert_eq!(m.host.store.dormant_since(&id).expect("read"), None);
     assert_eq!(
-        m.host.store.dormancy(&id, u64::MAX).expect("read"),
+        m.host.store.dormancy(&id, u64::MAX, None).expect("read"),
         None,
         "nothing is ever due on the member's side"
     );
@@ -175,7 +175,7 @@ async fn a_silent_member_is_suspended_then_revoked_at_the_thresholds() {
     assert_eq!(
         c.host
             .store
-            .dormancy(&id, c.context.time.now_secs())
+            .dormancy(&id, c.context.time.now_secs(), None)
             .expect("read"),
         None,
         "nothing is due of a suspended membership before revoke_after"
@@ -360,7 +360,7 @@ async fn a_member_suspended_by_an_operator_or_held_is_revoked_too() {
     assert_eq!(
         c.host
             .store
-            .dormancy(&held, c.context.time.now_secs())
+            .dormancy(&held, c.context.time.now_secs(), None)
             .expect("read"),
         None
     );
@@ -470,19 +470,75 @@ async fn the_dormancy_clock_survives_a_restart_from_the_journal() {
     assert_eq!(reopened.dormant_since(&id).expect("read"), Some(leased_at));
     assert_eq!(
         reopened
-            .dormancy(&id, leased_at + DORMANT_AFTER - 1)
+            .dormancy(&id, leased_at + DORMANT_AFTER - 1, None)
             .expect("read"),
         None
     );
     assert_eq!(
         reopened
-            .dormancy(&id, leased_at + DORMANT_AFTER)
+            .dormancy(&id, leased_at + DORMANT_AFTER, None)
             .expect("read"),
         Some(Due::Suspend)
     );
     assert_eq!(
         reopened
-            .dormancy(&id, leased_at + REVOKE_AFTER)
+            .dormancy(&id, leased_at + REVOKE_AFTER, None)
+            .expect("read"),
+        Some(Due::Revoke)
+    );
+}
+
+/// BUG-0438: the coordinator's own outage is not a member's silence. A member silent across an
+/// outage longer than its threshold is left the threshold, counted from where its silence stopped
+/// being heard, and is suspended, then revoked, only once that much of the coordinator's running
+/// time has passed.
+#[tokio::test]
+async fn the_coordinators_outage_is_not_counted_as_a_members_silence() {
+    let m = Side::new("outage-m", false);
+    let (clocks, c) = timed_coordinator("outage-c");
+    let id = active(&c, &m, Some(policy())).await;
+    caught_up(&clocks, &c, &id);
+    let connector = loopback(&m, &c);
+    let task = member(&m, &connector)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased");
+    let leased_at = task.lease.issued_at;
+    let outage = 2 * REVOKE_AFTER;
+    let downtime = Some(crate::time::Downtime {
+        from: leased_at + 10,
+        until: leased_at + 10 + outage,
+    });
+    let store = &c.host.store;
+    assert_eq!(
+        store
+            .dormancy(&id, leased_at + 10 + outage + 1, None)
+            .expect("read"),
+        Some(Due::Revoke),
+        "the outage counted as silence, as before"
+    );
+    assert_eq!(
+        store
+            .dormancy(&id, leased_at + 10 + outage + 1, downtime)
+            .expect("read"),
+        None,
+        "back from the outage: the member has its threshold again"
+    );
+    assert_eq!(
+        store
+            .dormancy(&id, leased_at + outage + DORMANT_AFTER - 1, downtime)
+            .expect("read"),
+        None
+    );
+    assert_eq!(
+        store
+            .dormancy(&id, leased_at + outage + DORMANT_AFTER, downtime)
+            .expect("read"),
+        Some(Due::Suspend)
+    );
+    assert_eq!(
+        store
+            .dormancy(&id, leased_at + outage + REVOKE_AFTER, downtime)
             .expect("read"),
         Some(Due::Revoke)
     );

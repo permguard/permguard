@@ -19,22 +19,32 @@
 //! marker that governs it, are durable; one that cannot be recorded is refused `unavailable`,
 //! whether the stream holds more than its bounds allow unacknowledged or the engine refuses the
 //! append.
+//!
+//! **The keys are the Host's at each use** (iteration 05, decision C11; BUG-0344). A log the plane
+//! composes reads the zone keys the Host holds, off the decision path, once a measure: a member's
+//! arrive over `zone.secrets` after it started, and are replaced when its coordinator delivers
+//! another. Each decision takes the keys in force once, for its pseudonyms, its commitments and
+//! the marker that governs it; a stream whose keys change is marked again before its next record,
+//! so every record is governed by a marker that names the keys it was made under.
 
 use permguard_core::encoding::hex;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use permguard_core::Metrics;
 use permguard_core::authz::Resource;
 use permguard_core::metrics::labels;
 use permguard_decisions::Commitment;
-use permguard_decisions::record::{GENESIS, Record, Stream, VERSION};
-use permguard_host::composition::{StreamPosition, StreamProducer};
+use permguard_decisions::record::{
+    Body, Commitments, GENESIS, Pseudonyms, Record, Stream, VERSION,
+};
+use permguard_host::composition::{CarriedFrom, StreamPosition, StreamProducer};
+use permguard_host::secrets::{ZoneHandle, ZonePurpose};
 use permguard_stream::engine::RecordCodec as _;
-use tracing::warn;
+use tracing::{error, info, warn};
 
 use super::measure;
-use super::record::{Decided, Epoch, Written, decision_body, keeps_permit, marker_body, now};
+use super::record::{Decided, Epoch, Written, decision_body, keeps_permit, marker, now};
 
 const COMPONENT: &str = "data-plane";
 
@@ -67,6 +77,27 @@ struct Measured {
     oldest_at: Option<u64>,
     /// The record bytes this log appended since the measure.
     appended: u64,
+    /// The record bytes ever charged against the bound, and those of them whose append ended,
+    /// written or not: what a measure that reads the journal beside appends under way leaves
+    /// uncounted is told from them (BUG-0119).
+    charged: u64,
+    settled: u64,
+}
+
+impl Measured {
+    /// Takes `measured`, read once every append settled by `settled_before` had ended: what was
+    /// charged since, or still under way then, may be missing from it, and stays counted.
+    fn take(
+        &mut self,
+        measured: &permguard_host::composition::PressureMeasure,
+        settled_before: u64,
+    ) {
+        self.pressure = measured.verdict;
+        self.unacknowledged = measured.unacknowledged_bytes;
+        self.oldest_at = measured.oldest_unacknowledged_at;
+        self.appended = self.charged.saturating_sub(settled_before);
+        self.at = std::time::Instant::now();
+    }
 }
 
 impl Measured {
@@ -82,6 +113,69 @@ impl Measured {
     }
 }
 
+/// The keys one decision is recorded under, taken once for it (BUG-0344): the commitment scheme
+/// of its inputs and the zone keys its subjects are pseudonymised with. The record and the marker
+/// that governs it are built from the same, so the marker names the keys the record was made
+/// under.
+#[derive(Debug)]
+pub struct RecordKeys {
+    pub commitment: Commitment,
+    /// `None` where the log names no pseudonym key: a decider pseudonymising with a handle of its
+    /// own.
+    pub pseudonyms: Option<Arc<ZoneHandle>>,
+}
+
+impl RecordKeys {
+    /// The keys of the Host's zone handles: input tags under `commitment`, one key per ledger at
+    /// its version (WP-3.3), and subjects under `pseudonyms`.
+    pub fn of(commitment: Arc<ZoneHandle>, pseudonyms: Arc<ZoneHandle>) -> Self {
+        Self {
+            commitment: Commitment::with_scoped_mac(
+                commitment.version().to_string(),
+                move |(zone, ledger), parts| commitment.mac(zone, ledger, parts),
+            ),
+            pseudonyms: Some(pseudonyms),
+        }
+    }
+}
+
+/// The zone key handles of `purpose` the Host holds now: `None` without them.
+pub type HeldKeys = Box<dyn Fn(ZonePurpose) -> Option<Arc<ZoneHandle>> + Send + Sync>;
+
+/// Witnesses the version of a commitment key before its first record (WP-3.3): an error refuses
+/// the key.
+pub type WitnessKeys = Box<dyn Fn(&ZoneHandle) -> Result<(), String> + Send + Sync>;
+
+/// Where a log that follows the Host reads its keys (iteration 05, decision C11).
+pub struct HostKeys {
+    pub held: HeldKeys,
+    pub witness: WitnessKeys,
+}
+
+/// What a log following the Host last read of its keys.
+#[derive(Default)]
+struct Read {
+    /// The handles the keys in force were taken from: the same handles again change nothing.
+    commitment: Option<Arc<ZoneHandle>>,
+    pseudonyms: Option<Arc<ZoneHandle>>,
+    /// The commitment key versions witnessed by this process.
+    witnessed: std::collections::BTreeSet<String>,
+    /// Why the keys the Host holds now are not used, when a witness refused them.
+    refused: Option<String>,
+}
+
+/// A log's keys as the Host holds them.
+struct Following {
+    keys: HostKeys,
+    read: Mutex<Read>,
+}
+
+/// The keys a marker names, by which a stream is marked again when they change (BUG-0344).
+type Named = (Commitments, Option<Pseudonyms>);
+
+/// Where a stream was marked: its run, the sequence the marker took, and the keys it names.
+type Mark = ([u8; 16], u64, Named);
+
 /// The writing half of the decision log on the Host's producer.
 pub struct HostLog {
     producer: StreamProducer,
@@ -89,15 +183,19 @@ pub struct HostLog {
     host_id: String,
     epoch: Epoch,
     permit_rate: f64,
-    commitment: Commitment,
-    /// The zone keys subjects are pseudonymised under, whose fingerprint each marker names
-    /// (BUG-0344).
-    pseudonyms: Option<Arc<permguard_host::secrets::ZoneHandle>>,
+    /// The keys a decision is recorded under now; `None` while the Host holds none for it.
+    keys: RwLock<Option<Arc<RecordKeys>>>,
+    /// Where the keys are read from, for a log that follows the Host's; `None` for keys fixed at
+    /// construction.
+    following: Option<Following>,
     metrics: Metrics,
     bounds: Bounds,
-    /// The run each stream was marked in by this process: a record whose stream is in another
-    /// run, or none yet, is preceded by its marker.
-    marked: Mutex<BTreeMap<String, [u8; 16]>>,
+    /// The run each stream was marked in by this process, the sequence its marker took, and the
+    /// keys it names: a record whose stream is in another run, or none yet, or whose keys are
+    /// others, is preceded by its marker. So is a record at or before the marker's sequence: the
+    /// engine gave it again after a write that did not reach the journal, which wrote neither the
+    /// marker nor anything after it (BUG-0430).
+    marked: Mutex<BTreeMap<String, Mark>>,
     /// Each stream this log writes, and its pressure as last measured off the decision path.
     pressure: Mutex<BTreeMap<String, Measured>>,
     /// How many measures ran.
@@ -105,7 +203,7 @@ pub struct HostLog {
 }
 
 impl HostLog {
-    /// A log appending to `producer` as the Host `host_id`.
+    /// A log appending to `producer` as the Host `host_id`, under `commitment` for good.
     pub fn new(
         producer: StreamProducer,
         host_id: [u8; 16],
@@ -114,13 +212,54 @@ impl HostLog {
         bounds: Bounds,
         metrics: Metrics,
     ) -> Self {
+        let keys = RecordKeys {
+            commitment,
+            pseudonyms: None,
+        };
+        Self::with_keys(producer, host_id, epoch, Some(keys), None, bounds, metrics)
+    }
+
+    /// A log appending to `producer` as the Host `host_id`, under the zone keys `keys` reads as
+    /// the Host holds them: none until [`HostLog::refresh_keys`] read them (BUG-0344).
+    pub fn following(
+        producer: StreamProducer,
+        host_id: [u8; 16],
+        epoch: Epoch,
+        keys: HostKeys,
+        bounds: Bounds,
+        metrics: Metrics,
+    ) -> Self {
+        let following = Following {
+            keys,
+            read: Mutex::new(Read::default()),
+        };
+        Self::with_keys(
+            producer,
+            host_id,
+            epoch,
+            None,
+            Some(following),
+            bounds,
+            metrics,
+        )
+    }
+
+    fn with_keys(
+        producer: StreamProducer,
+        host_id: [u8; 16],
+        epoch: Epoch,
+        keys: Option<RecordKeys>,
+        following: Option<Following>,
+        bounds: Bounds,
+        metrics: Metrics,
+    ) -> Self {
         Self {
             producer,
             host_id: hex(&host_id),
             permit_rate: epoch.sampling.parse().unwrap_or(1.0),
             epoch,
-            commitment,
-            pseudonyms: None,
+            keys: RwLock::new(keys.map(Arc::new)),
+            following,
             metrics,
             bounds,
             marked: Mutex::new(BTreeMap::new()),
@@ -130,13 +269,87 @@ impl HostLog {
     }
 
     /// This log naming, in each marker, the fingerprint of the zone key its subjects are
-    /// pseudonymised under (BUG-0344).
-    pub fn with_pseudonyms(
-        mut self,
-        pseudonyms: Option<Arc<permguard_host::secrets::ZoneHandle>>,
-    ) -> Self {
-        self.pseudonyms = pseudonyms;
+    /// pseudonymised under (BUG-0344): for keys fixed at construction.
+    pub fn with_pseudonyms(mut self, pseudonyms: Option<Arc<ZoneHandle>>) -> Self {
+        if let Some(keys) = self
+            .keys
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .and_then(Arc::get_mut)
+        {
+            keys.pseudonyms = pseudonyms;
+        }
         self
+    }
+
+    /// The keys a decision is recorded under now: `None` while the Host holds none for this log.
+    pub fn keys(&self) -> Option<Arc<RecordKeys>> {
+        self.keys
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Reads the keys the Host holds now, for a log that follows them: off the decision path, a
+    /// witness reading the spool the first time a version is seen (WP-3.3). The same handles
+    /// change nothing; others are in force from the next decision, a commitment key whose
+    /// version the witness refuses never is, and a Host that holds none leaves none in force, so
+    /// no decision is recorded, and none answered, under a key it no longer holds.
+    pub fn refresh_keys(&self) {
+        let Some(following) = &self.following else {
+            return;
+        };
+        let commitment = (following.keys.held)(ZonePurpose::DecisionCommitment);
+        let pseudonyms = (following.keys.held)(ZonePurpose::AuditPseudonym);
+        let mut read = lock(&following.read);
+        if same(&read.commitment, &commitment) && same(&read.pseudonyms, &pseudonyms) {
+            return;
+        }
+        read.commitment.clone_from(&commitment);
+        read.pseudonyms.clone_from(&pseudonyms);
+        let in_force = match (commitment, pseudonyms) {
+            (Some(commitment), Some(pseudonyms)) => {
+                let version = commitment.version().to_string();
+                if !read.witnessed.contains(&version) {
+                    if let Err(refused) = (following.keys.witness)(&commitment) {
+                        error!(
+                            event.name = "decisions.zone_key_refused",
+                            component = COMPONENT,
+                            error = refused.as_str(),
+                            "the zone key the Host holds is refused for the decision log: no \
+                             decision is recorded until it is replaced"
+                        );
+                        read.refused = Some(refused);
+                        *self.keys.write().unwrap_or_else(PoisonError::into_inner) = None;
+                        return;
+                    }
+                    read.witnessed.insert(version);
+                }
+                Some(Arc::new(RecordKeys::of(commitment, pseudonyms)))
+            }
+            _ => None,
+        };
+        read.refused = None;
+        let previous = self.keys();
+        if versions(previous.as_deref()) != versions(in_force.as_deref()) {
+            let (commitment, pseudonyms) = versions(in_force.as_deref());
+            info!(
+                event.name = "decisions.zone_keys",
+                component = COMPONENT,
+                commitment = commitment.as_deref().unwrap_or("none"),
+                pseudonyms = pseudonyms.as_deref().unwrap_or("none"),
+                "the decision log records under the zone keys the Host holds now"
+            );
+        }
+        *self.keys.write().unwrap_or_else(PoisonError::into_inner) = in_force;
+    }
+
+    /// Why the zone keys the Host holds are not used, when a witness refused them.
+    pub fn key_refusal(&self) -> Option<String> {
+        self.following
+            .as_ref()
+            .and_then(|following| lock(&following.read).refused.clone())
     }
 
     /// Records one decision, answering once it is durable.
@@ -160,26 +373,37 @@ impl HostLog {
         if decided.zone_id.is_empty() || decided.ledger_id.is_empty() {
             return Err("the decision names no zone or ledger id to record it under".to_owned());
         }
+        // The keys the decider pseudonymised under, or those in force: one set for the record
+        // and its marker (BUG-0344).
+        let Some(keys) = decided.keys.clone().or_else(|| self.keys()) else {
+            return Ok((Written::Refused(NO_ZONE_KEYS.to_owned()), None));
+        };
         let resource = Resource::ledger(crate::PLANE, decided.zone_id, decided.ledger_id);
         let key = resource.to_string();
         if let Some(reason) = self.pressure_of(&resource, &key) {
             return Ok((Written::Refused(reason.to_owned()), None));
         }
         // Built before the engine's lock is taken: only the position is filled in under it.
-        let marker_body = marker_body(
+        let marker = marker(
             &self.epoch,
-            &self.commitment,
-            self.pseudonyms.as_deref(),
+            &keys.commitment,
+            keys.pseudonyms.as_deref(),
             decided.scope.as_ref(),
             None,
         );
-        let decision_body = decision_body(&self.epoch, &self.commitment, decided);
+        let named: Named = (marker.commitments.clone(), marker.pseudonyms.clone());
+        let marker_body = Body::Marker(Box::new(marker));
+        let decision_body = decision_body(&self.epoch, &keys.commitment, decided);
         let mut marked_now = false;
         // Set when the bound refuses the record under the engine's lock (BUG-0119).
         let mut full = false;
+        // What this append charged against the bound, settled once it ends.
+        let mut charged = 0;
         let appended = self.producer.append_with(&resource, &mut |position| {
             let mut marked = lock(&self.marked);
-            let marker = marked.get(&key) != Some(&position.run_id);
+            let marker = marked.get(&key).is_none_or(|(run, at, keys)| {
+                *run != position.run_id || *at >= position.seq || *keys != named
+            });
             let instance = hex(&position.run_id);
             let mut seq = position.seq;
             let mut prev = previous(&position);
@@ -225,13 +449,22 @@ impl HostLog {
                 }
                 held.written = true;
                 held.appended = held.appended.saturating_add(length);
+                held.charged = held.charged.saturating_add(length);
+                charged = length;
             }
             // Taken only once every record is built and checked: past this point the engine
             // gives them their sequences, or stops the stream.
-            marked.insert(key.clone(), position.run_id);
+            if marker {
+                marked.insert(key.clone(), (position.run_id, position.seq, named.clone()));
+            }
             marked_now = marker;
             Ok(records)
         });
+        if charged > 0
+            && let Some(held) = lock(&self.pressure).get_mut(&key)
+        {
+            held.settled = held.settled.saturating_add(charged);
+        }
         let receipt = match appended {
             Ok(receipt) => receipt,
             Err(_) if full => {
@@ -240,7 +473,15 @@ impl HostLog {
                     None,
                 ));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                // Measured at the next tick, whatever stopped the append before its records were
+                // built, a run that could not be opened among others: a stream that stopped holds
+                // the plane's readiness from that measure (BUG-0430).
+                if let Some(held) = lock(&self.pressure).get_mut(&key) {
+                    held.written = true;
+                }
+                return Err(error);
+            }
         };
         if marked_now {
             self.metrics
@@ -270,24 +511,52 @@ impl HostLog {
             .measures
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .is_multiple_of(MEASURE_ALL_EVERY);
-        let streams: Vec<(String, Resource)> = lock(&self.pressure)
+        let streams: Vec<(String, Resource, u64)> = lock(&self.pressure)
             .iter_mut()
             .filter(|(_, held)| all || held.written || held.pressure.is_some())
             .map(|(key, held)| {
                 held.written = false;
-                (key.clone(), held.resource.clone())
+                (key.clone(), held.resource.clone(), held.settled)
             })
             .collect();
-        for (key, resource) in streams {
+        for (key, resource, settled) in streams {
             let measured = self.measured(&resource);
             if let Some(held) = lock(&self.pressure).get_mut(&key) {
-                held.pressure = measured.verdict;
-                held.unacknowledged = measured.unacknowledged_bytes;
-                held.oldest_at = measured.oldest_unacknowledged_at;
-                held.appended = 0;
-                held.at = std::time::Instant::now();
+                held.take(&measured, settled);
             }
         }
+    }
+
+    /// Why this log records no decision at all, as last measured: every stream it writes refuses
+    /// its decisions, past `spool.bytes` or `spool.age`, or unmeasurable, a stream a failed write
+    /// stopped among them (BUG-0417, BUG-0430). `None` while one of them still records, and
+    /// before any decision was recorded.
+    pub fn unrecordable(&self) -> Option<String> {
+        if self.following.is_some() && self.keys().is_none() {
+            return Some(match self.key_refusal() {
+                Some(refused) => format!("{NO_ZONE_KEYS}: {refused}"),
+                None => format!(
+                    "{NO_ZONE_KEYS}: a member receives its coordinator's over `zone.secrets`, a \
+                     coordinator derives them from `operations.secrets.coordinator_root_ref`"
+                ),
+            });
+        }
+        let pressure = lock(&self.pressure);
+        let mut reasons = std::collections::BTreeSet::new();
+        for held in pressure.values() {
+            reasons.insert(held.pressure?);
+        }
+        if reasons.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "every decision stream this plane writes refuses its decisions ({}): `spool_full` and \
+             `spool_age` end once its coordinator acknowledges them, `store_unavailable` once the \
+             stream can be measured again: by itself once its volume has room when a write was \
+             refused for want of space, after a restart when a write failed otherwise \
+             (`decisions.pressure_unknown`)",
+            reasons.into_iter().collect::<Vec<_>>().join(", ")
+        ))
     }
 
     /// The pressure of the stream of `resource` as last measured, measured now the first time
@@ -301,6 +570,7 @@ impl HostLog {
         {
             return held.pressure;
         }
+        let settled = lock(&self.pressure).get(key).map_or(0, |held| held.settled);
         let measured = self.measured(resource);
         let mut pressure = lock(&self.pressure);
         let held = pressure.entry(key.to_owned()).or_insert_with(|| Measured {
@@ -311,12 +581,10 @@ impl HostLog {
             unacknowledged: None,
             oldest_at: None,
             appended: 0,
+            charged: 0,
+            settled: 0,
         });
-        held.pressure = measured.verdict;
-        held.unacknowledged = measured.unacknowledged_bytes;
-        held.oldest_at = measured.oldest_unacknowledged_at;
-        held.appended = 0;
-        held.at = std::time::Instant::now();
+        held.take(&measured, settled);
         held.pressure
     }
 
@@ -369,6 +637,10 @@ impl super::DecisionRecorder for HostLog {
         HostLog::record(self, decided)
     }
 
+    fn keys(&self) -> Option<Arc<RecordKeys>> {
+        HostLog::keys(self)
+    }
+
     fn record_located(
         &self,
         decided: &Decided<'_>,
@@ -381,10 +653,36 @@ impl super::DecisionRecorder for HostLog {
     }
 }
 
+/// Why a decision is not recorded while the Host holds no zone keys for it.
+const NO_ZONE_KEYS: &str = "the Host holds no zone keys for this plane's decision records";
+
+/// Whether two reads hold the same handle, or none.
+fn same(held: &Option<Arc<ZoneHandle>>, now: &Option<Arc<ZoneHandle>>) -> bool {
+    match (held, now) {
+        (Some(held), Some(now)) => Arc::ptr_eq(held, now),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The versions of the commitment key and of the pseudonym key of `keys`, for a log line.
+fn versions(keys: Option<&RecordKeys>) -> (Option<String>, Option<String>) {
+    (
+        keys.map(|keys| keys.commitment.version().to_owned()),
+        keys.and_then(|keys| keys.pseudonyms.as_ref())
+            .map(|handle| handle.version().to_string()),
+    )
+}
+
 /// The `prev` a record at `position` names: the genesis digest at a run's first sequence.
 /// A decision record's `bytes`, rewritten for `position` (BUG-0115): its stream's instance, its
-/// sequence and its predecessor those of the new place, everything else as it was.
-pub(crate) fn rebase_decision(bytes: &[u8], position: StreamPosition) -> Result<Vec<u8>, String> {
+/// sequence and its predecessor those of the new place, `stream.carried_from` the place it was
+/// first written (BUG-0398), everything else as it was.
+pub(crate) fn rebase_decision(
+    bytes: &[u8],
+    position: StreamPosition,
+    from: CarriedFrom,
+) -> Result<Vec<u8>, String> {
     let codec = permguard_decisions::stream::Codec;
     let mut value = codec.decode(bytes)?;
     let stream = value
@@ -394,6 +692,10 @@ pub(crate) fn rebase_decision(bytes: &[u8], position: StreamPosition) -> Result<
     stream.insert(
         "instance".to_owned(),
         serde_json::Value::from(hex(&position.run_id)),
+    );
+    stream.insert(
+        "carried_from".to_owned(),
+        serde_json::json!({ "instance": hex(&from.run_id), "seq": from.seq }),
     );
     let object = value
         .as_object_mut()
@@ -440,7 +742,8 @@ mod carry_tests {
     use super::*;
 
     /// BUG-0115: a decision record carried into a fenced run is rewritten for its new place
-    /// alone: its stream's instance, its sequence and its predecessor.
+    /// alone: its stream's instance, its sequence and its predecessor; it names the place it was
+    /// first written, `stream.carried_from` (BUG-0398).
     #[test]
     fn a_carried_decision_record_changes_only_its_place() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
@@ -457,14 +760,489 @@ mod carry_tests {
             prev: [2; 32],
         };
         let carried = codec
-            .decode(&rebase_decision(&bytes, position).expect("rebased"))
+            .decode(
+                &rebase_decision(
+                    &bytes,
+                    position,
+                    CarriedFrom {
+                        run_id: [3; 16],
+                        seq: 9,
+                    },
+                )
+                .expect("rebased"),
+            )
             .expect("decodes");
         assert_eq!(carried["stream"]["instance"], hex(&[7; 16]));
+        assert_eq!(
+            carried["stream"]["carried_from"],
+            serde_json::json!({ "instance": hex(&[3; 16]), "seq": 9 })
+        );
         assert_eq!(carried["seq"], 4);
         assert_eq!(carried["prev"], format!("sha256:{}", hex(&[2; 32])));
         for member in ["kind", "pdp", "sampling", "commitments", "at"] {
             assert_eq!(carried[member], original[member], "{member}");
         }
         assert_eq!(carried["stream"]["id"], original["stream"]["id"]);
+    }
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_host::composition::{BuildRecords, StreamAppender, StreamReceipt};
+
+    use super::*;
+
+    /// A producer whose streams are past their bounds, or unmeasurable, as the test says.
+    #[derive(Default)]
+    struct Pressed(Mutex<BTreeMap<String, Result<&'static str, String>>>);
+
+    impl StreamAppender for Pressed {
+        fn append(&self, _: &Resource, _: &[u8]) -> Result<StreamReceipt, String> {
+            Err("not in this test".to_owned())
+        }
+
+        fn append_with(&self, _: &Resource, _: BuildRecords<'_>) -> Result<StreamReceipt, String> {
+            Err("not in this test".to_owned())
+        }
+
+        fn pressure(
+            &self,
+            resource: &Resource,
+            _: u64,
+            _: u64,
+        ) -> Result<Option<&'static str>, String> {
+            lock(&self.0)
+                .get(&resource.to_string())
+                .cloned()
+                .transpose()
+        }
+    }
+
+    /// BUG-0417: the log records no decision only while every stream it writes refuses its
+    /// decisions; one stream recording, or one acknowledged again, is enough to record.
+    #[test]
+    fn a_log_records_no_decision_only_while_every_stream_refuses() {
+        let pressed = Arc::new(Pressed::default());
+        let log = HostLog::new(
+            StreamProducer::over(pressed.clone()),
+            [1; 16],
+            Epoch {
+                version: "test".to_owned(),
+                build: None,
+                engines: BTreeMap::new(),
+                sampling: "1".to_owned(),
+            },
+            Commitment::new(*b"key", "v1"),
+            Bounds {
+                max_bytes: 1,
+                max_age_secs: 1,
+            },
+            Metrics::none(),
+        );
+        let one = Resource::ledger(crate::PLANE, "zone", "one");
+        let two = Resource::ledger(crate::PLANE, "zone", "two");
+        assert_eq!(log.unrecordable(), None, "nothing recorded yet");
+
+        let full = permguard_core::codes::stream::SPOOL_FULL;
+        lock(&pressed.0).insert(one.to_string(), Ok(full));
+        assert_eq!(log.pressure_of(&one, &one.to_string()), Some(full));
+        assert!(
+            log.unrecordable()
+                .is_some_and(|reason| reason.contains(full)),
+            "its only stream refuses"
+        );
+
+        assert_eq!(log.pressure_of(&two, &two.to_string()), None);
+        assert_eq!(log.unrecordable(), None, "another stream still records");
+
+        lock(&pressed.0).insert(two.to_string(), Err("the stream stopped".to_owned()));
+        log.measure();
+        assert!(
+            log.unrecordable().is_some_and(
+                |reason| reason.contains(permguard_core::codes::stream::STORE_UNAVAILABLE)
+            ),
+            "every stream refuses, one past its bounds and one stopped"
+        );
+
+        lock(&pressed.0).remove(&one.to_string());
+        log.measure();
+        assert_eq!(
+            log.unrecordable(),
+            None,
+            "one stream was acknowledged again"
+        );
+    }
+
+    /// BUG-0119: a measure that reads the journal while an append is under way may miss its
+    /// record; the bytes that append charged stay counted until a measure taken after it ended.
+    #[test]
+    fn an_append_under_way_across_a_measure_stays_counted() {
+        let log = HostLog::new(
+            StreamProducer::over(Arc::new(Pressed::default())),
+            [1; 16],
+            Epoch {
+                version: "test".to_owned(),
+                build: None,
+                engines: BTreeMap::new(),
+                sampling: "1".to_owned(),
+            },
+            Commitment::new(*b"key", "v1"),
+            Bounds {
+                max_bytes: 1,
+                max_age_secs: 1,
+            },
+            Metrics::none(),
+        );
+        let one = Resource::ledger(crate::PLANE, "zone", "one");
+        assert_eq!(log.pressure_of(&one, &one.to_string()), None);
+        let appended = |log: &HostLog| lock(&log.pressure)[&one.to_string()].appended;
+        // Two appends charged; the first ended, the second is still under way.
+        if let Some(held) = lock(&log.pressure).get_mut(&one.to_string()) {
+            held.written = true;
+            held.charged = 300;
+            held.appended = 300;
+            held.settled = 100;
+        }
+        log.measure();
+        assert_eq!(appended(&log), 200, "the append under way is not dropped");
+        // It ended: the next measure read it from the journal.
+        if let Some(held) = lock(&log.pressure).get_mut(&one.to_string()) {
+            held.written = true;
+            held.settled = 300;
+        }
+        log.measure();
+        assert_eq!(appended(&log), 0, "what ended is the journal's to count");
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_host::composition::{BuildRecords, StreamAppender, StreamReceipt};
+    use permguard_host::secrets::{Coordinator, KeyVersion, Root, ZoneKeyring};
+
+    use super::*;
+
+    const ZONE: [u8; 16] = [2; 16];
+    const LEDGER: [u8; 16] = [3; 16];
+
+    /// One run of one stream, kept in memory: each record built at the next sequence, chained to
+    /// the one before as the Host's engine chains it.
+    #[derive(Default)]
+    struct Journal(Mutex<(u64, [u8; 32], Vec<Vec<u8>>)>);
+
+    impl StreamAppender for Journal {
+        fn append(&self, _: &Resource, _: &[u8]) -> Result<StreamReceipt, String> {
+            Err("not in this test".to_owned())
+        }
+
+        fn append_with(
+            &self,
+            _: &Resource,
+            build: BuildRecords<'_>,
+        ) -> Result<StreamReceipt, String> {
+            let mut journal = lock(&self.0);
+            let (seq, prev, records) = &mut *journal;
+            let built = build(StreamPosition {
+                run_id: [7; 16],
+                seq: *seq + 1,
+                prev: *prev,
+            })?;
+            for record in built {
+                *seq += 1;
+                *prev = permguard_stream::engine::record_digest(
+                    permguard_core::domains::digest::DECISION_RECORD,
+                    &record,
+                );
+                records.push(record);
+            }
+            Ok(StreamReceipt {
+                run_id: [7; 16],
+                seq: *seq,
+            })
+        }
+
+        fn pressure(&self, _: &Resource, _: u64, _: u64) -> Result<Option<&'static str>, String> {
+            Ok(None)
+        }
+    }
+
+    impl Journal {
+        fn records(&self) -> Vec<serde_json::Value> {
+            lock(&self.0)
+                .2
+                .iter()
+                .map(|bytes| serde_json::from_slice(bytes).expect("a record"))
+                .collect()
+        }
+
+        fn markers(&self) -> Vec<serde_json::Value> {
+            self.records()
+                .into_iter()
+                .filter(|record| record["kind"] == "marker")
+                .collect()
+        }
+    }
+
+    fn coordinator(material: u8, version: u64) -> Coordinator {
+        Coordinator::new(
+            Root::from_material(
+                &[material; 32],
+                KeyVersion::new(version).expect("a version"),
+            )
+            .expect("a root"),
+            [1; 16],
+        )
+    }
+
+    /// Holds in `keyring` the keys of both purposes `coordinator` derives, as new handles.
+    fn hold(keyring: &ZoneKeyring, coordinator: &Coordinator) {
+        keyring.replace(vec![
+            ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone()),
+            ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator.clone()),
+        ]);
+    }
+
+    /// A log over `journal` following `keyring`, whose witness refuses the version `refused`.
+    fn following(journal: &Arc<Journal>, keyring: &Arc<ZoneKeyring>, refused: &str) -> HostLog {
+        let held = Arc::clone(keyring);
+        let refused = refused.to_owned();
+        HostLog::following(
+            StreamProducer::over(Arc::clone(journal) as Arc<dyn StreamAppender>),
+            [1; 16],
+            Epoch {
+                version: "test".to_owned(),
+                build: None,
+                engines: BTreeMap::new(),
+                sampling: "1.0".to_owned(),
+            },
+            HostKeys {
+                held: Box::new(move |purpose| held.get(purpose)),
+                witness: Box::new(move |keys| {
+                    if keys.version().to_string() == refused {
+                        Err(format!(
+                            "the zone key version `{refused}` names another key"
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                }),
+            },
+            Bounds {
+                max_bytes: 1 << 30,
+                max_age_secs: 3600,
+            },
+            Metrics::none(),
+        )
+    }
+
+    fn decided<'a>(id: &'a str, keys: Option<Arc<RecordKeys>>) -> Decided<'a> {
+        Decided {
+            id,
+            at: "2026-12-13T10:00:00Z".to_owned(),
+            zone: "acme",
+            ledger: "main-ledger",
+            zone_id: "zone-1",
+            ledger_id: "ledger-1",
+            scope: Some((ZONE, LEDGER)),
+            commit: "sha256:ec1773bf",
+            counter: 3,
+            profile: "default",
+            subject: ("User".to_owned(), "v1:9f2c".to_owned()),
+            subject_properties: None,
+            resource: ("Document".to_owned(), "budget".to_owned()),
+            resource_properties: None,
+            included_context: None,
+            action: "read".to_owned(),
+            principal: None,
+            context: Some(serde_json::json!({"ip": "10.0.0.1"})),
+            partition_inputs: None,
+            absent_inputs: Vec::new(),
+            permit: false,
+            outcome: permguard_decisions::record::Outcome::Deny,
+            causes: Vec::new(),
+            policies: Vec::new(),
+            reason: "deny".to_owned(),
+            trace: None,
+            request_id: None,
+            latency_us: 1,
+            event: None,
+            interface: None,
+            actor: None,
+            question: None,
+            descriptors: BTreeMap::new(),
+            token_status: None,
+            keys,
+        }
+    }
+
+    fn recorded(log: &HostLog, id: &str) -> Written {
+        log.record(&decided(id, None)).expect("recorded")
+    }
+
+    /// The commitment and pseudonym fingerprints a marker names.
+    fn fingerprints(marker: &serde_json::Value) -> (String, String) {
+        (
+            marker["commitments"]["key_fingerprint"]
+                .as_str()
+                .expect("a commitment fingerprint")
+                .to_owned(),
+            marker["pseudonyms"]["key_fingerprint"]
+                .as_str()
+                .expect("a pseudonym fingerprint")
+                .to_owned(),
+        )
+    }
+
+    /// The fingerprints of what `coordinator` derives for the test's zone and ledger.
+    fn of(coordinator: &Coordinator) -> (String, String) {
+        let tags = ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone());
+        let subjects = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator.clone());
+        (
+            tags.fingerprint(&ZONE, &LEDGER).expect("a key"),
+            subjects.fingerprint(&ZONE, &ZONE).expect("a key"),
+        )
+    }
+
+    /// BUG-0344: a log that follows the Host records nothing while the Host holds no zone keys,
+    /// and says why; once they are held its marker names them by fingerprint; the same keys again,
+    /// even as new handles, mark nothing; other material under the same version, and a rotation,
+    /// mark the run again before the next record, which still chains and verifies.
+    #[test]
+    fn a_log_following_the_host_marks_its_run_again_when_the_keys_change() {
+        let journal = Arc::new(Journal::default());
+        let keyring = Arc::new(ZoneKeyring::default());
+        let log = following(&journal, &keyring, "v9");
+
+        log.refresh_keys();
+        assert!(log.keys().is_none());
+        assert!(
+            log.unrecordable().is_some_and(
+                |reason| reason.contains(NO_ZONE_KEYS) && reason.contains("zone.secrets")
+            ),
+            "{:?}",
+            log.unrecordable()
+        );
+        assert_eq!(
+            recorded(&log, "d-0"),
+            Written::Refused(NO_ZONE_KEYS.to_owned()),
+            "nothing recorded without the zone's keys"
+        );
+        assert!(journal.records().is_empty());
+
+        // The keys a member received: recorded under them, the marker naming them.
+        let first = coordinator(9, 1);
+        hold(&keyring, &first);
+        log.refresh_keys();
+        assert_eq!(log.unrecordable(), None);
+        assert!(matches!(recorded(&log, "d-1"), Written::Recorded { .. }));
+        assert_eq!(journal.markers().len(), 1);
+        assert_eq!(fingerprints(&journal.markers()[0]), of(&first));
+        assert_eq!(journal.markers()[0]["pseudonyms"]["key_version"], "v1");
+
+        // The same keys reloaded as new handles: no new marker.
+        hold(&keyring, &first);
+        log.refresh_keys();
+        assert!(matches!(recorded(&log, "d-2"), Written::Recorded { .. }));
+        assert_eq!(journal.markers().len(), 1, "the same keys mark nothing");
+
+        // Other material under the same version label: marked again, other fingerprints.
+        let other = coordinator(8, 1);
+        hold(&keyring, &other);
+        log.refresh_keys();
+        assert!(matches!(recorded(&log, "d-3"), Written::Recorded { .. }));
+        let markers = journal.markers();
+        assert_eq!(markers.len(), 2);
+        assert_eq!(markers[1]["commitments"]["key_version"], "v1");
+        assert_eq!(fingerprints(&markers[1]), of(&other));
+        assert_ne!(of(&first).0, of(&other).0);
+        assert_ne!(of(&first).1, of(&other).1);
+
+        // A rotation: a new version, a new fingerprint.
+        let rotated = coordinator(8, 2);
+        hold(&keyring, &rotated);
+        log.refresh_keys();
+        assert!(matches!(recorded(&log, "d-4"), Written::Recorded { .. }));
+        let markers = journal.markers();
+        assert_eq!(markers.len(), 3);
+        assert_eq!(markers[2]["pseudonyms"]["key_version"], "v2");
+        assert_eq!(fingerprints(&markers[2]), of(&rotated));
+        assert_ne!(of(&other).1, of(&rotated).1);
+
+        // Each decision follows the marker of its keys, in one run that chains.
+        let records = journal.records();
+        let kinds: Vec<&str> = records
+            .iter()
+            .map(|record| record["kind"].as_str().expect("a kind"))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "marker", "decision", "decision", "marker", "decision", "marker", "decision"
+            ]
+        );
+        assert!(
+            records[4]["inputs"]["context"]
+                .as_str()
+                .is_some_and(|tag| tag.starts_with("hmac-sha256:v1:")),
+            "{}",
+            records[4]["inputs"]
+        );
+        assert!(
+            records[6]["inputs"]["context"]
+                .as_str()
+                .is_some_and(|tag| tag.starts_with("hmac-sha256:v2:"))
+        );
+        permguard_decisions::chain::verify(&records, None).expect("the run verifies");
+
+        // The keys withdrawn: nothing recorded under the ones held before.
+        keyring.replace(Vec::new());
+        log.refresh_keys();
+        assert!(log.keys().is_none());
+        assert_eq!(
+            recorded(&log, "d-5"),
+            Written::Refused(NO_ZONE_KEYS.to_owned())
+        );
+    }
+
+    /// A version the witness refuses is never in force, and the log says why; the keys a decision
+    /// took are those its record and marker are made under, whatever is in force since.
+    #[test]
+    fn a_refused_key_is_never_used_and_a_decision_keeps_the_keys_it_took() {
+        let journal = Arc::new(Journal::default());
+        let keyring = Arc::new(ZoneKeyring::default());
+        let log = following(&journal, &keyring, "v9");
+        let first = coordinator(9, 1);
+        hold(&keyring, &first);
+        log.refresh_keys();
+        let taken = log.keys().expect("in force");
+
+        hold(&keyring, &coordinator(9, 9));
+        log.refresh_keys();
+        assert!(log.keys().is_none(), "a refused version is not in force");
+        assert!(
+            log.key_refusal()
+                .is_some_and(|refused| refused.contains("`v9`"))
+        );
+        assert!(
+            log.unrecordable()
+                .is_some_and(|reason| reason.contains("`v9`"))
+        );
+
+        // A decision that took the keys before records under them.
+        assert!(matches!(
+            log.record(&decided("d-1", Some(taken))).expect("recorded"),
+            Written::Recorded { .. }
+        ));
+        assert_eq!(fingerprints(&journal.markers()[0]), of(&first));
+
+        // A key accepted again ends the refusal.
+        hold(&keyring, &coordinator(9, 2));
+        log.refresh_keys();
+        assert!(log.key_refusal().is_none());
+        assert!(log.keys().is_some());
     }
 }

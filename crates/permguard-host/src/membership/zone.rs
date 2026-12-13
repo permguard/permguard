@@ -611,12 +611,29 @@ impl Store {
     /// (iteration 05, decision C11): at start, and at every pass of the zone keys, so a zone
     /// added or a coordinator replaced takes effect without a restart. A keyring is left as it
     /// was when the receipts cannot be read.
+    ///
+    /// A Host holding a coordinator root, `own`, keys with it every purpose no coordinator
+    /// delivered to it: the keys its coordinator delivered win, so its decision records compare
+    /// with that coordinator's (BUG-0344, DEC-0035). A purpose delivered by several coordinators
+    /// stays without a handle, as on any member.
     pub fn reload_zone_keys(
         &self,
         keys: &ZoneKeys,
         keyring: &secrets::ZoneKeyring,
+        own: Option<&secrets::Coordinator>,
     ) -> Result<(), MembershipError> {
-        keyring.replace(self.delivered_handles(keys)?);
+        let mut handles = self.delivered_handles(keys)?;
+        if let Some(own) = own {
+            let ambiguous = self.zone_keys_ambiguous();
+            for purpose in [ZonePurpose::AuditPseudonym, ZonePurpose::DecisionCommitment] {
+                if !ambiguous.contains_key(&purpose)
+                    && !handles.iter().any(|handle| handle.purpose() == purpose)
+                {
+                    handles.push(secrets::ZoneHandle::coordinated(purpose, own.clone()));
+                }
+            }
+        }
+        keyring.replace(handles);
         Ok(())
     }
 

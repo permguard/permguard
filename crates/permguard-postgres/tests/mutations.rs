@@ -81,6 +81,59 @@ fn count(database: &Database, query: &str) -> i64 {
         .expect("read")
 }
 
+/// BUG-0383: while the backend does not answer, no operation is begun: refused as under a barrier,
+/// nothing written, the trail untouched; one that cuts a credential off is applied still, and
+/// every one again once the backend answers.
+#[test]
+fn no_change_is_begun_while_the_backend_does_not_answer() {
+    let Some(server) = server("no_change_is_begun_while_the_backend_does_not_answer") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    domain(database);
+    let outage = permguard_host::backend::Outage::default();
+    let engine =
+        permguard_postgres::testing::engine(Database::clone(database)).with_outage(outage.clone());
+    outage.hold("S3: connection refused".to_owned());
+
+    let refused = run_checked_on(
+        &engine,
+        begin("alice", "request-1", "d1"),
+        || Ok::<(), String>(()),
+        |applying| grant(applying, "read"),
+    )
+    .expect_err("refused while the backend does not answer");
+    let MutationError::Quiesced(detail) = refused else {
+        panic!("refused as under a barrier, not {refused:?}");
+    };
+    assert!(detail.contains("S3: connection refused"), "{detail}");
+    assert_eq!(count(database, "SELECT count(*) FROM grants"), 0);
+    assert!(audited(database).is_empty(), "nothing in the trail");
+
+    let cut_off = Begin {
+        operation: "authority.tokens.revoke",
+        ..begin("alice", "request-2", "d2")
+    };
+    run_checked_on(
+        &engine,
+        cut_off,
+        || Ok::<(), String>(()),
+        |applying| grant(applying, "revoked"),
+    )
+    .expect("a cut-off never waits");
+
+    outage.release();
+    run_checked_on(
+        &engine,
+        begin("alice", "request-1", "d1"),
+        || Ok::<(), String>(()),
+        |applying| grant(applying, "read"),
+    )
+    .expect("applied once the backend answers");
+    assert_eq!(count(database, "SELECT count(*) FROM grants"), 2);
+}
+
 /// E24: the change, the operation's row and its audit rows are kept together, and a retry of
 /// the same request learns the first answer without the domain write being run again; the same
 /// id under another request is refused, and another principal's same id is its own request.

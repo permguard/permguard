@@ -500,6 +500,13 @@ fn remote_failed(remote: &AnyRemote, error: impl std::fmt::Display) -> Failure {
     }
 }
 
+/// What a clone, a checkout or a pull that talked to `remote` and wrote the workspace failed
+/// with: a file of the ledger this platform cannot hold is the ledger's, exit 65 (BUG-0427);
+/// anything else as [`remote_failed`].
+fn pull_failed(remote: &AnyRemote, error: crate::engine::workspace::WorkspaceError) -> Failure {
+    Failure::of_workspace(&error).unwrap_or_else(|| remote_failed(remote, error))
+}
+
 /// `remote`, its key ring verified under the Host identity `name` is pinned to (iteration 06, D8
 /// to D10), and the fingerprint to pin when it was pinned to none and this run pinned it.
 ///
@@ -832,9 +839,7 @@ pub fn workspace_command(
         Ok(remote)
     };
 
-    let author = std::env::var("PERMGUARD_AUTHOR")
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "unknown".to_owned());
+    let author = author_of(|name| std::env::var(name).ok());
 
     let plan_lines = |actions: &[PlanAction]| -> Vec<PlanLine> {
         actions
@@ -1096,7 +1101,7 @@ pub fn workspace_command(
             )?;
             let pulled =
                 crate::engine::workspace::clone::clone(&target, &base, &zone, &ledger, &remote)
-                    .map_err(|error| remote_failed(&remote, error))?;
+                    .map_err(|error| pull_failed(&remote, error))?;
             let cloned = FsStore::new(&target);
             let cloned = Workspace::open(&cloned);
             let mut config = cloned.config().map_err(usage)?;
@@ -1150,7 +1155,7 @@ pub fn workspace_command(
             )?;
             let pulled = ws
                 .checkout(&remote, &remote_name, &zone, &ledger, &r#ref)
-                .map_err(|error| remote_failed(&remote, error))?;
+                .map_err(|error| pull_failed(&remote, error))?;
             // The resolved URL is remembered under the name, so the next command finds it, once
             // the checkout succeeded: a failed one leaves the configuration as it was (BUG-0111).
             // So is the Host identity this run pinned (iteration 06, D8).
@@ -1190,7 +1195,7 @@ pub fn workspace_command(
             let remote = tracked_remote(trace)?;
             let pulled = ws
                 .pull(&remote, resolved)
-                .map_err(|error| remote_failed(&remote, error))?;
+                .map_err(|error| pull_failed(&remote, error))?;
             render(
                 &PullReport {
                     action: "pull",
@@ -1700,6 +1705,15 @@ fn inside_workspace(root: &std::path::Path, path: &str) -> Result<String, Failur
     Ok(relative.join("/"))
 }
 
+/// Who a commit names as its author: `PERMGUARD_AUTHOR`, or the login name as each platform sets
+/// it, `USER` on Unix and `USERNAME` on Windows; `unknown` when none is set (BUG-0428).
+fn author_of(variable: impl Fn(&str) -> Option<String>) -> String {
+    ["PERMGUARD_AUTHOR", "USER", "USERNAME"]
+        .iter()
+        .find_map(|name| variable(name).filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
@@ -1729,6 +1743,31 @@ mod tests {
             vectors["pin"].as_str().expect("the pin").to_owned(),
             vectors["verify_at"].as_u64().expect("the time"),
         )
+    }
+
+    /// BUG-0427: a file of the ledger Windows cannot hold, refused before a pull writes it, exits
+    /// 65 with `name_unportable`, the ledger's to change and never the command line's 64; the
+    /// decision is the one a Windows pull takes, asked here as Windows. Any other refusal of the
+    /// workspace is left to the remote's mapping.
+    #[test]
+    fn a_file_windows_cannot_hold_exits_with_the_data_error_status() {
+        let refused = crate::engine::workspace::sync::refuse_unportable(
+            ["cedar/lpt9.cedar"],
+            Some("acme/main"),
+            true,
+        )
+        .expect_err("Windows cannot hold it");
+        let failure = Failure::of_workspace(&refused).expect("the ledger's");
+        assert_eq!(failure.status, crate::failure::EXIT_DATAERR);
+        assert_eq!(failure.status, 65);
+        assert_eq!(failure.class, "validation");
+        assert_eq!(failure.code, permguard_core::codes::client::NAME_UNPORTABLE);
+        assert!(
+            failure.message.contains("`cedar/lpt9.cedar`"),
+            "{}",
+            failure.message
+        );
+        assert!(Failure::of_workspace(&crate::engine::workspace::err("another refusal")).is_none());
     }
 
     fn accepted<T>(result: Result<T, Failure>, what: &str) -> T {
@@ -1890,5 +1929,36 @@ mod tests {
             "{}",
             failure.message
         );
+    }
+}
+
+#[cfg(test)]
+mod author {
+    /// BUG-0428: Windows' `USERNAME` names the author where `USER` is not set, and
+    /// `PERMGUARD_AUTHOR` wins over both.
+    #[test]
+    fn a_commit_names_the_login_on_every_platform() {
+        let set = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        assert_eq!(super::author_of(set(&[("USERNAME", "ivan")])), "ivan");
+        assert_eq!(
+            super::author_of(set(&[("USER", "root"), ("USERNAME", "ivan")])),
+            "root"
+        );
+        assert_eq!(
+            super::author_of(set(&[("PERMGUARD_AUTHOR", "Ada"), ("USERNAME", "ivan")])),
+            "Ada"
+        );
+        assert_eq!(
+            super::author_of(set(&[("USER", " "), ("USERNAME", "ivan")])),
+            "ivan"
+        );
+        assert_eq!(super::author_of(set(&[])), "unknown");
     }
 }

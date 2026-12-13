@@ -177,6 +177,16 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
             telemetry: endpoints.telemetry,
             reported_at: endpoints.reported_at,
         }),
+        task_leases: view
+            .task_leases
+            .into_iter()
+            .map(|lease| v1::TaskLease {
+                task_id: lease.task_id,
+                state: lease.state,
+                lease_expires_at: lease.lease_expires_at,
+                grace_until: lease.grace_until,
+            })
+            .collect(),
         audit_forks: view
             .audit_forks
             .into_iter()
@@ -975,6 +985,20 @@ mod tests {
             authority: None,
             authority_mismatch: None,
             member_endpoints: None,
+            task_leases: vec![
+                permguard_host::api::members::TaskLeaseView {
+                    task_id: "policy-mirror".to_owned(),
+                    state: "grace".to_owned(),
+                    lease_expires_at: Some("2027-01-01T00:00:30Z".to_owned()),
+                    grace_until: Some("2027-01-01T00:01:00Z".to_owned()),
+                },
+                permguard_host::api::members::TaskLeaseView {
+                    task_id: "decisions".to_owned(),
+                    state: "unleased".to_owned(),
+                    lease_expires_at: None,
+                    grace_until: None,
+                },
+            ],
             membership_id: "0190a5c3-0000-7000-8000-000000000044".to_owned(),
             role: "coordinator".to_owned(),
             status: "active".to_owned(),
@@ -1032,5 +1056,23 @@ mod tests {
         assert_eq!(appraisal.requirements[0].wants.as_deref(), Some("attested"));
         assert!(!appraisal.requirements[0].declared);
         assert_eq!(member.held_epoch, Some(7));
+        // Each task's standing crosses the binding as the view states it (BUG-0437).
+        assert_eq!(
+            member.task_leases,
+            [
+                v1::TaskLease {
+                    task_id: "policy-mirror".to_owned(),
+                    state: "grace".to_owned(),
+                    lease_expires_at: Some("2027-01-01T00:00:30Z".to_owned()),
+                    grace_until: Some("2027-01-01T00:01:00Z".to_owned()),
+                },
+                v1::TaskLease {
+                    task_id: "decisions".to_owned(),
+                    state: "unleased".to_owned(),
+                    lease_expires_at: None,
+                    grace_until: None,
+                },
+            ]
+        );
     }
 }

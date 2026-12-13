@@ -411,16 +411,26 @@ pub fn peer_address(address: &str) -> Result<String, String> {
         None if host.contains(':') => {
             return Err(refused("an IPv6 host is written in brackets"));
         }
+        // An IPv4 address, or a DNS name as the member's TLS client reads one: labels of 1 to 63
+        // letters, digits and inner hyphens, the last not all digits. `999.1.1.1`, `127.1` or
+        // `1.2.3.4.5` is neither, and is refused here, where the invitation is written, rather
+        // than at the join it could never complete (BUG-0370).
+        None if host.parse::<std::net::Ipv4Addr>().is_ok() => {}
         None => {
             let label = |label: &str| {
                 !label.is_empty()
+                    && label.len() <= 63
                     && !label.starts_with('-')
                     && !label.ends_with('-')
                     && label
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             };
-            if host.len() > 253 || !host.split('.').all(label) {
+            let numeric = host
+                .rsplit('.')
+                .next()
+                .is_some_and(|last| last.bytes().all(|byte| byte.is_ascii_digit()));
+            if host.len() > 253 || !host.split('.').all(label) || numeric {
                 return Err(refused("the host is a DNS name or an IP address"));
             }
         }

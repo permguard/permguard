@@ -90,7 +90,14 @@ pub struct LiveSessions {
     sessions: Mutex<BTreeMap<[u8; 16], BTreeMap<u64, Live>>>,
     next: Mutex<u64>,
     shared: Option<Arc<dyn SessionStore>>,
+    /// By membership, the incarnation last refused for another's open session, and when it was
+    /// first: the clone alarm waits on it (BUG-0411). One a membership, so a member naming boot ids
+    /// of its own invention grows nothing.
+    suspected: Mutex<BTreeMap<[u8; 16], Suspected>>,
 }
+
+/// An incarnation refused for another's open session, by its boot id, and when it first was.
+type Suspected = ([u8; 16], u64);
 
 impl std::fmt::Debug for LiveSessions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -275,6 +282,50 @@ impl LiveSessions {
             .cloned()
     }
 
+    /// Whether the incarnation `boot_id` of `membership_id`, refused for another's open session at
+    /// `now`, has been refused so for `grace` seconds: long enough for the listener to have dropped
+    /// a connection gone without a close, so the other session is a live incarnation (BUG-0411).
+    /// The first refusal is kept, and forgotten once the alarm is due; a grace of zero is due at
+    /// once.
+    fn conflict_lasted(
+        &self,
+        membership_id: &[u8; 16],
+        boot_id: &[u8; 16],
+        now: u64,
+        grace: u64,
+    ) -> Lasted {
+        if grace == 0 {
+            return Lasted::Due;
+        }
+        let mut suspected = self
+            .suspected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match suspected.get(membership_id) {
+            Some((boot, first)) if boot == boot_id => {
+                if now.saturating_sub(*first) >= grace {
+                    suspected.remove(membership_id);
+                    Lasted::Due
+                } else {
+                    Lasted::Waiting { first: *first }
+                }
+            }
+            _ => {
+                suspected.insert(*membership_id, (*boot_id, now));
+                Lasted::First
+            }
+        }
+    }
+
+    /// Forgets the refusal [`LiveSessions::conflict_lasted`] keeps of `membership_id`: a session
+    /// of it opened, so no other incarnation held one.
+    fn conflict_cleared(&self, membership_id: &[u8; 16]) {
+        self.suspected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(membership_id);
+    }
+
     /// The open sessions of `membership_id`.
     pub fn of(&self, membership_id: &[u8; 16]) -> Vec<Live> {
         if let Some(shared) = &self.shared {
@@ -287,6 +338,17 @@ impl LiveSessions {
             .map(|open| open.values().cloned().collect())
             .unwrap_or_default()
     }
+}
+
+/// How long an incarnation has been refused for another's open session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lasted {
+    /// Refused so for the first time.
+    First,
+    /// Refused so since `first`, inside the grace.
+    Waiting { first: u64 },
+    /// Refused so for the whole grace: the other session is a live incarnation.
+    Due,
 }
 
 /// What a task's handler is told of the message it answers.
@@ -512,6 +574,11 @@ pub struct Tasks {
     pub hub: Arc<Hub>,
     /// How long a quiet watch waits before its heartbeat.
     pub watch_heartbeat: std::time::Duration,
+    /// How long an incarnation refused for another's open session is refused so before the clone
+    /// alarm: the time the listener takes to drop a connection gone without a close
+    /// ([`permguard_core::Limits::dead_peer_noticed_within`]), so a member restarted while a cut
+    /// path kept its old sessions is not taken for a clone (BUG-0411). Zero raises it at once.
+    pub clone_grace: std::time::Duration,
 }
 
 impl Default for Tasks {
@@ -523,6 +590,7 @@ impl Default for Tasks {
             rates: Rates::default(),
             hub: Arc::default(),
             watch_heartbeat: super::watch::HEARTBEAT,
+            clone_grace: std::time::Duration::ZERO,
         }
     }
 }
@@ -854,7 +922,7 @@ impl super::service::Coordinating {
         // pass suspends; it names the superseded epoch, so its first message ends it.
         if self
             .store
-            .dormancy(&id, now)
+            .dormancy(&id, now, self.time.downtime())
             .map_err(|error| refusal(codes::common::UNAVAILABLE, error.to_string()))?
             .is_some()
         {
@@ -884,7 +952,7 @@ impl super::service::Coordinating {
         }
         let target = uuid_text(&id);
         if let Some(other) = self.tasks.live.conflict(&id, &request.member_boot_id, now) {
-            return Err(self.clone_alarm(peer, &id, &request, &other, now));
+            return Err(self.conflicted(peer, &id, &request, &other, now));
         }
 
         // Evidence at the session revises the binding last, a new epoch (WP-4.2 owner decision).
@@ -961,9 +1029,12 @@ impl super::service::Coordinating {
             now,
             task.limits.max_concurrency,
         ) {
-            Ok(opened) => opened,
+            Ok(opened) => {
+                self.tasks.live.conflict_cleared(&id);
+                opened
+            }
             Err(Unopened::Clone(other)) => {
-                return Err(self.clone_alarm(peer, &id, &request, &other, now));
+                return Err(self.conflicted(peer, &id, &request, &other, now));
             }
             Err(Unopened::Unavailable(detail)) => {
                 return Err(refusal(
@@ -1064,6 +1135,54 @@ impl super::service::Coordinating {
                 _opened: opened,
             }),
         ))
+    }
+
+    /// A lease asked by an incarnation of the member while another holds an open session. The
+    /// other may be a connection gone without a close, which the listener has not dropped yet: a
+    /// member restarted behind a cut path (BUG-0411). Until that has had the time to happen the
+    /// lease is refused `task_busy`, which the member retries; a conflict that outlasts it is a
+    /// second live incarnation, and raises the clone alarm.
+    fn conflicted(
+        &self,
+        peer: &Verified,
+        id: &[u8; 16],
+        request: &LeaseRequest,
+        other: &Live,
+        now: u64,
+    ) -> Refusal {
+        let grace = self.tasks.clone_grace;
+        let grace = grace.as_secs() + u64::from(grace.subsec_nanos() > 0);
+        let first = match self
+            .tasks
+            .live
+            .conflict_lasted(id, &request.member_boot_id, now, grace)
+        {
+            Lasted::Due => return self.clone_alarm(peer, id, request, other, now),
+            Lasted::First => {
+                tracing::warn!(
+                    event.name = "host.membership.clone_suspected",
+                    component = "host",
+                    membership_id = %uuid_text(id),
+                    task = request.task_id.as_str(),
+                    open_boot_id = %hex(&other.member_boot_id),
+                    new_boot_id = %hex(&request.member_boot_id),
+                    grace_seconds = grace,
+                    "another incarnation of the member holds a session: refused until its \
+                     connection is dropped, and taken for a clone if it still holds one after the \
+                     grace"
+                );
+                now
+            }
+            Lasted::Waiting { first } => first,
+        };
+        refusal(
+            codes::host::TASK_BUSY,
+            format!(
+                "another incarnation of this member holds a session, which may be a connection \
+                 gone without a close: retry; it is taken for a clone if it still holds one in {}s",
+                (first + grace).saturating_sub(now)
+            ),
+        )
     }
 
     /// A second incarnation of the member while another holds an open session: the alarm
@@ -1503,6 +1622,17 @@ impl TaskSession for CoordinatorTask {
             self.lease.limits.max_rate_per_minute,
             now,
         ) {
+            // Recorded where it is refused, as a refused session is: the member is told, and the
+            // operator who signed the rate sees it held (BUG-0435).
+            tracing::warn!(
+                event.name = "host.task_message_refused",
+                component = "host",
+                membership = crate::identity::record::uuid_text(&self.lease.membership_id).as_str(),
+                task = self.lease.task_id.as_str(),
+                code = codes::host::RATE_LIMITED,
+                max_rate_per_minute = self.lease.limits.max_rate_per_minute,
+                "a task message was refused over its signed rate"
+            );
             return Err(kept(
                 codes::host::RATE_LIMITED,
                 "the task is over its signed `max_rate_per_minute`",

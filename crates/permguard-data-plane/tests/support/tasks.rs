@@ -298,5 +298,7 @@ pub fn task(coordinator: [u8; 16], membership: u8, id: &str, required: bool) -> 
         resource: "plane/control".to_owned(),
         required,
         max_body_bytes: 1 << 24,
+        max_concurrency: 4,
+        max_rate_per_minute: 600,
     }
 }

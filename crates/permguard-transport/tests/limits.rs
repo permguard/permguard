@@ -147,6 +147,136 @@ async fn test_a_body_over_the_limit_is_refused_rather_than_read() {
         .expect("the listener stops");
 }
 
+/// BUG-0395: a body that overshoots the limit by a little is read off the connection before the
+/// refusal, so a client still sending it hears `body_too_large` rather than a reset connection.
+#[tokio::test]
+async fn test_a_body_a_little_over_the_limit_is_heard_refused_not_reset() {
+    let surface = Surface::listener("test", "127.0.0.1:0", router())
+        .start()
+        .await
+        .expect("the listener binds");
+
+    // The default limit is 1 MiB; this is the operator's 1.1 MB request.
+    let oversized = "x".repeat(1_100_000);
+    let answer = exchange(
+        surface.address(),
+        format!(
+            "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{oversized}",
+            oversized.len()
+        )
+        .as_bytes(),
+    )
+    .await;
+
+    assert!(status(&answer).contains("413"), "{}", status(&answer));
+    assert!(
+        answer.contains("\"code\":\"body_too_large\"") && answer.contains("1048576 bytes"),
+        "{answer}"
+    );
+
+    surface
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the listener stops");
+}
+
+/// BUG-0395: a gRPC body, which declares no length, past the limit is answered `INVALID_ARGUMENT`
+/// `body_too_large` in the trailers, not with whatever the service made of a body that broke off.
+#[tokio::test]
+async fn test_a_grpc_body_over_the_limit_is_refused_as_body_too_large() {
+    // What tonic does with a body that breaks off: `200`, and `UNKNOWN` with the error's text in
+    // the trailers.
+    let grpc = Router::new().route(
+        "/echo",
+        post(|body: axum::body::Body| async move {
+            match axum::body::to_bytes(body, usize::MAX).await {
+                Ok(_) => ([("grpc-status", "0")], ""),
+                Err(_) => ([("grpc-status", "2")], ""),
+            }
+        }),
+    );
+    let surface = Surface::listener("test", "127.0.0.1:0", grpc)
+        .limits(Limits::default().with_body_bytes(64))
+        .start()
+        .await
+        .expect("the listener binds");
+
+    let chunk = "x".repeat(1024);
+    let mut request = String::from(
+        "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/grpc\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+    );
+    for _ in 0..4 {
+        request.push_str(&format!("{:x}\r\n{chunk}\r\n", chunk.len()));
+    }
+    request.push_str("0\r\n\r\n");
+    let answer = exchange(surface.address(), request.as_bytes()).await;
+
+    assert_eq!(header(&answer, "grpc-status"), Some("3"), "{answer}");
+    assert_eq!(
+        header(&answer, "permguard-error-code"),
+        Some(permguard_core::codes::common::BODY_TOO_LARGE),
+        "{answer}"
+    );
+    assert!(
+        header(&answer, "grpc-message").is_some_and(|message| message.contains("64 bytes")),
+        "{answer}"
+    );
+
+    surface
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the listener stops");
+}
+
+/// BUG-0482: sockets that send nothing fill the pool only until the header timeout, after which
+/// they are closed and a new client is served.
+#[tokio::test]
+async fn test_sockets_that_send_nothing_do_not_hold_the_pool() {
+    let surface = Surface::listener("test", "127.0.0.1:0", router())
+        .limits(
+            Limits::default()
+                .with_connections(4)
+                .with_connections_per_peer(0)
+                .with_header_timeout(Duration::from_millis(300)),
+        )
+        .start()
+        .await
+        .expect("the listener binds");
+    let address = surface.address();
+
+    let mut silent = Vec::new();
+    for _ in 0..4 {
+        silent.push(
+            TcpStream::connect(address)
+                .await
+                .expect("the surface accepts a connection"),
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+
+    let answer = exchange(
+        address,
+        b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status(&answer), "HTTP/1.1 200 OK", "{answer}");
+
+    // And the silent ones were closed, not left open beside it.
+    for mut socket in silent {
+        let mut byte = [0_u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(2), socket.read(&mut byte)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "a silent socket is still open: {read:?}"
+        );
+    }
+
+    surface
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the listener stops");
+}
+
 #[tokio::test]
 async fn test_a_request_that_outlasts_the_timeout_is_given_up_on() {
     let surface = Surface::listener("test", "127.0.0.1:0", router())
@@ -646,6 +776,29 @@ async fn test_a_request_head_over_the_byte_bound_is_refused() {
     )
     .await;
 
+    assert_eq!(status(&normal), "HTTP/1.1 200 OK", "{normal}");
+
+    surface
+        .stop(Duration::from_secs(1))
+        .await
+        .expect("the surface stops");
+}
+
+/// BUG-0495: a head bound below hyper's 8k floor, set in code where the configuration cannot
+/// refuse it, serves with the floor instead of panicking on every connection.
+#[tokio::test]
+async fn test_a_head_bound_below_the_floor_serves_with_the_floor() {
+    let surface = Surface::listener("test", "127.0.0.1:0", router())
+        .limits(Limits::new().with_header_bytes(1024))
+        .start()
+        .await
+        .expect("the surface starts");
+
+    let normal = exchange(
+        surface.address(),
+        b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+    )
+    .await;
     assert_eq!(status(&normal), "HTTP/1.1 200 OK", "{normal}");
 
     surface

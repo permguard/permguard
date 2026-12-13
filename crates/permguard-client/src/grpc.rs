@@ -66,6 +66,15 @@ pub struct PlaneHealth {
     /// What the Host's line says, which names what holds readiness when something does
     /// (BUG-0195).
     pub host_reason: Option<String>,
+    /// What it serves without (BUG-0426).
+    pub degraded: Vec<Degraded>,
+}
+
+/// One capability a plane serves without, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Degraded {
+    pub capability: String,
+    pub reason: String,
 }
 
 /// How long the probe that diagnoses a failed connection waits.
@@ -114,6 +123,21 @@ fn from_the_connection(status: &tonic::Status) -> bool {
         && status.metadata().get(GRPC_ERROR_CLASS).is_none()
         && status.metadata().get(GRPC_ERROR_CODE).is_none();
     transport || unanswered
+}
+
+/// A connection that failed for a reason that is the world's, `unavailable` under `code`, as the
+/// HTTP client reports it (BUG-0449, BUG-0493).
+#[cfg(feature = "http")]
+fn connection_failed(code: &str, message: String) -> tonic::Status {
+    let mut metadata = tonic::metadata::MetadataMap::new();
+    if let (Ok(class), Ok(code)) = (
+        AsciiMetadataValue::try_from("unavailable"),
+        AsciiMetadataValue::try_from(code),
+    ) {
+        metadata.insert(GRPC_ERROR_CLASS, class);
+        metadata.insert(GRPC_ERROR_CODE, code);
+    }
+    tonic::Status::with_metadata(tonic::Code::Unavailable, message, metadata)
 }
 
 /// The local reason a failed call is reported under (TC-1): a deadline, an endpoint that could
@@ -255,6 +279,12 @@ impl GrpcChannel {
                 }
                 None => ClientTlsConfig::new().with_native_roots(),
             };
+            // The identity is read and checked as the HTTP client reads it (BUG-0450): a file
+            // holding no certificate or no key, or a certificate and a key that do not belong
+            // together, is named here, rather than reported by tonic as a bare `transport error`.
+            if tls.is_mutual() {
+                tls.client_config().map_err(|error| error.to_string())?;
+            }
             match (&tls.cert_file, tls.key_pem_bytes()?) {
                 (Some(cert), Some(key)) => {
                     let cert = std::fs::read(cert)
@@ -286,9 +316,18 @@ impl GrpcChannel {
                 .transpose()
                 .map_err(|_| "the token cannot travel as gRPC metadata".to_owned())?,
         );
+        // The connection is made through a connector tonic bounds whole by `connect`, the TLS
+        // handshake included: `connect_lazy` bounds the TCP connect alone, and a listener that
+        // accepted the connection and never answered its handshake, a frozen plane, held the call
+        // for good (BUG-0444).
+        let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
+        connector.enforce_http(false);
+        connector.set_nodelay(true);
+        connector.set_keepalive(Some(limits.ping_every));
+        connector.set_connect_timeout(Some(limits.connect));
         let channel = {
             let _entered = runtime.enter();
-            InterceptedService::new(endpoint.connect_lazy(), authorize)
+            InterceptedService::new(endpoint.connect_with_connector_lazy(connector), authorize)
         };
 
         Ok(Self {
@@ -353,11 +392,14 @@ impl GrpcChannel {
         }
     }
 
-    /// A failure of the connection itself, rather than an answer, said as what the operator has
-    /// to fix when it is that (DEC-0008 option A): a certificate either side refused, or a scheme
-    /// that does not match the listener. Over HTTP/2 the TLS alert that says so is lost inside the
-    /// connection, which reports only "connection closed" or a protocol error, so one plain probe
-    /// of the same address, over HTTP and with no token, reads it; anything else keeps its status.
+    /// A failure of the connection itself, rather than an answer, said as the HTTP client says it
+    /// (DEC-0008 option A): what the operator has to fix when it is that, a certificate either
+    /// side refused or a scheme that does not match the listener, and otherwise the world's, a
+    /// name that does not resolve, a port nothing listens on, a connection closed, naming the
+    /// endpoint (BUG-0449, BUG-0493). Over HTTP/2 the TLS alert or the socket error that says so
+    /// is lost inside the connection, which reports only "transport error", "dns error" or
+    /// "operation was canceled", so one plain probe of the same address, over HTTP and with no
+    /// token, reads it. What a plane answered keeps its status.
     #[cfg(feature = "http")]
     fn diagnosed(&self, status: tonic::Status) -> tonic::Status {
         // A deadline is the network's: probing it again would only wait twice.
@@ -375,10 +417,19 @@ impl GrpcChannel {
         let refused = crate::http::Client::new(DIAGNOSIS, self.tls.clone(), secure)
             .and_then(|client| client.get(&probe, "/").map(drop));
         let Err(refused) = refused else {
-            return status;
+            // The address answers, and the gRPC connection to it failed all the same: the
+            // connection's failure, never the command line's own.
+            return connection_failed(
+                permguard_core::codes::client::TRANSPORT_FAILED,
+                format!(
+                    "the connection to `{}` failed before it answered: {}",
+                    self.endpoint,
+                    status.message()
+                ),
+            );
         };
         if !refused.usage() {
-            return status;
+            return connection_failed(refused.reason(), refused.to_string());
         }
         // The scheme the operator wrote, in the sentence that names the one to use.
         let refused = match refused {
@@ -438,6 +489,14 @@ impl GrpcChannel {
                             .iter()
                             .find(|component| component.component == "host")
                             .and_then(|host| host.reason.clone()),
+                        degraded: health
+                            .degraded
+                            .into_iter()
+                            .map(|degraded| Degraded {
+                                capability: degraded.capability,
+                                reason: degraded.reason,
+                            })
+                            .collect(),
                         state: health.state,
                     });
                 Ok((
@@ -468,6 +527,14 @@ impl GrpcChannel {
                             .iter()
                             .find(|component| component.component == "host")
                             .and_then(|host| host.reason.clone()),
+                        degraded: health
+                            .degraded
+                            .into_iter()
+                            .map(|degraded| Degraded {
+                                capability: degraded.capability,
+                                reason: degraded.reason,
+                            })
+                            .collect(),
                         state: health.state,
                     });
                 Ok((
@@ -726,6 +793,7 @@ impl crate::catalog::Catalog for GrpcAdmin {
             revision: ledger.revision,
             state: active_unless_said(ledger.state),
             provenance: ledger.provenance.map(provenance_of),
+            import_incomplete: ledger.import_incomplete,
             serving_members: Vec::new(),
         };
         Ok(crate::catalog::Imported {
@@ -885,6 +953,7 @@ impl GrpcAdmin {
             revision: ledger.revision,
             state: active_unless_said(ledger.state),
             provenance: ledger.provenance.map(provenance_of),
+            import_incomplete: ledger.import_incomplete,
             serving_members: ledger
                 .serving_members
                 .into_iter()
@@ -1030,6 +1099,7 @@ impl GrpcAdmin {
                 revision: ledger.revision,
                 state: active_unless_said(ledger.state),
                 provenance: ledger.provenance.map(provenance_of),
+                import_incomplete: ledger.import_incomplete,
                 serving_members: Vec::new(),
             })
             .collect())
@@ -1349,26 +1419,16 @@ fn transfer_id(bytes: &[u8]) -> Result<permguard_notp::TransferId, String> {
 #[cfg(feature = "notp")]
 impl Remote for GrpcRemote {
     fn resolve(&self, zone: &str, ledger: &str) -> Result<(String, String), String> {
-        // The zone catalog over the same channel, same runtime.
+        // The zone catalog over the same channel, same runtime: the ledger alone, its zone named
+        // as given, as over REST (BUG-0485).
         let mut client =
             proto::zone_catalog_client::ZoneCatalogClient::new(self.channel.channel.clone());
-        let zone = self
-            .channel
-            .call(
-                "GetZone",
-                client.get_zone(proto::GetZoneRequest {
-                    zone: zone.to_owned(),
-                }),
-            )
-            .map_err(|status| self.refused(status))?
-            .zone
-            .ok_or_else(|| "the answer carries no zone".to_owned())?;
         let ledger = self
             .channel
             .call(
                 "GetLedger",
                 client.get_ledger(proto::GetLedgerRequest {
-                    zone: zone.id.clone(),
+                    zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
                 }),
             )
@@ -1379,8 +1439,8 @@ impl Remote for GrpcRemote {
             .provenance
             .map(|provenance| provenance_of(provenance).heads)
             .unwrap_or_default();
-        self.bind(&zone.id, &ledger.id);
-        Ok((zone.id, ledger.id))
+        self.bind(&ledger.zone_id, &ledger.id);
+        Ok((ledger.zone_id, ledger.id))
     }
 
     fn imported_head(&self, r#ref: &str) -> Result<Option<String>, String> {
@@ -2151,6 +2211,46 @@ mod request_tests {
         assert!(!from_the_connection(&tonic::Status::unavailable(
             "no route"
         )));
+    }
+
+    /// BUG-0444: over `grpcs://` a listener that accepts the connection and never answers, a
+    /// frozen plane, fails the call within the channel's bounds rather than holding it for good.
+    #[test]
+    fn a_grpcs_listener_that_never_answers_fails_the_call_in_time() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
+        let port = listener.local_addr().expect("an address").port();
+        let held = std::thread::spawn(move || {
+            // Accepted, kept open, never written to.
+            listener.incoming().take(4).collect::<Vec<_>>()
+        });
+        let limits = Limits {
+            connect: std::time::Duration::from_secs(1),
+            call: std::time::Duration::from_secs(2),
+            ping_every: std::time::Duration::from_secs(1),
+            ping_within: std::time::Duration::from_secs(1),
+        };
+        let (sent, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let channel = GrpcChannel::connect_within(
+                &format!("grpcs://127.0.0.1:{port}"),
+                &TlsOptions::default(),
+                Box::new(crate::narrate::Silent),
+                limits,
+            )
+            .expect("a channel");
+            let _ = sent.send(
+                channel
+                    .discovery()
+                    .map(drop)
+                    .map_err(|status| status.code()),
+            );
+        });
+        let answer = answered
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .expect("the call ends in time");
+        // The world's failure, exit 69 on the command line, never a hang or an internal error.
+        assert_eq!(answer, Err(tonic::Code::Unavailable));
+        drop(held);
     }
 
     /// BUG-0331: skipping verification means nothing over plain `grpc://`, which has no

@@ -232,30 +232,7 @@ impl Language for Dogwood {
         artifacts: &std::collections::BTreeMap<String, Vec<u8>>,
         declared: &permguard_objects::manifest::Partition,
     ) -> Result<(), String> {
-        let mut bundle = permguard_language_core::artifact::Artifacts::default();
-        for held in artifacts::all().iter().copied() {
-            let Some(bytes) = artifacts.get(held.name()) else {
-                continue;
-            };
-            bundle.insert(
-                held,
-                permguard_language_core::artifact::ArtifactBlob {
-                    name: held.canonical_filename().unwrap_or(held.name()).to_owned(),
-                    media_type: held.media_type().to_owned(),
-                    data: bytes.clone(),
-                },
-            );
-        }
-        let stored: Vec<permguard_language_core::evaluate::StoredPolicy> = policies
-            .iter()
-            .map(
-                |(name, bytes)| permguard_language_core::evaluate::StoredPolicy {
-                    id: (*name).to_owned(),
-                    alias: None,
-                    source: bytes.to_vec(),
-                },
-            )
-            .collect();
+        let (stored, bundle) = analysed(policies, artifacts);
 
         // The analysis *is* the check: it parses, lowers and validates exactly as a plane's load
         // does, which builds its runtime over this same result, so a set that passes here is a set
@@ -278,10 +255,63 @@ impl Language for Dogwood {
         )
     }
 
+    /// The validator's warnings of the whole partition, from the same analysis `validate_bundle`
+    /// runs: a Dogwood partition is lowered to Cedar and validated by Cedar's strict validator,
+    /// whose warnings it reports under the codes a Cedar partition does (BUG-0381). A partition
+    /// that does not validate has none here, `validate_bundle` refusing it.
+    fn bundle_warnings(
+        &self,
+        policies: &[(&str, &[u8])],
+        artifacts: &std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> Vec<permguard_language_core::role::Warning> {
+        let (stored, bundle) = analysed(policies, artifacts);
+
+        analysis::analyze(&stored, &bundle)
+            .map(|analyzed| analyzed.warnings)
+            .unwrap_or_default()
+    }
+
     /// Yes: a Dogwood policy decides against what has already happened.
     fn is_temporal(&self) -> bool {
         true
     }
+}
+
+/// What the analysis reads, from what a set-level check is handed: each policy under the name the
+/// caller gave it, and every artifact this runtime registers, by type.
+fn analysed(
+    policies: &[(&str, &[u8])],
+    artifacts: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> (
+    Vec<permguard_language_core::evaluate::StoredPolicy>,
+    permguard_language_core::artifact::Artifacts,
+) {
+    let mut bundle = permguard_language_core::artifact::Artifacts::default();
+    for held in artifacts::all().iter().copied() {
+        let Some(bytes) = artifacts.get(held.name()) else {
+            continue;
+        };
+        bundle.insert(
+            held,
+            permguard_language_core::artifact::ArtifactBlob {
+                name: held.canonical_filename().unwrap_or(held.name()).to_owned(),
+                media_type: held.media_type().to_owned(),
+                data: bytes.clone(),
+            },
+        );
+    }
+    let stored = policies
+        .iter()
+        .map(
+            |(name, bytes)| permguard_language_core::evaluate::StoredPolicy {
+                id: (*name).to_owned(),
+                alias: None,
+                source: bytes.to_vec(),
+            },
+        )
+        .collect();
+
+    (stored, bundle)
 }
 
 /// The bytes as Dogwood source, or the refusal.
@@ -553,6 +583,66 @@ when temporal {
                 .reason
                 .contains("from production upward"),
             "the descriptor says why"
+        );
+    }
+
+    /// BUG-0381: a Dogwood partition is validated by Cedar's strict validator, and its warnings
+    /// are said under the codes a Cedar partition's are, each naming the policy that drew it,
+    /// and refused where warnings are errors; a partition that does not validate has none here,
+    /// its errors being `validate_bundle`'s.
+    #[test]
+    fn the_validators_warnings_carry_the_codes_a_cedar_partition_reports() {
+        let bundle: std::collections::BTreeMap<String, Vec<u8>> = [
+            (
+                artifacts::ACTION_SCHEMA,
+                include_str!(
+                    "../../permguard-languages/tests/fixtures/dogwood/read-login-not-logout.cedarschema"
+                ),
+            ),
+            (
+                artifacts::EVENT_SCHEMA,
+                include_str!("../../permguard-languages/tests/fixtures/dogwood/pinned.dwschema"),
+            ),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+        .collect();
+        let guarded = permguard_language_core::guard::Guarded(Dogwood);
+        let warned = |policy: &str| {
+            guarded.bundle_warnings(&[("governance/never.dw", policy.as_bytes())], &bundle)
+        };
+
+        // `Read` applies to no `Gateway` principal: a policy that can never apply.
+        let never = "@id(\"never_applies\")\npermit (principal, action == Drupe::Action::\"Read\", \
+                     resource) when { principal is Drupe::Gateway };\n";
+        let found = warned(never);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, "cedar.impossible_policy");
+        assert_eq!(found[0].policy.as_deref(), Some("governance/never.dw"));
+        let refused = permguard_language_core::registry::check_warnings_of(
+            &guarded,
+            true,
+            &[("governance/never.dw", never.as_bytes())],
+            &bundle,
+        )
+        .expect_err("regulated refuses a warning");
+        assert!(
+            refused.contains("[cedar.impossible_policy] policy governance/never.dw"),
+            "{refused}"
+        );
+
+        // A right-to-left override inside a string: Trojan-source text.
+        let bidi = "@id(\"bidi\")\npermit (principal, action == Drupe::Action::\"Read\", resource) \
+                    when { context.input.document == \"doc\u{202e}1\" };\n";
+        let codes: Vec<&str> = warned(bidi).iter().map(|warning| warning.code).collect();
+        assert!(codes.contains(&"cedar.bidi_chars_in_string"), "{codes:?}");
+
+        assert!(warned(POLICY).is_empty(), "a valid set warns of nothing");
+        let typed = "@id(\"typed\")\npermit (principal, action == Drupe::Action::\"Read\", \
+                     resource) when { context.input.document == 1 };\n";
+        assert!(
+            warned(typed).is_empty(),
+            "an invalid set is refused, not warned of"
         );
     }
 

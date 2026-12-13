@@ -88,6 +88,9 @@ pub enum EngineError {
     /// The head statement cannot be signed now and can later: the Host's clock is in anomaly
     /// (WP-2.12), or the ring is not ready yet.
     SigningUnavailable { message: String },
+    /// The store did not answer: nothing was applied by this request, and a retry later is
+    /// reasonable (BUG-0452).
+    StoreUnavailable { detail: String },
     /// The store or the signer failed.
     Internal { detail: String },
 }
@@ -118,6 +121,9 @@ impl std::fmt::Display for EngineError {
             EngineError::SigningUnavailable { message } => {
                 write!(f, "signing is unavailable: {message}")
             }
+            EngineError::StoreUnavailable { detail } => {
+                write!(f, "the ledger store does not answer: {detail}")
+            }
             EngineError::Internal { detail } => write!(f, "internal: {detail}"),
         }
     }
@@ -143,6 +149,7 @@ impl From<StoreError> for EngineError {
             StoreError::Incompatible { found } => EngineError::Internal {
                 detail: format!("the store layout is `{found}`; this build speaks another"),
             },
+            StoreError::Unavailable { detail } => EngineError::StoreUnavailable { detail },
             StoreError::Backend { detail } => EngineError::Internal { detail },
         }
     }
@@ -766,6 +773,11 @@ impl Engine<'_> {
                 Err(StoreError::Backend { detail }) => {
                     Err(Failure::Indeterminate(EngineError::Internal { detail }))
                 }
+                Err(StoreError::Unavailable { detail }) => {
+                    Err(Failure::Indeterminate(EngineError::StoreUnavailable {
+                        detail,
+                    }))
+                }
                 Err(other) => Err(Failure::Refused(other.into())),
             },
         );
@@ -988,13 +1000,25 @@ impl Engine<'_> {
     /// Serve objects of the open pull session the request names, hash-verified on the way out:
     /// only what that negotiation answered missing.
     pub fn fetch(&self, request: &FetchObjectsRequest) -> Result<FetchObjectsResponse> {
+        self.fetch_within(request, None)
+    }
+
+    /// [`Engine::fetch`], the answer's objects within `max_bytes` when given (BUG-0443): the
+    /// longest prefix of the digests asked whose objects fit, each framed as the answer encodes
+    /// it. The session keeps pinning the rest, which the caller asks again. An object that alone
+    /// does not fit is refused, naming its size.
+    pub fn fetch_within(
+        &self,
+        request: &FetchObjectsRequest,
+        max_bytes: Option<usize>,
+    ) -> Result<FetchObjectsResponse> {
         if request.digests.len() as u64 > self.limits.max_batch_objects {
             return Err(invalid(
                 permguard_core::codes::stream::BATCH_REJECTED,
                 "more objects than the advertised batch limit",
             ));
         }
-        let session = {
+        let (session, objects) = {
             let transfers = self.store.transfers()?;
             let mut session =
                 self.session(&transfers, &request.transfer_id, transfer::Direction::Pull)?;
@@ -1008,32 +1032,58 @@ impl Engine<'_> {
                     format!("{digest} is not an object this transfer answered missing"),
                 ));
             }
+            let objects = self.answered(&request.digests, max_bytes)?;
             // What is fetched is fetched: the session pins what is still to come, and ends with
             // the last of it.
-            let asked: BTreeSet<&Digest> = request.digests.iter().collect();
-            session.pins.retain(|digest| !asked.contains(digest));
+            let answered: BTreeSet<&Digest> = request.digests[..objects.len()].iter().collect();
+            session.pins.retain(|digest| !answered.contains(digest));
             if session.pins.is_empty() {
                 transfers.remove(&session.transfer_id)?;
             } else {
                 transfers.put(&session)?;
             }
-            session
+            (session, objects)
         };
-        let mut objects = Vec::with_capacity(request.digests.len());
-        for digest in &request.digests {
+        Ok(FetchObjectsResponse {
+            objects,
+            compression: None,
+            expiry: session.expiry,
+        })
+    }
+
+    /// The objects of `digests`, in order: all of them, or the longest prefix within `max_bytes`.
+    fn answered(&self, digests: &[Digest], max_bytes: Option<usize>) -> Result<Vec<Vec<u8>>> {
+        // What one object adds to an answer besides its bytes: its CBOR byte-string head.
+        const FRAMING: usize = 9;
+        let mut objects = Vec::with_capacity(digests.len());
+        let mut taken = 0usize;
+        for digest in digests {
             let bytes = self
                 .store
                 .get_object(digest)?
                 .ok_or_else(|| EngineError::NotFound {
                     what: format!("object {digest}"),
                 })?;
+            if let Some(bound) = max_bytes {
+                let framed = bytes.len().saturating_add(FRAMING);
+                if taken.saturating_add(framed) > bound {
+                    if objects.is_empty() {
+                        return Err(invalid(
+                            permguard_core::codes::stream::BATCH_REJECTED,
+                            format!(
+                                "object {digest} takes {} bytes, more than one answer carries \
+                                 ({bound})",
+                                bytes.len()
+                            ),
+                        ));
+                    }
+                    break;
+                }
+                taken += framed;
+            }
             objects.push(bytes);
         }
-        Ok(FetchObjectsResponse {
-            objects,
-            compression: None,
-            expiry: session.expiry,
-        })
+        Ok(objects)
     }
 
     // ---- sessions ----
@@ -1616,12 +1666,11 @@ impl Engine<'_> {
                     // The engine's warnings, after its errors: refused under `regulated`, each by
                     // its code, where the push can still be fixed; logged below it by code and
                     // policy, never by the engine's sentence, which can quote policy text.
-                    let schema = permguard_languages::registry::schema_of(plugin, &bundle);
                     let warnings = permguard_languages::registry::check_warnings_of(
                         plugin,
                         self.enabled.refuses_warnings(),
                         &named,
-                        schema,
+                        &bundle,
                     )
                     .map_err(|error| {
                         invalid(
@@ -2071,6 +2120,9 @@ impl Engine<'_> {
     /// The current signed statement for a ref: the cache when it still
     /// matches `(head, counter, ref_digest)`, the authority and the ring in force, a fresh
     /// signature otherwise: a rotation re-signs what it serves.
+    ///
+    /// A fresh signature only for the state this authority signed last, or the state one push
+    /// moved it to: a ref store changed behind the plane is never signed (BUG-0481).
     fn current_statement(
         &self,
         name: &str,
@@ -2080,9 +2132,14 @@ impl Engine<'_> {
         // Served only when it matches the current ref — the cache never
         // becomes a second source of truth.
         let ref_digest = crate::store::ref_digest(state)?;
-        if let Some(cached) = self.store.read_signature(name)?
-            && let Ok(envelope) = permguard_objects::statement::SignedHead::decode(&cached)
-            && let Ok(statement) = envelope.statement_unverified()
+        let last = self.store.read_signature(name)?.and_then(|cached| {
+            let statement = permguard_objects::statement::SignedHead::decode(&cached)
+                .ok()?
+                .statement_unverified()
+                .ok()?;
+            Some((cached, statement))
+        });
+        if let Some((cached, statement)) = &last
             && statement.digest == state.head
             && statement.counter == state.counter
             && statement.ref_digest == ref_digest
@@ -2090,11 +2147,71 @@ impl Engine<'_> {
             && statement.ring_epoch == self.ring.0
             && statement.key_set_digest == self.ring.1
         {
-            return Ok(cached);
+            return Ok(cached.clone());
+        }
+        if let Some((_, signed)) = &last
+            && signed.authority_host_id == self.authority
+            && !self.continues(signed, state, &ref_digest)?
+        {
+            tracing::error!(
+                event.name = "control.ref_unsigned",
+                component = "control-plane",
+                zone = %self.identity.zone_id,
+                ledger = %self.identity.ledger_id,
+                r#ref = name,
+                signed_counter = signed.counter,
+                counter = state.counter,
+                "the ref store holds a state this Control Plane did not sign, and that does not \
+                 continue the one it signed last: it is not signed nor served"
+            );
+            return Err(EngineError::Internal {
+                detail: format!(
+                    "the ref `{name}` holds a state this Control Plane did not sign (counter {}), \
+                     not the one it signed last (counter {}) nor one push past it",
+                    state.counter, signed.counter
+                ),
+            });
         }
         let envelope = signer(&self.statement(name, state)?)?;
-        self.store.write_signature(name, &envelope)?;
+        self.cache_statement(name, state, &envelope);
         Ok(envelope)
+    }
+
+    /// Keeps `envelope`, the statement just signed for `state`, in the ref's statement cache. A
+    /// cache that cannot be written fails neither the push nor the read that signed it: the
+    /// statement is answered, and signed again while the cache lags (BUG-0447). It is said every
+    /// time, since the next push past an unwritten cache leaves the reads of the ref refused (the
+    /// cache names what this plane signed last, BUG-0481), which the plane's readiness reports.
+    fn cache_statement(&self, name: &str, state: &RefState, envelope: &[u8]) {
+        if let Err(error) = self.store.write_signature(name, envelope) {
+            tracing::error!(
+                event.name = "control.statement_uncached",
+                component = "control-plane",
+                zone = %self.identity.zone_id,
+                ledger = %self.identity.ledger_id,
+                r#ref = name,
+                counter = state.counter,
+                error = %error,
+                "the head statement was signed and answered, and could not be kept in the ref's \
+                 statement cache: a second push before it can be leaves the ref's reads refused"
+            );
+        }
+    }
+
+    /// Whether `state` is the state `signed` names, or the one a push moved it to: the counter
+    /// one past, the signed state as its previous, and a head that descends from the signed one.
+    fn continues(
+        &self,
+        signed: &HeadStatement,
+        state: &RefState,
+        ref_digest: &Digest,
+    ) -> Result<bool> {
+        if signed.counter == state.counter {
+            return Ok(signed.ref_digest == *ref_digest && signed.digest == state.head);
+        }
+        Ok(signed.counter.checked_add(1) == Some(state.counter)
+            && state.previous_ref_digest.as_ref() == Some(&signed.ref_digest)
+            && self.is_ancestor(&signed.digest, &state.head)?)
     }
 
     fn sign_and_cache(
@@ -2104,7 +2221,7 @@ impl Engine<'_> {
         signer: HeadSigner<'_>,
     ) -> Result<CommitPushResponse> {
         let envelope = signer(&self.statement(name, state)?)?;
-        self.store.write_signature(name, &envelope)?;
+        self.cache_statement(name, state, &envelope);
         Ok(CommitPushResponse {
             head: state.head.clone(),
             counter: state.counter,

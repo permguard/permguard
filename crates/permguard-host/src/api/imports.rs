@@ -36,7 +36,7 @@ pub struct AcceptImportGaps {
     pub request_id: String,
     /// The ledger the gaps are of: `plane/data/zone/<zone id>/ledger/<ledger id>`.
     pub resource: String,
-    /// The origin Host, 32 hex digits.
+    /// The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
     pub origin: String,
     /// The origin's run, 32 hex digits.
     pub run: String,
@@ -58,6 +58,16 @@ fn invalid(message: impl Into<String>) -> Refusal {
         codes::common::INVALID_ARGUMENT,
         message,
     )
+}
+
+/// The origin Host's id, as `host.membership.import_gap` logs it, its UUID text, or as 32 hex
+/// digits (BUG-0352).
+fn host_id(text: &str) -> Result<[u8; 16], Refusal> {
+    match crate::secrets::parse_uuid(text) {
+        Some(id) => Ok(id),
+        None => id16(text, "origin")
+            .map_err(|_| invalid("`origin` is the Host id: its UUID text, or 32 hex digits")),
+    }
 }
 
 fn id16(text: &str, what: &str) -> Result<[u8; 16], Refusal> {
@@ -105,7 +115,7 @@ impl HostApi {
             .ok_or_else(|| {
                 invalid("`resource` is a Data Plane ledger, `plane/data/zone/<id>/ledger/<id>`")
             })?;
-        let origin = id16(&accept.origin, "origin")?;
+        let origin = host_id(&accept.origin)?;
         let run = id16(&accept.run, "run")?;
         let imports = self.imports.as_ref().ok_or_else(|| {
             Refusal::new(
@@ -139,7 +149,9 @@ impl HostApi {
         };
         let now = self.time.now_secs();
         let principal = admitted.principal.clone();
-        let target = format!("{}/{}/{}", accept.resource, accept.origin, accept.run);
+        // The origin in one form, whichever the operator typed: as `import_gap` logs it.
+        let origin_text = crate::identity::record::uuid_text(&origin);
+        let target = format!("{}/{}/{}", accept.resource, origin_text, accept.run);
         self.transact(
             crate::membership::DOMAIN,
             &admitted.principal,
@@ -169,7 +181,7 @@ impl HostApi {
                     event.name = "host.imports.gap_accepted",
                     component = "host",
                     resource = %accept.resource,
-                    origin = %accept.origin,
+                    origin = %origin_text,
                     run = %accept.run,
                     accepted,
                     reason = %accept.reason,
@@ -321,5 +333,56 @@ mod tests {
                 .open_gaps(&[1; 16], &[5; 16]),
             1
         );
+    }
+
+    /// BUG-0352: the origin is accepted as `host.membership.import_gap` logs it, its UUID text,
+    /// as well as in 32 hex digits; text that is neither is refused.
+    #[tokio::test]
+    async fn the_origin_is_accepted_as_the_import_gap_warning_logs_it() {
+        let held = Arc::new(Held::default());
+        *held.0.lock().expect("lock") = Some(State {
+            membership_id: [3; 16],
+            revision: [2; 32],
+            checkpoint: Vec::new(),
+            verified_at: 1,
+            gaps: vec![gap(4, 1), gap(5, 1)],
+        });
+        let api = facade("imports-origin").with_imports(Arc::clone(&held) as Arc<dyn StreamImport>);
+        let logged = crate::identity::record::uuid_text(&[1; 16]);
+
+        for text in [
+            "01010101-0101-0101-0101-01010101010".to_owned(),
+            "0101010101010101-0101-0101-01010101".to_owned(),
+            format!("{{{logged}}}"),
+        ]
+        .iter()
+        {
+            let mut wrong = accept("w", 4, "mine");
+            wrong.origin.clone_from(text);
+            let refused = api
+                .accept_import_gaps(&admin(), wrong)
+                .await
+                .expect_err("not an origin");
+            assert!(
+                format!("{refused:?}").contains("its UUID text, or 32 hex digits"),
+                "{text}: {refused:?}"
+            );
+        }
+
+        let mut dashed = accept("d1", 4, "history before November is not needed");
+        dashed.origin = logged;
+        let accepted = api
+            .accept_import_gaps(&admin(), dashed)
+            .await
+            .expect("accepted as logged");
+        assert_eq!(accepted.accepted, 1);
+        let accepted = api
+            .accept_import_gaps(&admin(), accept("d2", 5, "origin decommissioned"))
+            .await
+            .expect("accepted in hex");
+        assert_eq!(accepted.accepted, 1);
+        let state = held.0.lock().expect("lock").clone().expect("kept");
+        assert_eq!(state.open_gaps(&[1; 16], &[4; 16]), 0);
+        assert_eq!(state.open_gaps(&[1; 16], &[5; 16]), 0);
     }
 }

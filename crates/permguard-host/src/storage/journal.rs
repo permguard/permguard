@@ -110,10 +110,11 @@
 //!
 //! An append writes one frame and flushes it with `fdatasync` before it returns.
 //!
-//! A failed write or flush is final (WP-1.2). The append fails, the handle refuses every later
-//! append and read ([`StorageError::Poisoned`]) and its [`Readiness`] turns not ready. Before the
-//! error returns, the journal writes and flushes a failure record, [`FAILED`], a view whose body is
-//! the index of the first frame that was not acknowledged and the writer's claim generation.
+//! A failed write or flush is final (WP-1.2), but for a write refused for want of space (see
+//! below). The append fails, the handle refuses every later append and read
+//! ([`StorageError::Poisoned`]) and its [`Readiness`] turns not ready. Before the error returns,
+//! the journal writes and flushes a failure record, [`FAILED`], a view whose body is the index of
+//! the first frame that was not acknowledged and the writer's claim generation.
 //!
 //! Opening the journal again applies the record before anything else is judged, having refused any
 //! segment of a newer format: it removes every segment whose first frame is at or after that
@@ -132,6 +133,20 @@
 //! is the path. After a restart without a record, a frame whose flush failed cannot be told from a
 //! write that crashed before its acknowledgement, and is kept as one.
 //!
+//! # A write refused for want of space
+//!
+//! A write the filesystem refuses for want of space (`ENOSPC`, `EDQUOT`, a full disk on Windows) is
+//! the one failure that is not final (BUG-0430). No flush failed, so the page cache holds nothing
+//! the disk was said to hold: the handle cuts what the write left, truncating the segment where the
+//! frame started and flushing it, and the append fails with the refusal while the handle stays as
+//! it was, ready, its next frame at the same index. A cut that fails gives the handle up as above.
+//! A flush that fails is final whatever its cause, want of space included.
+//!
+//! [`Journal::try_room`] asks whether a frame fits now without appending one: the reservation an
+//! append would make, and as many zeros as the frame written where it would go and cut the same way.
+//! A crash before the cut leaves zeros from a frame's start to the end of the segment, which opening
+//! cuts as a write whose data never landed.
+//!
 //! # Segment roll
 //!
 //! A segment past its size bound rolls at the start of the next append, before that append writes
@@ -139,7 +154,10 @@
 //! header's checksum, flushed, and the directory flushed — a crash point at each step. A roll that
 //! fails, at any step, gives the handle up like a failed append, writing nothing of the frame that
 //! asked for it; every earlier frame was acknowledged after its own flush, so the record names the
-//! next index and cuts only the segment the roll had started.
+//! next index and cuts only the segment the roll had started. A roll whose new segment the
+//! filesystem refuses for want of space, creating it or writing its header, removes that segment
+//! and flushes the directory instead, and the handle stays on the segment it was writing: the next
+//! append rolls again.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -859,9 +877,21 @@ impl Journal {
         if let Err(error) =
             permguard_core::fault::write(&path, bytes.len(), || current.write_all(&bytes))
         {
-            // A failed write gives the handle up like a failed flush (decided for WP-1.2): what
-            // it left is cut when the journal is opened again.
             let failed = io(format!("appending to {}", path.display()))(error);
+            // A write refused for want of space flushed nothing: what it left is cut here, and the
+            // handle stays as it was once the cut is durable (BUG-0430). A segment a roll started
+            // for it stays, holding its header alone, as the next frame's.
+            if failed.is_out_of_space() && self.cut_tail().is_ok() {
+                if let Some(reservation) = reservation {
+                    reservation.land(
+                        if rolls { SEGMENT_HEAD as u64 } else { 0 },
+                        u64::from(rolls),
+                    );
+                }
+                return Err(failed);
+            }
+            // Any other failed write gives the handle up like a failed flush (decided for
+            // WP-1.2): what it left is cut when the journal is opened again.
             return Err(self.give_up(self.next_index, failed));
         }
         point("journal.frame_written");
@@ -880,6 +910,64 @@ impl Journal {
         self.next_index += 1;
         self.current_len += bytes.len() as u64;
         Ok(index)
+    }
+
+    /// Whether a frame of `payload` bytes fits now, appending nothing (BUG-0430): the reservation
+    /// an append would make, and as many zeros as the frame written where it would go and cut
+    /// again. A write refused for want of space is answered as an append's is, the handle left as
+    /// it was; any other failed write, or a cut that fails, gives the handle up.
+    pub fn try_room(&mut self, payload: usize) -> Result<()> {
+        if self.poisoned {
+            return Err(StorageError::Poisoned);
+        }
+        if payload > self.options.max_frame as usize {
+            return Err(StorageError::TooLarge(format!(
+                "a frame of {payload} bytes; this journal takes up to {}",
+                self.options.max_frame
+            )));
+        }
+        let len = FRAME_HEAD + payload + CHECKSUM_LEN;
+        let gated = match &self.scope {
+            Some(_) => None,
+            None => super::gate::scope_for(self.dir.path()),
+        };
+        // Released when it drops: nothing lands.
+        let _reservation = match self.scope.as_ref().or(gated.as_ref()) {
+            Some(scope) => Some(scope.reserve(len as u64, 0)?),
+            None => None,
+        };
+        let name = self.current_name();
+        let path = self.dir.child_path(&name);
+        let zeros = vec![0u8; len];
+        let current = &mut self.current;
+        let what = format!("writing room for a frame to {}", path.display());
+        let written = permguard_core::fault::write(&path, len, || current.write_all(&zeros))
+            .map_err(io(what));
+        point("journal.room_written");
+        match written {
+            Ok(()) => self
+                .cut_tail()
+                .map_err(|failed| self.give_up(self.next_index, failed)),
+            Err(failed) if failed.is_out_of_space() && self.cut_tail().is_ok() => Err(failed),
+            Err(failed) => Err(self.give_up(self.next_index, failed)),
+        }
+    }
+
+    /// Cuts the current segment back to its last acknowledged frame, what a write refused for
+    /// want of space left after it, and flushes the cut.
+    fn cut_tail(&mut self) -> Result<()> {
+        let path = self.dir.child_path(&self.current_name());
+        let current = &mut self.current;
+        current
+            .set_len(self.current_len)
+            .map_err(io(format!("truncating {}", path.display())))?;
+        current
+            .seek(SeekFrom::Start(self.current_len))
+            .map_err(io(format!("truncating {}", path.display())))?;
+        permguard_core::fault::sync(&path, || current.sync_all())
+            .map_err(durability(format!("flushing {}", path.display())))?;
+        point("journal.tail_cut");
+        Ok(())
     }
 
     /// Every frame the journal holds, oldest first: from `BASE` once a prefix was deleted. A handle
@@ -932,10 +1020,26 @@ impl Journal {
     /// flush, so the record names the next index, and opening the journal again removes whatever
     /// segment the roll had started.
     fn roll(&mut self) -> Result<()> {
-        match self.roll_once() {
+        let name = segment_name(self.next_index);
+        match self.roll_once(&name) {
             Ok(()) => Ok(()),
+            // A new segment the filesystem refused for want of space, creating it or writing its
+            // header, flushed nothing: it is removed, and the handle stays on the segment it was
+            // writing, which the next append rolls again (BUG-0430).
+            Err(failed) if failed.is_out_of_space() && self.remove_started(&name).is_ok() => {
+                Err(failed)
+            }
             Err(failed) => Err(self.give_up(self.next_index, failed)),
         }
+    }
+
+    /// Removes the segment `name` a roll refused for want of space started, if it was created,
+    /// and flushes the directory.
+    fn remove_started(&self, name: &str) -> Result<()> {
+        self.dir.unlink(name)?;
+        self.dir.sync()?;
+        point("journal.roll_refused_removed");
+        Ok(())
     }
 
     /// Gives up this handle after `failed`: refuses every later append, turns not ready, and
@@ -974,15 +1078,14 @@ impl Journal {
         self.readiness.clone()
     }
 
-    fn roll_once(&mut self) -> Result<()> {
+    fn roll_once(&mut self, name: &str) -> Result<()> {
         let old = self.dir.child_path(&self.current_name());
         let current = &mut self.current;
         permguard_core::fault::sync(&old, || current.sync_all())
             .map_err(durability(format!("flushing {}", old.display())))?;
         point("journal.roll_old_flushed");
-        let name = segment_name(self.next_index);
-        let file = create_segment(&self.dir, &name)?;
-        self.segments.push((self.next_index, name));
+        let file = create_segment(&self.dir, name)?;
+        self.segments.push((self.next_index, name.to_owned()));
         self.current = file;
         self.current_len = SEGMENT_HEAD as u64;
         Ok(())
@@ -1938,8 +2041,8 @@ mod tests {
         assert_eq!(std::fs::read(&segment).expect("kept"), damaged);
     }
 
-    /// A roll that fails for want of space gives the handle up (decided for WP-1.2); opening the
-    /// journal again removes the segment the roll had started, and appends go on from there.
+    /// A roll that fails gives the handle up (decided for WP-1.2); opening the journal again
+    /// removes the segment the roll had started, and appends go on from there.
     #[test]
     fn a_failed_roll_gives_the_handle_up_and_reopening_removes_what_it_started() {
         let path = scratch("failed-roll");
@@ -1951,14 +2054,14 @@ mod tests {
         let (mut journal, _) = open(&path, options);
         assert_eq!(journal.append(1, &[1u8; 40]).expect("appended"), 0);
         {
-            let _full = permguard_core::fault::inject(
+            let _failing = permguard_core::fault::inject(
                 path.join(segment_name(1)),
-                permguard_core::fault::Fault::DiskFull { remaining_bytes: 0 },
+                permguard_core::fault::Fault::WriteFails,
             );
             assert!(matches!(
                 journal
                     .append(1, &[2u8; 40])
-                    .expect_err("no space for the roll"),
+                    .expect_err("the roll's header write failed"),
                 StorageError::Io { .. }
             ));
         }
@@ -1977,8 +2080,46 @@ mod tests {
         assert_eq!(journal.append(1, &[3u8; 40]).expect("rolled now"), 1);
     }
 
-    /// A write that fails gives the handle up, and what it left is cut when the journal opens
-    /// again. The debris is put there by hand: the fault shim's disk-full writes nothing.
+    /// BUG-0430: a roll whose new segment the filesystem refuses for want of space removes it and
+    /// keeps the handle on the segment it was writing; once there is room the next append rolls.
+    #[test]
+    fn a_roll_refused_for_want_of_space_keeps_the_handle() {
+        let path = scratch("refused-roll");
+        let options = Options {
+            max_frame: 1024,
+            segment_bytes: 100,
+            ..Options::default()
+        };
+        let (mut journal, _) = open(&path, options);
+        assert_eq!(journal.append(1, &[1u8; 40]).expect("appended"), 0);
+        {
+            let _full = permguard_core::fault::inject(
+                path.join(segment_name(1)),
+                permguard_core::fault::Fault::DiskFull { remaining_bytes: 0 },
+            );
+            let refused = journal
+                .append(1, &[2u8; 40])
+                .expect_err("no space for the roll");
+            assert!(refused.is_out_of_space(), "{refused}");
+            assert!(
+                !path.join(segment_name(1)).exists(),
+                "the started segment is removed at once"
+            );
+            assert!(journal.readiness().is_ready(), "the handle is kept");
+            assert_eq!(payloads(&journal), [vec![1u8; 40]]);
+        }
+        assert!(!path.join(FAILED).exists(), "nothing to recover");
+        assert_eq!(journal.append(1, &[3u8; 40]).expect("rolled now"), 1);
+        assert_eq!(journal.segments(), [segment_name(0), segment_name(1)]);
+        drop(journal);
+        let (journal, recovery) = open(&path, options);
+        assert_eq!(recovery, Recovery::default(), "nothing to repair");
+        assert_eq!(payloads(&journal), [vec![1u8; 40], vec![3u8; 40]]);
+    }
+
+    /// A write that fails for another reason than want of space gives the handle up, and what it
+    /// left is cut when the journal opens again. The debris is put there by hand: the fault shim's
+    /// failed write writes nothing.
     #[test]
     fn a_failed_write_gives_the_handle_up_and_its_debris_is_cut() {
         let path = scratch("partial-write");
@@ -1989,9 +2130,9 @@ mod tests {
             .write_all(&[0xab; 500])
             .expect("debris of a write that failed part-way");
         {
-            let _full = permguard_core::fault::inject(
+            let _failing = permguard_core::fault::inject(
                 path.join(segment_name(0)),
-                permguard_core::fault::Fault::DiskFull { remaining_bytes: 0 },
+                permguard_core::fault::Fault::WriteFails,
             );
             assert!(journal.append(1, b"two").is_err());
         }
@@ -2003,6 +2144,108 @@ mod tests {
         let (mut journal, _) = open(&path, Options::default());
         assert_eq!(payloads(&journal), [b"one".to_vec()]);
         assert_eq!(journal.append(1, b"three").expect("appended"), 1);
+    }
+
+    /// BUG-0430: a write the filesystem refuses for want of space is cut in the handle, which
+    /// stays ready, records no failure and gives the next frame the index the refused one would
+    /// have had. The debris of a write that failed part-way is put there by hand.
+    #[test]
+    fn a_write_refused_for_want_of_space_is_cut_and_keeps_the_handle() {
+        let path = scratch("refused-write");
+        let (mut journal, _) = open(&path, Options::default());
+        journal.append(1, b"one").expect("appended");
+        let acknowledged = std::fs::metadata(path.join(segment_name(0)))
+            .expect("the segment")
+            .len();
+        journal
+            .current
+            .write_all(&[0xab; 500])
+            .expect("debris of a write that failed part-way");
+        {
+            let _full = permguard_core::fault::inject(
+                path.join(segment_name(0)),
+                permguard_core::fault::Fault::DiskFull { remaining_bytes: 0 },
+            );
+            let refused = journal.append(1, b"two").expect_err("no space");
+            assert!(refused.is_out_of_space(), "{refused}");
+            assert!(matches!(refused, StorageError::Io { .. }));
+        }
+        assert_eq!(
+            std::fs::metadata(path.join(segment_name(0)))
+                .expect("the segment")
+                .len(),
+            acknowledged,
+            "the debris is cut at once"
+        );
+        assert!(journal.readiness().is_ready(), "the handle is kept");
+        assert!(!path.join(FAILED).exists(), "nothing to recover");
+        assert_eq!(journal.append(1, b"three").expect("appended"), 1);
+        assert_eq!(payloads(&journal), [b"one".to_vec(), b"three".to_vec()]);
+        drop(journal);
+        let (journal, recovery) = open(&path, Options::default());
+        assert_eq!(recovery, Recovery::default(), "nothing to repair");
+        assert_eq!(payloads(&journal), [b"one".to_vec(), b"three".to_vec()]);
+    }
+
+    /// BUG-0430: a write refused for want of space whose cut cannot be flushed gives the handle up
+    /// as any failed write does, and the journal opened again holds the acknowledged frames.
+    #[test]
+    fn a_refused_write_whose_cut_fails_gives_the_handle_up() {
+        let path = scratch("refused-cut-fails");
+        let (mut journal, _) = open(&path, Options::default());
+        journal.append(1, b"one").expect("appended");
+        {
+            let segment = path.join(segment_name(0));
+            let _full = permguard_core::fault::inject(
+                &segment,
+                permguard_core::fault::Fault::DiskFull { remaining_bytes: 0 },
+            );
+            let _fsync = exact_fsync(&segment);
+            assert!(journal.append(1, b"two").is_err());
+        }
+        assert!(!journal.readiness().is_ready());
+        assert!(matches!(
+            journal.append(1, b"three"),
+            Err(StorageError::Poisoned)
+        ));
+        assert!(path.join(FAILED).exists(), "the failure is recorded");
+        drop(journal);
+        let (journal, recovery) = open(&path, Options::default());
+        assert_eq!(recovery.cut_from, Some(1));
+        assert_eq!(payloads(&journal), [b"one".to_vec()]);
+    }
+
+    /// BUG-0430: asking for a frame's room appends nothing: refused while there is none, the
+    /// handle kept, and answered once there is, the segment as long as before either way.
+    #[test]
+    fn room_for_a_frame_is_tried_without_appending() {
+        let path = scratch("room");
+        let (mut journal, _) = open(&path, Options::default());
+        journal.append(1, b"one").expect("appended");
+        let segment = path.join(segment_name(0));
+        let length = || std::fs::metadata(&segment).expect("the segment").len();
+        let before = length();
+        {
+            let _full = permguard_core::fault::inject(
+                &segment,
+                permguard_core::fault::Fault::DiskFull {
+                    remaining_bytes: 100,
+                },
+            );
+            let refused = journal.try_room(200).expect_err("no room for it");
+            assert!(refused.is_out_of_space(), "{refused}");
+            journal.try_room(10).expect("room for a smaller one");
+        }
+        assert_eq!(length(), before, "nothing stays written");
+        assert!(journal.readiness().is_ready());
+        journal.try_room(200).expect("room again");
+        assert_eq!(length(), before);
+        assert!(matches!(
+            journal.try_room(DEFAULT_MAX_FRAME as usize + 1),
+            Err(StorageError::TooLarge(_))
+        ));
+        assert_eq!(journal.append(1, b"two").expect("appended"), 1);
+        assert_eq!(payloads(&journal), [b"one".to_vec(), b"two".to_vec()]);
     }
 
     #[test]

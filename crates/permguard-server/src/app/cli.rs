@@ -186,8 +186,13 @@ impl App {
                 what: KeysCommand::Export { directory },
             }) => self.export_keys(directory, out),
             Action::Named(Command::Streams {
-                what: StreamsCommand::Verify { directory, keys },
-            }) => verify_streams(directory, keys, out),
+                what:
+                    StreamsCommand::Verify {
+                        directory,
+                        keys,
+                        run_keys,
+                    },
+            }) => verify_streams(directory, keys, run_keys.as_deref(), out),
             Action::Named(Command::Volume {
                 what:
                     VolumeCommand::Claim {
@@ -314,9 +319,15 @@ fn acts_on_a_volume(action: &Action) -> Option<&'static str> {
     }
 }
 
-/// `streams verify <dir> --keys <file>` (WP-5.7c): the report, and a [`NegativeCheck`] when a
-/// check found an alteration.
-fn verify_streams(directory: &Path, keys: &Path, out: &mut dyn Write) -> Result<()> {
+/// `streams verify <dir> --keys <file> [--run-keys <file>]` (WP-5.7c): the report, and a
+/// [`NegativeCheck`] when a check found an alteration. The run statements are verified under the
+/// `host.operations` keys when given (BUG-0116).
+fn verify_streams(
+    directory: &Path,
+    keys: &Path,
+    run_keys: Option<&Path>,
+    out: &mut dyn Write,
+) -> Result<()> {
     let descriptors = [
         permguard_decisions::stream::descriptor(),
         permguard_events::stream::descriptor(),
@@ -332,9 +343,28 @@ fn verify_streams(directory: &Path, keys: &Path, out: &mut dyn Write) -> Result<
     let keys = permguard_stream::engine::verify::Keys::from_document(&text, descriptors[0].ring)
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("reading the keys in {}", keys.display()))?;
-    let report = permguard_stream::engine::verify::verify_directory(directory, &keys, &descriptors)
-        .map_err(|error| anyhow::anyhow!("{error}"))
-        .with_context(|| format!("checking the stream in {}", directory.display()))?;
+    let run_keys = match run_keys {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading the run keys in {}", path.display()))?;
+            permguard_stream::engine::verify::Keys::from_document(
+                &text,
+                permguard_host::keys::ring::HOST_OPERATIONS,
+            )
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("reading the run keys in {}", path.display()))?
+            .keys
+        }
+        None => Vec::new(),
+    };
+    let report = permguard_stream::engine::verify::verify_directory_under(
+        directory,
+        &keys,
+        &run_keys,
+        &descriptors,
+    )
+    .map_err(|error| anyhow::anyhow!("{error}"))
+    .with_context(|| format!("checking the stream in {}", directory.display()))?;
     writeln!(out, "{}", report.render()).context("writing the result")?;
     if !report.sound() {
         return Err(anyhow::Error::new(crate::command::NegativeCheck(format!(
@@ -439,16 +469,30 @@ fn verify_volume(
         &mut Budget::unbounded(),
     )
     .with_context(|| format!("verifying the volume at {}", root.display()))?;
+    // Every entry is its owner's alone too (TS-5): what a start's hardening reports, a mode or an
+    // access list others can reach, a link, a foreign file kind, judged offline (BUG-0324). Who
+    // owns an entry is not judged here: the operator may verify as another user than the
+    // server's, root included.
+    let private = permguard_host::storage::private::inspect_access(root)
+        .with_context(|| format!("verifying the volume at {} is private", root.display()))?;
     for finding in &report.findings {
         writeln!(out, "{}: {}", finding.path.display(), finding.what)
             .context("writing a finding")?;
     }
+    for finding in &private.findings {
+        writeln!(out, "{finding}").context("writing a finding")?;
+    }
+    if private.more > 0 {
+        writeln!(out, "and {} more entries of the volume", private.more)
+            .context("writing a finding")?;
+    }
+    let exposed = private.findings.len() as u64 + private.more;
     writeln!(
         out,
         "{} files and {} bytes checked, {} findings",
         report.files_checked,
         report.bytes_read,
-        report.findings.len()
+        report.findings.len() as u64 + exposed
     )
     .context("writing the result")?;
     if !report.findings.is_empty() {
@@ -456,6 +500,13 @@ fn verify_volume(
             "the volume at {} holds {} damaged files; nothing was repaired",
             root.display(),
             report.findings.len()
+        );
+    }
+    if exposed > 0 {
+        bail!(
+            "the volume at {} holds {exposed} entries that are not its owner's alone; nothing \
+             was changed",
+            root.display()
         );
     }
 

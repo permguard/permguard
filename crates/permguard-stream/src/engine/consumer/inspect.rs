@@ -159,17 +159,33 @@ impl<C: RecordCodec> Inspect for Consumer<C> {
     }
 }
 
-/// The batch files in `dir`, `(first, last, name)` by first sequence.
-fn batch_files(run: &dyn super::store::RunFiles) -> Result<Vec<(u64, u64, String)>, StreamError> {
+/// The batch files of `run` covering any of `seqs`, `(first, last, name)` by first sequence: the
+/// run's batch names listed once, and only those within the sequences' span kept and sorted, so
+/// a lookup costs one listing however many batches it answers (BUG-0413).
+fn covering(
+    run: &dyn super::store::RunFiles,
+    seqs: &[u64],
+) -> Result<Vec<(u64, u64, String)>, StreamError> {
+    let mut wanted = seqs.to_vec();
+    wanted.sort_unstable();
+    let (Some(&low), Some(&high)) = (wanted.first(), wanted.last()) else {
+        return Ok(Vec::new());
+    };
     let mut found: Vec<(u64, u64, String)> = run
         .names(super::BATCHES)?
         .into_iter()
         .filter_map(|name| {
             let (first, last) = name.strip_suffix(".jws")?.split_once('-')?;
-            Some((first.parse().ok()?, last.parse().ok()?, name))
+            let (first, last): (u64, u64) = (first.parse().ok()?, last.parse().ok()?);
+            (first <= high && last >= low).then_some((first, last, name))
         })
         .collect();
     found.sort();
+    found.retain(|(first, last, _)| {
+        wanted
+            .get(wanted.partition_point(|seq| seq < first))
+            .is_some_and(|seq| seq <= last)
+    });
     Ok(found)
 }
 
@@ -257,14 +273,36 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
         let Some(dir) = self.peek(&key, run).map_err(wrap)? else {
             return Ok(None);
         };
-        let Some((_, _, name)) = batch_files(dir.as_ref())
+        let Some((_, _, name)) = covering(dir.as_ref(), &[seq])
             .map_err(wrap)?
             .into_iter()
-            .find(|(first, last, _)| (*first..=*last).contains(&seq))
+            .next()
         else {
             return Ok(None);
         };
         dir.read(super::BATCHES, &name).map_err(wrap)
+    }
+
+    fn batches(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<Vec<u8>>, String> {
+        let key = self.descriptor.key(resource, *producer).map_err(wrap)?;
+        let Some(dir) = self.peek(&key, run).map_err(wrap)? else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for (_, _, name) in covering(dir.as_ref(), seqs).map_err(wrap)? {
+            // A file pruned since the listing covers nothing any more: the caller finds the
+            // sequence uncovered and says so.
+            if let Some(bytes) = dir.read(super::BATCHES, &name).map_err(wrap)? {
+                found.push(bytes);
+            }
+        }
+        Ok(found)
     }
 
     fn statement(

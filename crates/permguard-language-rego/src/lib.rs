@@ -520,5 +520,17 @@ allow if {
         // more `]`, never a POSIX class.
         assert!(!admits("^[[:alpha:]]+$", "abc"));
         assert!(admits("^[[:alpha:]]+$", "a]"));
+        // BUG-0397, since jsonschema 0.61 (release 0.1.35): `.` matches no ECMA-262 line
+        // terminator, `\n`, `\r`, U+2028 or U+2029, even under `(?s)`; `[\s\S]` matches any.
+        for terminator in ["\n", "\r", "\u{2028}", "\u{2029}"] {
+            let value = format!("drop{terminator}table");
+            assert!(!admits("^drop.table$", &value));
+            assert!(!admits("(?s)^drop.table$", &value));
+            assert!(admits("^drop[\\s\\S]table$", &value));
+            assert!(!admits("^.{1,64}$", &format!("report{terminator}")));
+        }
+        // An inline flag ends with its group.
+        assert!(admits("^(?:(?i)a)b$", "Ab"));
+        assert!(!admits("^(?:(?i)a)b$", "AB"));
     }
 }

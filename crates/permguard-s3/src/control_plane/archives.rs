@@ -127,6 +127,20 @@ impl ArchiveStore for PostgresArchives {
         self.unit(|unit| Ok(kept(unit, zone, Some(request_id))?.pop()))
     }
 
+    fn zones_keeping(&self, request_id: &str) -> Result<Vec<String>, ArchiveError> {
+        self.unit(|unit| {
+            Ok(unit
+                .query(
+                    "SELECT DISTINCT zone FROM permguard_archives WHERE request_id = $1
+                     ORDER BY zone",
+                    &[&request_id],
+                )?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+    }
+
     fn keep(
         &self,
         zone: &str,

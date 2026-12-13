@@ -23,8 +23,9 @@ pub struct Deployment {
     /// Whether an import of a volume began on the database and did not complete: no start
     /// serves it, and the database is emptied before the import runs again.
     pub importing: bool,
-    /// Whether this call minted it: the database held none before (iteration 05, WP-37.4).
-    pub minted: bool,
+    /// Whether it has claimed a bucket prefix, or was kept from a build before prefixes were
+    /// claimed: a deployment that has not is new, and adopts no objects it finds (BUG-0483).
+    pub claimed: bool,
 }
 
 fn id_of(held: Vec<u8>) -> Result<[u8; 16], DbError> {
@@ -36,19 +37,34 @@ fn id_of(held: Vec<u8>) -> Result<[u8; 16], DbError> {
 /// callers that find none together, on any instance, one writes it and every caller is answered
 /// it.
 pub fn home(database: &Database) -> Result<Deployment, DbError> {
-    let (held, importing, minted): (Vec<u8>, bool, bool) = database.write(|unit| {
-        let minted = unit.execute(
+    let (held, importing, claimed): (Vec<u8>, bool, bool) = database.write(|unit| {
+        unit.execute(
             "INSERT INTO permguard_deployment (id) VALUES (uuid_send(gen_random_uuid()))
              ON CONFLICT (only_one) DO NOTHING",
             &[],
-        )? == 1;
-        let row = unit.query_one("SELECT id, importing FROM permguard_deployment", &[])?;
-        Ok((row.get(0), row.get(1), minted))
+        )?;
+        let row = unit.query_one(
+            "SELECT id, importing, claimed FROM permguard_deployment",
+            &[],
+        )?;
+        Ok((row.get(0), row.get(1), row.get(2)))
     })?;
     Ok(Deployment {
         id: id_of(held)?,
         importing,
-        minted,
+        claimed,
+    })
+}
+
+/// Records that the deployment claimed its bucket prefix: from here, objects found on it with no
+/// `deployment` object are its own, adopted (BUG-0483).
+pub fn record_claim(database: &Database) -> Result<(), DbError> {
+    database.write(|unit| {
+        unit.execute(
+            "UPDATE permguard_deployment SET claimed = true WHERE NOT claimed",
+            &[],
+        )
+        .map(|_| ())
     })
 }
 
@@ -96,9 +112,15 @@ mod tests {
         let database = cases.next();
         let first = home(&database).expect("minted");
         assert!(!first.importing);
-        assert!(first.minted, "the first call mints it");
+        assert!(
+            !first.claimed,
+            "a deployment minted now has claimed no prefix"
+        );
+        assert_eq!(home(&database).expect("read"), first);
+        // Its claim recorded, every later read has it.
+        record_claim(&database).expect("recorded");
         let read = Deployment {
-            minted: false,
+            claimed: true,
             ..first
         };
         assert_eq!(home(&database).expect("read"), read);
@@ -106,6 +128,46 @@ mod tests {
         assert!(!begin_import(&database, &first.id).expect("answered"));
         assert!(!complete_import(&database, &first.id).expect("answered"));
         assert_eq!(home(&database).expect("read"), read);
+    }
+
+    /// BUG-0483: a deployment kept from a build before the claim was recorded has claimed its
+    /// prefix, as it served on it; one minted after has not.
+    #[test]
+    fn a_deployment_kept_from_a_build_before_has_claimed_its_prefix_on_postgresql() {
+        let Some(server) =
+            server("a_deployment_kept_from_a_build_before_has_claimed_its_prefix_on_postgresql")
+        else {
+            return;
+        };
+        let scratch = crate::testing::scratch_with(&server, 2, false);
+        let database = &scratch.database;
+        database
+            .write(crate::schema::version)
+            .expect("the schema's table");
+        let before = crate::schema::MIGRATIONS
+            .iter()
+            .take_while(|migration| migration.name != "the deployment's claim");
+        for migration in before {
+            database
+                .write(|unit| {
+                    unit.batch_execute(migration.statements)?;
+                    unit.execute(
+                        "INSERT INTO permguard_schema (version, name) VALUES ($1, $2)",
+                        &[&migration.version, &migration.name],
+                    )
+                })
+                .expect("applied");
+        }
+        database
+            .write(|unit| {
+                unit.execute(
+                    "INSERT INTO permguard_deployment (id) VALUES ($1)",
+                    &[&[3_u8; 16].as_slice()],
+                )
+            })
+            .expect("a deployment of a build before");
+        crate::schema::migrate(database).expect("migrated");
+        assert!(home(database).expect("read").claimed);
     }
 
     /// An import is under way from its beginning to its completion, and the deployment is the
@@ -124,7 +186,7 @@ mod tests {
             Deployment {
                 id: [7; 16],
                 importing: true,
-                minted: false
+                claimed: false
             }
         );
         assert!(!complete_import(&database, &[8; 16]).expect("answered"));
@@ -135,7 +197,7 @@ mod tests {
             Deployment {
                 id: [7; 16],
                 importing: false,
-                minted: false
+                claimed: false
             }
         );
     }

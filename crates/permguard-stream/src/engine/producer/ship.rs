@@ -37,6 +37,10 @@ use permguard_core::codes;
 use permguard_host::composition::{self, Shipment, StreamShipping, Subscribed};
 use permguard_host::membership::local::LOCAL_MEMBERSHIP;
 use permguard_host::storage::Dir;
+// What a ship message carries beside its batch's records: the envelope, the signature, the
+// framing; the statement is counted on its own. The Host's, which a ship task's floor counts too
+// (BUG-0441).
+use permguard_host::membership::shipping::SHIP_OVERHEAD_BYTES;
 use permguard_host::storage::format;
 use permguard_host::storage::write::{read_view, replace_view};
 use permguard_objects::cbor::Value;
@@ -57,9 +61,6 @@ pub const MAX_SUBSCRIPTION_BYTES: usize = 64 * 1024;
 /// G4): five minutes after a coordinator recovers is not seconds of freshness.
 const BACKOFF_BASE_MS: u64 = 100;
 const BACKOFF_CAP_MS: u64 = 30_000;
-/// What a ship message carries beside its batch's records: the envelope, the signature, the
-/// framing; the statement is counted on its own.
-const SHIP_OVERHEAD_BYTES: usize = 4096;
 
 /// Where a subscription stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -467,6 +468,9 @@ pub(super) fn acknowledged_by(
 const CARRY: &str = "CARRY";
 /// The runs a stream carried into a fenced successor (BUG-0115): `{1 [run]}`.
 const CARRIED: &str = "CARRIED";
+/// The runs a `dr` restore ended (BUG-0410): `{1 [run]}`. A coordinator may hold more of one
+/// than the snapshot kept, which is what the restore's rollover is for.
+const RESTORE_ENDED: &str = "RESTORE_ENDED";
 /// How many records a carry reads at a time.
 const CARRY_PAGE: usize = 256;
 
@@ -487,28 +491,43 @@ fn decode_carry(bytes: &[u8]) -> Result<([u8; 16], u64, u64), StreamError> {
     Ok((run, through, done.min(through)))
 }
 
-fn encode_carried(runs: &[[u8; 16]]) -> Result<Vec<u8>, StreamError> {
+fn encode_runs(runs: &[[u8; 16]]) -> Result<Vec<u8>, StreamError> {
     encode(vec![(
         1,
         Value::Array(runs.iter().map(|run| Value::Bytes(run.to_vec())).collect()),
     )])
 }
 
-/// The runs `dir`'s stream carried into a fenced successor (BUG-0115).
-pub(super) fn carried_runs(dir: &Dir) -> Result<Vec<[u8; 16]>, StreamError> {
-    let Some(bytes) = read_view(dir, CARRIED, format::VIEW)? else {
+/// The runs the view `name` of `dir`'s stream lists, `what` naming them in an error.
+fn runs_view(dir: &Dir, name: &str, what: &'static str) -> Result<Vec<[u8; 16]>, StreamError> {
+    let Some(bytes) = read_view(dir, name, format::VIEW)? else {
         return Ok(Vec::new());
     };
-    let mut map = Map::read(&bytes, "a stream's carried runs")?;
+    let mut map = Map::read(&bytes, what)?;
     let mut runs = Vec::new();
     for value in map.array(1)? {
         let Value::Bytes(bytes) = value else {
-            return Err(StreamError::Invalid("a carried run is 16 bytes".to_owned()));
+            return Err(StreamError::Invalid(format!("{what}: a run is 16 bytes")));
         };
-        runs.push(super::super::codec::fixed(bytes, "a carried run")?);
+        runs.push(super::super::codec::fixed(bytes, what)?);
     }
     map.finish()?;
     Ok(runs)
+}
+
+/// The runs `dir`'s stream carried into a fenced successor (BUG-0115).
+pub(super) fn carried_runs(dir: &Dir) -> Result<Vec<[u8; 16]>, StreamError> {
+    runs_view(dir, CARRIED, "a stream's carried runs")
+}
+
+/// Names `run` of `dir`'s stream as ended by a `dr` restore (BUG-0410), before it is rolled over.
+pub(super) fn note_restore_ended(dir: &Dir, run: [u8; 16]) -> Result<(), StreamError> {
+    let mut ended = runs_view(dir, RESTORE_ENDED, "a stream's runs a restore ended")?;
+    if !ended.contains(&run) {
+        ended.push(run);
+        replace_view(dir, RESTORE_ENDED, format::VIEW, &encode_runs(&ended)?)?;
+    }
+    Ok(())
 }
 
 /// Whether a subscription of `membership_id` reads a run fenced by `fence` (DEC-0034 option A):
@@ -570,14 +589,14 @@ fn unacknowledged_bytes(
 /// The longest hold-off after `deferrals` earlier deferrals in a row, in milliseconds: 100 ms,
 /// doubled each time, capped at 30 s. The hold-off itself is drawn in `[0, ceiling]` (full
 /// jitter).
-fn backoff_ceiling(deferrals: u32) -> u64 {
+pub(super) fn backoff_ceiling(deferrals: u32) -> u64 {
     BACKOFF_BASE_MS
         .saturating_mul(1u64.checked_shl(deferrals).unwrap_or(u64::MAX))
         .min(BACKOFF_CAP_MS)
 }
 
 /// Uniform in `[0, n]`, from the OS random source; 0 when it refuses.
-fn jitter(n: u64) -> u64 {
+pub(super) fn jitter(n: u64) -> u64 {
     use ring::rand::SecureRandom as _;
     let mut bytes = [0u8; 8];
     if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
@@ -643,22 +662,37 @@ impl<C: RecordCodec> Producer<C> {
             }
         };
         if stale {
-            // The open run no membership fenced, with records, when the Plane can rewrite them and
-            // no local task reads them already: carried into the run this subscription fences, so
-            // what was recorded before the first membership reaches its coordinator (BUG-0115).
+            // The open run no membership fenced, unfenced or fenced by the local task, with
+            // records, when the Plane can rewrite them: carried into the run this subscription
+            // fences, so what was recorded before the first membership reaches its coordinator
+            // (BUG-0115). A Host running both Planes carries too: its local task reads the
+            // original and the copy, and its Control Plane reads the original alone, as each copy
+            // names it (BUG-0398). A run the local task rolls over itself, as the first
+            // subscription of the stream, is not carried: no coordinator waits for it. One carry
+            // at a time: one still pending is finished first, below, and this run is stated.
             let carry = {
                 let writer = physical.writer();
-                let local = subscriptions_held(&writer.dir)?
-                    .iter()
-                    .any(|held| held.membership_id == LOCAL_MEMBERSHIP);
                 writer
                     .run
                     .as_ref()
                     .filter(|run| {
-                        !run.ended && run.statement.fence.is_none() && run.last_seq > 0 && !local
+                        !run.ended
+                            && run.last_seq > 0
+                            && subscribed.membership_id != LOCAL_MEMBERSHIP
+                            && run
+                                .statement
+                                .fence
+                                .as_ref()
+                                .is_none_or(|fence| fence.membership_id == LOCAL_MEMBERSHIP)
                     })
                     .map(|run| (run.statement.run_id, run.last_seq))
                     .filter(|_| self.carrier().is_some())
+                    .map(|carry| {
+                        read_view(&writer.dir, CARRY, format::VIEW)
+                            .map(|pending| pending.is_none().then_some(carry))
+                    })
+                    .transpose()?
+                    .flatten()
             };
             if let Some((run, through)) = carry {
                 let writer = physical.writer();
@@ -736,6 +770,7 @@ impl<C: RecordCodec> Producer<C> {
                             seq: position.seq,
                             prev: position.prev,
                         },
+                        composition::CarriedFrom { run_id: run, seq },
                     )?])
                 })?;
                 done = seq;
@@ -752,12 +787,7 @@ impl<C: RecordCodec> Producer<C> {
         let mut carried = carried_runs(&writer.dir)?;
         if !carried.contains(&run) {
             carried.push(run);
-            replace_view(
-                &writer.dir,
-                CARRIED,
-                format::VIEW,
-                &encode_carried(&carried)?,
-            )?;
+            replace_view(&writer.dir, CARRIED, format::VIEW, &encode_runs(&carried)?)?;
         }
         writer.dir.unlink(CARRY)?;
         drop(writer);
@@ -798,7 +828,7 @@ impl<C: RecordCodec> Producer<C> {
     /// stream; fenced by the local task, read only by this Host's own Control Plane; or fenced by
     /// a membership that ended (BUG-0105, DEC-0010 answer 3). Its batches name the fence they were
     /// sealed under, which no other membership's coordinator takes, so the loss is said, with its
-    /// count, rather than left silent.
+    /// count, rather than left silent: at WARN, and on health while the process runs (BUG-0115).
     fn state_unshipped(
         &self,
         physical: &Physical,
@@ -831,13 +861,25 @@ impl<C: RecordCodec> Producer<C> {
                 }
                 Some(_) => continue,
             };
-            if !self
-                .stated
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(*run)
             {
-                continue;
+                let mut stated = self.stated.lock().unwrap_or_else(PoisonError::into_inner);
+                if stated.contains_key(run) {
+                    continue;
+                }
+                stated.insert(
+                    *run,
+                    composition::RefusedShipping {
+                        membership_id: subscribed.membership_id,
+                        stream: self.stream_name(),
+                        resource: physical.key.resource.clone(),
+                        task_id: subscribed.task_id.to_owned(),
+                        state: format!(
+                            "{last} record(s) of run {} are not shipped to this membership's \
+                             coordinator: {reason}",
+                            hex(run)
+                        ),
+                    },
+                );
             }
             tracing::warn!(
                 event.name = "host.stream.run_unshipped",
@@ -917,7 +959,7 @@ impl<C: RecordCodec> Producer<C> {
 
     /// The monotonic clock a backoff is measured on, in milliseconds.
     fn monotonic_ms(&self) -> u64 {
-        u64::try_from(self.context.time.elapsed().as_millis()).unwrap_or(u64::MAX)
+        super::monotonic_ms(&self.context)
     }
 
     /// Holds `subscribed` off `resource` until the wall-clock second `until`, as a deferral would:
@@ -991,6 +1033,15 @@ impl<C: RecordCodec> Producer<C> {
         use permguard_host::composition::PressureMeasure;
         let signer = self.signer_ring()?;
         let physical = self.physical(resource)?;
+        // A stream a failed write stopped records nothing: not a pressure that ends with an
+        // acknowledgement, a measure that fails, which a Plane refuses its records and holds its
+        // readiness on. One refused for want of space is retried here when due, so the measure a
+        // Plane takes on its cadence is what resumes it once there is room again (BUG-0430).
+        if let Some(failed) = physical.stopped(&self.context) {
+            return Err(StreamError::Invalid(format!(
+                "the stream stopped: {failed}"
+            )));
+        }
         let runs = physical.runs(signer, &self.descriptor)?;
         // What the measure needs of the writer, taken under its lock and released before the
         // journal is read: a measure never stalls the flushes behind it (WP-6.1, after the
@@ -1110,7 +1161,8 @@ impl<C: RecordCodec> Producer<C> {
         self.physical(&resource)
     }
 
-    /// The batch file holding `seq` of `run`, sealing the next when none does yet.
+    /// The batch file holding `seq` of `run`, sealing the next when none does yet, of at most
+    /// `max_records` records.
     fn batch_holding(
         &self,
         physical: &Physical,
@@ -1118,6 +1170,7 @@ impl<C: RecordCodec> Producer<C> {
         run: [u8; 16],
         seq: u64,
         max_record_bytes: usize,
+        max_records: u64,
     ) -> Result<Option<Vec<u8>>, StreamError> {
         let resource =
             Resource::parse(resource).map_err(|error| StreamError::Invalid(error.to_string()))?;
@@ -1141,11 +1194,7 @@ impl<C: RecordCodec> Producer<C> {
                     hex(&run)
                 )));
             }
-            match self.seal_within(
-                &resource,
-                u64::from(self.descriptor.max_batch_records),
-                max_record_bytes,
-            )? {
+            match self.seal_within(&resource, max_records, max_record_bytes)? {
                 super::Sealing::Sealed { .. } => continue,
                 super::Sealing::Nothing | super::Sealing::AwaitingCutover { .. } => {
                     return Ok(None);
@@ -1309,16 +1358,22 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             if subscription.state != SubscriptionState::Active {
                 continue;
             }
-            let elsewhere = runs
-                .iter()
-                .filter(|(_, fence, ..)| reads_run(subscribed.membership_id, *fence))
-                .any(|(run, _, last, _)| {
-                    subscription.acked(run) >= *last
-                        && *last > 0
-                        && subscription.boot(run).is_some_and(|before| before != boot)
-                });
-            if elsewhere {
-                found.push(physical.key.resource.clone());
+            // Only a run `next` can probe, with a batch it still retains: one whose batches are
+            // gone is never probed, its incarnation never updated, and it would be named at
+            // every pass (BUG-0476).
+            for (run, _, last, _) in runs.iter().filter(|(run, fence, last, _)| {
+                reads_run(subscribed.membership_id, *fence)
+                    && subscription.acked(run) >= *last
+                    && *last > 0
+                    && subscription.boot(run).is_some_and(|before| before != boot)
+            }) {
+                if retained_holding(&physical, run, subscription.acked(run).min(*last))
+                    .map_err(wrap)?
+                    .is_some()
+                {
+                    found.push(physical.key.resource.clone());
+                    break;
+                }
             }
         }
         Ok(found)
@@ -1361,6 +1416,15 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 let state = match &subscription.state {
                     SubscriptionState::Active => continue,
                     SubscriptionState::Paused { epoch } => format!("paused at epoch {epoch}"),
+                    // Stopped by this member, not by an answer of the coordinator (BUG-0441).
+                    SubscriptionState::Stopped { reason }
+                        if reason == codes::stream::UNSHIPPABLE =>
+                    {
+                        format!(
+                            "stopped: {reason}, by this member: a batch it sealed is over the \
+                             task's signed `max_body_bytes` or `max_batch_records`"
+                        )
+                    }
                     SubscriptionState::Stopped { reason } => format!("stopped: {reason}"),
                 };
                 found.push(composition::RefusedShipping {
@@ -1388,6 +1452,15 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 state: format!("corrupt, not sealed again: {why}"),
             });
         }
+        // The runs no live membership ships, stated at WARN by this process: named on health too,
+        // so a loss is never told by a log line alone (BUG-0115, BUG-0398).
+        found.extend(
+            self.stated
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .cloned(),
+        );
         // Records a membership that ended never had acknowledged, waiting for a live one to carry
         // them to its coordinator: not shipped until then, and said so (BUG-0198, BUG-0164).
         for physical in self.every().map_err(wrap)? {
@@ -1573,6 +1646,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         subscribed: &Subscribed<'_>,
         resource: &str,
         max_bytes: u64,
+        max_records: u64,
     ) -> Result<Option<Shipment>, String> {
         let wrap = |error: StreamError| error.to_string();
         if !self.ships(subscribed) {
@@ -1627,7 +1701,7 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             None => {
                 let seq = subscription.acked(run) + 1;
                 let Some(batch) = self
-                    .batch_holding(&physical, resource, *run, seq, budget)
+                    .batch_holding(&physical, resource, *run, seq, budget, max_records)
                     .map_err(wrap)?
                 else {
                     return Ok(None);
@@ -1639,9 +1713,29 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             .and_then(|batch| batch.envelope_unverified())
             .map_err(wrap)?;
         let body = Ship { batch, statement }.encode().map_err(wrap)?;
-        if body.len() as u64 > max_bytes {
-            // Sealed for another task's wider bound, and immutable: this subscription cannot be
-            // sent it, and stops rather than failing every pass (after the review).
+        let records = envelope
+            .last_seq
+            .saturating_sub(envelope.first_seq)
+            .saturating_add(1);
+        if body.len() as u64 > max_bytes || records > max_records {
+            // Sealed for another task's wider bound, of bytes or of records (BUG-0399), and
+            // immutable: this subscription cannot be sent it, and stops rather than failing every
+            // pass (after the review), said when it stops (BUG-0441).
+            tracing::error!(
+                event.name = "host.stream.subscription_stopped",
+                component = "host",
+                code = codes::stream::UNSHIPPABLE,
+                membership_id = %permguard_host::identity::record::uuid_text(&subscribed.membership_id),
+                task = %subscribed.task_id,
+                stream = %resource,
+                run = %hex(run),
+                bytes = body.len(),
+                max_body_bytes = max_bytes,
+                records,
+                max_batch_records = max_records,
+                "a batch sealed for this stream is over the task's signed bound and cannot be \
+                 sent: the subscription is stopped by this member until an operator acts"
+            );
             let writer = physical.writer();
             let mut subscription =
                 subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)
@@ -1682,12 +1776,12 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
         let signer = self.signer_ring().map_err(wrap)?;
         let physical = self.stream_of(resource).map_err(wrap)?;
         // What was sealed of the run: no consumer holds more than it was sent (after the review).
-        let sealed = physical
+        let (last, sealed) = physical
             .runs(signer, &self.descriptor)
             .map_err(wrap)?
             .into_iter()
             .find(|(run, ..)| *run == shipment.run)
-            .map_or(0, |(.., sealed)| sealed);
+            .map_or((0, 0), |(_, _, last, sealed)| (last, sealed));
         let go_on = {
             let writer = physical.writer();
             let mut subscription =
@@ -1696,6 +1790,14 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     .unwrap_or_else(|| Subscription::new(subscribed));
             let held = subscription.acked(&shipment.run);
             let stopped_before = matches!(subscription.state, SubscriptionState::Stopped { .. });
+            let restore_ended = answer.acked > sealed
+                && runs_view(
+                    &writer.dir,
+                    RESTORE_ENDED,
+                    "a stream's runs a restore ended",
+                )
+                .map_err(wrap)?
+                .contains(&shipment.run);
             // A coordinator restored from a snapshot answers under a new boot id with what it
             // held then (WP-7.9b): the first answer below the ack under another incarnation.
             let restored = match (
@@ -1716,6 +1818,23 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                 0
             };
             let go_on = match answer.outcome {
+                // A run a `dr` restore ended, of which the coordinator holds more than the
+                // snapshot kept: what the restore's rollover is for. The run counts as shipped
+                // whole, and its successors ship (BUG-0410).
+                Outcome::Ok | Outcome::OutOfOrder if restore_ended && last >= held => {
+                    tracing::warn!(
+                        event.name = "host.stream.restore_ended_run_ahead",
+                        component = "host",
+                        stream = %resource,
+                        run = %hex(&shipment.run),
+                        held = last,
+                        acked = answer.acked,
+                        "the coordinator holds more of a run a dr restore ended than this member \
+                         kept: the run counts as shipped, and its successors ship"
+                    );
+                    subscription.set_acked(shipment.run, last);
+                    true
+                }
                 Outcome::Ok | Outcome::OutOfOrder if answer.acked > sealed => {
                     subscription.state = SubscriptionState::Stopped {
                         reason: codes::stream::ACK_AHEAD.to_owned(),
@@ -1876,9 +1995,6 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             let dir = subscriptions_dir(&writer.dir).map_err(wrap)?;
             let mut dropped = false;
             let held = subscriptions_of(&writer.dir).map_err(wrap)?;
-            let local = held
-                .iter()
-                .any(|subscription| subscription.membership_id == LOCAL_MEMBERSHIP);
             for subscription in held {
                 if subscription.membership_id == *membership_id
                     && !task_ids.contains(&subscription.task_id)
@@ -1886,8 +2002,9 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     // The open run this subscription fences outlives it: what its coordinator
                     // never acknowledged is carried into the run a live membership fences next,
                     // as for a run no membership fenced, so decisions answered while it ended
-                    // still reach a coordinator (BUG-0198, BUG-0164). Marked now, while what it
-                    // acknowledged is still known.
+                    // still reach a coordinator (BUG-0198, BUG-0164), on a Host running both
+                    // Planes too, whose Control Plane reads the original alone (BUG-0398). Marked
+                    // now, while what it acknowledged is still known.
                     let open = writer
                         .run
                         .as_ref()
@@ -1914,7 +2031,6 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     });
                     if let Some((run_id, last_seq)) = fenced
                         && carrier
-                        && !local
                         && read_view(&writer.dir, CARRY, format::VIEW)
                             .map_err(|error| error.to_string())?
                             .is_none()

@@ -1906,6 +1906,11 @@
             "$ref": "#/components/schemas/Provenance",
             "description": "A re-homed ledger's provenance, set at its creation and never changed; absent on a ledger created here (WP-7.10).",
             "x-grpc-field": "provenance"
+          },
+          "import_incomplete": {
+            "type": "boolean",
+            "description": "On `GET …/ledgers` and `GET …/ledgers/{ledger}`: `true` on a re-homed ledger the re-home that created it has not filled yet, a head its provenance names not kept as a root (BUG-0390); absent otherwise. Such a ledger serves no pull and takes no push (`409 import_incomplete`) until the same import, run again, fills it.",
+            "x-grpc-field": "import_incomplete"
           }
         },
         "required": [

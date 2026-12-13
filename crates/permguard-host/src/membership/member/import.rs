@@ -8,11 +8,12 @@
 //!   ─▶ open a task session over the ledger (the member opens every session)
 //!   ─▶ `origins`: verify the checkpoint under the pinned `control.attest`, bound to this session,
 //!      and each origin's manifest under the pinned `host.operations`
-//!   ─▶ keep the checkpoint, the instant it verified and the revision: what freshness counts from
 //!   ─▶ per origin other than this Host, per run the checkpoint names, each batch past what the
 //!      consumer holds, ingested into the origin's own run under its membership, epoch and pins
 //!   ─▶ a sequence the coordinator no longer holds, a batch that does not verify or forks: a
 //!      durable gap, and the run is not advanced past it
+//!   ─▶ keep the checkpoint, the instant it verified and the revision, what freshness counts
+//!      from, once every run it names is held through it (BUG-0404); the gaps whatever happened
 //! ```
 //!
 //! Imported records keep their origin's bytes, signer, host, run and sequence; this Host signs
@@ -209,16 +210,6 @@ impl Member<'_> {
                 verified_at,
                 gaps: Vec::new(),
             });
-        // Gaps are kept whatever the membership or the revision; the checkpoint is the new one.
-        state.membership_id = *id;
-        state.revision = checkpoint.revision;
-        state.checkpoint = origins.checkpoint.clone();
-        state.verified_at = verified_at;
-        importing
-            .engine
-            .keep_import_state(ledger, &state)
-            .map_err(storage)?;
-
         let mut budget = MAX_BATCHES_PER_PASS;
         let mut count = 0;
         let imported = async {
@@ -276,6 +267,7 @@ impl Member<'_> {
                         // The coordinator's retention passed what this Host holds.
                         self.gap(
                             &mut state,
+                            ledger,
                             origin.host_id,
                             run.run,
                             next,
@@ -306,6 +298,7 @@ impl Member<'_> {
                             Step::Gap(reason, at) => {
                                 self.gap(
                                     &mut state,
+                                    ledger,
                                     origin.host_id,
                                     run.run,
                                     at,
@@ -323,12 +316,60 @@ impl Member<'_> {
             Ok::<(), MembershipError>(())
         }
         .await;
-        // The gaps found are kept whatever ended the pass.
+        // The checkpoint is what `shared-bounded` vouches for, and freshness counts from its
+        // verification: it is kept once this Host holds every run it names through what it names,
+        // so a decision never reads a checkpoint ahead of the history imported (BUG-0404). Until
+        // then the one kept before stands, the history it names held, and ages; a first one is
+        // kept at once, every run it names behind. A run of an origin that did not verify, or
+        // held back by a gap, waits for neither: the gap, or the run behind, is said on its own.
+        let adopted = state.checkpoint.is_empty()
+            || (imported.is_ok()
+                && Self::holds_through(&state, checkpoint, &verified, ledger, importing)?);
+        if adopted {
+            state.membership_id = *id;
+            state.revision = checkpoint.revision;
+            state.checkpoint = origins.checkpoint.clone();
+            state.verified_at = verified_at;
+        }
+        // The gaps found are kept whatever ended the pass, the membership or the revision.
         importing
             .engine
             .keep_import_state(ledger, &state)
             .map_err(storage)?;
         imported.map(|()| count)
+    }
+
+    /// Whether the consumer holds every run `checkpoint` names of an origin verified this pass
+    /// through what it names, a run a gap holds back aside.
+    fn holds_through(
+        state: &State,
+        checkpoint: &crate::membership::import::Checkpoint,
+        verified: &crate::membership::import::VerifiedOrigins,
+        ledger: &Resource,
+        importing: &Importing,
+    ) -> Result<bool, MembershipError> {
+        for (origin, ..) in &verified.origins {
+            let Some(named) = checkpoint
+                .origins
+                .iter()
+                .find(|named| named.host_id == origin.host_id)
+            else {
+                continue;
+            };
+            for run in &named.runs {
+                if state.gapped_from(&origin.host_id, &run.run).is_some() {
+                    continue;
+                }
+                let held = importing
+                    .engine
+                    .held(ledger, &origin.host_id, &run.run)
+                    .map_err(MembershipError::Storage)?;
+                if held < run.acked {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Asks for the batch covering `seq` and ingests it.
@@ -420,6 +461,7 @@ impl Member<'_> {
     fn gap(
         &self,
         state: &mut State,
+        ledger: &Resource,
         origin: [u8; 16],
         run: [u8; 16],
         from: u64,
@@ -442,6 +484,7 @@ impl Member<'_> {
             tracing::warn!(
                 event.name = "host.membership.import_gap",
                 component = "host",
+                resource = %ledger,
                 origin = %uuid_text(&origin),
                 run = %hex(&run),
                 from,

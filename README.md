@@ -396,6 +396,7 @@ The examples are about those.
 
 A plane parses a request into many times its bytes, so the memory to provision follows the request bytes it holds in flight, not the requests alone.
 `limits.body_bytes` (1 MiB) bounds one body, `limits.concurrent_requests` (256) how many are served at once, and `limits.inflight_body_bytes` (16 MiB, never less than one body) how many body bytes every request in flight holds together: past it a request declaring its length is refused `overloaded`, and the frames of one that does not wait for room.
+A decision or event tail that waits for its next record holds a request slot while it waits: each of the two streams lets at most a quarter of `limits.concurrent_requests` wait, so half of the Control Plane's slots stay for everything else, and a wait ends 5 s before `limits.request_timeout`, at most 25 s, which discovery announces as `max_wait_ms`.
 Provision for `inflight_body_bytes` times the parse amplification `scripts/sec/stress-payload.sh` measures, some ninety for JSON; on Linux the data plane's binaries allocate with jemalloc, whose background threads return the memory of a burst to the system once the plane is idle.
 
 ## Five minutes
@@ -600,9 +601,13 @@ The `decision id` a caller gets back is the one the record carries: an answer an
 Each line also names the data plane that answered, its member id and its name, resolved by the Control Plane from the Host id the record carries; the record itself is untouched, so what the data plane signed is what a reader verifies.
 
 A record's subject is a pseudonym, made at the data plane under its zone's `audit.pseudonym` key, and its inputs are commitments under its ledger's key.
-Each run's marker names both keys by version and by fingerprint, and `decisions list`, `export` and `get` print them beside each decision, in the terminal and in JSON.
-Two pseudonyms, or two commitments, compare exactly when their runs name the same fingerprint: a version label alone is not enough, since two Hosts keying with different material may both call their key `v1`.
-Data planes whose records must be correlated therefore share the zone's keys: they are members of one coordinator, which delivers the keys over each membership's `zone.secrets` task, rather than each holding a root of its own.
+The marker that governs a record names both keys by version and by fingerprint, and a run whose keys change is marked again before its next record.
+`decisions list`, `export` and `get` print the keys of each decision's governing marker beside it, in the terminal and in JSON.
+Two pseudonyms, or two commitments, compare exactly when their markers name the same fingerprint: a version label alone is not enough, since two Hosts keying with different material may both call their key `v1`, and a rotation changes both.
+
+Data planes whose records must be correlated therefore share the zone's keys: they are members of one coordinator, which delivers the keys over each membership's `zone.secrets` task.
+A member needs no root of its own: its decision log starts before the keys arrive, records nothing and holds the plane's readiness until they do, and takes them within a pass of the zone keys, every 60 seconds, without a restart.
+A Host that holds `operations.secrets.coordinator_root_ref` keys with its own root only what no coordinator delivered to it, so a member's pseudonyms compare with its coordinator's in either case.
 
 ## Examples
 
@@ -860,7 +865,7 @@ task lab:where                    # or: make lab-where
 ```
 
 Every Host is reached by its service name inside the lab's network.
-The ports published on the host's loopback are ephemeral, and the certificates name the service, so a client on the host passes `--tls-server-name <service>` with the lab's authority.
+The ports published on the host's loopback are ephemeral, and the certificates name the service, so a client on the host passes `--tls-server-name <service>` with the lab's authority, and `--authority-tls-server-name <coordinator>` for the Authority Plane, which `--tls-server-name` never names.
 
 A client on the host acts as the Authority Plane's `admin`, whose key the coordinator's first start writes on its volume: copy the authority, the operator's certificate and that key out, then name the published Control Plane and Authority Plane ports `task lab:where` prints.
 
@@ -871,7 +876,7 @@ $lab cp control-plane:/var/lib/permguard/volume/planes/authority/admin.key .   #
 permguard --control-endpoint "https://$($lab port control-plane 6443)" \
   --authority-endpoint "https://$($lab port control-plane 8443)" \
   --tls-ca-file ca.crt --tls-cert-file operator.crt --tls-key-file operator.key \
-  --tls-server-name control-plane \
+  --tls-server-name control-plane --authority-tls-server-name control-plane \
   --access-key "$(sed -n 's/^access_key: //p' admin.key)" --secret-key-file admin.key \
   zones list
 ```

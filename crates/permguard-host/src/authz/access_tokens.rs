@@ -180,6 +180,8 @@ pub fn status_list_uri_of(token: &str) -> Option<String> {
 
 /// Why step 6 refuses a token whose list this Host holds none of: not yet fetched.
 pub const LIST_NOT_HELD: &str = "no list of that issuer and uri is held";
+/// A refusal at step 2 for a key the held set lacks.
+pub const KEY_NOT_HELD: &str = "its key is not in the held authority.tokens set";
 /// The reason of a token whose list is held but past its `exp`: the Plane's fault, not the token's.
 pub const LIST_EXPIRED: &str = "the held list has expired";
 /// The reason of a token refused while the Plane holds no key set: the Plane's fault too.
@@ -320,7 +322,7 @@ pub fn verify_presented(
         .find(|key| {
             Some(key.kid.as_str()) == kid.as_deref() && Some(key.algorithm) == alg.as_deref()
         })
-        .ok_or_else(|| refused(2, "its key is not in the held authority.tokens set"))?;
+        .ok_or_else(|| refused(2, KEY_NOT_HELD))?;
     // 3. The signature.
     let algorithm: &dyn ring::signature::VerificationAlgorithm = match key.algorithm {
         "EdDSA" => &ring::signature::ED25519,
@@ -448,8 +450,12 @@ pub trait Trust: Send + Sync {
     /// The lists the status is read from.
     fn lists(&self) -> &dyn StatusLists;
     /// A token named a key the held set lacks: the Authority Plane may have rotated, so the set is
-    /// fetched again, at most once a minute (`2-security/8` Keys and lists on a Plane).
-    fn unknown_key(&self, _kid: &str) {}
+    /// fetched again, at most once a minute for one key (`2-security/8` Keys and lists on a
+    /// Plane). Answers whether that fetch is still to come: the token is then not judged yet
+    /// (BUG-0451).
+    fn unknown_key(&self, _kid: &str) -> bool {
+        false
+    }
     /// A token named a status list none of which is held: the issuer may have opened it since the
     /// last fetch, so the lists are fetched again at once, at most once per `uri` in a while
     /// (BUG-0336).
@@ -478,6 +484,7 @@ impl permguard_core::authz::Authenticator for TokenAuthenticator {
         let Some(token) = bearer else {
             return self.inner.authenticate(peer, None);
         };
+        let mut key_fetched = false;
         let outcome = match self.trust.anchor() {
             Some(anchor) => verify_presented(
                 token,
@@ -488,9 +495,10 @@ impl permguard_core::authz::Authenticator for TokenAuthenticator {
             )
             .inspect_err(|refused| {
                 if refused.step == 2
+                    && refused.reason == KEY_NOT_HELD
                     && let Some(kid) = key_id_of(token)
                 {
-                    self.trust.unknown_key(&kid);
+                    key_fetched = self.trust.unknown_key(&kid);
                 }
                 if refused.step == 6
                     && refused.reason == LIST_NOT_HELD
@@ -516,6 +524,20 @@ impl permguard_core::authz::Authenticator for TokenAuthenticator {
                 );
                 Err(permguard_core::AccessDenial::pending(
                     "the access token names a status list this Host is fetching: retry in a moment",
+                ))
+            }
+            // A key the Authority Plane signs with since the last fetch, after a rotation that
+            // revoked the active key: not judged until the key set is fetched again, never `401`
+            // (BUG-0451). A key still missing from the set fetched since is refused below.
+            Err(refused) if refused.step == 2 && key_fetched => {
+                tracing::debug!(
+                    event.name = "authz.token_pending",
+                    component = "host",
+                    kid = key_id_of(token).as_deref().unwrap_or(""),
+                    "an access token names a key not held yet: the key set is fetched"
+                );
+                Err(permguard_core::AccessDenial::pending(
+                    "the access token names a key this Host is fetching: retry in a moment",
                 ))
             }
             // The Plane's own fault, no key set held or its list expired: the token is not judged,
@@ -884,8 +906,9 @@ mod tests {
             &self.1
         }
 
-        fn unknown_key(&self, kid: &str) {
+        fn unknown_key(&self, kid: &str) -> bool {
             self.2.lock().expect("held").push(kid.to_owned());
+            false
         }
 
         fn unknown_list(&self, uri: &str) {
@@ -998,6 +1021,52 @@ mod tests {
         let refused = authenticator
             .authenticate(None, Some(&expired))
             .expect_err("expired");
+        assert!(!refused.is_pending(), "{refused}");
+        assert_eq!(refused.http_status(), 401);
+    }
+
+    /// BUG-0451: a token naming a key the Host is fetching is not judged yet, `503` and never
+    /// `401`; once the key set fetched for it lacks the key, it is refused as not valid.
+    #[test]
+    fn a_token_of_a_key_being_fetched_is_pending_not_refused() {
+        struct Fetching(Anchor, HeldLists, std::sync::atomic::AtomicBool);
+        impl Trust for Fetching {
+            fn anchor(&self) -> Option<Anchor> {
+                Some(self.0.clone())
+            }
+            fn lists(&self) -> &dyn StatusLists {
+                &self.1
+            }
+            fn unknown_key(&self, _kid: &str) -> bool {
+                self.2.load(std::sync::atomic::Ordering::SeqCst)
+            }
+        }
+        let pair = pair();
+        let trust = Arc::new(Fetching(
+            anchor(&pair),
+            lists(NOW + 60),
+            std::sync::atomic::AtomicBool::new(true),
+        ));
+        let authenticator = TokenAuthenticator {
+            trust: Arc::clone(&trust) as Arc<dyn Trust>,
+            inner: Arc::new(Inner),
+            time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
+        };
+        let rotated = sign(
+            &pair,
+            json!({"alg": "EdDSA", "kid": "authority.tokens:k2", "typ": "at+jwt"}),
+            claims(json!({})),
+        );
+        let pending = authenticator
+            .authenticate(None, Some(&rotated))
+            .expect_err("not held yet");
+        assert!(pending.is_pending(), "{pending}");
+        assert_eq!(pending.http_status(), 503);
+
+        trust.2.store(false, std::sync::atomic::Ordering::SeqCst);
+        let refused = authenticator
+            .authenticate(None, Some(&rotated))
+            .expect_err("not in the set fetched");
         assert!(!refused.is_pending(), "{refused}");
         assert_eq!(refused.http_status(), 401);
     }

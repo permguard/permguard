@@ -233,7 +233,9 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
                         partition: config.events_warm_partition_bytes(),
                     },
                 ))
-                .with_replay(submit::ReplayPlan::of(config));
+                .with_replay(submit::ReplayPlan::of(config))
+                // No submission waits for its turn past the request's own bound (BUG-0407).
+                .with_turn_wait(config.limits().request_timeout());
             let submitter = Arc::new(submitter);
             // Prewarm, in the background and claiming nothing: readiness is untouched, and a
             // submission that arrives first replays its own history (DOGWOOD-03).

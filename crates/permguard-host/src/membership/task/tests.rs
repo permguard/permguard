@@ -372,6 +372,24 @@ async fn an_expired_lease_ends_the_session_and_the_member_falls_to_grace_then_of
         Member::task_state(&m.host.store, &id, "events", &boot, lease.issued_at).expect("a state"),
         TaskState::Unleased
     );
+    // BUG-0437: the grace ends once, at the bound the lease policy signs, and only for a task
+    // this incarnation leased.
+    let ended =
+        |at| Member::grace_ended(&m.host.store, &id, "decisions", &boot, at).expect("a bound");
+    assert_eq!(ended(lease.expires_at), None, "in its grace");
+    assert_eq!(ended(lease.issued_at + 599), None, "in its grace");
+    assert_eq!(ended(lease.issued_at + 600), Some(lease.issued_at + 600));
+    assert_eq!(
+        Member::grace_ended(&m.host.store, &id, "events", &boot, u64::MAX).expect("a bound"),
+        None,
+        "never leased"
+    );
+    assert_eq!(
+        Member::grace_ended(&m.host.store, &id, "decisions", &[0xee; 16], u64::MAX)
+            .expect("a bound"),
+        None,
+        "leased by another incarnation"
+    );
 }
 
 #[tokio::test]
@@ -405,6 +423,97 @@ async fn a_copied_volume_beside_the_original_suspends_the_membership_with_a_clon
     // The original's open session is fenced at its next message.
     let refused = task.send("r-1", Vec::new()).await.expect_err("fenced");
     assert_eq!(code_of(&refused), codes::host::EPOCH_STALE);
+}
+
+/// BUG-0411: a member restarted while a cut path kept its old session open on the coordinator
+/// is refused `task_busy`, not taken for a clone, until the listener drops the dead session; then
+/// it is leased. An incarnation whose conflict outlasts the grace is a clone.
+#[tokio::test]
+async fn a_restart_behind_a_dead_session_waits_for_it_and_a_clone_outlasting_the_grace_is_alarmed()
+{
+    let wall = Arc::new(ManualClock::at(
+        i64::try_from(permguard_core::time::unix_now() + 3).expect("in range"),
+    ));
+    let mono = Arc::new(ManualMonotonic::default());
+    let time = Arc::new(TimeGuard::new(
+        wall.clone(),
+        mono.clone(),
+        Duration::from_secs(30),
+    ));
+    let c = Side::graced(
+        Host::timed("graced-c", Arc::clone(&time)),
+        time,
+        Duration::from_secs(20),
+    );
+    let m = Side::new("graced-m", false);
+    let id = active(&c, &m, None).await;
+    let original = loopback(&m, &c);
+    let dead = member(&m, &original)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased");
+    // The same volume started again, a new boot id, while the old session is still held.
+    let restarted = Side::of(m.host.copy("graced-restart"), false);
+    let again = loopback(&restarted, &c);
+    let refused = member(&restarted, &again)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .err()
+        .expect("refused while the old session is held");
+    assert_eq!(code_of(&refused), codes::host::TASK_BUSY);
+    wall.jump(19);
+    let refused = member(&restarted, &again)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .err()
+        .expect("still inside the grace");
+    assert_eq!(code_of(&refused), codes::host::TASK_BUSY);
+    assert_eq!(
+        c.host.store.membership(&id).expect("held").status,
+        Status::Active
+    );
+    let alarms = |side: &Side| {
+        side.trail
+            .facts
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|(recorded, _)| recorded == AUDIT_CLONE_ALARM)
+            .count()
+    };
+    assert_eq!(alarms(&c), 0, "no alarm in the grace");
+    // The listener drops the dead connection: the restarted member is leased.
+    drop(dead);
+    let _running = member(&restarted, &again)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased once the dead session is gone");
+    assert_eq!(
+        c.host.store.membership(&id).expect("held").status,
+        Status::Active
+    );
+
+    // A copy beside the running member: its conflict outlasts the grace, and is a clone.
+    let copy = Side::of(m.host.copy("graced-copy"), false);
+    let cloned = loopback(&copy, &c);
+    let refused = member(&copy, &cloned)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(code_of(&refused), codes::host::TASK_BUSY);
+    wall.jump(20);
+    let refused = member(&copy, &cloned)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .err()
+        .expect("a clone");
+    assert_eq!(code_of(&refused), codes::host::CLONE_SUSPECTED);
+    assert_eq!(
+        c.host.store.membership(&id).expect("held").status,
+        Status::Suspended
+    );
+    assert_eq!(alarms(&c), 1, "the alarm is recorded");
 }
 
 /// WP-5.3: a handler reporting a stream's fork through the session's incidents records the
@@ -588,6 +697,99 @@ async fn a_lease_signed_by_a_key_outside_the_pinned_operations_set_is_refused() 
     assert_eq!(
         verify_lease(&real, &c.host.verified(), &manifest, &statements).expect("verifies"),
         task.lease
+    );
+}
+
+/// A backup barrier, raised or lowered as told.
+struct Barrier(std::sync::atomic::AtomicBool);
+
+impl crate::keys::ring::MaintenanceHold for Barrier {
+    fn holds(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// BUG-0475: a lease the member is granted while a backup barrier holds is read from memory and
+/// leaves the volume as inventoried; once the barrier lowers it is written.
+#[tokio::test]
+async fn a_lease_granted_under_a_backup_barrier_is_written_once_it_lowers() {
+    let m = Side::new("barrier-m", false);
+    let (wall, _, c) = timed_coordinator("barrier-c");
+    let id = active(&c, &m, None).await;
+    let connector = loopback(&m, &c);
+    let on_volume = || {
+        crate::membership::Store::open(m.host.volume())
+            .expect("reopens")
+            .lease(&id, "decisions")
+            .expect("read")
+            .expect("kept")
+    };
+    let first = member(&m, &connector)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased");
+    let before = on_volume();
+    drop(first);
+    // Another lease than the first: issued later.
+    wall.jump(5);
+
+    let barrier = Arc::new(Barrier(std::sync::atomic::AtomicBool::new(true)));
+    m.host
+        .store
+        .set_hold(Arc::clone(&barrier) as Arc<dyn crate::keys::ring::MaintenanceHold>);
+    let second = member(&m, &connector)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased under the barrier");
+    let granted = m
+        .host
+        .store
+        .lease(&id, "decisions")
+        .expect("read")
+        .expect("kept");
+    let sign1 = Sign1::decode(&granted).expect("COSE");
+    assert_eq!(
+        Lease::decode(sign1.payload_unverified()).expect("a lease"),
+        second.lease,
+        "the member reads the lease it was granted"
+    );
+    assert_ne!(granted, before, "a lease of its own");
+    assert_eq!(on_volume(), before, "the volume as inventoried");
+
+    barrier.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    m.host.store.lease(&id, "decisions").expect("read");
+    assert_eq!(on_volume(), granted, "written once the barrier lowered");
+}
+
+/// BUG-0164: a sync answered by another Host at the coordinator's address, what a coordinator
+/// whose identity was reset looks like, marks the membership, named with its ship tasks while it
+/// is live; a sync that reaches its coordinator again clears it, and an ended one is not named.
+#[tokio::test]
+async fn a_sync_answered_by_another_host_marks_the_membership_until_its_coordinator_answers() {
+    let (c, m) = (Side::new("changed-c", true), Side::new("changed-m", false));
+    let other = Side::new("changed-o", true);
+    let id = active(&c, &m, None).await;
+    assert!(m.host.store.coordinators_changed().is_empty());
+
+    member(&m, &loopback(&m, &other)).sync_due(who()).await;
+    let changed = m.host.store.coordinators_changed();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert_eq!(changed[0].0, id);
+    assert!(!changed[0].1.is_empty(), "its ship tasks named");
+
+    member(&m, &loopback(&m, &c)).sync_due(who()).await;
+    assert!(
+        m.host.store.coordinators_changed().is_empty(),
+        "its coordinator answered again"
+    );
+
+    member(&m, &loopback(&m, &other)).sync_due(who()).await;
+    assert_eq!(m.host.store.coordinators_changed().len(), 1);
+    move_to(&c, &id, Status::Revoked, 92);
+    member(&m, &loopback(&m, &c)).sync_due(who()).await;
+    assert!(
+        m.host.store.coordinators_changed().is_empty(),
+        "an ended membership is not named"
     );
 }
 
@@ -1916,6 +2118,8 @@ struct Shipping {
     boots: std::sync::Mutex<Vec<Option<[u8; 16]>>>,
     /// Every subscription kept, as its task id and epoch.
     subscribed: std::sync::Mutex<Vec<(String, u64)>>,
+    /// The record bound each `next` was asked under.
+    max_records: std::sync::Mutex<Vec<u64>>,
 }
 
 impl crate::composition::StreamShipping for Shipping {
@@ -1940,9 +2144,11 @@ impl crate::composition::StreamShipping for Shipping {
         _: &crate::composition::Subscribed<'_>,
         resource: &str,
         max_bytes: u64,
+        max_records: u64,
     ) -> Result<Option<crate::composition::Shipment>, String> {
         assert_eq!(resource, RESOURCE);
         assert!(max_bytes > 0, "the lease's bound");
+        self.max_records.lock().expect("lock").push(max_records);
         let mut shipped = self.shipped.lock().expect("lock");
         if *shipped {
             return Ok(None);
@@ -2029,6 +2235,79 @@ async fn the_ship_pass_sends_what_the_engine_has_due_and_hands_back_the_answers(
     let _ = id;
 }
 
+/// BUG-0409: a shipping round re-pins a ring the member moved since its membership pass before it
+/// ships, so the coordinator verifies the batch under the set it pins now.
+#[tokio::test]
+async fn a_shipping_round_repins_a_moved_ring_before_it_ships() {
+    let (c, m) = (
+        Side::new("ship-repin-c", true),
+        Side::new("ship-repin-m", false),
+    );
+    let id = active(&c, &m, None).await;
+    let ring = m
+        .host
+        .rings
+        .iter()
+        .find(|held| held.id() == crate::keys::ring::DATA_ATTEST)
+        .expect("the ring");
+    ring.rotate(
+        &crate::operations::mutation::Applying::for_tests(77),
+        ring.epoch(),
+    )
+    .expect("rotated");
+    ring.maintain_now().expect("bound");
+    let moved = ring.epoch();
+    let pinned = |side: &Side| {
+        side.host
+            .store
+            .membership(&id)
+            .expect("held")
+            .manifest
+            .expect("a manifest")
+            .0
+            .ring_pins
+            .iter()
+            .filter(|pin| {
+                pin.owner == Role::Member
+                    && pin.ring == crate::keys::ring::DATA_ATTEST
+                    && !pin.retiring
+            })
+            .map(|pin| pin.epoch)
+            .max()
+    };
+    assert!(pinned(&m) < Some(moved), "the pin lags the moved ring");
+    let connector = loopback(&m, &c);
+    let engine = Shipping::default();
+    let acting = Member {
+        shipping: Some(&engine),
+        ..member(&m, &connector)
+    };
+    assert_eq!(acting.ship_due(who()).await, 1);
+    assert_eq!(pinned(&m), Some(moved), "re-pinned by the round");
+    assert_eq!(pinned(&c), Some(moved), "the coordinator pins it");
+}
+
+/// BUG-0399: the member's ship pass asks the engine for batches within the task's signed
+/// `max_batch_records`, as it does within its `max_body_bytes`.
+#[tokio::test]
+async fn the_ship_pass_asks_for_batches_within_the_tasks_signed_record_bound() {
+    let (c, m) = (
+        Side::new("ship-bound-c", true),
+        Side::new("ship-bound-m", false),
+    );
+    let task = decisions_with(|task| task.limits.max_batch_records = 77);
+    let id = crate::membership::tests::protocol::active_with(&c, &m, task, &[], &[]).await;
+    let connector = loopback(&m, &c);
+    let engine = Shipping::default();
+    let acting = Member {
+        shipping: Some(&engine),
+        ..member(&m, &connector)
+    };
+    assert_eq!(acting.ship_due(who()).await, 1);
+    assert_eq!(engine.max_records.lock().expect("lock").first(), Some(&77));
+    let _ = id;
+}
+
 /// TD-3: a manifest the member syncs registers its ship tasks at once, without waiting for the
 /// next pass: a record the plane writes between the sync and that pass opens its run under the
 /// task's fence, and is shipped, instead of landing in an unfenced run nothing ships.
@@ -2087,6 +2366,7 @@ impl crate::composition::StreamShipping for Queue {
         _: &crate::composition::Subscribed<'_>,
         _: &str,
         _: u64,
+        _: u64,
     ) -> Result<Option<crate::composition::Shipment>, String> {
         let mut due = self.due.lock().expect("lock");
         if *due == 0 {
@@ -2137,6 +2417,32 @@ fn leases_issued(side: &Side) -> usize {
         .iter()
         .filter(|(action, _)| action == AUDIT_LEASE_ISSUED)
         .count()
+}
+
+/// BUG-0186: the sessions a task keeps are dropped once a probe finds the coordinator answering
+/// under another incarnation, so the next round opens one under it; another task's stay.
+#[tokio::test]
+async fn a_tasks_kept_sessions_are_forgotten_for_a_new_incarnation() {
+    let (c, m) = (Side::new("forget-c", true), Side::new("forget-m", false));
+    let id = active(&c, &m, None).await;
+    let connector = loopback(&m, &c);
+    let engine = Queue::default();
+    let acting = Member {
+        shipping: Some(&engine),
+        ..member(&m, &connector)
+    };
+    let kept = crate::membership::shipping::ShipSessions::default();
+    engine.add(1);
+    assert_eq!(acting.ship_round(who(), &kept, false).await.shipped, 1);
+    assert_eq!(kept.held(), 1);
+    kept.forget(&(id, "events".to_owned()));
+    assert_eq!(kept.held(), 1, "another task's session stays");
+    kept.forget(&(id, "decisions".to_owned()));
+    assert_eq!(kept.held(), 0, "the task's session is forgotten");
+    let before = leases_issued(&c);
+    engine.add(1);
+    assert_eq!(acting.ship_round(who(), &kept, false).await.shipped, 1);
+    assert_eq!(leases_issued(&c) - before, 1, "a new session is opened");
 }
 
 /// Iteration 04, `1-architecture/6` Sessions: a ship session is kept across rounds, so batches

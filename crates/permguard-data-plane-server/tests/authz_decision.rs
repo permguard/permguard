@@ -1324,6 +1324,9 @@ async fn a_ledger_this_plane_does_not_mirror_is_not_found() {
     assert_eq!(refused.code(), "ledger_not_served");
 }
 
+/// BUG-0435: a followed ledger no round has mirrored is refused `ledger_not_mirrored`, never
+/// `ledger_empty`; once a round confirmed with its coordinator that it has no history, it is
+/// `ledger_empty`. Both are unavailable, never a deny.
 #[tokio::test]
 async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     let root = scratch("empty").join("mirrors");
@@ -1350,9 +1353,18 @@ async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     let refused = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
-        .expect_err("there is nothing to decide with");
+        .expect_err("nothing was mirrored yet");
+    assert_eq!(refused.code(), "ledger_not_mirrored");
+    assert_eq!(refused.class(), permguard_core::ErrorClass::Unavailable);
 
+    // A round's coordinator answered that the ledger has no history.
+    permguard_data_plane::authz::store::touch_synced(&path);
+    let refused = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect_err("there is nothing to decide with");
     assert_eq!(refused.code(), "ledger_empty");
+    assert_eq!(refused.class(), permguard_core::ErrorClass::Unavailable);
 }
 
 #[tokio::test]
@@ -1383,6 +1395,41 @@ async fn warming_compiles_every_partition_and_a_second_pass_compiles_nothing() {
     let (entries, bytes) = decider.cache().holdings();
     assert_eq!(entries, 2);
     assert!(bytes > 0, "and the accounting knows what they weigh");
+}
+
+/// BUG-0431: a mirror whose checkpoint does not parse — garbage, truncated, empty — is damaged,
+/// never empty: the warm says so, which is what a round reports and readiness names, and a
+/// decision is refused `ledger_damaged`.
+#[tokio::test]
+async fn a_checkpoint_that_does_not_parse_is_damaged_not_empty() {
+    let root = scratch("warm-unparseable").join("mirrors");
+    let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+    let mirror = provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest,
+        &[("app", vec![&CEDAR_READ], None)],
+    );
+    let whole = std::fs::read(mirror.path.join("refs/main")).expect("the checkpoint");
+    let decider = decider(&root);
+    for (case, bytes) in [
+        ("garbage", b"garbage".to_vec()),
+        ("truncated", whole[..whole.len() / 2].to_vec()),
+        ("empty", Vec::new()),
+    ] {
+        std::fs::write(mirror.path.join("refs/main"), &bytes).expect("damaged");
+
+        assert!(
+            matches!(decider.warm(&mirror), Warmed::Damaged(_)),
+            "{case}: damaged, not empty"
+        );
+        let refused = decider
+            .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+            .await
+            .expect_err("a damaged ledger is never decided on");
+        assert_eq!(refused.code(), "ledger_damaged", "{case}");
+    }
 }
 
 /// WP-7.5a, IFACE-03: what a warm compiled is what the first request finds. The warm keys each
@@ -1777,6 +1824,94 @@ async fn an_expired_mirror_is_refused_and_a_fresh_one_is_served() {
         .await
         .expect_err("an expired mirror is refused");
     assert_eq!(refused.code(), "ledger_expired");
+}
+
+/// BUG-0445: a mirror diverged from its coordinator is refused as unavailable, naming why, and
+/// served again once a synchronization verifies and clears the mark.
+/// BUG-0437: a mirror whose task is past the offline grace its coordinator signed is refused
+/// `ledger_expired`, naming why, and served again once the task is leased again.
+#[tokio::test]
+async fn a_mirror_past_its_tasks_offline_grace_is_refused_until_leased_again() {
+    let root = scratch("lapsed").join("mirrors");
+    let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+    let mirror = provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest,
+        &[("app", vec![&CEDAR_READ], None)],
+    );
+    let decider = Arc::new(Decider::new(
+        root.to_path_buf(),
+        Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+        Metrics::none(),
+        None,
+        256,
+    ));
+    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    permguard_data_plane::authz::store::mark_lapsed(
+        &mirror.path,
+        "its coordinator has not leased its task `policy-mirror` since the offline grace ended",
+    )
+    .expect("marked");
+    let refused = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect_err("a lapsed mirror is refused");
+    assert_eq!(refused.code(), "ledger_expired");
+    assert!(refused.to_string().contains("offline grace"), "{refused}");
+
+    permguard_data_plane::authz::store::clear_lapsed(&mirror.path);
+    let answer = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect("served again");
+    assert!(answer.decision);
+}
+
+#[tokio::test]
+async fn a_diverged_mirror_is_refused_until_it_verifies_again() {
+    let root = scratch("diverged").join("mirrors");
+    let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+    let mirror = provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest,
+        &[("app", vec![&CEDAR_READ], None)],
+    );
+    let decider = Arc::new(Decider::new(
+        root.to_path_buf(),
+        Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+        Metrics::none(),
+        None,
+        256,
+    ));
+    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    let answer = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect("a verified mirror answers");
+    assert!(answer.decision);
+
+    permguard_data_plane::authz::store::mark_diverged(
+        &mirror.path,
+        "equivocation: the server presented a different head for counter 2",
+    )
+    .expect("marked");
+    let refused = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect_err("a diverged mirror is refused");
+    assert_eq!(refused.code(), "ledger_diverged");
+    assert!(refused.to_string().contains("equivocation"), "{refused}");
+
+    permguard_data_plane::authz::store::clear_diverged(&mirror.path);
+    let answer = decider
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect("served again");
+    assert!(answer.decision);
 }
 
 #[tokio::test]
@@ -3517,6 +3652,53 @@ mod host_log {
             )
         }
 
+        /// The log a data plane composed on this Host records with, following the zone keys
+        /// `keyring` holds as the Host holds them (BUG-0344).
+        pub(super) fn following(
+            &self,
+            producer: &Arc<Producer<Codec>>,
+            keyring: &Arc<permguard_host::secrets::ZoneKeyring>,
+        ) -> HostLog {
+            use permguard_host::secrets::ZonePurpose;
+
+            let registration = Arc::new(
+                Host::builder()
+                    .streams(Arc::new(
+                        Served::default().with(STREAM, Arc::clone(producer)),
+                    ))
+                    .host_id(self.identity.host_id())
+                    .zone_keyring(Arc::clone(keyring))
+                    .build()
+                    .register(
+                        Declaration::new("data")
+                            .produces_stream(STREAM)
+                            .uses_zone_key(ZonePurpose::DecisionCommitment)
+                            .uses_zone_key(ZonePurpose::AuditPseudonym),
+                    )
+                    .expect("registers"),
+            );
+            let held = Arc::clone(&registration);
+            HostLog::following(
+                registration
+                    .stream_producer(STREAM)
+                    .expect("declared")
+                    .expect("composed"),
+                self.identity.host_id(),
+                permguard_data_plane::decisions::Epoch {
+                    version: "0.1.0".to_owned(),
+                    build: None,
+                    engines: std::collections::BTreeMap::new(),
+                    sampling: "1.0".to_owned(),
+                },
+                permguard_data_plane::decisions::HostKeys {
+                    held: Box::new(move |purpose| held.zone_key(purpose).ok().flatten()),
+                    witness: Box::new(|_| Ok(())),
+                },
+                LOOSE,
+                Metrics::none(),
+            )
+        }
+
         /// The volume's root, for a fault scoped to it.
         pub(super) fn root(&self) -> &std::path::Path {
             self.volume.root()
@@ -3606,6 +3788,7 @@ mod host_log {
             question: None,
             descriptors: Default::default(),
             token_status: None,
+            keys: None,
         }
     }
 
@@ -4273,6 +4456,119 @@ async fn a_saturated_required_log_refuses_with_unavailable_and_every_answer_is_r
         recorded, answered,
         "every answer has its record, and nothing more"
     );
+}
+
+/// BUG-0344: a decider recording on a log that follows the Host pseudonymises its subjects with
+/// the zone keys the Host holds now, and the marker governing the record names them: refused while
+/// none is held, the coordinator's once delivered, and another key, under the same version label,
+/// marked again with its own fingerprint.
+#[tokio::test]
+async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_now() {
+    use permguard_data_plane::authz::decide::Asker;
+    use permguard_host::secrets::{
+        Coordinator, KeyVersion, Root, ZoneHandle, ZoneKeyring, ZonePurpose,
+    };
+
+    let root = scratch("zone-keys-following").join("mirrors");
+    provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest(&[("app", "cedar", false)], ">=0.0.0"),
+        &[("app", vec![&CEDAR_READ], None)],
+    );
+    let host = host_log::HostStream::new("zone-keys-following-volume");
+    let producer = host.producer();
+    let keyring = Arc::new(ZoneKeyring::default());
+    let log = Arc::new(host.following(&producer, &keyring));
+    let decider = Decider::new(
+        root.clone(),
+        Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+        Metrics::none(),
+        None,
+        256,
+    )
+    .with_journal(
+        Some(Arc::clone(&log) as Arc<dyn permguard_data_plane::decisions::DecisionRecorder>),
+        None,
+        permguard_core::decisions::IncludeSection::default(),
+    );
+    let request: wire::CheckRequest = serde_json::from_value(json!({
+        "zone": "acme", "ledger": "main-ledger",
+        "subject": {"type": "user", "id": "alice"},
+        "resource": {"type": "document", "id": "budget"},
+        "action": {"name": "read"},
+    }))
+    .expect("a request");
+    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    let zone = permguard_host::secrets::parse_uuid(&uuid_of("acme")).expect("a UUID");
+    let records = || -> Vec<Value> {
+        host_log::records(&producer, &resource)
+            .into_iter()
+            .map(|(_, record)| record)
+            .collect()
+    };
+
+    log.refresh_keys();
+    assert!(
+        decider
+            .decide_signed(&request, None, None, Asker::default())
+            .await
+            .is_err(),
+        "no zone keys held: not answered"
+    );
+    assert!(records().is_empty(), "and nothing recorded");
+
+    let keyed = |material: u8| {
+        let coordinator = Coordinator::new(
+            Root::from_material(&[material; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
+            [5; 16],
+        );
+        keyring.replace(vec![
+            ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone()),
+            ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator.clone()),
+        ]);
+        log.refresh_keys();
+        let subjects = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator);
+        (
+            subjects
+                .pseudonym(&zone, "subject", "alice")
+                .expect("a pseudonym"),
+            subjects.fingerprint(&zone, &zone).expect("a fingerprint"),
+        )
+    };
+    let (first, first_key) = keyed(0x5a);
+    decider
+        .decide_signed(&request, None, None, Asker::default())
+        .await
+        .expect("decided");
+    let (other, other_key) = keyed(0x5b);
+    decider
+        .decide_signed(&request, None, None, Asker::default())
+        .await
+        .expect("decided");
+    assert_ne!(first, other, "two keys, two pseudonyms, both `v1`");
+    assert_ne!(first_key, other_key);
+
+    let records = records();
+    let kinds: Vec<&str> = records
+        .iter()
+        .map(|record| record["kind"].as_str().expect("a kind"))
+        .collect();
+    assert_eq!(kinds, ["marker", "decision", "marker", "decision"]);
+    for (marker, decision, pseudonym, key) in [
+        (&records[0], &records[1], &first, &first_key),
+        (&records[2], &records[3], &other, &other_key),
+    ] {
+        assert_eq!(decision["subject"]["id"], json!(pseudonym), "{decision}");
+        assert_eq!(marker["pseudonyms"]["key_version"], json!("v1"));
+        assert_eq!(
+            marker["pseudonyms"]["key_fingerprint"],
+            json!(key),
+            "{marker}"
+        );
+    }
+    permguard_decisions::chain::verify(&records, None).expect("one run that chains");
 }
 
 /// WP-7.5c, IFACE-04 and IFACE-05: a record binds the interface, the authenticated actor apart
@@ -6051,6 +6347,252 @@ async fn a_slow_disk_delays_or_refuses_decisions_and_never_answers_one_unrecorde
         decisions, answered,
         "every answered decision has its record, and nothing refused left one"
     );
+}
+
+/// BUG-0430: the Host's volume fills. The decision whose record cannot be written is refused
+/// `decision_unrecordable`, and so is every later one, while the log says it records none, what
+/// holds the plane's readiness. Once the volume has room again the log's own measure resumes the
+/// stream, without a restart: the next decision is answered and recorded at the sequence that
+/// follows the last durable record, after the marker the refused write lost, and the stream holds
+/// exactly the answered decisions in one verifiable chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_volume_refuses_decisions_until_it_has_room_and_then_records_every_one() {
+    use permguard_core::fault::{Fault, inject};
+
+    let host = host_log::HostStream::new("full-volume");
+    let producer = host.producer();
+    let log = Arc::new(host.log(&producer, host_log::LOOSE));
+    let root = scratch("full-volume-mirrors").join("mirrors");
+    let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+    provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest,
+        &[("app", vec![&CEDAR_READ, &CEDAR_NOT_BOB], None)],
+    );
+    let decider = Decider::new(
+        root.to_path_buf(),
+        Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+        Metrics::none(),
+        None,
+        256,
+    )
+    .with_journal(
+        Some(Arc::clone(&log) as Arc<dyn permguard_data_plane::decisions::DecisionRecorder>),
+        subjects(),
+        permguard_core::decisions::IncludeSection::default(),
+    );
+    let request = ask("acme", "main-ledger", "alice", "read");
+    assert!(
+        decider
+            .decide(&request, None)
+            .await
+            .expect("answered")
+            .decision
+    );
+    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    // A new run: the next decision is preceded by its marker, which the full volume refuses too.
+    producer.rollover(&resource, None).expect("rolled over");
+
+    {
+        let _full = inject(host.root(), Fault::DiskFull { remaining_bytes: 0 });
+        for _ in 0..2 {
+            let refused = decider
+                .decide(&request, None)
+                .await
+                .expect_err("nothing answered unrecorded");
+            assert_eq!(refused.code(), "decision_unrecordable", "{refused}");
+            log.measure();
+            assert!(
+                log.unrecordable()
+                    .is_some_and(|reason| reason.contains("store_unavailable")),
+                "readiness held: {:?}",
+                log.unrecordable()
+            );
+        }
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while log.unrecordable().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the stream never resumed once the volume had room"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        log.measure();
+    }
+    let answered = decider
+        .decide(&request, None)
+        .await
+        .expect("answered again");
+    assert!(answered.decision);
+    assert!(
+        decider
+            .decide(&request, None)
+            .await
+            .expect("answered")
+            .decision
+    );
+
+    let records = host_log::records(&producer, &resource);
+    let kinds: Vec<(u64, &str)> = records
+        .iter()
+        .map(|(seq, record)| (*seq, record["kind"].as_str().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [(1, "marker"), (2, "decision"), (3, "decision")],
+        "the run's marker written again, then the answered decisions, nothing refused"
+    );
+    permguard_decisions::chain::verify(
+        &records
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>(),
+        None,
+    )
+    .expect("one chain");
+}
+
+/// BUG-0430: the Host's volume is full before the plane's first decision, so its stream, whose
+/// directory and journal exist, cannot open its run: its `RUN_OPEN` is refused. The decision is refused `decision_unrecordable`, and the log says it records
+/// none, what holds the plane's readiness. Once the volume has room the log's own measure resumes
+/// it without a restart: the decisions are answered and recorded in one run from its marker, and
+/// the volume reopens without corruption, the next process going on in the same chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_volume_full_before_the_first_decision_records_once_it_has_room_and_reopens() {
+    use permguard_core::fault::{Fault, inject};
+
+    let host = host_log::HostStream::new("full-before-genesis");
+    let root = scratch("full-before-genesis-mirrors").join("mirrors");
+    let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+    provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest,
+        &[("app", vec![&CEDAR_READ, &CEDAR_NOT_BOB], None)],
+    );
+    let decider_on = |log: &Arc<permguard_data_plane::decisions::HostLog>| {
+        Decider::new(
+            root.to_path_buf(),
+            Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+            Metrics::none(),
+            None,
+            256,
+        )
+        .with_journal(
+            Some(Arc::clone(log) as Arc<dyn permguard_data_plane::decisions::DecisionRecorder>),
+            subjects(),
+            permguard_core::decisions::IncludeSection::default(),
+        )
+    };
+    let request = ask("acme", "main-ledger", "alice", "read");
+    let resource = host_log::ledger(&uuid_of("acme"), &uuid_of("main-ledger"));
+    let producer = host.producer();
+    let log = Arc::new(host.log(&producer, host_log::LOOSE));
+    let decider = decider_on(&log);
+    // The stream opened, as an earlier process left it, and no run in it yet.
+    producer
+        .measure_pressure(
+            &resource,
+            permguard_stream::engine::PressureBounds {
+                max_bytes: u64::MAX,
+                max_age_secs: u64::MAX,
+            },
+        )
+        .expect("measured");
+    assert!(producer.state(&resource).expect("read").is_none());
+    // The round that measures every stream spent: what follows is the plane's ordinary cadence.
+    log.measure();
+
+    {
+        let _full = inject(host.root(), Fault::DiskFull { remaining_bytes: 0 });
+        for _ in 0..2 {
+            let refused = decider
+                .decide(&request, None)
+                .await
+                .expect_err("nothing answered unrecorded");
+            assert_eq!(refused.code(), "decision_unrecordable", "{refused}");
+            log.measure();
+            assert!(
+                log.unrecordable()
+                    .is_some_and(|reason| reason.contains("store_unavailable")),
+                "readiness held: {:?}",
+                log.unrecordable()
+            );
+        }
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while log.unrecordable().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the stream never resumed once the volume had room"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        log.measure();
+    }
+    for _ in 0..2 {
+        assert!(
+            decider
+                .decide(&request, None)
+                .await
+                .expect("answered")
+                .decision
+        );
+    }
+    let kinds = |records: &[(u64, Value)]| -> Vec<(u64, String)> {
+        records
+            .iter()
+            .map(|(seq, record)| (*seq, record["kind"].as_str().unwrap_or_default().to_owned()))
+            .collect()
+    };
+    let records = host_log::records(&producer, &resource);
+    assert_eq!(
+        kinds(&records),
+        [
+            (1, "marker".to_owned()),
+            (2, "decision".to_owned()),
+            (3, "decision".to_owned())
+        ],
+        "one run from its marker, nothing refused"
+    );
+
+    // The next process on the same volume: the run reopens as it was, and goes on.
+    drop(decider);
+    drop(log);
+    drop(producer);
+    let producer = host.producer();
+    let log = Arc::new(host.log(&producer, host_log::LOOSE));
+    let decider = decider_on(&log);
+    assert!(
+        decider
+            .decide(&request, None)
+            .await
+            .expect("answered after the restart")
+            .decision
+    );
+    let records = host_log::records(&producer, &resource);
+    assert_eq!(
+        kinds(&records),
+        [
+            (1, "marker".to_owned()),
+            (2, "decision".to_owned()),
+            (3, "decision".to_owned()),
+            (4, "marker".to_owned()),
+            (5, "decision".to_owned())
+        ]
+    );
+    permguard_decisions::chain::verify(
+        &records
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>(),
+        None,
+    )
+    .expect("one chain across the restart");
 }
 
 /// TS-4: a decision's whole path runs inside the no-network scope — its record too, written on the

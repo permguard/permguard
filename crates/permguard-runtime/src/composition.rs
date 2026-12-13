@@ -1347,45 +1347,13 @@ impl Composition {
                 .with_command_line(command_line.clone()),
         )
         .map_err(|error| {
-            // A value refused from the file is reported by the file and the key the operator
-            // wrote, never only by an environment variable they did not set (BUG-0121).
-            let Some((path, _)) = &file else {
-                return error;
-            };
-            let mut said = format!("{error:#}");
-            // Every name the message carries that the file set, each by its own key: a refusal
-            // that weighs two settings names both as the operator wrote them (BUG-0177). Longest
-            // first, and only as a whole name: `PERMGUARD_LOG` is inside `PERMGUARD_LOG_LEVEL`.
-            let mut from_file: Vec<&(String, String)> = file_inputs
-                .iter()
-                .filter(|(key, _)| {
-                    whole_name_at(&said, key).is_some()
-                        && !environment.iter().any(|(set, _)| set == key)
-                        && !command_line.iter().any(|(set, _)| set == key)
-                })
-                .collect();
-            if from_file.is_empty() {
-                return error;
-            }
-            from_file.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
-            let text = std::fs::read_to_string(path).ok();
-            for (key, value) in from_file {
-                let Some(at) = whole_name_at(&said, key) else {
-                    continue;
-                };
-                let yaml = text
-                    .as_deref()
-                    .and_then(|text| permguard_core::config_file::yaml_key_of(text, key, value));
-                let named = match yaml {
-                    Some(yaml) => format!(
-                        "`{yaml}` in the configuration file {} ({key})",
-                        path.display()
-                    ),
-                    None => format!("{key}, set in the configuration file {}", path.display()),
-                };
-                said.replace_range(at..at + key.len(), &named);
-            }
-            anyhow::anyhow!("{said}")
+            named_by_file(
+                error,
+                file.as_ref().map(|(path, _)| *path),
+                &file_inputs,
+                &environment,
+                &command_line,
+            )
         })?;
         if let Some(planes) = &self.planes {
             config = config.with_planes(planes.iter().copied());
@@ -1424,8 +1392,18 @@ impl Composition {
         let names: Vec<String> = env::vars().map(|(name, _)| name).collect();
         config.check_environment(names.iter().map(String::as_str))?;
 
+        // A plane's own checks read settings too, and name a file value by its key the same way
+        // (BUG-0422).
         for check in &self.startup_checks {
-            check(&config)?;
+            check(&config).map_err(|error| {
+                named_by_file(
+                    error,
+                    file.as_ref().map(|(path, _)| *path),
+                    &file_inputs,
+                    &environment,
+                    &command_line,
+                )
+            })?;
         }
 
         Ok(config)
@@ -1577,7 +1555,13 @@ impl Composition {
             "the Host verifies the Authority Plane's tokens"
         );
         let authorization = Arc::new(
-            Authorization::public_only(&public).with_bootstrap(held.map(|held| held.principal)),
+            Authorization::public_only(&public)
+                .with_bootstrap(held.map(|held| held.principal))
+                .with_standing(
+                    Arc::clone(&trust)
+                        as Arc<dyn permguard_host::authz::access_tokens::TokenStanding>,
+                    Arc::clone(time),
+                ),
         );
         let authenticator: Arc<dyn permguard_core::authz::Authenticator> =
             Arc::new(TokenAuthenticator {
@@ -1772,12 +1756,25 @@ impl Composition {
             })?;
         }
 
-        config.validate().with_context(|| {
-            format!(
-                "validating the configuration loaded from {}",
-                config_file.display()
-            )
-        })?;
+        // A value refused from the file is named by its key there, as at load (BUG-0121): the
+        // merged settings say which layer wrote each one, so one the environment or the command
+        // line set keeps its own name (BUG-0379).
+        config
+            .validate()
+            .map_err(|error| {
+                let from_file: Vec<(String, String)> = config
+                    .supplied_settings()
+                    .filter(|(_, _, origin)| *origin == permguard_core::config::SettingOrigin::File)
+                    .map(|(key, value, _)| (key.to_owned(), value.to_owned()))
+                    .collect();
+                named_by_file(error, Some(config_file), &from_file, &[], &[])
+            })
+            .with_context(|| {
+                format!(
+                    "validating the configuration loaded from {}",
+                    config_file.display()
+                )
+            })?;
 
         // The store is built first: everything that needs a secret needs it to exist, the
         // key-encryption key of the `file` custody included (WP-3.2).
@@ -2339,6 +2336,11 @@ impl Composition {
         // A Host running a Control Plane is its own `control` coordinator: every remote one it
         // holds is ignored (iteration 05, decision C6).
         members.hold_control_plane(self.runs_plane(config, "control"));
+        // A member's leases are written once a backup barrier lowers, as the rings' maintenance
+        // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
+        if let Some(engine) = &file_mutations {
+            members.set_hold(Arc::new(engine.barrier()));
+        }
         // The root version keys are delivered at, what the member view compares a receipt with
         // (BUG-0097).
         if let Some(coordinator) = &coordinator {
@@ -2787,6 +2789,9 @@ impl Composition {
                 appraisal: Arc::new(appraisal.clone()),
                 handlers,
                 hub: Arc::clone(&watch_hub),
+                // A member restarted while a cut path kept its old sessions open is refused until
+                // the Host listener drops them, not taken for a clone (BUG-0411).
+                clone_grace: config.limits().dead_peer_noticed_within(),
                 ..permguard_host::membership::task::Tasks::default()
             });
             // What a coordinator serves on a proven session: an enrollment, a manifest fetch, a
@@ -3047,7 +3052,11 @@ impl Composition {
         // On a shared backend, readiness held while the database or the bucket does not answer
         // (E28): no change is made then, and the work goes to an instance that can make it.
         let _backend = shared.as_ref().map(|shared| {
-            crate::backend_ready::watch(Arc::clone(&shared.ready), context.health().clone())
+            crate::backend_ready::watch(
+                Arc::clone(&shared.ready),
+                context.health().clone(),
+                shared.outage.clone(),
+            )
         });
         // The streams' garbage collection, at start and every hour, off the request path (WP-5.6b).
         let _pruning = crate::stream_gc::drive(
@@ -3136,14 +3145,16 @@ impl Composition {
             }
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         });
-        // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): a
-        // coordinator's derived from its root, or else a member's, reloaded at every zone pass.
+        // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): those
+        // delivered to it as a member, reloaded at every zone pass, and for every purpose none
+        // delivered those its coordinator root derives (BUG-0344).
         let zone_keyring = Arc::new(permguard_host::secrets::ZoneKeyring::default());
         let _receiving = serving.as_ref().map(|api| {
             crate::zone::drive(
                 Arc::clone(api),
                 Arc::clone(&zone_keys),
-                coordinator.is_none().then(|| Arc::clone(&zone_keyring)),
+                Arc::clone(&zone_keyring),
+                coordinator.clone(),
             )
         });
         // A member joins the coordinator its configured invitation names, by itself (TD-5).
@@ -3241,15 +3252,21 @@ impl Composition {
             // A Plane's security mutations run in the Host's transaction (WP-3.6): the Control
             // Plane's ref updates (WP-7.12).
             .mutations(Arc::clone(&mutations))
-            // What the Control Plane's garbage collection keeps (WP-7.3c).
-            .holds(match (&volume, &shared) {
-                (Some(volume), _) => Arc::new(
-                    permguard_host::holds::files::FileHolds::open(volume)
-                        .context("opening the holds")?,
-                ),
-                (None, Some(shared)) => Arc::clone(&shared.holds),
-                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-            })
+            // What the Control Plane's garbage collection keeps (WP-7.3c), read against the
+            // security trail that recorded each hold (BUG-0365).
+            .holds(Arc::new(permguard_host::holds::trail::TrailChecked::new(
+                match (&volume, &shared) {
+                    (Some(volume), _) => Arc::new(
+                        permguard_host::holds::files::FileHolds::open(volume)
+                            .context("opening the holds")?,
+                    ),
+                    (None, Some(shared)) => Arc::clone(&shared.holds),
+                    (None, None) => {
+                        unreachable!("a process is on a volume or on a shared backend")
+                    }
+                },
+                Arc::clone(&audit_engine) as Arc<dyn permguard_host::holds::trail::SecurityTrail>,
+            )))
             .task_slot(
                 permguard_host::membership::record::TaskType::PolicyMirror,
                 1,
@@ -3264,25 +3281,14 @@ impl Composition {
         if let Some(streams) = streams {
             host = host.streams(streams);
         }
-        // The zone keys this Host holds as coordinator, or else those it received as a member as
-        // its receipts stand now; the zone pass reloads a member's at every change (iteration 05,
-        // decision C11), so a key received later serves at once.
-        if coordinator.is_none() {
-            members
-                .reload_zone_keys(&zone_keys, &zone_keyring)
-                .context("reading the delivered zone keys")?;
-        }
-        if let Some(coordinator) = coordinator {
-            use permguard_host::secrets::{ZoneHandle, ZonePurpose};
-            zone_keyring.hold(ZoneHandle::coordinated(
-                ZonePurpose::DecisionCommitment,
-                coordinator.clone(),
-            ));
-            zone_keyring.hold(ZoneHandle::coordinated(
-                ZonePurpose::AuditPseudonym,
-                coordinator,
-            ));
-        }
+        // The zone keys this Host received as a member as its receipts stand now, and those its
+        // coordinator root derives for every purpose none delivered: a Data Plane keys with its
+        // coordinator's keys, so its records compare with that coordinator's (BUG-0344, DEC-0035).
+        // The zone pass reloads them at every change (iteration 05, decision C11), so a key
+        // received later serves at once.
+        members
+            .reload_zone_keys(&zone_keys, &zone_keyring, coordinator.as_ref())
+            .context("reading the delivered zone keys")?;
         host = host.zone_keyring(Arc::clone(&zone_keyring));
         // The Host's own ring, for the one Plane artifact on it whose payload the Host writes, an
         // export manifest (WP-7.10): the composition refuses any other.
@@ -3457,6 +3463,17 @@ pub fn record_build(identity: &ProductIdentity, config: &Config, host: &str) {
         process.pid = std::process::id(),
         "build"
     );
+    // Development mode turns refusals into acceptances, and it is allowed only under the
+    // `development` profile: said once, at the head of the stream, by its setting's name
+    // (BUG-0488).
+    if config.development_mode() {
+        tracing::warn!(
+            event.name = "server.development_mode",
+            setting = "development_mode",
+            assurance = config.assurance().profile().as_str(),
+            "development mode is on: configurations a production profile refuses are accepted"
+        );
+    }
 }
 
 /// The service objectives judged under the profile (TS-5): missing or inconsistent ones refused
@@ -4003,9 +4020,16 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
 
 /// What `authority.external` asks of the rest of the configuration (HX-4): an issuer to trust
 /// elsewhere, and no selection of this process's own Authority Plane beside it.
+///
+/// `authority.operations` is checked first, whatever Planes this process runs: the `authority`
+/// section is every Server's, and a malformed entry stops the start where it is written, not only
+/// where an Authority Plane reads it (BUG-0464).
 fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
-    use permguard_core::planes::settings::{SETTING_RUNTIME_PLANES, authority_external};
+    use permguard_core::planes::settings::{
+        SETTING_RUNTIME_PLANES, authority_external, authority_operations,
+    };
 
+    authority_operations(config)?;
     if !authority_external(config)? {
         return Ok(());
     }
@@ -4016,6 +4040,8 @@ fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
              run this binary's own"
         );
     }
+    // Named in `runtime.planes`, this process's own Authority Plane is refused; left out, it is
+    // not selected by default, as `plane_enabled` answers (BUG-0463).
     let selects_its_own = config
         .setting(SETTING_RUNTIME_PLANES)
         .is_some_and(|planes| {
@@ -4033,6 +4059,58 @@ fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// A refusal that names settings the configuration file set, said by the file and the key the
+/// operator wrote, never only by an environment variable they did not set (BUG-0121, BUG-0177).
+/// Applied to every refusal that reads the settings: the layers' own and each plane's startup
+/// checks (BUG-0422). A setting the environment or the command line also states is theirs.
+fn named_by_file(
+    error: anyhow::Error,
+    file: Option<&Path>,
+    file_inputs: &[(String, String)],
+    environment: &[(String, String)],
+    command_line: &[(String, String)],
+) -> anyhow::Error {
+    // A value refused from the file is reported by the file and the key the operator
+    // wrote, never only by an environment variable they did not set (BUG-0121).
+    let Some(path) = file else {
+        return error;
+    };
+    let mut said = format!("{error:#}");
+    // Every name the message carries that the file set, each by its own key: a refusal
+    // that weighs two settings names both as the operator wrote them (BUG-0177). Longest
+    // first, and only as a whole name: `PERMGUARD_LOG` is inside `PERMGUARD_LOG_LEVEL`.
+    let mut from_file: Vec<&(String, String)> = file_inputs
+        .iter()
+        .filter(|(key, _)| {
+            whole_name_at(&said, key).is_some()
+                && !environment.iter().any(|(set, _)| set == key)
+                && !command_line.iter().any(|(set, _)| set == key)
+        })
+        .collect();
+    if from_file.is_empty() {
+        return error;
+    }
+    from_file.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
+    let text = std::fs::read_to_string(path).ok();
+    for (key, value) in from_file {
+        let Some(at) = whole_name_at(&said, key) else {
+            continue;
+        };
+        let yaml = text
+            .as_deref()
+            .and_then(|text| permguard_core::config_file::yaml_key_of(text, key, value));
+        let named = match yaml {
+            Some(yaml) => format!(
+                "`{yaml}` in the configuration file {} ({key})",
+                path.display()
+            ),
+            None => format!("{key}, set in the configuration file {}", path.display()),
+        };
+        said.replace_range(at..at + key.len(), &named);
+    }
+    anyhow::anyhow!("{said}")
 }
 
 /// Where `name` first stands in `text` as a whole setting name, not inside a longer one: neither

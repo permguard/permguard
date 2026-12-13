@@ -1039,6 +1039,11 @@ impl Host {
                 tasks: provided.iter().map(|(task, _)| *task).collect(),
             }),
             provided,
+            declared_tasks: declaration
+                .tasks
+                .iter()
+                .map(|contract| contract.task_type)
+                .collect(),
             mutations: self.mutations.as_ref().map(Arc::clone),
             declared_mutations: declaration.mutations.clone(),
             plane,
@@ -1130,6 +1135,8 @@ pub struct Registration {
         Arc<crate::membership::task::Deferred>,
     >,
     provided: Vec<(crate::membership::record::TaskType, u64)>,
+    /// Every task the Plane declared, provided or consumed: what it may name members under.
+    declared_tasks: Vec<crate::membership::record::TaskType>,
     hints: Option<Hints>,
     mutations: Option<Arc<dyn crate::operations::mutation::Engine>>,
     declared_mutations: Vec<&'static str>,
@@ -1212,6 +1219,22 @@ pub struct MirrorTask {
     pub required: bool,
     /// The largest message the signed task lets a session carry.
     pub max_body_bytes: u64,
+    /// The most sessions the signed task lets the member hold at once: a watch takes one, so a
+    /// task signed with one is not watched, and its rounds keep the session (BUG-0434).
+    pub max_concurrency: u64,
+    /// The most messages a minute the signed task lets the member send, every session of the
+    /// task together: what its sessions pace their messages to (BUG-0435).
+    pub max_rate_per_minute: u64,
+}
+
+/// A `policy.mirror` task past the offline grace its signed lease policy gives (BUG-0437): its
+/// coordinator has not leased it again since, and what it mirrors is no longer served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LapsedTask {
+    pub membership_id: [u8; 16],
+    pub task_id: String,
+    /// When the grace ended, in Unix seconds.
+    pub since: u64,
 }
 
 /// A `control.attest` set as a membership pins it (WP-7.2b): its epoch, the digest of its keys,
@@ -1283,6 +1306,11 @@ pub trait MirrorTasks: Send + Sync {
     /// The `control` memberships this Host ignores, as UUID text (iteration 05, decision C6):
     /// the mirrors their tasks listed end as those of an ended membership do.
     fn ignored_memberships(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The tasks of [`MirrorTasks::mirror_tasks`] past their offline grace (BUG-0437).
+    fn lapsed_tasks(&self) -> Vec<LapsedTask> {
         Vec::new()
     }
 
@@ -1397,6 +1425,10 @@ impl MirrorTasks for crate::api::HostApi {
 
     fn ignored_memberships(&self) -> Vec<String> {
         crate::api::HostApi::ignored_memberships(self)
+    }
+
+    fn lapsed_tasks(&self) -> Vec<LapsedTask> {
+        crate::api::HostApi::lapsed_tasks(self)
     }
 
     fn open_mirror<'a>(
@@ -1707,14 +1739,15 @@ impl Registration {
     }
 
     /// The member whose Host id answered a record this Plane coordinates under `task` (owner
-    /// decision of 2026-11-15): `None` for a Plane that does not provide `task`, a Host without
-    /// memberships, or a Host id no membership names.
+    /// decision of 2026-11-15): `None` for a Plane that declared no side of `task`, a Host without
+    /// memberships, or a Host id no membership names. Either side: the Control Plane consumes
+    /// `decisions.ship` and `events.ship`, which its members' records arrive by (BUG-0425).
     pub fn member_named(
         &self,
         task: crate::membership::record::TaskType,
         host_id: &[u8; 16],
     ) -> Option<MemberName> {
-        if !self.provides(task) {
+        if !self.declared_tasks.contains(&task) {
             return None;
         }
         self.memberships.as_ref()?.member_named(host_id)
@@ -2525,9 +2558,18 @@ pub struct StreamPosition {
 /// The records a Plane builds from a stream's next position: consecutive sequences from it.
 pub type BuildRecords<'a> = &'a mut dyn FnMut(StreamPosition) -> Result<Vec<Vec<u8>>, String>;
 
+/// Where a carried record was first written: its run and its sequence there (BUG-0398).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarriedFrom {
+    pub run_id: [u8; 16],
+    pub seq: u64,
+}
+
 /// How a Plane rewrites one of its records for another place in the stream (BUG-0115): the same
-/// record, its run, sequence and predecessor those of `StreamPosition`.
-pub type Rebase = Arc<dyn Fn(&[u8], StreamPosition) -> Result<Vec<u8>, String> + Send + Sync>;
+/// record, its run, sequence and predecessor those of `StreamPosition`, naming the place it was
+/// first written, `CarriedFrom`, so a reader holding the original reads it once (BUG-0398).
+pub type Rebase =
+    Arc<dyn Fn(&[u8], StreamPosition, CarriedFrom) -> Result<Vec<u8>, String> + Send + Sync>;
 
 /// One stream's producer as the Host's engine serves it: a record's bytes, checked by the codec
 /// the stream registered, appended durably (WP-5.1).
@@ -2730,12 +2772,15 @@ pub trait StreamShipping: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// The next message to ship on `resource`, within `max_bytes`; `None` when nothing is due.
+    /// The next message to ship on `resource`, within `max_bytes` and a batch of at most
+    /// `max_records`, the task's signed `max_batch_records` (BUG-0399); `None` when nothing is
+    /// due.
     fn next(
         &self,
         subscription: &Subscribed<'_>,
         resource: &str,
         max_bytes: u64,
+        max_records: u64,
     ) -> Result<Option<Shipment>, String>;
 
     /// The coordinator answered `answer` to `shipment`: whether to ship on.
@@ -3010,6 +3055,28 @@ pub trait StreamConsumerReads: Send + Sync {
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String>;
 
+    /// The batch files, as admitted, covering `seqs` of `producer`'s run `run` over `resource`,
+    /// each once, by first sequence; a sequence no batch held covers has none. What a page's
+    /// proof reads: a consumer answers it reading the run's batch names once, not once a batch
+    /// (BUG-0413). By default, [`Self::batch`] for each sequence, `seqs` taken in ascending order.
+    fn batches(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<Vec<u8>>, String> {
+        let mut found: Vec<Vec<u8>> = Vec::new();
+        for seq in seqs {
+            if let Some(bytes) = self.batch(resource, producer, run, *seq)?
+                && found.last() != Some(&bytes)
+            {
+                found.push(bytes);
+            }
+        }
+        Ok(found)
+    }
+
     /// The signing-key spans of each run over `resource` the consumer holds, with what it
     /// acknowledged (WP-6.2b): what a verifier checks a run's batches against.
     fn signers(&self, resource: &Resource) -> Result<Vec<ConsumedSigners>, String> {
@@ -3183,6 +3250,16 @@ impl StreamConsumer {
         seq: u64,
     ) -> Result<Option<Vec<u8>>, String> {
         self.reads.batch(resource, producer, run, seq)
+    }
+
+    pub fn batches(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<Vec<u8>>, String> {
+        self.reads.batches(resource, producer, run, seqs)
     }
 }
 
@@ -3579,6 +3656,57 @@ mod tests {
                 .serve_task(TaskType::PolicyMirror, 1, Arc::new(Echo))
                 .is_err(),
             "the slot is filled once"
+        );
+    }
+
+    /// BUG-0425: a Plane names the member behind a record of a task it declared on either side —
+    /// the Control Plane consumes `decisions.ship` — and of no task it did not declare.
+    #[test]
+    fn a_plane_names_the_members_of_a_task_it_consumes() {
+        use crate::membership::record::TaskType;
+
+        struct Named;
+
+        impl ServingMembers for Named {
+            fn serving_members(
+                &self,
+                _resource: &permguard_core::authz::Resource,
+            ) -> Vec<crate::api::members::ServingMemberView> {
+                Vec::new()
+            }
+
+            fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
+                (host_id == &[7; 16]).then(|| MemberName {
+                    member_id: "member-1".to_owned(),
+                    name: "edge-1".to_owned(),
+                })
+            }
+        }
+
+        let host = Host::builder().memberships(Arc::new(Named)).build();
+        let control = host
+            .register(
+                Declaration::new("control")
+                    .handles_task(TaskType::PolicyMirror, 1)
+                    .uses_task(TaskType::DecisionsShip, 1),
+            )
+            .expect("registers");
+        assert_eq!(
+            control
+                .member_named(TaskType::DecisionsShip, &[7; 16])
+                .map(|named| named.name),
+            Some("edge-1".to_owned())
+        );
+        assert!(
+            control
+                .member_named(TaskType::DecisionsShip, &[8; 16])
+                .is_none()
+        );
+        assert!(
+            control
+                .member_named(TaskType::EventsShip, &[7; 16])
+                .is_none(),
+            "a task the Plane did not declare names no member"
         );
     }
 

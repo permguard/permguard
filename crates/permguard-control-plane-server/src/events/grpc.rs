@@ -57,9 +57,11 @@ impl EventLog for crate::served::Served<EventFacade> {
             .map_err(|refused| status_of(&refused, self.0.disclosure))?;
         let window = permguard_stream::Window {
             from: (!asked.from.is_empty()).then(|| asked.from.clone()),
-            until: (!asked.until.is_empty())
-                .then(|| permguard_stream::Frontier::decode(&asked.until))
-                .flatten(),
+            // As presented, shaped as a watermark or refused as validation, then opened by the
+            // read with its own key, scope and filters, and refused there when this server did
+            // not seal it for exactly this read: never a tail (BUG-0490).
+            until: crate::query::until_of((!asked.until.is_empty()).then(|| asked.until.clone()))
+                .map_err(|refused| status_of(&refused, self.0.disclosure))?,
             limit_records: usize::try_from(asked.limit_records).unwrap_or_default(),
             limit_bytes: asked.limit_bytes,
             proof: asked.proof,
@@ -323,6 +325,7 @@ impl EventLog for crate::served::Served<EventFacade> {
             &self.0.base_url,
             &self.0.base_url,
             &self.0.accepted_types(),
+            self.0.arrivals.max_wait_ms(),
             header,
         );
 

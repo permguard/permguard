@@ -350,6 +350,39 @@ fn every_setting_a_refusal_names_from_the_file_is_named_by_its_key() {
     }
 }
 
+/// BUG-0422: a plane's own startup check that refuses a value the file set names it by the key
+/// the operator wrote, as the layers' own refusals do.
+#[test]
+fn a_startup_check_refusing_a_file_value_names_it_by_its_key() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let composition = composition(&runs).with_startup_check(|config| {
+        anyhow::ensure!(
+            config.log_level().as_str() != "debug",
+            "{} must not be `debug` here",
+            permguard_core::config::SETTING_LOG_LEVEL
+        );
+        Ok(())
+    });
+    let (file, volume) = fixture("refused-by-startup-check");
+    std::fs::write(
+        &file,
+        format!(
+            "working_dir: {}\nlog:\n  level: debug\n",
+            volume.to_str().expect("a UTF-8 path")
+        ),
+    )
+    .expect("the configuration file");
+    let refused = composition
+        .config_from(Some(&file), Vec::<(String, String)>::new())
+        .expect_err("the check refuses `debug`");
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains("`log.level` in the configuration file")
+            && said.contains("PERMGUARD_LOG_LEVEL"),
+        "{said}"
+    );
+}
+
 /// The YAML key is found by the value and the setting's words, and only when one leaf answers.
 #[test]
 fn the_yaml_key_of_a_setting_is_found_by_its_value_and_words() {
@@ -367,6 +400,39 @@ fn the_yaml_key_of_a_setting_is_found_by_its_value_and_words() {
     );
     assert_eq!(
         permguard_core::config_file::yaml_key_of(text, "PERMGUARD_DECISIONS_LOG_SPOOL_BYTES", "7"),
+        None
+    );
+}
+
+/// BUG-0422: a list is found by its entries, one per line as an allow list is carried, and the
+/// listener the setting names wins over another listener holding the same list.
+#[test]
+fn the_yaml_key_of_a_list_setting_is_found_by_its_entries() {
+    let text = "controlPlane:\n  public:\n    http:\n      tls:\n        allow:\n          - sha256:abc\n          - cn:ops\n    grpc:\n      tls:\n        allow:\n          - sha256:abc\n          - cn:ops\n";
+    assert_eq!(
+        permguard_core::config_file::yaml_key_of(
+            text,
+            "PERMGUARD_CONTROL_HTTP_TLS_ALLOW",
+            "sha256:abc\ncn:ops"
+        )
+        .as_deref(),
+        Some("controlPlane.public.http.tls.allow")
+    );
+    assert_eq!(
+        permguard_core::config_file::yaml_key_of(
+            text,
+            "PERMGUARD_CONTROL_GRPC_TLS_ALLOW",
+            "sha256:abc,cn:ops"
+        )
+        .as_deref(),
+        Some("controlPlane.public.grpc.tls.allow")
+    );
+    assert_eq!(
+        permguard_core::config_file::yaml_key_of(
+            text,
+            "PERMGUARD_CONTROL_HTTP_TLS_ALLOW",
+            "sha256:abc"
+        ),
         None
     );
 }

@@ -87,3 +87,50 @@ fn a_prefix_holding_objects_is_adopted_only_by_the_deployment_kept() {
         Some(b"06060606060606060606060606060606".to_vec())
     );
 }
+
+/// BUG-0483: a new deployment over a prefix that holds objects and no `deployment` object is
+/// refused at every start, the prefix left as it was; one that claimed its prefix before adopts
+/// the objects it finds there with the object gone.
+#[test]
+fn a_new_deployment_is_refused_a_populated_prefix_at_every_start() {
+    let test = "a_new_deployment_is_refused_a_populated_prefix_at_every_start";
+    let (Some(server), Some(bucket)) = (permguard_postgres::testing::server(test), scratch(test))
+    else {
+        return;
+    };
+    let scratch = permguard_postgres::testing::scratch(&server);
+    assert_eq!(
+        bucket
+            .put_new("objects/ab/cd", b"another's")
+            .expect("answered"),
+        Put::Written
+    );
+    for start in 1..=2 {
+        let refused = permguard_s3::backend::claim_home(&scratch.database, &bucket)
+            .expect_err("a new deployment");
+        assert!(
+            format!("{refused:#}").contains("this deployment is new"),
+            "start {start}: {refused:#}"
+        );
+        assert_eq!(bucket.get(DEPLOYMENT_MARKER, 64).expect("answered"), None);
+    }
+
+    // Emptied, the prefix is claimed; its object lost later, the deployment adopts its own.
+    bucket.delete("objects/ab/cd").expect("removed");
+    let home = permguard_s3::backend::claim_home(&scratch.database, &bucket).expect("claimed");
+    assert_eq!(
+        bucket
+            .put_new("objects/ab/cd", b"its own")
+            .expect("answered"),
+        Put::Written
+    );
+    bucket.delete(DEPLOYMENT_MARKER).expect("lost");
+    assert_eq!(
+        permguard_s3::backend::claim_home(&scratch.database, &bucket).expect("adopted"),
+        home
+    );
+    assert_eq!(
+        bucket.get(DEPLOYMENT_MARKER, 64).expect("answered"),
+        Some(permguard_core::encoding::hex(&home).into_bytes())
+    );
+}

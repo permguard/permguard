@@ -228,8 +228,30 @@ impl TaskView {
         // A task that could never deliver is refused when it is offered, not when a session
         // first asks (BUG-0096).
         crate::membership::zone::check_offer(&task).map_err(invalid)?;
+        check_ship_floor(&task)?;
         Ok(task)
     }
+}
+
+/// Refuses a ship task whose `max_body_bytes` is below the floor one batch needs (BUG-0441): its
+/// member could seal a batch no message of the task carries, and the membership would look
+/// healthy and ship nothing. Asked of an invitation, a join and an approval, never of a manifest
+/// already signed.
+fn check_ship_floor(task: &Task) -> Result<(), Refusal> {
+    let Some(floor) = crate::membership::shipping::ship_floor(task.task_type) else {
+        return Ok(());
+    };
+    if task.limits.max_body_bytes >= floor {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "the `{}` task `{}` sets `max_body_bytes` to {}, below the {floor} bytes one batch may \
+         take: the largest ring statement it travels with, its envelope and signature, and one \
+         record at the bound its stream enforces",
+        task.task_type.as_str(),
+        task.task_id,
+        task.limits.max_body_bytes
+    )))
 }
 
 fn selector(text: &str) -> Result<Selector, Refusal> {
@@ -528,6 +550,30 @@ pub struct MemberView {
     /// (iteration 05, decision C8); `null` on a member and before the first report.
     #[serde(default)]
     pub member_endpoints: Option<MemberEndpointsView>,
+    /// On a member, for a live membership, each task of its manifest as the last lease this
+    /// incarnation kept for it stands: `unleased`, `live`, `grace` or `offline` (BUG-0437);
+    /// empty on a coordinator, while pending and once the membership ended.
+    #[serde(default)]
+    pub task_leases: Vec<TaskLeaseView>,
+}
+
+/// Where one task of a member's membership stands, by the last lease this incarnation kept for it
+/// and the offline grace the manifest in force signs (BUG-0437): what a `policy.mirror` task's
+/// mirrors are served by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskLeaseView {
+    pub task_id: String,
+    /// `unleased`: no lease kept since this Host started, nothing bounds it yet; `live`: its
+    /// lease runs; `grace`: its lease expired and the offline grace runs; `offline`: past both,
+    /// what it mirrors is not served until a session leases it again.
+    pub state: String,
+    /// When the lease kept expires or expired, RFC 3339; `null` while `unleased`.
+    #[serde(default)]
+    pub lease_expires_at: Option<String>,
+    /// When the offline grace ends or ended, counted from the lease's issue, RFC 3339; `null`
+    /// while `unleased`.
+    #[serde(default)]
+    pub grace_until: Option<String>,
 }
 
 /// Where a member said it is reached: informative, never dialed by the coordinator (iteration 05,
@@ -790,6 +836,9 @@ struct Viewing<'a> {
     ignored: std::collections::BTreeMap<[u8; 16], [u8; 16]>,
     /// The differences of Authority Plane the last passes found (iteration 05, C7).
     drift: std::collections::BTreeMap<[u8; 16], String>,
+    /// This Host's incarnation: the leases it kept are the ones a member's tasks stand by
+    /// (BUG-0437); `None` without an identity.
+    boot_id: Option<[u8; 16]>,
 }
 
 impl AssuranceView {
@@ -940,6 +989,27 @@ impl MemberView {
                 .unwrap_or_default(),
             Role::Member => Vec::new(),
         };
+        // Where each task stands by the lease this incarnation kept (BUG-0437): a lease that
+        // cannot be read shows its task as nothing rather than a guess.
+        let task_leases: Vec<TaskLeaseView> = match (&held.manifest, held.role, viewing.boot_id) {
+            (Some((manifest, ..)), Role::Member, Some(boot_id)) if !held.status.is_terminal() => {
+                manifest
+                    .tasks
+                    .iter()
+                    .filter_map(|task| {
+                        let bounds = crate::membership::member::Member::lease_bounds(
+                            viewing.store,
+                            id,
+                            &task.task_id,
+                            &boot_id,
+                        )
+                        .ok()?;
+                        Some(TaskLeaseView::of(&task.task_id, bounds, viewing.now))
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         Self {
             membership_id: uuid_text(&held.request.membership_id),
             role: held.role.as_str().to_owned(),
@@ -1006,6 +1076,32 @@ impl MemberView {
                 }),
                 Role::Member => None,
             },
+            task_leases,
+        }
+    }
+}
+
+/// A required task of a member's active membership past its lease and its offline grace
+/// (BUG-0437).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OfflineTask {
+    pub membership_id: [u8; 16],
+    pub task_id: String,
+    pub task_type: TaskType,
+    /// When its grace ended, Unix seconds.
+    pub grace_until: u64,
+    pub offline_grace_seconds: u64,
+}
+
+impl TaskLeaseView {
+    fn of(task_id: &str, bounds: Option<crate::membership::member::LeaseBounds>, now: u64) -> Self {
+        Self {
+            task_id: task_id.to_owned(),
+            state: bounds
+                .map_or("unleased", |bounds| bounds.standing(now).as_str())
+                .to_owned(),
+            lease_expires_at: bounds.map(|bounds| rfc3339(bounds.expires_at)),
+            grace_until: bounds.map(|bounds| rfc3339(bounds.grace_until)),
         }
     }
 }
@@ -1454,6 +1550,7 @@ impl HostApi {
             store: &memberships.store,
             ignored: memberships.store.ignored(),
             drift: memberships.store.authority_drift(),
+            boot_id: self.host_identity().ok().map(|identity| identity.boot_id()),
         }
     }
 
@@ -2043,6 +2140,17 @@ impl HostApi {
         // Every bound at least 1, the refusal naming it, before anything is signed (BUG-0093).
         if let Some(policy) = &lease_policy {
             policy.check().map_err(|error| invalid(error.0))?;
+        }
+        // Every ship task approved carries one batch, the requested ones as the narrowed
+        // (BUG-0441): a request enrolled from an invitation issued before the floor is refused
+        // here, before anything is signed.
+        match &narrow {
+            Some(narrow) => narrow.tasks.iter().try_for_each(check_ship_floor)?,
+            None => {
+                if let Some(held) = memberships.store.membership(&membership_id) {
+                    held.request.tasks.iter().try_for_each(check_ship_floor)?;
+                }
+            }
         }
         let (approvals, evidence) = match &approve.assurance {
             Some(offered) => offer(&offered.approvals, &offered.evidence)?,
@@ -2822,8 +2930,9 @@ impl HostApi {
         Ok((memberships, connector))
     }
 
-    /// Re-pins every ring of this Host its memberships as a member pin at an older epoch
-    /// (WP-4.5): the server's periodic pass. Nothing without a peer client.
+    /// Re-pins every ring of this Host its memberships as a member pin at an older epoch, or
+    /// under a binding the ring has since issued again (WP-4.5, BUG-0442): the server's periodic
+    /// pass. Nothing without a peer client.
     pub async fn repin_due(&self) -> usize {
         let Ok((memberships, connector)) = self.member_side() else {
             return 0;
@@ -2971,17 +3080,19 @@ impl HostApi {
     }
 
     /// Holds in `keyring` the zone keys this Host's receipts as a member hold now (iteration 05,
-    /// decision C11): the server's zone pass, after it received. A keyring is left as it was,
-    /// and the failure logged, when the receipts cannot be read. Answers whether it reloaded.
+    /// decision C11), and those of its own coordinator root, `own`, for what none delivered
+    /// (BUG-0344): the server's zone pass, after it received. A keyring is left as it was, and
+    /// the failure logged, when the receipts cannot be read. Answers whether it reloaded.
     pub fn reload_zone_keys(
         &self,
         keys: &crate::secrets::ZoneKeys,
         keyring: &crate::secrets::ZoneKeyring,
+        own: Option<&crate::secrets::Coordinator>,
     ) -> bool {
         let Ok(memberships) = self.memberships() else {
             return false;
         };
-        match memberships.store.reload_zone_keys(keys, keyring) {
+        match memberships.store.reload_zone_keys(keys, keyring, own) {
             Ok(()) => true,
             Err(error) => {
                 tracing::warn!(
@@ -3251,7 +3362,8 @@ impl HostApi {
     }
 
     /// Names the subscriptions the coordinator refused on the Host's health, `degraded:
-    /// evidence_shipping`, and restores it once none remains (F-08): a refusal never stops
+    /// evidence_shipping`, and the memberships with ship tasks whose coordinator answers as
+    /// another Host (BUG-0164), and restores it once none remains (F-08): a refusal never stops
     /// shipping silently. A stream engine that cannot be read leaves the last report standing.
     fn report_refused(&self) {
         let Some(engine) = self.shipping() else {
@@ -3269,38 +3381,65 @@ impl HostApi {
                 return;
             }
         };
+        let changed = self
+            .memberships()
+            .map(|memberships| memberships.store.coordinators_changed())
+            .unwrap_or_default();
         let lifecycle = self.health.lifecycle();
-        if refused.is_empty() {
+        if refused.is_empty() && changed.is_empty() {
             lifecycle.restore(permguard_core::lifecycle::HOST, EVIDENCE_SHIPPING);
             return;
         }
-        let named: Vec<String> = refused
-            .iter()
-            .take(UNSHIPPED_NAMED)
-            .map(|held| {
-                format!(
-                    "{} {} on task {} of membership {}: {}",
-                    held.stream,
-                    held.resource,
-                    held.task_id,
-                    uuid_text(&held.membership_id),
-                    held.state
-                )
-            })
-            .collect();
-        let more = refused.len().saturating_sub(UNSHIPPED_NAMED);
-        lifecycle.degrade(
-            permguard_core::lifecycle::HOST,
-            EVIDENCE_SHIPPING,
-            format!(
-                "shipping refused by the coordinator: {}{}",
+        let mut said = Vec::new();
+        if !refused.is_empty() {
+            let named: Vec<String> = refused
+                .iter()
+                .take(UNSHIPPED_NAMED)
+                .map(|held| {
+                    format!(
+                        "{} {} on task {} of membership {}: {}",
+                        held.stream,
+                        held.resource,
+                        held.task_id,
+                        uuid_text(&held.membership_id),
+                        held.state
+                    )
+                })
+                .collect();
+            let more = refused.len().saturating_sub(UNSHIPPED_NAMED);
+            said.push(format!(
+                "streams not shipped: {}{}",
                 named.join("; "),
                 if more > 0 {
                     format!("; and {more} more")
                 } else {
                     String::new()
                 }
-            ),
+            ));
+        }
+        if !changed.is_empty() {
+            let named: Vec<String> = changed
+                .iter()
+                .take(UNSHIPPED_NAMED)
+                .map(|(id, tasks)| format!("{} (tasks {})", uuid_text(id), tasks.join(", ")))
+                .collect();
+            let more = changed.len().saturating_sub(UNSHIPPED_NAMED);
+            said.push(format!(
+                "memberships whose coordinator answers as another Host, so nothing is shipped to \
+                 it: {}{}; if its identity was reset, end each with `permguard host members \
+                 revoke plan <id>` and `revoke run`, and join its new identity",
+                named.join("; "),
+                if more > 0 {
+                    format!("; and {more} more")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            EVIDENCE_SHIPPING,
+            said.join(". "),
         );
     }
 
@@ -3367,10 +3506,96 @@ impl HostApi {
                     resource: task.selector.prefix().to_string(),
                     required: task.required,
                     max_body_bytes: task.limits.max_body_bytes,
+                    max_concurrency: task.limits.max_concurrency,
+                    max_rate_per_minute: task.limits.max_rate_per_minute,
                 });
             }
         }
         tasks
+    }
+
+    /// The `policy.mirror` tasks of [`HostApi::mirror_tasks`] past their offline grace: the
+    /// last lease this Host kept for each has expired, and the grace its signed lease policy
+    /// gives has run out (BUG-0437). What they mirror is no longer served.
+    pub fn lapsed_tasks(&self) -> Vec<crate::composition::LapsedTask> {
+        let (Ok(memberships), Ok(identity)) = (self.memberships(), self.host_identity()) else {
+            return Vec::new();
+        };
+        let boot_id = identity.boot_id();
+        let now = self.time.now_secs();
+        self.mirror_tasks()
+            .into_iter()
+            .filter_map(|task| {
+                let ended = crate::membership::member::Member::grace_ended(
+                    &memberships.store,
+                    &task.membership_id,
+                    &task.task_id,
+                    &boot_id,
+                    now,
+                );
+                match ended {
+                    Ok(Some(since)) => Some(crate::composition::LapsedTask {
+                        membership_id: task.membership_id,
+                        task_id: task.task_id,
+                        since,
+                    }),
+                    Ok(None) => None,
+                    Err(error) => {
+                        tracing::warn!(
+                            event.name = "host.membership.lease_unreadable",
+                            component = "host",
+                            membership = %crate::identity::record::uuid_text(&task.membership_id),
+                            task = task.task_id.as_str(),
+                            error = %error,
+                            "the lease this Host kept for a task cannot be read: its offline \
+                             grace is judged at its next session"
+                        );
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// The required tasks of the active memberships this Host holds as a member that stand
+    /// `offline`: past the last lease this incarnation kept and the offline grace the manifest
+    /// signs (BUG-0437). What `host status` reports as degraded until a session leases them
+    /// again; a lease that cannot be read is logged where the lapse is judged and left out here.
+    pub(crate) fn offline_tasks(&self) -> Vec<OfflineTask> {
+        let (Ok(memberships), Ok(identity)) = (self.memberships(), self.host_identity()) else {
+            return Vec::new();
+        };
+        let boot_id = identity.boot_id();
+        let now = self.time.now_secs();
+        let mut offline = Vec::new();
+        for (id, held) in memberships.store.memberships() {
+            let Some((manifest, ..)) = &held.manifest else {
+                continue;
+            };
+            if held.role != Role::Member || held.status != Status::Active {
+                continue;
+            }
+            for task in manifest.tasks.iter().filter(|task| task.required) {
+                let Ok(Some(bounds)) = crate::membership::member::Member::lease_bounds(
+                    &memberships.store,
+                    &id,
+                    &task.task_id,
+                    &boot_id,
+                ) else {
+                    continue;
+                };
+                if bounds.standing(now) == crate::membership::member::Standing::Offline {
+                    offline.push(OfflineTask {
+                        membership_id: id,
+                        task_id: task.task_id.clone(),
+                        task_type: task.task_type,
+                        grace_until: bounds.grace_until,
+                        offline_grace_seconds: manifest.lease_policy.offline_grace_seconds,
+                    });
+                }
+            }
+        }
+        offline
     }
 
     /// Opens a `policy.mirror` task session for `task` and turns it into a watch from
@@ -3764,6 +3989,8 @@ impl HostApi {
                 "the invitation's coordinator is not `https://<host>:<port>`",
             ));
         }
+        crate::membership::peer_address(&handoff.coordinator.address)
+            .map_err(|why| invalid(format!("the invitation's coordinator address: {why}")))?;
         if !handoff.coordinator.fingerprint.eq_ignore_ascii_case(pin) {
             return Err(invalid(
                 "the invitation names another coordinator than the pinned fingerprint",

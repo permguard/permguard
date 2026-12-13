@@ -56,8 +56,9 @@ pub use identity::{
     IdentityRotated, IdentityVerified, IdentityView, RotateIdentity, VerifyIdentity,
 };
 pub use keys::{
-    KeyBundlePage, KeyBundleQuery, KeyRevoked, PlanKeyRevoke, RingBinding, RingBindings,
-    RingRotated, RingSummary, RingView, Rings, RotateRing, RunKeyRevoke,
+    HeldActivationView, KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, PlanKeyRevoke,
+    RingBinding, RingBindings, RingKeyStates, RingRotated, RingSummary, RingView, Rings,
+    RotateRing, RunKeyRevoke,
 };
 pub use replay::Replay;
 pub use status::{Assurance, ComponentView, DegradedView, StatusView};

@@ -103,7 +103,7 @@ impl<C: RecordCodec> Producer<C> {
         let runs = Self::journal_runs(&physical)?;
         let writer = physical.writer();
         runs.into_iter()
-            .map(|(run, _, last_seq, ended)| {
+            .map(|(run, _, last_seq, ended, _)| {
                 Ok(permguard_host::composition::ProducedRun {
                     run,
                     last_seq,

@@ -127,6 +127,33 @@ async fn a_backend_with_no_volume_refuses_every_backup_operation() {
     ];
     for refusal in &refusals {
         assert_eq!(code(refusal), codes::storage::BACKEND_UNSUPPORTED);
+        assert_eq!(
+            refusal.error().expect("a domain refusal").http_status(),
+            409
+        );
+    }
+    // BUG-0384: the contract lists the refusal for each of the four routes, by its code.
+    let contract: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../contracts/openapi/host.json"),
+        )
+        .expect("the contract reads"),
+    )
+    .expect("the contract parses");
+    for (route, method) in [
+        ("/host/v1/backup/prepare", "post"),
+        ("/host/v1/backup/finalize", "post"),
+        ("/host/v1/backup/abort", "post"),
+        ("/host/v1/backups", "get"),
+    ] {
+        let conflict = contract["paths"][route][method]["responses"]["409"]["description"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{method} {route} lists no 409"));
+        assert!(
+            conflict.contains(codes::storage::BACKEND_UNSUPPORTED),
+            "{method} {route}: {conflict}"
+        );
     }
     assert!(
         recorded(&trail)
@@ -360,6 +387,64 @@ async fn an_abandoned_backup_aborts_when_its_barrier_expires() {
         listed[0].manifest.as_deref(),
         Some(second.manifest.as_str())
     );
+}
+
+/// BUG-0389: a credential cut off while a backup is prepared is never refused for it; the backup
+/// it passed is aborted at its finalize, since its snapshot may not hold the cut-off.
+#[tokio::test]
+async fn a_cut_off_passes_the_barrier_and_its_backup_is_not_finalized() {
+    use crate::operations::journal::Initiator;
+    use crate::operations::mutation::{Applied, Begin, CUT_OFF_OPERATIONS, Failure};
+    let (api, _root, _trail) = backed("backup-cut-off", None);
+    let prepared = api
+        .prepare_backup(&admin(), PrepareBackup {})
+        .expect("prepared");
+    assert_eq!(
+        code(&mutate(&api, "held").await.expect_err("held")),
+        codes::common::UNAVAILABLE,
+        "any other mutation waits"
+    );
+    let mutations = &api.backups.as_ref().expect("backups").1;
+    for operation in CUT_OFF_OPERATIONS {
+        mutations
+            .run(
+                Begin {
+                    domain: "authority",
+                    operation,
+                    action: "authority.token.revoked",
+                    initiator: Initiator::System("test".to_owned()),
+                    request: None,
+                    target: None,
+                },
+                |applying| {
+                    Ok::<_, Failure<String>>(Applied {
+                        revision: 1,
+                        target: None,
+                        value: applying.operation_id().to_string(),
+                    })
+                },
+            )
+            .unwrap_or_else(|error| panic!("{operation} passes the barrier: {error}"));
+    }
+    let spoiled = api
+        .finalize_backup(
+            &admin(),
+            FinalizeBackup {
+                token: prepared.token,
+                snapshot_id: "snap".to_owned(),
+            },
+        )
+        .expect_err("not finalized");
+    assert_eq!(code(&spoiled), codes::common::CONFLICT);
+    let message = spoiled
+        .error()
+        .expect("a domain refusal")
+        .disclosed_message(permguard_core::api::Disclosure::Full);
+    assert!(message.contains("prepare it again"), "{message}");
+    let listed = api.list_backups(&admin()).expect("listed");
+    assert_eq!(listed.backups[0].operation_id, prepared.operation_id);
+    assert_eq!(listed.backups[0].state, "aborted");
+    mutate(&api, "after").await.expect("the barrier is lowered");
 }
 
 /// WP-7.8: prepare, finalize and abort need `backup.manage`, the list `backup.read`.

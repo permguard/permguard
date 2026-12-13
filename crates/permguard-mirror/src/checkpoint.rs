@@ -38,12 +38,36 @@ pub struct Checkpoint {
 
 /// Reads the checkpoint at `path`, `None` when nothing was accepted yet.
 pub fn read(store: &dyn Store, path: &str) -> Result<Option<Checkpoint>, String> {
-    match store.read(path)? {
-        None => Ok(None),
-        Some(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| format!("the checkpoint at {path} does not parse: {error}")),
+    match stored(store, path)? {
+        Stored::Absent => Ok(None),
+        Stored::Parsed(checkpoint) => Ok(Some(checkpoint)),
+        Stored::Unparseable(error) => Err(error),
     }
+}
+
+/// What the file at a checkpoint's path holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stored {
+    /// No file: nothing was accepted yet.
+    Absent,
+    Parsed(Checkpoint),
+    /// A file that does not parse — garbage, truncated, empty: damaged at rest, and naming no
+    /// state at all (BUG-0431). Why, in words.
+    Unparseable(String),
+}
+
+/// Reads the checkpoint at `path`, telling one damaged at rest from a store that could not be
+/// read, which alone is an error.
+pub fn stored(store: &dyn Store, path: &str) -> Result<Stored, String> {
+    Ok(match store.read(path)? {
+        None => Stored::Absent,
+        Some(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(checkpoint) => Stored::Parsed(checkpoint),
+            Err(error) => {
+                Stored::Unparseable(format!("the checkpoint at {path} does not parse: {error}"))
+            }
+        },
+    })
 }
 
 /// Writes the checkpoint at `path` — only ever after the whole closure is

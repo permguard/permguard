@@ -54,6 +54,7 @@ async fn document(State(facade): State<DecisionFacade>) -> Response {
         Ok(header) => Json(super::configuration::document(
             &facade.base_url,
             &facade.base_url,
+            facade.arrivals.max_wait_ms(),
             header,
         ))
         .into_response(),
@@ -65,7 +66,9 @@ async fn document(State(facade): State<DecisionFacade>) -> Response {
 #[derive(Debug, Default)]
 struct Asked {
     from: Option<String>,
-    until: Option<permguard_stream::Frontier>,
+    /// The export's bound as presented: the read opens it with its own key, scope and filters
+    /// (BUG-0490).
+    until: Option<String>,
     limit_records: Option<usize>,
     limit_bytes: Option<u64>,
     proof: bool,
@@ -98,7 +101,7 @@ fn window_of(
     let query = crate::query::parse(query, &allowed, &[])?;
     let asked = Asked {
         from: query.value("from"),
-        until: query.frontier("until")?,
+        until: crate::query::until_of(query.value("until"))?,
         limit_records: query.limit_records()?,
         limit_bytes: query.number("limit_bytes")?,
         proof: query.flag("proof")?,
@@ -564,6 +567,7 @@ mod openapi {
             &super::super::configuration::document(
                 "http://host",
                 "store",
+                permguard_control_plane::arrivals::Arrivals::default().max_wait_ms(),
                 permguard_core::stages::Header::of(
                     &permguard_core::stages::Registered {
                         id: permguard_core::domains::interface::DECISIONS_NATIVE_V1,
@@ -583,6 +587,7 @@ mod openapi {
             &super::super::configuration::document(
                 "http://host",
                 "store",
+                permguard_control_plane::arrivals::Arrivals::default().max_wait_ms(),
                 permguard_core::stages::Describer::detached("control-plane")
                     .header(permguard_core::domains::interface::DECISIONS_NATIVE_V1)
                     .expect("served"),
@@ -598,6 +603,13 @@ mod openapi {
         for value in &values {
             doc.check_json("Record", value);
         }
+        // A record carried into another run names where it was first written (BUG-0398); the
+        // place is closed, as the stream is.
+        let mut carried = values[2].clone();
+        carried["stream"]["carried_from"] = json!({"instance": "inst-1", "seq": 3});
+        doc.check_json("Record", &carried);
+        carried["stream"]["carried_from"]["extra"] = json!(1);
+        assert!(!doc.accepts_json("Record", &carried));
         for outcome in [
             Outcome::Permit,
             Outcome::Deny,
@@ -1677,5 +1689,18 @@ mod strict {
         let (status, body) = get(&router, &format!("{path}?from=v2.abc")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["code"], "offset_invalid", "{body}");
+
+        // BUG-0490: a bound this server sealed for another read is `forged`, never a tail.
+        let bound = permguard_stream::cursor::seal_watermark(
+            &permguard_stream::Frontier::of("host:a:1", 4),
+            &key,
+            "events",
+            "tenant:acme/main",
+            "f",
+        )
+        .expect("sealed");
+        let (status, body) = get(&router, &format!("{path}?until={bound}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "forged", "{body}");
     }
 }

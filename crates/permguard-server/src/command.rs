@@ -274,6 +274,10 @@ pub enum StreamsCommand {
     /// against the batch that signed it. Nothing is repaired. Exits `0` when every check holds,
     /// `2` when one found an alteration, `1` when the directory or the keys cannot be read.
     ///
+    /// A producer's run is also checked against its successor's statement: its journal ends where
+    /// the statement says, and its batches reach the sealed watermark it names, so an ended run's
+    /// batches removed are found even while no later run has sealed one.
+    ///
     /// What a copy alone cannot show: a tail deleted together with the STATE that names it, an
     /// older consistent copy put back whole, or whether a head below the first batch was ever
     /// anchored. Those need a commitment held elsewhere: what a consumer acknowledged, the audit
@@ -287,6 +291,15 @@ pub enum StreamsCommand {
         /// `keys export` prints them or as a JWKS document, kept apart from the volume.
         #[arg(long, value_name = "JWKS")]
         keys: PathBuf,
+
+        /// The producer's `host.operations` public keys, as `keys export` prints them or as a
+        /// JWKS document, kept apart from the volume: each run statement is verified under them.
+        ///
+        /// A successor's statement says where its predecessor ended and how far it was sealed.
+        /// Without these keys the statements are read as the journal holds them, and the report
+        /// says so: a holder of the volume can rewrite a statement it cannot sign again.
+        #[arg(long, value_name = "JWKS")]
+        run_keys: Option<PathBuf>,
     },
 }
 

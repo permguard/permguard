@@ -117,6 +117,10 @@ pub struct WorkspaceError {
     /// An object of the local store is damaged at rest (BUG-0065): the command exits 65, a
     /// store to repair, rather than 64.
     pub corrupt: bool,
+    /// The ledger holds a file this platform cannot hold (BUG-0427): the command exits 65, the
+    /// ledger's content to change from another platform, rather than 64, since the command line
+    /// was right.
+    pub unportable: bool,
 }
 
 impl std::fmt::Display for WorkspaceError {
@@ -133,6 +137,7 @@ impl From<String> for WorkspaceError {
             message,
             unverified: false,
             corrupt: false,
+            unportable: false,
         }
     }
 }
@@ -142,6 +147,7 @@ pub(crate) fn err(message: impl Into<String>) -> WorkspaceError {
         message: message.into(),
         unverified: false,
         corrupt: false,
+        unportable: false,
     }
 }
 
@@ -151,6 +157,17 @@ pub(crate) fn corrupt(message: impl Into<String>) -> WorkspaceError {
         message: message.into(),
         unverified: false,
         corrupt: true,
+        unportable: false,
+    }
+}
+
+/// A file of the ledger this platform cannot hold (BUG-0427).
+pub(crate) fn unportable(message: impl Into<String>) -> WorkspaceError {
+    WorkspaceError {
+        message: message.into(),
+        unverified: false,
+        corrupt: false,
+        unportable: true,
     }
 }
 
@@ -160,6 +177,7 @@ pub(crate) fn unverified(message: impl Into<String>) -> WorkspaceError {
         message: message.into(),
         unverified: true,
         corrupt: false,
+        unportable: false,
     }
 }
 
@@ -171,6 +189,9 @@ pub struct Workspace<'a> {
     /// Whether a policy file must hold one policy (`workspace.one_policy_per_file`); off, the
     /// format's own rule, a file splits into as many policies as it holds.
     one_policy_per_file: bool,
+    /// Whether the files it writes must be ones a Windows checkout can hold (BUG-0427): the
+    /// platform it runs on, which only a test names otherwise.
+    windows: bool,
 }
 
 impl<'a> Workspace<'a> {
@@ -179,7 +200,18 @@ impl<'a> Workspace<'a> {
         Self {
             store,
             one_policy_per_file: false,
+            windows: cfg!(windows),
         }
+    }
+
+    /// The same workspace, writing files as a checkout on Windows does when `windows`, whatever
+    /// the platform it runs on (BUG-0427). For a test that proves on every platform what a
+    /// Windows pull does; no command names it, and a command's workspace is the platform's.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn on_windows(mut self, windows: bool) -> Self {
+        self.windows = windows;
+        self
     }
 
     /// The same workspace, built with a policy file refused when it holds more than one policy.

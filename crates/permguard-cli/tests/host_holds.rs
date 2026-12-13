@@ -318,3 +318,94 @@ fn a_hold_removed_outside_a_release_is_named_by_list_and_verify() {
         "{report}"
     );
 }
+
+/// BUG-0365: as the report's Evidence, one hold's file removed with its line of `INDEX.json`,
+/// another's expiry moved into the past with its digest rewritten there. `list` names the
+/// removed hold, exit 65, and `verify` names both, exit 2: the security trail recorded their adds
+/// and no release. A hold released, and one added again, still verify.
+#[test]
+fn a_hold_lifted_with_its_index_rewritten_is_named_by_list_and_verify() {
+    use permguard_host::holds::{Hold, digest_of};
+
+    let dir = scratch("lifted");
+    let volume = volume(&dir);
+    let (zone, ledger) = catalogued(&volume, "delivery");
+    let holds = volume.join("host").join("holds");
+    let volume = volume.to_str().expect("a path");
+    let id_of = |output: &Output| json(output)["id"].as_str().expect("an id").to_owned();
+    let on_ledger = format!("plane/control/zone/{zone}/ledger/{ledger}");
+    let on_zone = format!("plane/control/zone/{zone}");
+    let removed = id_of(&add(&dir, volume, &on_ledger));
+    let moved = id_of(&add(&dir, volume, &on_zone));
+    // Released, then added again: both agree with the trail.
+    let released = id_of(&add(&dir, volume, &on_ledger));
+    json(&run(
+        &dir,
+        &[
+            "-o", "json", "host", "holds", "release", "--volume", volume, &released,
+        ],
+    ));
+    id_of(&add(&dir, volume, &on_ledger));
+    let verify = || {
+        run(
+            &dir,
+            &["-o", "json", "host", "holds", "verify", "--volume", volume],
+        )
+    };
+    assert_eq!(json(&verify())["findings"], serde_json::json!([]));
+
+    let index_file = holds.join("INDEX.json");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index_file).expect("read")).expect("the index");
+    std::fs::remove_file(holds.join(format!("{removed}.json"))).expect("removed");
+    index["holds"]
+        .as_object_mut()
+        .expect("the entries")
+        .remove(&removed)
+        .expect("its entry");
+    let file = holds.join(format!("{moved}.json"));
+    let mut hold: Hold =
+        serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("a hold");
+    hold.expires_at = Some(1_764_000_000);
+    std::fs::write(&file, serde_json::to_vec_pretty(&hold).expect("json")).expect("edited");
+    index["holds"][&moved] = serde_json::Value::String(digest_of(&hold).expect("a digest"));
+    std::fs::write(
+        &index_file,
+        serde_json::to_vec_pretty(&index).expect("json"),
+    )
+    .expect("rewritten");
+
+    let listed = run(&dir, &["host", "holds", "list", "--volume", volume]);
+    assert_eq!(listed.status.code(), Some(65));
+    let said = String::from_utf8_lossy(&listed.stderr).into_owned();
+    assert!(
+        said.contains(&removed) && said.contains("removed without a release"),
+        "{said}"
+    );
+
+    let verified = verify();
+    assert_eq!(verified.status.code(), Some(2));
+    let report: serde_json::Value =
+        serde_json::from_slice(&verified.stdout).expect("the report parses");
+    let findings: Vec<&str> = report["findings"]
+        .as_array()
+        .expect("the findings")
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert_eq!(findings.len(), 2, "{report}");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains(&removed) && finding.contains("not held")),
+        "{report}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains(&moved) && finding.contains("changed outside")),
+        "{report}"
+    );
+    let said = String::from_utf8_lossy(&verified.stderr).into_owned();
+    assert!(said.contains("holds_unverified"), "{said}");
+}

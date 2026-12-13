@@ -825,7 +825,12 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     assert_eq!(cedar_files(&store_c).len(), 1, "one policy for alice");
 
     // A remote edit of a policy this workspace left alone lands without a conflict.
-    store_a.remove("cedar/alice.cedar").unwrap();
+    store_a
+        .write(
+            "cedar/alice.cedar",
+            UNALIASED.replace("\"read\"", "\"list\"").as_bytes(),
+        )
+        .unwrap();
     ws_a.pull(&remote, false).unwrap();
     let ours = cedar_files(&store_a);
     assert_eq!(ours.len(), 1, "{ours:?}");
@@ -851,6 +856,199 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     )
     .unwrap();
     assert!(text.contains("\"delete\""), "{text}");
+}
+
+/// The Cedar file of `store` whose text holds `needle`, as a path.
+fn cedar_file_holding(store: &FsStore, needle: &str) -> Option<String> {
+    cedar_files(store)
+        .into_iter()
+        .map(|name| format!("cedar/{name}"))
+        .find(|path| {
+            String::from_utf8(store.read(path).unwrap().unwrap())
+                .unwrap()
+                .contains(needle)
+        })
+}
+
+/// BUG-0363: an un-aliased policy deleted here and edited on the remote. Its new text is a new
+/// id, so the remote's edit reads as a removal and an addition: the pull refuses, naming the file,
+/// and writes nothing; `--resolved` keeps the deletion, which the next apply sends. A deletion
+/// beside an unrelated remote addition is still kept.
+#[test]
+fn an_unaliased_policy_deleted_here_and_edited_there_is_a_conflict() {
+    let remote = EngineRemote::new("unaliased-deleted");
+    let carol = "permit (principal == User::\"carol\", action, resource);\n";
+    let bob = "@alias(\"bob\")\npermit (principal == User::\"bob\", action, resource);\n";
+
+    let store_a = FsStore::new(scratch("unaliased-deleted-a"));
+    let ws_a = bind(&store_a);
+    store_a
+        .write("cedar/alice.cedar", UNALIASED.as_bytes())
+        .unwrap();
+    store_a
+        .write("cedar/carol.cedar", carol.as_bytes())
+        .unwrap();
+    store_a.write("cedar/bob.cedar", bob.as_bytes()).unwrap();
+    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
+        1
+    );
+
+    let store_b = FsStore::new(scratch("unaliased-deleted-b"));
+    let ws_b = bind(&store_b);
+    std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
+    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .unwrap();
+    let alice = cedar_file_holding(&store_b, "alice").unwrap();
+
+    // Author one narrows alice; author two revokes it.
+    store_a
+        .write(
+            "cedar/alice.cedar",
+            UNALIASED.replace("\"read\"", "\"write\"").as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "narrow").unwrap().counter,
+        2
+    );
+    store_b.remove(&alice).unwrap();
+    let before = cedar_files(&store_b);
+
+    let refused = ws_b.pull(&remote, false).unwrap_err().to_string();
+    assert!(
+        refused.contains(&alice) && refused.contains("deleted here, and the remote removed it"),
+        "{refused}"
+    );
+    assert_eq!(cedar_files(&store_b), before, "no file was written");
+    assert_eq!(ws_b.status().unwrap().checkpoint.unwrap().counter, 1);
+
+    // `--resolved` keeps the deletion: the remote's version is not written, and the plan sends
+    // its removal.
+    ws_b.pull(&remote, true).unwrap();
+    assert_eq!(ws_b.status().unwrap().checkpoint.unwrap().counter, 2);
+    assert_eq!(cedar_file_holding(&store_b, "alice"), None);
+    let (_, plan) = ws_b.plan().unwrap();
+    assert!(
+        matches!(
+            plan.actions.as_slice(),
+            [permguard_cli::engine::workspace::PlanAction::Delete { .. }]
+        ),
+        "{:?}",
+        plan.actions
+    );
+    assert_eq!(
+        ws_b.apply(&remote, "b@acme.com", "revoke").unwrap().counter,
+        3
+    );
+    let store_c = FsStore::new(scratch("unaliased-deleted-c"));
+    let ws_c = bind(&store_c);
+    std::fs::remove_file(store_c.root().join("manifest.yml")).unwrap();
+    ws_c.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .unwrap();
+    assert_eq!(
+        cedar_file_holding(&store_c, "alice"),
+        None,
+        "the revocation landed"
+    );
+
+    // A deletion beside an unrelated remote addition in the same folder is kept, and the
+    // addition lands.
+    ws_a.pull(&remote, false).unwrap();
+    store_a
+        .write(
+            "cedar/dave.cedar",
+            carol.replace("carol", "dave").as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "dave").unwrap().counter,
+        4
+    );
+    store_b
+        .remove(&cedar_file_holding(&store_b, "carol").unwrap())
+        .unwrap();
+    ws_b.pull(&remote, false)
+        .expect("a remote addition beside a deletion lands");
+    assert!(cedar_file_holding(&store_b, "dave").is_some());
+    assert_eq!(cedar_file_holding(&store_b, "carol"), None);
+    let (_, plan) = ws_b.plan().unwrap();
+    assert!(
+        matches!(
+            plan.actions.as_slice(),
+            [permguard_cli::engine::workspace::PlanAction::Delete { .. }]
+        ),
+        "{:?}",
+        plan.actions
+    );
+}
+
+/// BUG-0364: a policy another author publishes at a path this workspace's `.permguardignore`
+/// hides is refused by the pull, naming the path and the entry, `--resolved` or not: landed, the
+/// build would never read it, and the next apply would delete it from the ledger.
+#[test]
+fn a_pull_refuses_a_policy_the_workspace_ignore_file_hides() {
+    let remote = EngineRemote::new("ignored-draft");
+    let alice = "@alias(\"alice\")\npermit (principal == User::\"alice\", action, resource);\n";
+    let carol = "@alias(\"carol\")\nforbid (principal == User::\"carol\", action, resource);\n";
+
+    let store_a = FsStore::new(scratch("ignored-draft-a"));
+    let ws_a = bind(&store_a);
+    store_a
+        .write("cedar/alice.cedar", alice.as_bytes())
+        .unwrap();
+    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
+        1
+    );
+
+    let store_b = FsStore::new(scratch("ignored-draft-b"));
+    let ws_b = bind(&store_b);
+    std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
+    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .unwrap();
+    let ignores = String::from_utf8(store_b.read(".permguardignore").unwrap().unwrap()).unwrap();
+    store_b
+        .write(
+            ".permguardignore",
+            format!("{ignores}/cedar/drafts/\n").as_bytes(),
+        )
+        .unwrap();
+
+    store_a
+        .write("cedar/drafts/carol.cedar", carol.as_bytes())
+        .unwrap();
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "forbid carol")
+            .unwrap()
+            .counter,
+        2
+    );
+
+    for resolved in [false, true] {
+        let refused = ws_b.pull(&remote, resolved).unwrap_err().to_string();
+        assert!(
+            refused.contains("`cedar/drafts/carol.cedar`")
+                && refused.contains("entry `/cedar/drafts/` hides"),
+            "{refused}"
+        );
+        assert!(
+            !store_b.exists("cedar/drafts/carol.cedar"),
+            "nothing was written"
+        );
+        assert_eq!(ws_b.status().unwrap().checkpoint.unwrap().counter, 1);
+    }
+
+    // The entry removed, the forbid lands and nothing is pending.
+    store_b
+        .write(".permguardignore", ignores.as_bytes())
+        .unwrap();
+    ws_b.pull(&remote, false).unwrap();
+    assert!(store_b.exists("cedar/drafts/carol.cedar"));
+    let (_, plan) = ws_b.plan().unwrap();
+    assert!(plan.is_empty(), "{:?}", plan.actions);
 }
 
 /// One Cedar file, two policies.
@@ -1256,6 +1454,124 @@ fn a_pull_refuses_a_tree_it_cannot_read() {
     assert_eq!(pulled.counter, 2);
     assert_eq!(pulled.updated, vec!["cedar/billing.cedar".to_owned()]);
     assert!(text(&store_a, "cedar/billing.cedar").contains("Action::\"list\""));
+}
+
+/// A store whose one path refuses every write, as a read-only file on Windows does.
+struct RefusesOne<'a> {
+    inner: &'a FsStore,
+    refused: &'static str,
+}
+
+impl Store for RefusesOne<'_> {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        self.inner.read(path)
+    }
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if path == self.refused {
+            return Err(format!("`{path}`: Access is denied. (os error 5)"));
+        }
+        self.inner.write(path, bytes)
+    }
+    fn exists(&self, path: &str) -> bool {
+        self.inner.exists(path)
+    }
+    fn list(&self, path: &str) -> Result<Vec<(String, bool)>, String> {
+        self.inner.list(path)
+    }
+    fn links(&self, path: &str) -> Result<Vec<String>, String> {
+        self.inner.links(path)
+    }
+    fn create_exclusive(&self, path: &str, bytes: &[u8]) -> Result<bool, String> {
+        self.inner.create_exclusive(path, bytes)
+    }
+    fn remove(&self, path: &str) -> Result<(), String> {
+        self.inner.remove(path)
+    }
+    fn publish(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        same: &dyn Fn(&[u8]) -> bool,
+    ) -> Result<bool, String> {
+        self.inner.publish(path, bytes, same)
+    }
+}
+
+/// BUG-0429: a pull whose write fails part way leaves the working tree as it found it: the files
+/// written before the failure are taken back, the checkpoint stays, and `plan` offers nothing of
+/// the remote's as the author's own; the same pull, the cause removed, lands whole.
+#[test]
+fn a_pull_that_cannot_finish_leaves_the_tree_as_it_was() {
+    let remote = EngineRemote::new("pull-rollback");
+
+    let store_a = FsStore::new(scratch("pull-rollback-a"));
+    let ws_a = bind(&store_a);
+    store_a
+        .write("cedar/billing.cedar", CEDAR.as_bytes())
+        .unwrap();
+    store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
+    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
+        1
+    );
+
+    let store_b = FsStore::new(scratch("pull-rollback-b"));
+    let ws_b = bind(&store_b);
+    std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
+    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .unwrap();
+
+    // The remote adds two policies and changes one: the pull writes three files.
+    for (path, alias) in [
+        ("cedar/alpha.cedar", "alpha"),
+        ("cedar/omega.cedar", "omega"),
+    ] {
+        store_a
+            .write(path, CEDAR.replace("billing-ro", alias).as_bytes())
+            .unwrap();
+    }
+    let changed = CEDAR.replace("Action::\"read\"", "Action::\"list\"");
+    store_a
+        .write("cedar/billing.cedar", changed.as_bytes())
+        .unwrap();
+    assert_eq!(
+        ws_a.apply(&remote, "a@acme.com", "more").unwrap().counter,
+        2
+    );
+
+    // A checkout names each file after its policy's alias.
+    let before = text(&store_b, "cedar/billing-ro.cedar");
+    let refusing = RefusesOne {
+        inner: &store_b,
+        refused: "cedar/omega.cedar",
+    };
+    let refused = Workspace::open(&refusing)
+        .pull(&remote, false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("Access is denied") && refused.contains("as it was"),
+        "{refused}"
+    );
+    assert!(!store_b.exists("cedar/alpha.cedar"), "taken back");
+    assert!(!store_b.exists("cedar/omega.cedar"));
+    assert_eq!(text(&store_b, "cedar/billing-ro.cedar"), before, "put back");
+    assert_eq!(ws_b.status().unwrap().checkpoint.unwrap().counter, 1);
+    let (_, plan) = ws_b.plan().unwrap();
+    assert!(
+        plan.is_empty(),
+        "nothing of the remote's is the author's: {plan:?}"
+    );
+
+    let pulled = ws_b.pull(&remote, false).unwrap();
+    assert_eq!(pulled.counter, 2);
+    assert_ne!(
+        text(&store_b, "cedar/billing-ro.cedar"),
+        before,
+        "the change landed"
+    );
+    assert!(store_b.exists("cedar/alpha.cedar") && store_b.exists("cedar/omega.cedar"));
 }
 
 /// The remote adds a policy whose file name this workspace already uses for
@@ -1702,7 +2018,7 @@ fn a_plane_that_has_not_enabled_dogwood_refuses_the_push() {
 /// pull finds through `tracked`.
 #[test]
 fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
-    use permguard_cli::engine::workspace::clone::{ORIGIN, clone};
+    use permguard_cli::engine::workspace::clone::{CLONING, ORIGIN, clone};
 
     let remote = EngineRemote::new("clone");
     let dir_a = scratch("clone-author");
@@ -1730,9 +2046,38 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
         1
     );
 
+    // BUG-0373: a clone stopped before it could undo itself leaves its marker, and the same clone
+    // is refused saying how to run it again, nothing removed for the operator.
+    let stopped = scratch("clone-stopped").join("main-ledger");
+    std::fs::create_dir_all(stopped.join(".permguard")).unwrap();
+    std::fs::write(stopped.join(CLONING), b"").unwrap();
+    std::fs::write(stopped.join(".permguardignore"), b"").unwrap();
+    let refused = clone(&stopped, "test://", "delivery", "main-ledger", &remote)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("stopped before it finished") && refused.contains("remove the folder"),
+        "{refused}"
+    );
+    assert!(
+        stopped.join(".permguardignore").is_file(),
+        "nothing removed"
+    );
+    std::fs::remove_dir_all(&stopped).unwrap();
+    assert_eq!(
+        clone(&stopped, "test://", "delivery", "main-ledger", &remote)
+            .unwrap()
+            .counter,
+        1
+    );
+
     let target = scratch("clone-target").join("main-ledger");
     let pulled = clone(&target, "test://", "delivery", "main-ledger", &remote).unwrap();
     assert_eq!(pulled.counter, 1);
+    assert!(
+        !target.join(CLONING).exists(),
+        "a finished clone leaves no marker"
+    );
     assert!(
         pulled
             .materialized
@@ -2409,4 +2754,242 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
         messages(&target_ws),
         vec!["more", "re-homed", "second", "first"]
     );
+}
+
+/// A policy a release before BUG-0427 accepted: its alias is a name Windows reserves for a device.
+const DEVICE: &str = r#"@alias("lpt9")
+permit (principal == User::"printer", action == Action::"read", resource);
+"#;
+
+/// Moves `remote`'s `main` to a successor of its head that also holds [`DEVICE`], aliased `lpt9`
+/// and named `cedar/lpt9.cedar`, as a Linux checkout of a release before the alias check applied
+/// it (BUG-0427). Today `validate`, `apply` and the Control Plane at push refuse that alias, so the
+/// head is built and its ref moved through the store's test path, as such a ledger holds it.
+fn apply_device_alias_as_an_earlier_release(remote: &EngineRemote) {
+    use permguard_objects::object::{Blob, Commit, Kind, Object, TreeEntry};
+    use permguard_objects::policy_id::{
+        ANNOTATION_POLICY_ALIAS, ANNOTATION_POLICY_ID, ANNOTATION_POLICY_KIND, derive_policy_id,
+    };
+
+    let object = |digest: &permguard_objects::digest::Digest| {
+        permguard_objects::object::decode(
+            &remote
+                .store
+                .get_object(digest)
+                .expect("reads")
+                .expect("held"),
+        )
+        .expect("decodes")
+    };
+    let publish = |bytes: Vec<u8>| remote.store.publish_object(&bytes).expect("published").0;
+    let current = remote
+        .store
+        .read_ref("main")
+        .expect("reads")
+        .expect("the ledger has a head");
+    let Object::Commit(head) = object(&current.head) else {
+        panic!("the head is a commit");
+    };
+    let Object::Tree(mut root) = object(&head.tree) else {
+        panic!("the root is a tree");
+    };
+    let cedar = root
+        .entries
+        .iter_mut()
+        .find(|entry| entry.name == "cedar" && entry.kind == Kind::Tree)
+        .expect("the cedar partition");
+    let Object::Tree(mut partition) = object(&cedar.digest) else {
+        panic!("the partition is a tree");
+    };
+    let held = partition.entries.first().expect("a policy").clone();
+    let blob = Blob {
+        media_type: match object(&held.digest) {
+            Object::Blob(blob) => blob.media_type,
+            _ => panic!("a policy is a blob"),
+        },
+        data: DEVICE.trim_end().as_bytes().to_vec(),
+    };
+    let mut annotations = std::collections::BTreeMap::new();
+    annotations.insert(
+        ANNOTATION_POLICY_ID.to_owned(),
+        derive_policy_id(&blob.data),
+    );
+    annotations.insert(ANNOTATION_POLICY_ALIAS.to_owned(), "lpt9".to_owned());
+    annotations.insert(
+        ANNOTATION_POLICY_KIND.to_owned(),
+        held.annotations
+            .get(ANNOTATION_POLICY_KIND)
+            .cloned()
+            .expect("a policy's kind"),
+    );
+    partition.entries.push(TreeEntry {
+        kind: Kind::Blob,
+        digest: publish(blob.encode().expect("encodes")),
+        name: "lpt9.cedar".to_owned(),
+        annotations,
+    });
+    partition
+        .entries
+        .sort_by(|one, other| one.name.cmp(&other.name));
+    cedar.digest = publish(partition.encode().expect("encodes"));
+    let commit = Commit {
+        tree: publish(root.encode().expect("encodes")),
+        manifest: head.manifest.clone(),
+        predecessors: vec![current.head.clone()],
+        author: "linux@acme.com".to_owned(),
+        author_at: head.author_at + 1,
+        message: "aliases".to_owned(),
+    };
+    let new_head = publish(commit.encode().expect("encodes"));
+    permguard_control_plane::store::testing::update_ref(
+        &remote.mutations,
+        &remote.store,
+        "main",
+        Some(&ExpectedRef {
+            counter: current.counter,
+            digest: current.ref_digest().expect("a ref digest"),
+        }),
+        &new_head,
+    )
+    .expect("the ref moves");
+}
+
+/// BUG-0427 AC3: a ledger holding a policy aliased `lpt9`, applied on Linux by a release that
+/// still accepted the alias, is cloned and pulled through the workspace's own materialization.
+/// On Windows, the platform it runs on or, elsewhere, the one the workspace is told it is, the
+/// clone and the pull are refused naming the ledger, the file and its alias, exit `65` with
+/// `name_unportable`, and nothing is written: no clone folder, no file, the checkpoint where it
+/// was. Off Windows, the platform's own clone and pull hold the file.
+#[test]
+fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alone() {
+    let remote = EngineRemote::new("device-alias");
+    let author = scratch("device-author");
+    let author_store = FsStore::new(&author);
+    let author_ws = Workspace::open(&author_store);
+    author_ws.init("acme-authz", &["cedar"]).unwrap();
+    author_store
+        .write("cedar/billing.cedar", CEDAR.as_bytes())
+        .unwrap();
+    let bind = |ws: &Workspace<'_>| {
+        let mut config = ws.config().unwrap();
+        config.remotes.insert(
+            "origin".into(),
+            permguard_cli::engine::workspace::config::RemoteConfig {
+                url: "test://".into(),
+                tls_ca_file: None,
+                identity: None,
+            },
+        );
+        ws.save_config(&config).unwrap();
+        ws.checkout(&remote, "origin", "delivery", "main-ledger", "main")
+            .unwrap()
+    };
+    bind(&author_ws);
+    assert_eq!(
+        author_ws
+            .apply(&remote, "alice@acme.com", "first")
+            .unwrap()
+            .counter,
+        1
+    );
+    // The platform under test: Windows itself, or Windows as the workspace is told it is.
+    fn windows(ws: Workspace<'_>) -> Workspace<'_> {
+        if cfg!(windows) {
+            ws
+        } else {
+            ws.on_windows(true)
+        }
+    }
+
+    // A Windows workspace that tracked the ledger before the alias landed.
+    let tracking = scratch("device-windows");
+    let tracking_store = FsStore::new(&tracking);
+    let tracking_ws = windows(Workspace::open(&tracking_store));
+    // A workspace before its first checkout: initialized, the manifest the ledger's to give.
+    let empty = |ws: &Workspace<'_>, dir: &std::path::Path| {
+        ws.init("acme-authz", &["cedar"]).unwrap();
+        std::fs::remove_file(dir.join("manifest.yml")).unwrap();
+    };
+    empty(&tracking_ws, &tracking);
+    assert_eq!(bind(&tracking_ws).counter, 1);
+    let native = scratch("device-native");
+    let native_store = FsStore::new(&native);
+    let native_ws = Workspace::open(&native_store);
+    empty(&native_ws, &native);
+    assert_eq!(bind(&native_ws).counter, 1);
+
+    apply_device_alias_as_an_earlier_release(&remote);
+
+    let refused_as_the_ledgers = |refused: permguard_cli::engine::workspace::WorkspaceError| {
+        assert!(refused.unportable, "{refused:?}");
+        assert_eq!(
+            permguard_cli::shell::workspace_refusal(&refused),
+            Some((65, "name_unportable".to_owned())),
+            "{refused:?}"
+        );
+        for named in [
+            "`delivery/main-ledger`",
+            "`cedar/lpt9.cedar`",
+            "the alias `lpt9`",
+            "nothing was written",
+        ] {
+            assert!(
+                refused.message.contains(named),
+                "{named}: {}",
+                refused.message
+            );
+        }
+    };
+    for resolved in [false, true] {
+        refused_as_the_ledgers(tracking_ws.pull(&remote, resolved).expect_err("refused"));
+        // Listed, never asked by path: on Windows a device name resolves to the device.
+        let mut held: Vec<String> = std::fs::read_dir(tracking.join("cedar"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        held.sort();
+        assert_eq!(
+            held,
+            [".gitkeep", "billing-ro.cedar"],
+            "nothing was written"
+        );
+        let checkpoint =
+            permguard_cli::engine::workspace::config::read_checkpoint(&tracking_store, "main")
+                .unwrap()
+                .expect("a checkpoint");
+        assert_eq!(checkpoint.counter, 1, "the checkpoint stays where it was");
+    }
+    let clone_parent = scratch("device-clone");
+    let cloned = clone_parent.join("main-ledger");
+    let refused = permguard_cli::engine::workspace::clone::clone_on(
+        &cloned,
+        "test://",
+        "delivery",
+        "main-ledger",
+        &remote,
+        true,
+    )
+    .expect_err("refused");
+    refused_as_the_ledgers(refused);
+    assert!(!cloned.exists(), "a refused clone leaves no folder behind");
+
+    // Off Windows the platform's own pull and clone hold the file, as before.
+    if !cfg!(windows) {
+        let pulled = native_ws.pull(&remote, false).expect("pulled");
+        assert_eq!(pulled.counter, 2);
+        assert!(native.join("cedar").join("lpt9.cedar").exists());
+        let pulled = permguard_cli::engine::workspace::clone::clone(
+            &cloned,
+            "test://",
+            "delivery",
+            "main-ledger",
+            &remote,
+        )
+        .expect("cloned");
+        assert_eq!(pulled.counter, 2);
+        assert_eq!(
+            std::fs::read_to_string(cloned.join("cedar").join("lpt9.cedar")).unwrap(),
+            DEVICE
+        );
+    }
 }

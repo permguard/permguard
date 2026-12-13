@@ -89,8 +89,10 @@ controlPlane:
   # `persistence` below. `postgresql-s3`: a PostgreSQL database and an S3 bucket, and no volume,
   # so `persistence` stays off. Above `development` the `identity` init container makes the
   # identity in the database before the first start, as on a volume. The `*Ref` values name secrets the Host's
-  # secret store resolves (`extraConfig.operations.secrets`, mounted through `extraVolumes`), and
-  # the `file` custody seals its keys under a key-encryption key named the same way:
+  # secret store resolves, so a secret store is required (`extraConfig.operations.secrets`, mounted
+  # through `extraVolumes`). No key is kept in the `development` custody, the default under the
+  # `development` profile: the `file` custody seals its keys under a key-encryption key named the
+  # same way, or keep them in `pkcs11` or `kms`. `templates/checks.yaml` refuses either missing:
   #
   #   extraConfig:
   #     operations:
@@ -489,9 +491,11 @@ dataPlane:
   #           bytes: "512M"             # decision records only; the terminal record is reserved apart
   #           age: "24h"
   #         sample: { permits: "1.0" }
-  #         # The input commitments are keyed per ledger by the zone keys derived from
-  #         # `operations.secrets.coordinator_root_ref`, required when the log is on: a commitment
-  #         # keyed by anything public is a dictionary away from the attribute it hides.
+  #         # The input commitments and the subjects' pseudonyms are keyed by the zone keys the
+  #         # Host holds: derived from `operations.secrets.coordinator_root_ref`, or, on a member
+  #         # holding no root, delivered by its coordinator over `zone.secrets`. Until they are held
+  #         # the plane records nothing, answers nothing and is not ready: a commitment keyed by
+  #         # anything public is a dictionary away from the attribute it hides.
   #         include:
   #           subject_properties: []    # an allow-list, never "all"
   #           resource_properties: []

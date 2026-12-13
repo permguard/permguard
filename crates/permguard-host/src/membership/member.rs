@@ -169,6 +169,50 @@ pub enum TaskState {
     Offline,
 }
 
+/// Where a leased task stands by time alone, as an operator reads it (BUG-0437).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Its lease runs.
+    Live,
+    /// Its lease expired and the offline grace runs: what it mirrors is still served.
+    Grace,
+    /// Past its lease and its offline grace: what it mirrors is not served until a lease.
+    Offline,
+}
+
+impl Standing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Grace => "grace",
+            Self::Offline => "offline",
+        }
+    }
+}
+
+/// The bounds of the last lease a member kept for one task (BUG-0437), Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseBounds {
+    /// When the lease expires.
+    pub expires_at: u64,
+    /// When the offline grace the manifest in force signs ends, counted from the lease's issue.
+    pub grace_until: u64,
+}
+
+impl LeaseBounds {
+    /// Where the task stands at `now`: `live` before its lease expires, `offline` once both the
+    /// lease and the grace have run out, `grace` in between.
+    pub fn standing(&self, now: u64) -> Standing {
+        if now < self.expires_at {
+            Standing::Live
+        } else if now < self.grace_until {
+            Standing::Grace
+        } else {
+            Standing::Offline
+        }
+    }
+}
+
 /// An open task session, as the member holds it.
 pub struct MemberTask {
     pub lease: Lease,
@@ -790,12 +834,14 @@ impl Member<'_> {
                         status = %synced.status.as_str(),
                         "the coordinator moved this membership, and this Host adopted it"
                     );
+                    self.store.note_coordinator_changed(&id, false);
                     moved += 1;
                 }
-                Ok(_) => {}
+                Ok(_) => self.store.note_coordinator_changed(&id, false),
                 // A coordinator whose identity was reset answers as another Host: said at WARN,
-                // with the way out (BUG-0164).
+                // with the way out, and on the Host's health while it ships for it (BUG-0164).
                 Err(error) if crate::api::members::coordinator_changed(&error.to_string()) => {
+                    self.store.note_coordinator_changed(&id, true);
                     tracing::warn!(
                         event.name = "host.membership.coordinator_changed",
                         component = "host",
@@ -1169,6 +1215,12 @@ impl Member<'_> {
         let Some(engine) = self.shipping else {
             return round;
         };
+        // A ring moved since the coordinator last saw it is re-pinned, and a key activated since
+        // cut over, before anything is shipped: a batch shipped under a set the coordinator does
+        // not pin yet is answered `unverifiable`, and its subscription would wait for the
+        // membership pass (BUG-0409). Nothing is sent when nothing moved.
+        self.repin_due(initiator.clone()).await;
+        self.cutover_due(initiator.clone()).await;
         let mut live = std::collections::BTreeSet::new();
         let ignored = self.store.ignored();
         for (id, held) in self.store.memberships() {
@@ -1254,7 +1306,8 @@ impl Member<'_> {
                 // (BUG-0186): one session's lease names its incarnation, and every stream
                 // acknowledged under another is shipped, probed with its last retained batch.
                 let resources = if resources.is_empty() && reconcile {
-                    self.restored_since(&initiator, &subscription, engine).await
+                    self.restored_since(&initiator, &subscription, engine, kept)
+                        .await
                 } else {
                     resources
                 };
@@ -1298,6 +1351,7 @@ impl Member<'_> {
         initiator: &Initiator,
         subscription: &crate::composition::Subscribed<'_>,
         engine: &dyn crate::composition::StreamShipping,
+        kept: &super::shipping::ShipSessions,
     ) -> Vec<String> {
         let Some(resource) = engine
             .held(subscription)
@@ -1326,15 +1380,21 @@ impl Member<'_> {
         drop(session);
         let elsewhere = engine.acked_elsewhere(&probed).unwrap_or_default();
         if !elsewhere.is_empty() {
-            tracing::warn!(
-                event.name = "host.stream.coordinator_restored",
+            // A restart answers under a new incarnation too: only an answer below what it had
+            // acknowledged is a restore, said `host.stream.coordinator_restored` where it comes
+            // (BUG-0476).
+            tracing::debug!(
+                event.name = "host.stream.coordinator_probed",
                 component = "host",
                 membership_id = %uuid_text(&subscription.membership_id),
                 task = %subscription.task_id,
                 streams = elsewhere.len(),
                 "the coordinator answers under another incarnation: the streams it acknowledged \
-                 before are probed and resent"
+                 whole are probed, and resent only if it lost them"
             );
+            // A session kept from a round before answers under the earlier incarnation, so the
+            // probe would wait for it to fail: the task's sessions are opened afresh (BUG-0186).
+            kept.forget(&(subscription.membership_id, subscription.task_id.to_owned()));
         }
         elsewhere
     }
@@ -1450,6 +1510,8 @@ impl Member<'_> {
             .limits
             .max_body_bytes
             .min(u64::try_from(super::record::MAX_BODY_BYTES).unwrap_or(u64::MAX));
+        // And the most records a batch carries, which a batch is sealed to likewise (BUG-0399).
+        let max_records = held.task.lease.limits.max_batch_records;
         // The lease's epoch: a revision the session took is the one a pause is set at (after the
         // review); its coordinator boot id tells a restored coordinator (WP-7.9b).
         let subscription = &crate::composition::Subscribed {
@@ -1476,7 +1538,7 @@ impl Member<'_> {
                     break;
                 }
                 let Some(shipment) = engine
-                    .next(subscription, resource, max_bytes)
+                    .next(subscription, resource, max_bytes, max_records)
                     .map_err(storage)?
                 else {
                     break;
@@ -1610,8 +1672,9 @@ impl Member<'_> {
     }
 
     /// Re-pins every ring of this Host that an active membership it is a member of pins at an
-    /// older epoch (WP-4.5): one task session per ring and membership, on the first task that
-    /// takes one. A failure is logged and the next one tried; answers how many were re-pinned.
+    /// older epoch, or under a binding the ring has since issued again (WP-4.5, BUG-0442): one
+    /// task session per ring and membership, on the first task that takes one. A failure is
+    /// logged and the next one tried; answers how many were re-pinned.
     pub async fn repin_due(&self, initiator: Initiator) -> usize {
         let mut done = 0;
         for (id, held) in self.store.memberships() {
@@ -1626,12 +1689,18 @@ impl Member<'_> {
                 .iter()
                 .filter(|pin| pin.owner == Role::Member && !pin.retiring)
             {
+                // A set at a later epoch, or the pinned set bound again: an identity rotation,
+                // or a renewal, has the ring issue the binding of the same set anew, which the
+                // coordinator's pin must carry before it verifies a batch again (BUG-0442).
                 let lagging = self
                     .rings
                     .iter()
                     .find(|ring| ring.id() == pin.ring)
                     .and_then(|ring| super::statement_of(ring).ok())
-                    .is_some_and(|statement| statement.epoch > pin.epoch);
+                    .is_some_and(|statement| {
+                        statement.epoch > pin.epoch
+                            || (statement.epoch == pin.epoch && statement.binding != pin.binding)
+                    });
                 if !lagging {
                     continue;
                 }
@@ -1818,18 +1887,9 @@ impl Member<'_> {
         let Some((manifest, ..)) = &held.manifest else {
             return Ok(TaskState::Unleased);
         };
-        let Some(envelope) = store.lease(id, task_id)? else {
+        let Some(lease) = Self::kept_lease(store, id, task_id, boot_id)? else {
             return Ok(TaskState::Unleased);
         };
-        // This Host verified the lease when it kept it; its own file is read back as kept.
-        let sign1 = permguard_objects::cose::Sign1::decode(&envelope)
-            .map_err(|error| MembershipError::Storage(error.to_string()))?;
-        let lease = Lease::decode(sign1.payload_unverified())?;
-        // A lease of another incarnation, a restored or copied volume's predecessor, is none:
-        // this one leases again before work.
-        if lease.member_boot_id != *boot_id {
-            return Ok(TaskState::Unleased);
-        }
         // A lease of an epoch the membership has moved past grants nothing.
         if lease.epoch != manifest.epoch || held.status != Status::Active {
             return Ok(TaskState::Offline);
@@ -1847,5 +1907,68 @@ impl Member<'_> {
         } else {
             Ok(TaskState::Offline)
         }
+    }
+
+    /// When the offline grace of the task `task_id` of `id` ended, once `now` is past it: the
+    /// last lease this incarnation kept for the task has expired, and the grace the manifest in
+    /// force signs, counted from its issue, has run out (BUG-0437). `None` while the task is
+    /// leased or in its grace, and for a task never leased here.
+    ///
+    /// By time alone: a manifest revised since the lease was kept moves no bound, so a member is
+    /// never cut off by a revision its next session would lease again.
+    pub fn grace_ended(
+        store: &Store,
+        id: &[u8; 16],
+        task_id: &str,
+        boot_id: &[u8; 16],
+        now: u64,
+    ) -> Result<Option<u64>, MembershipError> {
+        Ok(Self::lease_bounds(store, id, task_id, boot_id)?
+            .filter(|bounds| bounds.standing(now) == Standing::Offline)
+            .map(|bounds| bounds.grace_until))
+    }
+
+    /// The bounds of the last lease this incarnation kept for the task `task_id` of `id`: when
+    /// it expires, and when the offline grace the manifest in force signs, counted from its
+    /// issue, ends (BUG-0437). `None` for a membership with no manifest and for a task not leased
+    /// by this incarnation. What [`Member::grace_ended`] bounds serving by, and what an operator
+    /// reads of the task in the membership view, so the two never disagree.
+    pub fn lease_bounds(
+        store: &Store,
+        id: &[u8; 16],
+        task_id: &str,
+        boot_id: &[u8; 16],
+    ) -> Result<Option<LeaseBounds>, MembershipError> {
+        let Some((manifest, ..)) = store.membership(id).and_then(|held| held.manifest) else {
+            return Ok(None);
+        };
+        let Some(lease) = Self::kept_lease(store, id, task_id, boot_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(LeaseBounds {
+            expires_at: lease.expires_at,
+            grace_until: lease
+                .issued_at
+                .saturating_add(manifest.lease_policy.offline_grace_seconds),
+        }))
+    }
+
+    /// The lease this incarnation kept for the task `task_id` of `id`, when it kept one.
+    fn kept_lease(
+        store: &Store,
+        id: &[u8; 16],
+        task_id: &str,
+        boot_id: &[u8; 16],
+    ) -> Result<Option<Lease>, MembershipError> {
+        let Some(envelope) = store.lease(id, task_id)? else {
+            return Ok(None);
+        };
+        // This Host verified the lease when it kept it; its own file is read back as kept.
+        let sign1 = permguard_objects::cose::Sign1::decode(&envelope)
+            .map_err(|error| MembershipError::Storage(error.to_string()))?;
+        let lease = Lease::decode(sign1.payload_unverified())?;
+        // A lease of another incarnation, a restored or copied volume's predecessor, is none:
+        // this one leases again before work.
+        Ok((lease.member_boot_id == *boot_id).then_some(lease))
     }
 }

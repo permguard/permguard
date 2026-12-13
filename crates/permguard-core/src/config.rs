@@ -1237,6 +1237,10 @@ pub const DEFAULT_EVENTS_SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest event record the Host's event stream carries, its descriptor's bound: what a
 /// Data Plane ships and a coordinator verifies, the same on both sides of every membership.
 pub const EVENTS_STREAM_MAX_RECORD_BYTES: u64 = 256 * 1024;
+/// The largest decision record the Host's decision stream carries, its descriptor's bound: what a
+/// Data Plane ships and a coordinator verifies, and what a `decisions.ship` task's smallest
+/// `max_body_bytes` counts one of (BUG-0441).
+pub const DECISIONS_STREAM_MAX_RECORD_BYTES: u64 = 256 * 1024;
 /// The largest single event record a Data Plane accepts: the stream's own bound, never more, so a
 /// valid event is never accepted by the configuration and refused by the stream (BUG-0160).
 pub const DEFAULT_EVENTS_MAX_RECORD_BYTES: u64 = EVENTS_STREAM_MAX_RECORD_BYTES;
@@ -1991,6 +1995,11 @@ impl Config {
     ///
     /// A value a layer cannot be read as its type is an error rather than a silent fallback: a build
     /// asked for `debug` and given `verbose` should say so, not quietly log less than it was told to.
+    ///
+    /// The layers are merged key by key before any value is read (BUG-0416, BUG-0351): a value a
+    /// later layer overrides is never read, so it can never refuse the start; and the keys of one
+    /// block, a listener's TLS, combine whichever layer states each, which is what the origins
+    /// report shows.
     pub fn from_layers<D, S>(
         build_settings: BuildSettings,
         declared_settings: D,
@@ -2006,21 +2015,26 @@ impl Config {
         };
 
         config.apply_build_settings(build_settings);
+        let mut merged: BTreeMap<String, String> = BTreeMap::new();
         for (origin, pairs) in [
             (SettingOrigin::File, layers.file),
             (SettingOrigin::Environment, layers.environment),
             (SettingOrigin::CommandLine, layers.command_line),
         ] {
-            for (key, value) in &pairs {
-                if !value.is_empty()
-                    && (is_known_setting(key, &config.declared)
-                        || experimental_setting_name(key).is_some())
+            for (key, value) in pairs {
+                // An empty value is a setting not supplied (see `apply_pairs`): it overrides nothing.
+                if value.is_empty() {
+                    continue;
+                }
+                if is_known_setting(&key, &config.declared)
+                    || experimental_setting_name(&key).is_some()
                 {
                     config.origins.insert(key.clone(), (value.clone(), origin));
                 }
+                merged.insert(key, value);
             }
-            config.apply_pairs(pairs)?;
         }
+        config.apply_pairs(merged)?;
         config.check_cache_bounds()?;
         config.check_host_join()?;
 
@@ -2380,6 +2394,10 @@ produce: use `EdDSA` or `ES256`"
     }
 
     fn validate_for(&self, listening: bool) -> Result<()> {
+        // First of all: every refusal below that development mode lifts would otherwise be lifted
+        // under a profile that promises it is drawn (BUG-0488).
+        self.validate_development_profile()?;
+
         // Before anything that touches the filesystem: this is a mistake in the configuration's
         // shape, and the message should name it rather than whichever file check fires first.
         if let Some(tls) = self.public_tls.as_ref()
@@ -2605,6 +2623,31 @@ produce: use `EdDSA` or `ES256`"
                 self.max_blocking
             );
         }
+        Ok(())
+    }
+
+    /// Refuses development mode under a profile from `production` up (BUG-0488).
+    ///
+    /// Development mode turns refusals into acceptances: plain S3 and PostgreSQL on loopback, an
+    /// unencrypted bucket, keys retained less than the audit, a key published inside the cache
+    /// horizon. A `production` or `regulated` profile promises those refusals, and discovery would
+    /// publish it with none of them drawn and no relaxation named. Somebody's laptop says so with
+    /// `assurance.profile: development`.
+    fn validate_development_profile(&self) -> Result<()> {
+        if self.development_mode
+            && self
+                .assurance_profile
+                .at_least(crate::assurance::AssuranceProfile::Production)
+        {
+            bail!(
+                "`development_mode` ({SETTING_DEVELOPMENT_MODE}) is on under the `{}` assurance \
+                 profile ({SETTING_ASSURANCE_PROFILE}), whose refusals it would lift: set \
+                 `assurance.profile: development` if this is somebody's laptop, or turn \
+                 development mode off",
+                self.assurance_profile
+            );
+        }
+
         Ok(())
     }
 
@@ -2874,47 +2917,71 @@ produce: use `EdDSA` or `ES256`"
             return Ok(());
         }
         let connection = &self.storage_connection;
-        for (setting, stated) in [
+        // Each by its key in the configuration file and by its variable: a setting nobody stated
+        // was written in neither, and the operator may use either (BUG-0379).
+        for (key, setting, stated) in [
             (
+                "storage.postgresql.host",
                 SETTING_STORAGE_POSTGRESQL_HOST,
                 connection.postgresql_host.is_some(),
             ),
             (
+                "storage.postgresql.database",
                 SETTING_STORAGE_POSTGRESQL_DATABASE,
                 connection.postgresql_database.is_some(),
             ),
             (
+                "storage.postgresql.user",
                 SETTING_STORAGE_POSTGRESQL_USER,
                 connection.postgresql_user.is_some(),
             ),
             (
+                "storage.s3.endpoint",
                 SETTING_STORAGE_S3_ENDPOINT,
                 connection.s3_endpoint.is_some(),
             ),
-            (SETTING_STORAGE_S3_REGION, connection.s3_region.is_some()),
-            (SETTING_STORAGE_S3_BUCKET, connection.s3_bucket.is_some()),
             (
+                "storage.s3.region",
+                SETTING_STORAGE_S3_REGION,
+                connection.s3_region.is_some(),
+            ),
+            (
+                "storage.s3.bucket",
+                SETTING_STORAGE_S3_BUCKET,
+                connection.s3_bucket.is_some(),
+            ),
+            (
+                "storage.s3.access_key",
                 SETTING_STORAGE_S3_ACCESS_KEY,
                 connection.s3_access_key.is_some(),
             ),
             (
+                "storage.s3.secret_ref",
                 SETTING_STORAGE_S3_SECRET_REF,
                 connection.s3_secret_ref.is_some(),
             ),
         ] {
             if !stated {
-                bail!("the `postgresql-s3` storage backend needs {setting}, and none is stated");
+                bail!(
+                    "the `postgresql-s3` storage backend needs `{key}` in the configuration file \
+                     or {setting} in the environment, and neither is stated"
+                );
             }
         }
         let endpoint = connection.s3_endpoint.as_deref().unwrap_or_default();
-        let in_the_clear = match endpoint.split_once("://") {
-            Some(("https", rest)) if !rest.is_empty() => false,
-            Some(("http", rest)) if !rest.is_empty() => true,
+        let (in_the_clear, rest) = match endpoint.split_once("://") {
+            Some(("https", rest)) if !rest.is_empty() => (false, rest),
+            Some(("http", rest)) if !rest.is_empty() => (true, rest),
             _ => bail!("{SETTING_STORAGE_S3_ENDPOINT} is `https://host:port`, not `{endpoint}`"),
         };
         if in_the_clear {
-            let host = endpoint.split_once("://").map_or("", |(_, rest)| rest);
-            if !(self.development_mode && is_loopback(host.trim_end_matches('/'))) {
+            // The host the client connects to: the URL's authority before its path, after any
+            // user information, which names no host (`http://localhost:1@10.0.0.1`, BUG-0358).
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            if !(self.development_mode && is_loopback(host)) {
                 bail!(
                     "{SETTING_STORAGE_S3_ENDPOINT} is `http://`: a bucket is reached in the clear \
                      only in development and only on a loopback address"
@@ -5775,7 +5842,6 @@ produce: use `EdDSA` or `ES256`"
                 allow: Some(SETTING_PUBLIC_TLS_ALLOW),
                 min_version: SETTING_PUBLIC_TLS_MIN_VERSION,
             },
-            self.public_tls.take(),
         )?;
 
         self.admin_tls = tls_of(
@@ -5791,7 +5857,6 @@ produce: use `EdDSA` or `ES256`"
                 allow: None,
                 min_version: SETTING_ADMIN_TLS_MIN_VERSION,
             },
-            self.admin_tls.take(),
         )?;
 
         self.telemetry_tls = tls_of(
@@ -5807,7 +5872,6 @@ produce: use `EdDSA` or `ES256`"
                 allow: None,
                 min_version: SETTING_TELEMETRY_TLS_MIN_VERSION,
             },
-            self.telemetry_tls.take(),
         )?;
 
         if let Some(value) = settings.get(SETTING_TLS_RELOAD) {
@@ -5902,11 +5966,17 @@ produce: use `EdDSA` or `ES256`"
         }
 
         if let Some(value) = settings.get(SETTING_LIMITS_HEADER_BYTES) {
-            self.limits = self.limits.clone().with_header_bytes(
-                parse_bytes(value)
-                    .with_context(|| format!("reading {SETTING_LIMITS_HEADER_BYTES}"))?
-                    as usize,
-            );
+            let bytes = parse_bytes(value)
+                .with_context(|| format!("reading {SETTING_LIMITS_HEADER_BYTES}"))?
+                as usize;
+            if bytes < crate::limits::MIN_HEADER_BYTES {
+                bail!(
+                    "reading {SETTING_LIMITS_HEADER_BYTES}: `{value}` is below {} bytes (8k), the \
+                     smallest request head the HTTP/1 server can be bounded to",
+                    crate::limits::MIN_HEADER_BYTES
+                );
+            }
+            self.limits = self.limits.clone().with_header_bytes(bytes);
         }
 
         if let Some(value) = settings.get(SETTING_LIMITS_HEADER_FIELDS) {
@@ -6544,17 +6614,11 @@ produce: use `EdDSA` or `ES256`"
                 );
             }
         }
-        // A commitment keyed by something public is a bare digest, and a bare digest of a
-        // low-entropy caller attribute is a dictionary away from the attribute. Refused at
-        // startup rather than discovered by whoever reads the log.
-        if self.log_enabled && self.secrets_coordinator_root_ref.is_none() {
-            anyhow::bail!(
-                "the decision log is on but no {SETTING_SECRETS_COORDINATOR_ROOT_REF} is set: \
-                 input tags and the subjects' pseudonyms are keyed per zone and ledger by keys \
-                 derived from it, and zone keys delivered by another coordinator arrive with the \
-                 memberships"
-            );
-        }
+        // Input tags and the subjects' pseudonyms are keyed per zone and ledger by the zone keys
+        // the Host holds: derived from `operations.secrets.coordinator_root_ref`, or delivered by
+        // its coordinator over `zone.secrets`, which a member holding no root receives after it
+        // started (BUG-0344, DEC-0035). Nothing is ever committed under a public key: without the
+        // zone's keys the plane records no decision, answers none, and holds its readiness.
 
         // The decision log records who asked. Every record leaves this plane and is kept for as
         // long as the retention says, so an identifier in clear is a personal identifier in an
@@ -7084,11 +7148,6 @@ produce: use `EdDSA` or `ES256`"
     }
 }
 
-/// Assembles the TLS material of one surface out of the flat settings that describe it.
-///
-/// A certificate without its key — or a key without its certificate — is refused rather than ignored:
-/// it is always a half-finished configuration change, and serving in the clear because one line was
-/// missing is the failure mode this check exists to prevent.
 /// The setting names one surface's TLS block reads, beyond the certificate and key every one has.
 struct TlsKeys<'a> {
     client_ca: Option<&'a str>,
@@ -7098,12 +7157,18 @@ struct TlsKeys<'a> {
     min_version: &'a str,
 }
 
+/// Assembles the TLS material of one surface out of the flat settings that describe it, every layer
+/// already merged key by key, so a block split across the file and the environment is one block
+/// (BUG-0416).
+///
+/// A certificate without its key — or a key without its certificate — is refused rather than ignored:
+/// it is always a half-finished configuration change, and serving in the clear because one line was
+/// missing is the failure mode this check exists to prevent.
 fn tls_of(
     settings: &BTreeMap<String, String>,
     cert_key: &str,
     key_key: &str,
     keys: TlsKeys<'_>,
-    previous: Option<TlsSettings>,
 ) -> Result<Option<TlsSettings>> {
     let TlsKeys {
         client_ca: client_ca_key,
@@ -7116,11 +7181,11 @@ fn tls_of(
     let certificate = settings.get(cert_key);
     let key = settings.get(key_key);
 
-    let mut tls = match (certificate, key, previous) {
-        (Some(certificate), Some(key), _) => TlsSettings::new(certificate, key),
-        (None, None, previous) => return Ok(previous),
-        (Some(_), None, _) => bail!("{cert_key} is set but {key_key} is not"),
-        (None, Some(_), _) => bail!("{key_key} is set but {cert_key} is not"),
+    let mut tls = match (certificate, key) {
+        (Some(certificate), Some(key)) => TlsSettings::new(certificate, key),
+        (None, None) => return Ok(None),
+        (Some(_), None) => bail!("{cert_key} is set but {key_key} is not"),
+        (None, Some(_)) => bail!("{key_key} is set but {cert_key} is not"),
     };
 
     if let Some(client_ca_key) = client_ca_key
@@ -7334,31 +7399,39 @@ pub(crate) fn parse_bytes(value: &str) -> Result<u64> {
 ///
 /// Blank lines are skipped, because a YAML list rendered into a block of text ends with one and
 /// refusing it would make a correct configuration file an error.
-fn parse_allowed(value: &str) -> Result<Vec<AllowedPeer>> {
-    value
+/// Reads an allow list, one entry per line. A blank line between entries is no entry, but a list
+/// that names no peer at all is refused (BUG-0418): read as no list, it would answer every
+/// certificate the client CA signed.
+pub(crate) fn parse_allowed(value: &str) -> Result<Vec<AllowedPeer>> {
+    let allow: Vec<AllowedPeer> = value
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(str::parse)
-        .collect()
+        .collect::<Result<_>>()?;
+    if allow.is_empty() {
+        bail!(
+            "the list names no peer: an empty allow list would answer every certificate the client CA signed"
+        );
+    }
+    Ok(allow)
 }
 
-/// Reports whether an address can only be reached from this host.
+/// Reports whether an address can only be reached from this host: `localhost`, or a loopback IP
+/// address written literally (`127.0.0.0/8`, `::1`), a port or brackets aside.
 ///
-/// Text rather than a parsed address on purpose: this crate holds no socket types, and the question
-/// being asked — *did the deployment write something only this machine can reach* — is answered by
-/// what was written. Anything unrecognised is treated as reachable, which is the safe direction to
-/// be wrong in.
+/// The question being asked — *did the deployment write something only this machine can reach* —
+/// is answered by what was written, and a host name other than `localhost` is whatever DNS says:
+/// `127.example.invalid` is not a loopback address however it starts (BUG-0358). Anything
+/// unrecognised is treated as reachable, which is the safe direction to be wrong in.
 pub(crate) fn is_loopback(address: &str) -> bool {
+    let address = address.trim();
     let host = match address.rsplit_once(':') {
-        Some((host, _)) => host,
-        None => address,
-    }
-    .trim()
-    .trim_start_matches('[')
-    .trim_end_matches(']');
-
-    host == "localhost" || host == "::1" || host.starts_with("127.")
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => address,
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || crate::listener::ip_literal(address).is_some_and(|ip| ip.is_loopback())
 }
 
 /// Whether `text` is a key version: `v` and an integer of at least 1 without leading zeros, in
@@ -7734,6 +7807,7 @@ pub const CLIENT_VARIABLES: &[&str] = &[
     "PERMGUARD_AUTHOR",
     "PERMGUARD_AUTHORITY_ENDPOINT",
     "PERMGUARD_AUTHORITY_TLS_CA_FILE",
+    "PERMGUARD_AUTHORITY_TLS_SERVER_NAME",
     "PERMGUARD_CLIENT_SCOPE",
     "PERMGUARD_CONFIG",
     "PERMGUARD_CONTROL_PLANE_ENDPOINT",
@@ -7796,6 +7870,39 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// BUG-0358: a loopback address is `localhost` or a loopback IP written literally, never a host
+    /// name that merely starts like one.
+    #[test]
+    fn only_localhost_and_a_literal_loopback_address_are_loopback() {
+        for loopback in [
+            "localhost",
+            "LOCALHOST",
+            "localhost:9000",
+            "127.0.0.1",
+            "127.0.0.1:5432",
+            "127.8.9.10",
+            "::1",
+            "[::1]",
+            "[::1]:9000",
+        ] {
+            assert!(is_loopback(loopback), "{loopback}");
+        }
+        for reachable in [
+            "127.example.invalid",
+            "127.example.invalid:9000",
+            "localhost.example.com",
+            "localhost:1@10.0.0.1",
+            "10.0.0.1",
+            "10.0.0.1:9000",
+            "0.0.0.0:5443",
+            "[::]:5443",
+            "::ffff:10.0.0.1",
+            "",
+        ] {
+            assert!(!is_loopback(reachable), "{reachable}");
+        }
+    }
 
     /// BUG-0218: a refused boolean names every spelling that is read.
     #[test]

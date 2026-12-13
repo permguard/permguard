@@ -6,7 +6,8 @@
 //! | Requirement      | Satisfied when                                                                  |
 //! | ---------------- | ------------------------------------------------------------------------------- |
 //! | `ledgers`        | every ledger of the catalog has this build's `FORMAT`, or holds nothing yet,    |
-//! |                  | and every ref of it parses and names a head the store holds                     |
+//! |                  | and every ref of it parses and names a head the store holds, its head statement |
+//! |                  | cache at most one push behind it (BUG-0447)                                     |
 //! | `control.attest` | the head-statement signer has an active key, when the git-like store is served  |
 //!
 //! Checked when the plane's services start, before the Host settles it, so a plane holding an
@@ -58,8 +59,13 @@ pub fn ledgers(catalog: &dyn Catalog, stores: &dyn Ledgers) -> Result<usize, Str
             }
         };
         for ledger in &ledgers {
-            match stores.ledger(&zone.id, &ledger.id).verify_at_load() {
-                Ok(_) => verified += 1,
+            let store = stores.ledger(&zone.id, &ledger.id);
+            match store
+                .verify_at_load()
+                .map_err(|error| error.to_string())
+                .and_then(|_| statements(store.as_ref()))
+            {
+                Ok(()) => verified += 1,
                 Err(error) => failed.push(format!("ledger {}/{}: {error}", zone.id, ledger.id)),
             }
         }
@@ -83,6 +89,36 @@ pub fn ledgers(catalog: &dyn Catalog, stores: &dyn Ledgers) -> Result<usize, Str
             String::new()
         }
     ))
+}
+
+/// Whether every ref of `store` can be read: a ref whose cached head statement is more than one
+/// push behind it is refused at every read, since a statement is signed again only for the state
+/// signed last or one push past it (BUG-0481). The cache lags so only when it could not be written
+/// (BUG-0447); a push once it can be written moves it on.
+fn statements(store: &dyn crate::store::LedgerStore) -> Result<(), String> {
+    for (name, state) in store.list_refs().map_err(|error| error.to_string())? {
+        let Some(cached) = store
+            .read_signature(&name)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        let Some(statement) = permguard_objects::statement::SignedHead::decode(&cached)
+            .ok()
+            .and_then(|signed| signed.statement_unverified().ok())
+        else {
+            continue;
+        };
+        if statement.counter.saturating_add(1) < state.counter {
+            return Err(format!(
+                "the ref `{name}` is at counter {} and its head statement cache at {}: the cache \
+                 could not be written, and the ref's reads are refused until it can be and the \
+                 ref is pushed again",
+                state.counter, statement.counter
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What one check needs, taken from the plane's context when its services start.
@@ -342,6 +378,60 @@ mod tests {
         let why = ledgers(catalog.as_ref(), &FileLedgers::new(&zones))
             .expect_err("a ref that does not read");
         assert!(why.contains(&ledger), "{why}");
+    }
+
+    /// BUG-0447: a ref whose cached head statement is more than one push behind it, which every
+    /// read refuses, names the ledger; one push behind, which a read signs again, does not.
+    #[test]
+    fn a_ref_its_statement_cache_lags_two_pushes_behind_is_named() {
+        use crate::store::LedgerStore as _;
+
+        let root = scratch("statements");
+        let (_, directory) = catalog(&root);
+        let store = crate::store::FileObjectStore::new(&directory);
+        assert_eq!(statements(&store), Ok(()), "no ref");
+        let head = permguard_objects::Digest::compute(b"a head");
+        std::fs::create_dir_all(directory.join("refs")).expect("refs");
+        std::fs::write(
+            directory.join("refs").join("main"),
+            format!(
+                "{{\"version\":1,\"head\":\"{head}\",\"counter\":3,\"previous\":\"{head}\"}}\n"
+            ),
+        )
+        .expect("a ref at counter 3");
+        assert_eq!(statements(&store), Ok(()), "nothing cached");
+        let cached = |counter: u64| {
+            let statement = permguard_objects::statement::HeadStatement {
+                zone: "zone".to_owned(),
+                ledger: "ledger".to_owned(),
+                r#ref: "main".to_owned(),
+                digest: head.clone(),
+                counter,
+                signed_at: 0,
+                authority_host_id: [0x11; 16],
+                ref_digest: head.clone(),
+                ring_epoch: 0,
+                key_set_digest: head.clone(),
+            };
+            let signed = permguard_objects::statement::SignedHead::sign_with(
+                &statement,
+                permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+                b"kid",
+                |_| Ok(vec![0; 64]),
+            )
+            .expect("signed");
+            store
+                .write_signature("main", &signed.encode().expect("encoded"))
+                .expect("cached");
+        };
+        cached(2);
+        assert_eq!(statements(&store), Ok(()), "one push behind");
+        cached(1);
+        let why = statements(&store).expect_err("two pushes behind");
+        assert!(
+            why.starts_with("the ref `main` is at counter 3 and its head statement cache at 1"),
+            "{why}"
+        );
     }
 
     /// BUG-0255: a plane holding a ledger that does not verify stays in Load with the reason, not

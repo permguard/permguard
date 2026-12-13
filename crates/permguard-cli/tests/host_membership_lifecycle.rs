@@ -566,6 +566,18 @@ fn lifecycle(scheme: &str) {
         include_bytes!("../../../contracts/vectors/host-cli-narrow.json"),
     )
     .expect("narrowing writes");
+    std::fs::write(
+        root.join("lease-policy.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "max_session_seconds": 1800,
+            "offline_grace_seconds": 7200,
+            "clock_skew_seconds": 30,
+            "dormant_after_seconds": 2_592_000,
+            "revoke_after_seconds": 7_776_000
+        }))
+        .expect("lease policy encodes"),
+    )
+    .expect("lease policy writes");
     let assurance_result = root.join("assurance-result.json");
     std::fs::write(
         &assurance_result,
@@ -767,11 +779,28 @@ fn lifecycle(scheme: &str) {
             &pending_revision,
             "--narrow",
             "narrow.json",
+            "--lease-policy",
+            "lease-policy.json",
             "--assurance-result",
             "assurance-result.json",
         ]),
     );
     assert_eq!(approved["status"], "active");
+    // The manifest signs the lease policy the operator named, not the default.
+    let held = call(
+        &root,
+        &coordinator_endpoint,
+        &tls,
+        &words(&["host", "members", "get", id]),
+    );
+    assert_eq!(
+        (
+            held["lease_policy"]["max_session_seconds"].as_u64(),
+            held["lease_policy"]["offline_grace_seconds"].as_u64()
+        ),
+        (Some(1800), Some(7200)),
+        "{scheme}: {held}"
+    );
     // The member takes the signed manifest at once, rather than at its next pass (TD-3).
     let synced = call(
         &root,
@@ -788,6 +817,33 @@ fn lifecycle(scheme: &str) {
         ),
         (Some("active"), Some("member"), Some(1), Some(id)),
         "{scheme}: {synced}"
+    );
+    // Each task stands as the lease the member kept for it: its times shown once it holds one;
+    // the coordinator keeps no lease and shows none (BUG-0437).
+    let standing = call(
+        &root,
+        &member_endpoint,
+        &tls,
+        &words(&["host", "members", "get", id]),
+    );
+    let tasks = standing["tasks"].as_array().expect("tasks").len();
+    let leases = standing["task_leases"].as_array().expect("task leases");
+    assert!(
+        tasks > 0
+            && leases.len() == tasks
+            && leases.iter().all(|lease| {
+                let unleased = lease["state"] == "unleased";
+                ["unleased", "live", "grace", "offline"]
+                    .contains(&lease["state"].as_str().unwrap_or(""))
+                    && lease["lease_expires_at"].is_null() == unleased
+                    && lease["grace_until"].is_null() == unleased
+            }),
+        "{scheme}: {standing}"
+    );
+    assert_eq!(
+        held["task_leases"].as_array().map(Vec::len),
+        Some(0),
+        "{scheme}: {held}"
     );
 
     let scheduled = call(
@@ -1218,6 +1274,29 @@ fn the_host_operations_commands_answer_over_both_transports() {
         assert!(
             rotated["receipt"]["operation_id"].is_string(),
             "{scheme}: {rotated}"
+        );
+        // BUG-0439: `show` prints each key's state beside the published set, which carries
+        // none: the successor prepublished, with when it falls due, beside the active key.
+        let shown = call(&["host", "keys", "show", "data.attest"]);
+        let states = shown["states"]["keys"].as_array().expect("key states");
+        let successor = states
+            .iter()
+            .find(|key| key["kid"] == new_kid.as_str())
+            .expect("the successor is listed");
+        assert_eq!(successor["state"], "prepublished", "{scheme}: {shown}");
+        assert!(successor["due_at"].is_string(), "{scheme}: {shown}");
+        assert_eq!(
+            states.iter().filter(|key| key["state"] == "active").count(),
+            1,
+            "{scheme}: {shown}"
+        );
+        assert!(
+            shown["keys"]
+                .as_array()
+                .expect("the published set")
+                .iter()
+                .all(|key| key.get("state").is_none()),
+            "{scheme}: {shown}"
         );
         let retired = before
             .iter()

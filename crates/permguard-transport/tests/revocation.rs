@@ -580,3 +580,69 @@ async fn test_a_reload_that_revokes_a_certificate_ends_the_connections_it_authen
         .await
         .expect("the listener stops");
 }
+
+/// BUG-0419: a list another authority signed, under the same name as the client authority, is
+/// refused at start, naming the file.
+#[test]
+fn test_a_list_another_authority_signed_is_refused_at_start() {
+    let authority = Authority::new("foreign-start");
+    let authority_pem = authority.authority_pem();
+    let (server_cert, server_key) = authority.issue("server", "localhost", 1);
+    // rcgen names both authorities alike, so only the signature tells them apart, as with the
+    // operator's second "local development authority".
+    let other = Authority::new("foreign-start-other");
+    let foreign = other.revoke("ca.crl", &[]);
+
+    let error = server_config(
+        &TlsSettings::new(&server_cert, &server_key)
+            .with_client_ca(&authority_pem)
+            .with_crl(&foreign),
+    )
+    .expect_err("a list the client authority did not sign revokes nothing it issued");
+
+    let said = format!("{error:#}");
+    assert!(
+        said.contains("no authority it is checked against issued and signed it")
+            && said.contains(&foreign.display().to_string()),
+        "{said}"
+    );
+}
+
+/// BUG-0419: a reload that finds a list another authority signed keeps the material in use, and
+/// the clients it served are still served.
+#[tokio::test]
+async fn test_a_reload_that_reads_a_list_another_authority_signed_keeps_the_material() {
+    let authority = Authority::new("foreign-reload");
+    let authority_pem = authority.authority_pem();
+    let (server_cert, server_key) = authority.issue("server", "localhost", 1);
+    let (good_cert, good_key) = authority.issue("good", "still-trusted", 61);
+    let crl = authority.revoke("ca.crl", &[]);
+
+    let settings = TlsSettings::new(&server_cert, &server_key)
+        .with_client_ca(&authority_pem)
+        .with_crl(&crl);
+    let surface = Surface::listener("test", "127.0.0.1:0", router())
+        .tls(Some(&settings))
+        .start()
+        .await
+        .expect("the listener binds");
+    let address = surface.address();
+
+    let other = Authority::new("foreign-reload-other");
+    std::fs::copy(other.revoke("ca.crl", &[]), &crl).expect("the foreign list replaces the list");
+    let reloaded = permguard_transport::reload_all();
+    assert!(
+        reloaded.failed >= 1,
+        "the foreign list is not usable material: {reloaded:?}"
+    );
+
+    let said = speak_tls(address, client(&authority_pem, &good_cert, &good_key))
+        .await
+        .expect("a client is still served on the material kept");
+    assert!(said.contains("served"), "{said}");
+
+    surface
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the listener stops");
+}

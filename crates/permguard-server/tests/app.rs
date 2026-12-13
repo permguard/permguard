@@ -278,6 +278,71 @@ async fn test_a_process_that_serves_the_data_plane_is_refused_on_the_shared_back
     );
 }
 
+/// BUG-0379: a storage connection value refused from the configuration file is named by its key
+/// there, as every other value the file sets (BUG-0121), not by a variable nobody set.
+#[tokio::test]
+async fn test_a_storage_value_refused_from_the_file_is_named_by_its_key() {
+    let shared = |postgresql: &str, s3: &str| {
+        format!(
+            "{SERVABLE}storage:\n  backend: postgresql-s3\n  postgresql:\n    database: permguard\n    user: permguard\n{postgresql}  s3:\n    region: eu-west-1\n    bucket: permguard\n    access_key: AKIA\n    secret_ref: s3-secret\n{s3}operations:\n  keys:\n    custody: file\n    kek_ref: kek\n"
+        )
+    };
+    let adapter = |_: &permguard_core::Config,
+                   _: Option<&dyn permguard_core::secrets::SecretStore>|
+     -> anyhow::Result<permguard_host::backend::Shared> {
+        anyhow::bail!("the adapter was asked to open the backend")
+    };
+    for (tag, postgresql, s3, named) in [
+        (
+            "storage-endpoint",
+            "    host: db.internal\n",
+            "    endpoint: ftp://127.0.0.1:41691\n",
+            "`storage.s3.endpoint` in the configuration file",
+        ),
+        (
+            "storage-encryption",
+            "    host: db.internal\n",
+            "    endpoint: https://s3.internal:9000\n    encryption: aes\n",
+            "`storage.s3.encryption` in the configuration file",
+        ),
+        (
+            "storage-tls",
+            "    host: db.example.com\n    tls: disabled\n",
+            "    endpoint: https://s3.internal:9000\n",
+            "`storage.postgresql.tls` in the configuration file",
+        ),
+    ] {
+        let path = config_file(tag, &shared(postgresql, s3));
+        let refused = app()
+            .with_shared_backend(adapter)
+            .dispatch_to(&serve_action(&path), &mut Vec::new())
+            .await
+            .expect_err("the value is refused");
+        let said = format!("{refused:#}");
+        assert!(said.contains(named), "{tag}: {said}");
+        assert!(!said.contains("asked to open"), "{tag}: {said}");
+    }
+
+    // A key nobody wrote is named by its key and by its variable.
+    let path = config_file(
+        "storage-missing",
+        &shared("", "    endpoint: https://s3.internal:9000\n"),
+    );
+    let refused = app()
+        .with_shared_backend(adapter)
+        .dispatch_to(&serve_action(&path), &mut Vec::new())
+        .await
+        .expect_err("the host is missing");
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains(
+            "needs `storage.postgresql.host` in the configuration file or \
+             PERMGUARD_STORAGE_POSTGRESQL_HOST in the environment"
+        ),
+        "{said}"
+    );
+}
+
 #[tokio::test]
 async fn test_volume_claim_moves_the_generation_forward_and_never_back() {
     let volume = env::temp_dir().join(format!(
@@ -331,7 +396,8 @@ async fn test_volume_verify_reports_damage_startup_does_not_read_and_fails() {
         std::thread::current().id()
     ));
     let _ = fs::remove_dir_all(&volume);
-    fs::create_dir_all(&volume).expect("a volume root");
+    // Owner-only, as a Host creates it: the check also judges that (BUG-0324).
+    Dir::create_root(&volume).expect("a volume root");
     let verify = || {
         Cli::try_parse_from([
             "demo-x",
@@ -358,7 +424,7 @@ async fn test_volume_verify_reports_damage_startup_does_not_read_and_fails() {
     // A volume with one journal of several segments.
     permguard_host::storage::volume::set_claim(&volume, 1).expect("a volume");
     let journal = volume.join("data").join("journal");
-    fs::create_dir_all(&journal).expect("journal dir");
+    Dir::create_root(&journal).expect("journal dir");
     let (mut handle, _) = Journal::open(
         Dir::open(&journal).expect("dir"),
         Options {
@@ -401,6 +467,59 @@ async fn test_volume_verify_reports_damage_startup_does_not_read_and_fails() {
         bytes,
         "left as it was"
     );
+}
+
+/// BUG-0324: `volume verify` reports an entry others can reach, as a start's hardening does, and
+/// fails without changing it.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_volume_verify_reports_an_entry_others_can_reach_and_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let volume = env::temp_dir().join(format!(
+        "permguard-app-test-verify-private-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = fs::remove_dir_all(&volume);
+    permguard_host::storage::Dir::create_root(&volume).expect("a volume root");
+    permguard_host::storage::volume::set_claim(&volume, 1).expect("a volume");
+    let verify = Cli::try_parse_from([
+        "demo-x",
+        "volume",
+        "verify",
+        "--volume",
+        volume.to_str().expect("a UTF-8 path"),
+    ])
+    .expect("the command parses")
+    .action()
+    .expect("the invocation resolves to an action");
+    let out = output_of(&app(), &verify).await;
+    assert!(out.contains(", 0 findings"), "{out}");
+
+    let claim = volume.join("host").join("VOLUME-CLAIM");
+    fs::set_permissions(&claim, fs::Permissions::from_mode(0o644)).expect("widened");
+    let mut out = Vec::new();
+    let refused = app()
+        .dispatch_to(&verify, &mut out)
+        .await
+        .expect_err("an entry others can reach fails the command");
+    assert!(
+        format!("{refused:#}").contains("1 entries that are not its owner's alone"),
+        "{refused:#}"
+    );
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert!(
+        out.contains(&format!("storage_mode: {}: mode 0644", claim.display())),
+        "{out}"
+    );
+    assert!(out.contains(", 1 findings"), "{out}");
+    assert_eq!(
+        fs::metadata(&claim).expect("read").permissions().mode() & 0o777,
+        0o644,
+        "left as it was"
+    );
+    let _ = fs::remove_dir_all(&volume);
 }
 
 #[tokio::test]

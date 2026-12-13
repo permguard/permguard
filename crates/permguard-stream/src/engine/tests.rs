@@ -458,6 +458,18 @@ fn an_ended_runs_missing_batches_are_found_and_never_sealed_again() {
             "{refused:?}"
         );
     }
+    // Its pressure is not measured as if it could record: a Plane refuses its records and,
+    // when it can record nowhere else, holds its readiness (AC2).
+    assert!(matches!(
+        fresh.measure_pressure(
+            &ledger(1),
+            PressureBounds {
+                max_bytes: u64::MAX,
+                max_age_secs: u64::MAX,
+            }
+        ),
+        Err(StreamError::Corruption(_))
+    ));
     // What `host streams runs` reads: the ended run stays sealed through its end, as the later
     // run's batches prove, not read back as never sealed (AC3).
     {
@@ -489,6 +501,413 @@ fn an_ended_runs_missing_batches_are_found_and_never_sealed_again() {
         Err(StreamError::Corruption(_))
     ));
     let _ = second;
+}
+
+/// A producer writing each journal frame to its own segment, so a test rewrites one frame by
+/// rewriting one file; sealing under `data.attest` when `sealing`.
+fn one_frame_producer(host: &Host, sealing: bool) -> Producer<Text> {
+    let producer = host
+        .streams()
+        .with_segment_bytes(1)
+        .register_producer(descriptor(), Text)
+        .expect("registered");
+    if sealing {
+        producer
+            .with_signer(Arc::clone(&host.attest))
+            .expect("the descriptor's ring")
+    } else {
+        producer
+    }
+}
+
+/// Rewrites, in a journal of one frame a segment, each frame `change` answers new bytes for, its
+/// checksum recomputed as a holder of the volume can: how many it rewrote.
+fn rewrite_frames(records: &Path, mut change: impl FnMut(u16, &[u8]) -> Option<Vec<u8>>) -> usize {
+    let mut rewritten = 0;
+    for entry in std::fs::read_dir(records).expect("records") {
+        let path = entry.expect("entry").path();
+        let bytes = std::fs::read(&path).expect("a segment");
+        // header (48) | length u32 | kind u16 | claim u64 | payload | checksum (32)
+        if bytes.len() < 62 + 32 {
+            continue;
+        }
+        let kind = u16::from_be_bytes([bytes[52], bytes[53]]);
+        let claim = u64::from_be_bytes(bytes[54..62].try_into().expect("eight bytes"));
+        let Some(payload) = change(kind, &bytes[62..bytes.len() - 32]) else {
+            continue;
+        };
+        let mut segment = bytes[..48].to_vec();
+        segment.extend(
+            permguard_host::storage::journal::encode_frame(kind, claim, &payload).expect("a frame"),
+        );
+        std::fs::write(&path, segment).expect("rewritten");
+        rewritten += 1;
+    }
+    rewritten
+}
+
+/// A record group's payload with `from` replaced by `to` in its one record.
+fn altered_group(payload: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
+    let (first, records) = decode_group(payload).ok()?;
+    if records.len() != 1 || records[0] != from.as_bytes() {
+        return None;
+    }
+    encode_group(first, [to.as_bytes()]).ok()
+}
+
+/// BUG-0116: right after a `dr` restore, its successor still empty, an ended run whose batches
+/// went is a finding offline, through what the successor's signed statement says was sealed, and
+/// is never sealed again; a record altered in it is found through the same finding, its last
+/// record by content, and a successor's statement altered is found under the `host.operations`
+/// keys.
+#[test]
+fn an_ended_runs_batches_removed_while_its_successor_is_empty_are_found_and_never_sealed_again() {
+    let host = Host::new("ended-empty-successor");
+    let producer = one_frame_producer(&host, true);
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    producer.append(&ledger(1), &"b".to_owned()).expect("b");
+    producer.append(&ledger(1), &"c".to_owned()).expect("c");
+    sealed(producer.seal(&ledger(1), 2).expect("the first batch"));
+    sealed(producer.seal(&ledger(1), 2).expect("the second batch"));
+    drop(producer);
+    // The `dr` restore's rollover: the successor names how far its predecessor was sealed.
+    let restored = one_frame_producer(&host, false)
+        .succeed_restored()
+        .expect("restored");
+    assert_eq!(restored.rolled.len(), 1);
+    let successor = &restored.rolled[0];
+    assert_eq!(
+        successor.predecessor.map(|end| (end.run_id, end.last_seq)),
+        Some((first.run_id, 3))
+    );
+    assert_eq!(successor.predecessor_sealed_seq, Some(3));
+
+    let producer_dir = host.producer_dir(&ledger(1));
+    let keys = super::verify::Keys::from_document(
+        &host.attest.export_document().expect("the ring exports"),
+        DATA_ATTEST,
+    )
+    .expect("the keys");
+    let run_keys = super::verify::Keys::from_document(
+        &host.operations.export_document().expect("the ring exports"),
+        permguard_host::keys::ring::HOST_OPERATIONS,
+    )
+    .expect("the run keys")
+    .keys;
+    let check = |dir: &Path, run_keys: &[permguard_core::keys::Jwk]| {
+        super::verify::verify_directory_under(dir, &keys, run_keys, &[descriptor()])
+            .expect("checked")
+    };
+    let copy = |tag: &str| -> PathBuf {
+        let to = scratch(tag).join(producer_dir.file_name().expect("a name"));
+        copy_tree(&producer_dir, &to);
+        to
+    };
+    let missing = |report: &super::verify::Report| {
+        report.findings.iter().any(|finding| {
+            finding.contains(&hex(&first.run_id))
+                && finding.contains("sealed through 3, and its batches reach 0")
+        })
+    };
+    // As it is, it verifies; under the run keys the statements verify too.
+    let sound = check(&copy("empty-successor-sound"), &[]);
+    assert!(sound.sound(), "{}", sound.render());
+    assert!(
+        sound
+            .notes
+            .iter()
+            .any(|note| note.contains("no `host.operations` keys")),
+        "{}",
+        sound.render()
+    );
+    let sound = check(&copy("empty-successor-sound-run-keys"), &run_keys);
+    assert!(sound.sound(), "{}", sound.render());
+    assert!(
+        !sound
+            .notes
+            .iter()
+            .any(|note| note.contains("no `host.operations` keys")),
+        "{}",
+        sound.render()
+    );
+
+    // The ended run's batches removed: a finding naming it, the exit-2 path.
+    let removed = copy("empty-successor-removed");
+    std::fs::remove_dir_all(removed.join("batches").join(hex(&first.run_id))).expect("removed");
+    for run_keys in [&[][..], &run_keys[..]] {
+        let report = check(&removed, run_keys);
+        assert!(!report.sound(), "{}", report.render());
+        assert!(missing(&report), "{}", report.render());
+    }
+
+    // And a record in the middle of its range altered: the same finding names the run.
+    let altered = copy("empty-successor-altered");
+    std::fs::remove_dir_all(altered.join("batches").join(hex(&first.run_id))).expect("removed");
+    assert_eq!(
+        rewrite_frames(&altered.join("records"), |kind, payload| {
+            (kind == super::producer::RECORDS)
+                .then(|| altered_group(payload, "b", "x"))
+                .flatten()
+        }),
+        1
+    );
+    let report = check(&altered, &[]);
+    assert!(missing(&report), "{}", report.render());
+    // Its last record altered: found by content, against the digest the successor names.
+    let last = copy("empty-successor-last");
+    std::fs::remove_dir_all(last.join("batches").join(hex(&first.run_id))).expect("removed");
+    rewrite_frames(&last.join("records"), |kind, payload| {
+        (kind == super::producer::RECORDS)
+            .then(|| altered_group(payload, "c", "z"))
+            .flatten()
+    });
+    let report = check(&last, &[]);
+    assert!(
+        report.findings.iter().any(|finding| finding
+            .contains("record 3 is not the last one its successor's statement names")),
+        "{}",
+        report.render()
+    );
+
+    // The successor's statement altered by a holder of the volume, who cannot sign it again:
+    // under the run keys, a finding naming its frame.
+    let forged = copy("empty-successor-forged");
+    rewrite_frames(&forged.join("records"), |kind, payload| {
+        let statement = (kind == super::producer::RUN_OPEN)
+            .then(|| payload_of(payload))
+            .and_then(|bytes| RunStatement::decode(&bytes).ok())?;
+        statement.predecessor?;
+        let mut envelope = payload.to_vec();
+        let last = envelope.len() - 1;
+        envelope[last] ^= 0x01;
+        Some(envelope)
+    });
+    let report = check(&forged, &run_keys);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.contains("its run statement does not verify")),
+        "{}",
+        report.render()
+    );
+
+    // On the volume, the same removal and alteration: the Host does not seal the range again,
+    // says so on health, and keeps the run sealed through 3.
+    std::fs::remove_dir_all(producer_dir.join("batches").join(hex(&first.run_id)))
+        .expect("removed");
+    rewrite_frames(&records_dir(&producer_dir), |kind, payload| {
+        (kind == super::producer::RECORDS)
+            .then(|| altered_group(payload, "b", "x"))
+            .flatten()
+    });
+    let fresh = one_frame_producer(&host, true);
+    assert!(matches!(
+        fresh.seal(&ledger(1), 10),
+        Err(StreamError::Corruption(_))
+    ));
+    assert_eq!(
+        std::fs::read_dir(producer_dir.join("batches").join(hex(&first.run_id)))
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        0,
+        "not sealed again"
+    );
+    let refused = fresh.refused().expect("read");
+    assert!(
+        refused
+            .iter()
+            .any(|refusal| refusal.resource == ledger(1).to_string()
+                && refusal.state.starts_with("corrupt")),
+        "{refused:?}"
+    );
+    // Its pressure fails as corrupt: what holds the Plane's readiness on `/health` (AC2).
+    assert!(matches!(
+        fresh.measure_pressure(
+            &ledger(1),
+            PressureBounds {
+                max_bytes: u64::MAX,
+                max_age_secs: u64::MAX,
+            }
+        ),
+        Err(StreamError::Corruption(_))
+    ));
+    {
+        use permguard_host::api::streams::StreamReads as _;
+        let reads = super::reads::Reads::default()
+            .with(Arc::new(one_frame_producer(&host, true)) as Arc<dyn super::reads::Inspect>);
+        let frontier = reads
+            .frontier("data", "decisions", &ledger(1).to_string())
+            .expect("read")
+            .expect("served");
+        let ended = frontier
+            .producer
+            .iter()
+            .find(|run| run.run == hex(&first.run_id))
+            .expect("listed");
+        assert_eq!((ended.sealed, ended.last_seq), (3, 3), "{ended:?}");
+    }
+}
+
+/// BUG-0116: a successor's statement of an earlier release names no sealed watermark of its
+/// predecessor. Such a stream still verifies, opens and seals as before; its ended run's batches
+/// removed while every later run holds no sealed batch are noted unsealed, as before, and not
+/// found.
+#[test]
+fn a_successor_statement_of_an_earlier_release_verifies_as_before() {
+    let host = Host::new("earlier-successor");
+    let producer = one_frame_producer(&host, true);
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    producer.append(&ledger(1), &"b".to_owned()).expect("b");
+    sealed(producer.seal(&ledger(1), 10).expect("sealed"));
+    let successor = producer.rollover(&ledger(1), None).expect("rolled over");
+    assert_eq!(successor.predecessor_sealed_seq, Some(2));
+    drop(producer);
+    // The successor as an earlier release signed it: no `predecessor_sealed_seq`.
+    let earlier = RunStatement {
+        predecessor_sealed_seq: None,
+        ..successor.clone()
+    };
+    let envelope = earlier.sign(&host.operations).expect("signed");
+    let producer_dir = host.producer_dir(&ledger(1));
+    assert_eq!(
+        rewrite_frames(&records_dir(&producer_dir), |kind, payload| {
+            (kind == super::producer::RUN_OPEN
+                && RunStatement::decode(&payload_of(payload))
+                    .is_ok_and(|statement| statement.run_id == successor.run_id))
+            .then(|| envelope.clone())
+        }),
+        1
+    );
+    let dir = permguard_host::storage::Dir::open(&producer_dir).expect("the stream");
+    let mut state = super::state::State::decode(
+        &permguard_host::storage::write::read_view(
+            &dir,
+            "STATE",
+            permguard_host::storage::format::VIEW,
+        )
+        .expect("read")
+        .expect("held"),
+    )
+    .expect("decodes");
+    state.run_statement_digest = super::run::statement_digest(&envelope);
+    permguard_host::storage::write::replace_view(
+        &dir,
+        "STATE",
+        permguard_host::storage::format::VIEW,
+        &state.encode().expect("encodes"),
+    )
+    .expect("written");
+
+    let keys = super::verify::Keys::from_document(
+        &host.attest.export_document().expect("the ring exports"),
+        DATA_ATTEST,
+    )
+    .expect("the keys");
+    let run_keys = super::verify::Keys::from_document(
+        &host.operations.export_document().expect("the ring exports"),
+        permguard_host::keys::ring::HOST_OPERATIONS,
+    )
+    .expect("the run keys")
+    .keys;
+    let check = |dir: &Path| {
+        super::verify::verify_directory_under(dir, &keys, &run_keys, &[descriptor()])
+            .expect("checked")
+    };
+    let copy = |tag: &str| -> PathBuf {
+        let to = scratch(tag).join(producer_dir.file_name().expect("a name"));
+        copy_tree(&producer_dir, &to);
+        to
+    };
+    let report = check(&copy("earlier-sound"));
+    assert!(report.sound(), "{}", report.render());
+    assert_eq!((report.runs, report.batches, report.records), (2, 1, 2));
+    // What it cannot prove, as before: noted unsealed.
+    let removed = copy("earlier-removed");
+    std::fs::remove_dir_all(removed.join("batches").join(hex(&first.run_id))).expect("removed");
+    let report = check(&removed);
+    assert!(report.sound(), "{}", report.render());
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("2 record(s) past the last batch, not yet sealed")),
+        "{}",
+        report.render()
+    );
+
+    // It opens, and its successor seals as before.
+    let reopened = one_frame_producer(&host, true);
+    let next = reopened.append(&ledger(1), &"c".to_owned()).expect("c");
+    assert_eq!((next.run_id, next.seq), (successor.run_id, 1));
+    let (run, from, through, _) = sealed(reopened.seal(&ledger(1), 10).expect("sealed"));
+    assert_eq!((run, from, through), (successor.run_id, 1, 1));
+}
+
+/// BUG-0116: a successor's statement naming how far its predecessor was sealed never leaves the
+/// producer's volume. What a member ships is the batch and its `data.attest` ring statement, so a
+/// coordinator of an earlier release, whose decoder refuses a label it does not know, never meets
+/// `predecessor_sealed_seq`: both runs ship and are acknowledged.
+#[test]
+fn a_successor_naming_its_predecessors_seal_is_never_shipped() {
+    let member = Host::new("sealed-successor-member");
+    let coordinator = Host::new("sealed-successor-coordinator");
+    let consumer = consumer_on(&coordinator);
+    let producer = member.sealer();
+    let first = producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened");
+    producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    producer.append(&ledger(1), &"b".to_owned()).expect("b");
+    sealed(producer.seal(&ledger(1), 10).expect("the first run"));
+    let successor = producer
+        .rollover(&ledger(1), Some(fence(1)))
+        .expect("rolled over");
+    assert_eq!(successor.predecessor_sealed_seq, Some(2));
+    producer.append(&ledger(1), &"c".to_owned()).expect("c");
+    sealed(producer.seal(&ledger(1), 10).expect("the successor"));
+    let payload = successor.encode().expect("encodes");
+
+    let subscription = subscribed("decisions", true, 1);
+    let resource = ledger(1).to_string();
+    assert!(
+        producer
+            .due(&subscription)
+            .expect("due")
+            .contains(&resource)
+    );
+    let mut shipped = Vec::new();
+    while let Some(shipment) = producer
+        .next(&subscription, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+    {
+        // The batch and the ring statement, nothing else: no run statement rides along.
+        let ship = Ship::decode(&shipment.body).expect("a shipped batch");
+        batch::SealedBatch::decode(&ship.batch).expect("a sealed batch");
+        permguard_host::membership::record::RingStatement::decode(&ship.statement)
+            .expect("a ring statement");
+        assert!(
+            !shipment
+                .body
+                .windows(payload.len())
+                .any(|window| window == payload.as_slice()),
+            "the successor's statement is shipped"
+        );
+        let (answer, _) = ingest(&consumer, &member, &shipment.body).expect("ingested");
+        assert_eq!(answer.outcome, Outcome::Ok);
+        shipped.push(shipment.run);
+        assert!(
+            producer
+                .answered(
+                    &subscription,
+                    &resource,
+                    &shipment,
+                    &answer.encode().expect("encodes"),
+                )
+                .expect("answered")
+        );
+    }
+    assert_eq!(shipped, vec![first.run_id, successor.run_id]);
 }
 
 /// BUG-0191: a run sealed through its end, then an ended run with no record, then a run with
@@ -646,6 +1065,79 @@ fn a_restored_producer_rolls_every_run_over_and_appends_only_to_successors() {
     }
 }
 
+/// BUG-0410: after a `dr` restore from a backup taken while the member shipped, the coordinator
+/// holds more of the run the restore ended than the snapshot kept; its answer counts that run as
+/// shipped and the successor ships, where it stopped the subscription `ack_ahead`. A run no
+/// restore ended is still stopped.
+#[test]
+fn a_coordinator_ahead_of_a_run_a_restore_ended_lets_the_successor_ship() {
+    let host = Host::new("restored-ahead");
+    let producer = host.sealer();
+    let run = producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened")
+        .run_id;
+    for n in 0..2 {
+        producer
+            .append(&ledger(1), &format!("r{n}"))
+            .expect("appended");
+    }
+    let resource = ledger(1).to_string();
+    let subscription = subscribed("decisions", true, 1);
+    producer.due(&subscription).expect("due");
+    let shipment = producer
+        .next(&subscription, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+        .expect("a batch");
+    assert_eq!((shipment.first_seq, shipment.last_seq), (1, 2));
+    // The backup holds this; the coordinator went on to 5 of the run before the loss.
+    drop(producer);
+    host.producer().succeed_restored().expect("restored");
+    let producer = host.sealer();
+    let ahead = Answer::of(Outcome::Ok, 5).encode().expect("encodes");
+    assert!(
+        producer
+            .answered(&subscription, &resource, &shipment, &ahead)
+            .expect("answered"),
+        "ships on"
+    );
+    let held = producer
+        .subscription(&ledger(1), &MEMBERSHIP, "decisions")
+        .expect("read")
+        .expect("held");
+    assert_eq!(held.state, SubscriptionState::Active);
+    assert_eq!(held.acked(&run), 2, "the run counts as shipped whole");
+    let successor = producer
+        .append(&ledger(1), &"after".to_owned())
+        .expect("appended")
+        .run_id;
+    assert_ne!(successor, run);
+    producer.due(&subscription).expect("due");
+    let next = producer
+        .next(&subscription, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+        .expect("the successor ships");
+    assert_eq!(next.run, successor);
+
+    // The successor, which no restore ended: an answer past it is still `ack_ahead`.
+    let past = Answer::of(Outcome::Ok, 9).encode().expect("encodes");
+    assert!(
+        !producer
+            .answered(&subscription, &resource, &next, &past)
+            .expect("answered")
+    );
+    assert_eq!(
+        producer
+            .subscription(&ledger(1), &MEMBERSHIP, "decisions")
+            .expect("read")
+            .expect("held")
+            .state,
+        SubscriptionState::Stopped {
+            reason: permguard_core::codes::stream::ACK_AHEAD.to_owned()
+        }
+    );
+}
+
 /// WP-7.7: a restore leaves a forked stream to its operator: not rolled over, named, still forked.
 #[test]
 fn a_restore_leaves_a_forked_stream_forked() {
@@ -750,6 +1242,367 @@ fn no_append_is_answered_before_the_flush_that_covers_it() {
         reopened.append(&ledger(1), &"d".to_owned()).expect("d").seq,
         2
     );
+}
+
+/// BUG-0430: a stream a failed flush stopped is not measured as if it could record: its
+/// pressure is refused, so a Plane refuses its records and holds its readiness.
+#[test]
+fn a_stopped_stream_has_no_pressure_to_measure() {
+    let (host, _wall, _mono) = manual_host("stopped-pressure");
+    let (producer, _run) = streaming(&host, 1);
+    let bounds = PressureBounds {
+        max_bytes: u64::MAX,
+        max_age_secs: u64::MAX,
+    };
+    assert!(producer.measure_pressure(&ledger(1), bounds).is_ok());
+    let records = records_dir(&host.producer_dir(&ledger(1)));
+    {
+        let _failing = fault::inject_exact(segment(&records), Fault::Fsync);
+        assert!(producer.append(&ledger(1), &"b".to_owned()).is_err());
+    }
+    let refused = producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect_err("a stopped stream");
+    assert!(
+        refused.to_string().contains("the stream stopped"),
+        "{refused}"
+    );
+}
+
+/// BUG-0430: a write the volume refuses for want of space stops the stream: its appends and its
+/// measure are refused, and a retry due while the volume stays full finds no room. Once there is
+/// room again the next due retry resumes it in this process, without opening its journal again:
+/// the next record takes the sequence and `prev` that follow the last durable one, none of the
+/// refused records is written, and a new process reads the same records.
+#[test]
+fn a_stream_refused_for_want_of_space_resumes_once_there_is_room() {
+    let (host, _wall, mono) = manual_host("refused-space");
+    let producer = host.sealer();
+    let bounds = PressureBounds {
+        max_bytes: u64::MAX,
+        max_age_secs: u64::MAX,
+    };
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    let dir = host.producer_dir(&ledger(1));
+    {
+        // The stream's whole directory full: no failure record could be written either.
+        let _full = fault::inject(&dir, Fault::DiskFull { remaining_bytes: 0 });
+        let refused = producer
+            .append(&ledger(1), &"b".to_owned())
+            .expect_err("no space");
+        assert!(refused.to_string().contains("no space left"), "{refused}");
+        let measured = producer
+            .measure_pressure(&ledger(1), bounds)
+            .expect_err("a stopped stream is not measured");
+        assert!(
+            measured.to_string().contains("the stream stopped"),
+            "{measured}"
+        );
+        // Due, and still full: the retry finds no room.
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.measure_pressure(&ledger(1), bounds).is_err());
+        mono.advance(Duration::from_secs(60));
+        assert!(
+            producer.append(&ledger(1), &"c".to_owned()).is_err(),
+            "refused, never written"
+        );
+    }
+    assert!(
+        !records_dir(&dir).join("FAILED").exists(),
+        "the journal kept its handle: nothing to recover"
+    );
+    mono.advance(Duration::from_secs(60));
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("resumed by the measure, without a restart");
+    let resumed = producer
+        .append_with(&ledger(1), |position| {
+            assert_eq!(position.run_id, first.run_id);
+            assert_eq!(position.seq, 2, "no gap where the refused records were");
+            assert_eq!(position.prev, first.record_digest, "the chain goes on");
+            Ok(vec![b"d".to_vec()])
+        })
+        .expect("d");
+    assert_eq!((resumed.run_id, resumed.seq), (first.run_id, 2));
+    let held = vec![(1, "a".to_owned()), (2, "d".to_owned())];
+    assert_eq!(
+        producer.read(&ledger(1), 1, 10).expect("read").records,
+        held
+    );
+    drop(producer);
+    let reopened = host.sealer();
+    assert_eq!(
+        reopened.read(&ledger(1), 1, 10).expect("read").records,
+        held
+    );
+    assert_eq!(
+        reopened.append(&ledger(1), &"e".to_owned()).expect("e").seq,
+        3
+    );
+}
+
+/// The frames of a stream's journal, read without opening it.
+fn frames_of(dir: &Path) -> Vec<permguard_host::storage::journal::Frame> {
+    permguard_host::storage::journal::read_frames(
+        &permguard_host::storage::Dir::open(&records_dir(dir)).expect("the records"),
+    )
+    .expect("the frames")
+}
+
+/// BUG-0430: a stream whose genesis RUN_OPEN the volume refuses for want of space keeps nothing
+/// of it, is refused and unmeasured, which holds a Plane's readiness, and once there is room a
+/// due retry lets the next append open the run, in this process, the volume reopening as it was.
+#[test]
+fn a_genesis_refused_for_want_of_space_opens_its_run_once_there_is_room() {
+    let (host, _wall, mono) = manual_host("genesis-refused");
+    let producer = host.sealer();
+    let bounds = PressureBounds {
+        max_bytes: u64::MAX,
+        max_age_secs: u64::MAX,
+    };
+    // The stream's directory and journal exist, and no run yet.
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("measured");
+    let dir = host.producer_dir(&ledger(1));
+    {
+        let _full = fault::inject(&dir, Fault::DiskFull { remaining_bytes: 0 });
+        assert!(producer.append(&ledger(1), &"a".to_owned()).is_err());
+        assert!(
+            producer
+                .measure_pressure(&ledger(1), bounds)
+                .expect_err("a stopped stream is not measured")
+                .to_string()
+                .contains("the stream stopped")
+        );
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.measure_pressure(&ledger(1), bounds).is_err());
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.append(&ledger(1), &"a".to_owned()).is_err());
+    }
+    assert!(frames_of(&dir).is_empty(), "nothing of the run stays");
+    assert!(!records_dir(&dir).join("FAILED").exists());
+    mono.advance(Duration::from_secs(60));
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("resumed, without a restart");
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    assert_eq!(first.seq, 1);
+    assert_eq!(frames_of(&dir).len(), 2, "one RUN_OPEN, one group");
+    drop(producer);
+    let reopened = host.sealer();
+    assert_eq!(
+        reopened.read(&ledger(1), 1, 10).expect("read").records,
+        vec![(1, "a".to_owned())]
+    );
+    let next = reopened.append(&ledger(1), &"b".to_owned()).expect("b");
+    assert_eq!((next.run_id, next.seq), (first.run_id, 2));
+}
+
+/// BUG-0430: a genesis whose RUN_OPEN is durable and whose STATE the volume refuses keeps that
+/// run: it is never opened a second time. The stream is refused and unmeasured until a due retry
+/// writes STATE once there is room, in this process; the records then take the run from sequence
+/// 1, and the volume reopens without corruption.
+#[test]
+fn a_genesis_whose_state_is_refused_keeps_its_run_and_writes_state_once_there_is_room() {
+    let (host, _wall, mono) = manual_host("genesis-state");
+    let producer = host.sealer();
+    let bounds = PressureBounds {
+        max_bytes: u64::MAX,
+        max_age_secs: u64::MAX,
+    };
+    // The size of a genesis RUN_OPEN frame, from a stream whose resource is as long.
+    producer.open_run(&ledger(2), None).expect("a run");
+    let run_open = frames_of(&host.producer_dir(&ledger(2)))[0].payload.len() as u64 + 46;
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("measured");
+    let dir = host.producer_dir(&ledger(1));
+    let opened = {
+        // Room for the RUN_OPEN, and not for STATE.
+        let _full = fault::inject(
+            &dir,
+            Fault::DiskFull {
+                remaining_bytes: run_open + 16,
+            },
+        );
+        assert!(producer.open_run(&ledger(1), None).is_err());
+        let frames = frames_of(&dir);
+        assert_eq!(frames.len(), 1, "the RUN_OPEN is durable");
+        assert_eq!(frames[0].kind, super::producer::RUN_OPEN);
+        assert!(producer.state(&ledger(1)).expect("read").is_none());
+        assert!(producer.measure_pressure(&ledger(1), bounds).is_err());
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.measure_pressure(&ledger(1), bounds).is_err());
+        mono.advance(Duration::from_secs(60));
+        assert!(producer.append(&ledger(1), &"a".to_owned()).is_err());
+        let held = producer.open_run(&ledger(1), None).expect("the run held");
+        assert_eq!(frames_of(&dir).len(), 1, "never opened again");
+        assert_eq!(
+            frames[0].payload,
+            frames_of(&dir)[0].payload,
+            "{:?}",
+            held.run_id
+        );
+        frames
+    };
+    mono.advance(Duration::from_secs(60));
+    producer
+        .measure_pressure(&ledger(1), bounds)
+        .expect("resumed, without a restart");
+    let state = producer
+        .state(&ledger(1))
+        .expect("read")
+        .expect("STATE written");
+    let first = producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    assert_eq!((first.run_id, first.seq), (state.run_id, 1));
+    let frames = frames_of(&dir);
+    assert_eq!(frames.len(), 2, "one RUN_OPEN, one group");
+    assert_eq!(frames[0], opened[0]);
+    drop(producer);
+    let reopened = host.sealer();
+    assert_eq!(
+        reopened.read(&ledger(1), 1, 10).expect("read").records,
+        vec![(1, "a".to_owned())]
+    );
+    let next = reopened.append(&ledger(1), &"b".to_owned()).expect("b");
+    assert_eq!((next.run_id, next.seq), (first.run_id, 2));
+}
+
+/// BUG-0430: a genesis whose STATE the volume refused, the process then restarted with room
+/// again: opening writes STATE for the run the segments hold, as after a crash between the two,
+/// and the records take that run from sequence 1.
+#[test]
+fn a_genesis_whose_state_was_refused_reopens_with_its_run() {
+    let host = Host::new("genesis-state-restart");
+    let producer = host.sealer();
+    producer.open_run(&ledger(2), None).expect("a run");
+    let run_open = frames_of(&host.producer_dir(&ledger(2)))[0].payload.len() as u64 + 46;
+    let dir = host.producer_dir(&ledger(1));
+    assert!(producer.state(&ledger(1)).expect("opened").is_none());
+    {
+        let _full = fault::inject(
+            &dir,
+            Fault::DiskFull {
+                remaining_bytes: run_open + 16,
+            },
+        );
+        assert!(producer.open_run(&ledger(1), None).is_err());
+    }
+    let frames = frames_of(&dir);
+    assert_eq!(frames.len(), 1, "the RUN_OPEN is durable");
+    drop(producer);
+    let reopened = host.sealer();
+    let state = reopened.state(&ledger(1)).expect("read").expect("STATE");
+    let first = reopened.append(&ledger(1), &"a".to_owned()).expect("a");
+    assert_eq!((first.run_id, first.seq), (state.run_id, 1));
+    assert_eq!(frames_of(&dir)[0], frames[0], "the same run");
+}
+
+/// BUG-0430: appends racing a volume that fills: every append answered a receipt has its record
+/// at that sequence, no refused one is written, and the stream resumed holds one contiguous run
+/// of sequences, whatever the interleaving.
+#[test]
+fn appends_racing_a_full_volume_answer_only_what_is_durable() {
+    let (host, _wall, mono) = manual_host("refused-race");
+    let producer = Arc::new(host.sealer());
+    producer
+        .append(&ledger(1), &"first".to_owned())
+        .expect("first");
+    let dir = host.producer_dir(&ledger(1));
+    let answered = {
+        let _filling = fault::inject(
+            &dir,
+            Fault::DiskFull {
+                remaining_bytes: 2_000,
+            },
+        );
+        let threads: Vec<_> = (0..4)
+            .map(|thread| {
+                let producer = Arc::clone(&producer);
+                std::thread::spawn(move || {
+                    let mut answered = Vec::new();
+                    for n in 0..40 {
+                        let record = format!("t{thread}-{n}");
+                        if let Ok(receipt) = producer.append(&ledger(1), &record) {
+                            answered.push((receipt.seq, record));
+                        }
+                    }
+                    answered
+                })
+            })
+            .collect();
+        let mut answered: Vec<(u64, String)> = threads
+            .into_iter()
+            .flat_map(|thread| thread.join().expect("joined"))
+            .collect();
+        answered.push((1, "first".to_owned()));
+        answered.sort();
+        answered
+    };
+    assert!(answered.len() < 161, "the volume filled under the appends");
+    // Each advance passes the longest backoff: the first due retry finds room.
+    mono.advance(Duration::from_secs(60));
+    let resumed = producer
+        .append(&ledger(1), &"after".to_owned())
+        .expect("resumed by its append, without a restart");
+    let held = producer.read(&ledger(1), 1, 1000).expect("read").records;
+    let mut expected = answered.clone();
+    expected.push((resumed.seq, "after".to_owned()));
+    assert_eq!(held, expected, "the answered records, and nothing else");
+    let sequences: Vec<u64> = held.iter().map(|(seq, _)| *seq).collect();
+    assert_eq!(
+        sequences,
+        (1..=resumed.seq).collect::<Vec<_>>(),
+        "one contiguous run"
+    );
+}
+
+/// BUG-0430: a stream a failed flush, or a write failed for another reason than want of space,
+/// stopped is not retried in this process: not once a refusal's backoff has passed, nor once the
+/// fault is gone. A new process opens its journal again, the failed record cut.
+#[test]
+fn a_stream_stopped_by_another_failure_stays_stopped_until_a_restart() {
+    for (tag, fault) in [
+        ("stays-fsync", Fault::Fsync),
+        ("stays-write", Fault::WriteFails),
+    ] {
+        let (host, _wall, mono) = manual_host(tag);
+        let producer = host.sealer();
+        let bounds = PressureBounds {
+            max_bytes: u64::MAX,
+            max_age_secs: u64::MAX,
+        };
+        producer.append(&ledger(1), &"a".to_owned()).expect("a");
+        let records = records_dir(&host.producer_dir(&ledger(1)));
+        {
+            let _failing = fault::inject_exact(segment(&records), fault);
+            assert!(producer.append(&ledger(1), &"b".to_owned()).is_err());
+        }
+        mono.advance(Duration::from_secs(3600));
+        let refused = producer
+            .measure_pressure(&ledger(1), bounds)
+            .expect_err("stopped for good");
+        assert!(
+            refused.to_string().contains("the stream stopped"),
+            "{refused}"
+        );
+        assert!(
+            producer.append(&ledger(1), &"c".to_owned()).is_err(),
+            "{tag}: refused"
+        );
+        drop(producer);
+        let reopened = host.sealer();
+        assert_eq!(
+            reopened.read(&ledger(1), 1, 10).expect("read").records,
+            vec![(1, "a".to_owned())],
+            "{tag}"
+        );
+        assert_eq!(
+            reopened.append(&ledger(1), &"d".to_owned()).expect("d").seq,
+            2
+        );
+    }
 }
 
 /// WP-5.1: recovery re-derives the head from the segments, cutting a torn final frame.
@@ -3326,6 +4179,75 @@ fn a_batch_of_a_zone_the_coordinator_never_created_is_gone() {
     assert_eq!(answered(true), Answer::of(Outcome::Ok, 2));
 }
 
+/// BUG-0399: a coordinator refuses `batch_rejected` a batch carrying more records than the
+/// task's signed `max_batch_records`, keeping nothing of it; one within the bound is taken.
+#[test]
+fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
+    use permguard_host::membership::task::{TaskContext, TaskHandler as _};
+    struct Pinned(permguard_host::membership::record::RingPin);
+    impl super::ingest::StreamPins for Pinned {
+        fn verifying_pins(
+            &self,
+            _: &[u8; 16],
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> Vec<permguard_host::membership::record::RingPin> {
+            vec![self.0.clone()]
+        }
+    }
+    let host = Host::new("ingest-record-bound");
+    let (_producer, run, batches) = shipped(&host, 2, 2);
+    let context = |max_batch_records| TaskContext {
+        selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
+        membership_id: MEMBERSHIP,
+        task_id: "decisions".to_owned(),
+        task_type: TaskType::DecisionsShip,
+        version: super::ingest::VERSION,
+        epoch: 1,
+        resource: ledger(1).to_string(),
+        member: host.identity.host_id(),
+        request_id: "r".to_owned(),
+        limits: permguard_host::membership::record::Limits {
+            max_body_bytes: 1 << 20,
+            max_concurrency: 1,
+            max_rate_per_minute: 60,
+            max_batch_records,
+            retention_seconds: 3600,
+        },
+        channel_binding: [0; 32],
+    };
+    let consumer = Arc::new(consumer_on(&host));
+    let handler = super::ingest::Ingest {
+        zones: None,
+        consumer: Arc::clone(&consumer),
+        pins: Arc::new(Pinned(pin_of(&host))),
+    };
+    let body = ship_of(&host, &batches[0]);
+    let refused = handler
+        .handle(&context(1), &body)
+        .expect_err("over the bound");
+    assert_eq!(refused.code, permguard_core::codes::stream::BATCH_REJECTED);
+    assert!(
+        refused.reason.contains("2 records") && refused.reason.contains("of 1"),
+        "{}",
+        refused.reason
+    );
+    assert!(
+        !consumer_run_dir(&host, &host, &run).exists(),
+        "nothing of a refused batch is kept"
+    );
+    assert_eq!(
+        Answer::decode(
+            &handler
+                .handle(&context(2), &body)
+                .expect("within the bound")
+        )
+        .expect("decodes"),
+        Answer::of(Outcome::Ok, 2)
+    );
+}
+
 /// WP-5.3: the handler answers through the session's incidents: a fork is reported with its
 /// stream and sequence, and again on the next delivery; a store that cannot keep a batch is the
 /// refusal `store_unavailable`.
@@ -3796,7 +4718,7 @@ fn pump(
         return outcomes;
     }
     while let Some(shipment) = producer
-        .next(subscription, &resource, 448 * 1024)
+        .next(subscription, &resource, 448 * 1024, u64::MAX)
         .expect("next")
     {
         let (answer, _) =
@@ -3901,7 +4823,11 @@ fn each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required()
     // The optional one, behind, never blocked it, and now cannot be served what is deleted.
     assert_eq!(ack("decisions-tail"), 0);
     let resource = ledger(1).to_string();
-    assert!(producer.next(&optional, &resource, 448 * 1024).is_err());
+    assert!(
+        producer
+            .next(&optional, &resource, 448 * 1024, u64::MAX)
+            .is_err()
+    );
     // Sealing goes on after the deleted files.
     producer
         .append(&ledger(1), &"r4".to_owned())
@@ -4028,7 +4954,7 @@ fn a_refused_producer_ships_once_approved_without_restart() {
     }
     // An acknowledgement beyond what the producer holds stops it as `ack_ahead`.
     let shipment = producer
-        .next(&approved, &resource, 448 * 1024)
+        .next(&approved, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let ahead = Answer::of(Outcome::Ok, 99).encode().expect("encodes");
@@ -4067,7 +4993,7 @@ fn a_refused_producer_ships_once_approved_without_restart() {
     let other = subscribed("decisions-copy", true, 2);
     producer.due(&other).expect("due");
     let shipment = producer
-        .next(&other, &resource, 448 * 1024)
+        .next(&other, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let fork = Answer::of(Outcome::Fork, 0).encode().expect("encodes");
@@ -4090,7 +5016,7 @@ fn a_refused_producer_ships_once_approved_without_restart() {
     let resend = subscribed("decisions-resend", true, 2);
     producer.due(&resend).expect("due");
     let shipment = producer
-        .next(&resend, &resource, 448 * 1024)
+        .next(&resend, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let behind = Answer {
@@ -4106,7 +5032,7 @@ fn a_refused_producer_ships_once_approved_without_restart() {
             .expect("answered")
     );
     let again = producer
-        .next(&resend, &resource, 448 * 1024)
+        .next(&resend, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     assert_eq!(again.first_seq, 1);
@@ -4635,7 +5561,7 @@ fn an_acknowledgement_never_moves_back_nor_past_what_was_sealed() {
         .append(&ledger(1), &"r4".to_owned())
         .expect("appended");
     let shipment = producer
-        .next(&shipping, &resource, 448 * 1024)
+        .next(&shipping, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let behind = Answer {
@@ -4676,7 +5602,7 @@ fn an_acknowledgement_never_moves_back_nor_past_what_was_sealed() {
     producer.due(&ahead).expect("due");
     sealed(producer.seal(&ledger(1), 2).expect("sealed"));
     let shipment = producer
-        .next(&ahead, &resource, 448 * 1024)
+        .next(&ahead, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let past = Answer::of(Outcome::Ok, 3).encode().expect("encodes");
@@ -4699,7 +5625,7 @@ fn an_acknowledgement_never_moves_back_nor_past_what_was_sealed() {
     let short = subscribed("decisions-short", true, 1);
     producer.due(&short).expect("due");
     let shipment = producer
-        .next(&short, &resource, 448 * 1024)
+        .next(&short, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     assert_eq!((shipment.first_seq, shipment.last_seq), (1, 2));
@@ -4730,7 +5656,128 @@ fn a_batch_over_a_subscriptions_bound_stops_it_as_unshippable() {
     sealed(producer.seal(&ledger(1), 10).expect("sealed"));
     let resource = ledger(1).to_string();
     assert_eq!(
-        producer.next(&narrow, &resource, 8 * 1024).expect("next"),
+        producer
+            .next(&narrow, &resource, 8 * 1024, u64::MAX)
+            .expect("next"),
+        None
+    );
+    assert_eq!(
+        producer
+            .subscription(&ledger(1), &MEMBERSHIP, "decisions")
+            .expect("read")
+            .expect("held")
+            .state,
+        SubscriptionState::Stopped {
+            reason: permguard_core::codes::stream::UNSHIPPABLE.to_owned()
+        }
+    );
+    // BUG-0441: the status says this member stopped it, not the coordinator.
+    use permguard_host::composition::StreamShipping as _;
+    let refused = producer.refused().expect("read");
+    assert!(
+        refused.iter().any(|held| held
+            .state
+            .starts_with("stopped: unshippable, by this member")),
+        "{refused:?}"
+    );
+}
+
+/// BUG-0441: a ship task whose `max_body_bytes` is the floor its invitation, join and approval
+/// hold it to carries a batch of one record at the decision stream's bound with the ring
+/// statement it travels with.
+#[test]
+fn a_ship_task_at_its_floor_carries_a_batch_of_one_record_at_the_streams_bound() {
+    let host = Host::new("ship-floor");
+    let cap = usize::try_from(permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES)
+        .expect("in range");
+    let mut capped = descriptor();
+    capped.max_record_bytes = u32::try_from(cap).expect("in range");
+    let producer = host
+        .streams()
+        .register_producer(capped, Text)
+        .expect("registered")
+        .with_signer(Arc::clone(&host.attest))
+        .expect("the descriptor's ring");
+    producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened");
+    producer
+        .append(&ledger(1), &"x".repeat(cap))
+        .expect("a record at the stream's bound");
+    let floor = permguard_host::membership::shipping::ship_floor(TaskType::DecisionsShip)
+        .expect("a ship task has a floor");
+    assert!(
+        floor <= permguard_host::membership::record::MAX_BODY_BYTES as u64,
+        "{floor}: a frame carries it"
+    );
+    let resource = ledger(1).to_string();
+    let task = subscribed("decisions", true, 1);
+    producer.due(&task).expect("due");
+    let shipment = producer
+        .next(&task, &resource, floor, u64::MAX)
+        .expect("next")
+        .expect("shipped at the floor");
+    assert_eq!((shipment.first_seq, shipment.last_seq), (1, 1));
+    assert!(
+        shipment.body.len() as u64 <= floor,
+        "{} over {floor}",
+        shipment.body.len()
+    );
+}
+
+/// BUG-0399: the task's signed `max_batch_records` bounds the batches sealed for it, and a batch
+/// already sealed over it stops the subscription as one over its bytes does.
+#[test]
+fn a_subscriptions_signed_record_bound_sizes_its_batches() {
+    let host = Host::new("fanout-records");
+    let producer = host.sealer();
+    producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened");
+    for n in 0..5 {
+        producer
+            .append(&ledger(1), &format!("r{n}"))
+            .expect("appended");
+    }
+    let resource = ledger(1).to_string();
+    let bounded = subscribed("decisions", true, 1);
+    producer.due(&bounded).expect("due");
+    let mut spans = Vec::new();
+    while let Some(shipment) = producer
+        .next(&bounded, &resource, 448 * 1024, 2)
+        .expect("next")
+    {
+        spans.push((shipment.first_seq, shipment.last_seq));
+        let ok = Answer::of(Outcome::Ok, shipment.last_seq)
+            .encode()
+            .expect("encodes");
+        if !producer
+            .answered(&bounded, &resource, &shipment, &ok)
+            .expect("answered")
+        {
+            break;
+        }
+    }
+    assert_eq!(spans, vec![(1, 2), (3, 4), (5, 5)]);
+
+    // A batch sealed for a wider bound is never sent to this one.
+    let host = Host::new("fanout-records-wide");
+    let producer = host.sealer();
+    producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened");
+    for n in 0..3 {
+        producer
+            .append(&ledger(1), &format!("r{n}"))
+            .expect("appended");
+    }
+    let narrow = subscribed("decisions", true, 1);
+    producer.due(&narrow).expect("due");
+    sealed(producer.seal(&ledger(1), 10).expect("sealed"));
+    assert_eq!(
+        producer
+            .next(&narrow, &resource, 448 * 1024, 2)
+            .expect("next"),
         None
     );
     assert_eq!(
@@ -4763,7 +5810,7 @@ fn the_bounds_of_what_is_due_and_deleted_are_exact() {
     pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1);
     // The second takes only the first batch: `truncate_safe` is 2, and 3-3 stays.
     let shipment = producer
-        .next(&second, &resource, 448 * 1024)
+        .next(&second, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     assert_eq!(shipment.last_seq, 2);
@@ -4927,7 +5974,7 @@ fn an_incomplete_drain_marks_the_streams_behind_and_shipping_settles_them() {
     // Acknowledged short of the tail: the mark stays and reports what is acknowledged.
     producer.due(&shipping).expect("due");
     let shipment = producer
-        .next(&shipping, &resource, 448 * 1024)
+        .next(&shipping, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let short = Answer {
@@ -5019,7 +6066,7 @@ fn a_mark_goes_once_its_tail_is_acknowledged_whatever_was_appended_since() {
         .expect("appended");
     producer.due(&shipping).expect("due");
     let shipment = producer
-        .next(&shipping, &resource, 448 * 1024)
+        .next(&shipping, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let through_tail = Answer {
@@ -5079,7 +6126,7 @@ fn a_mark_waits_for_every_older_run_whichever_membership_fences_it() {
 
     // The newest run is shipped to its membership: the older run still owes the first.
     let shipment = producer
-        .next(&other, &resource, 448 * 1024)
+        .next(&other, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let all = Answer {
@@ -5100,7 +6147,7 @@ fn a_mark_waits_for_every_older_run_whichever_membership_fences_it() {
 
     // The older run acknowledged past the mark's tail but short of its own end still holds it.
     let shipment = producer
-        .next(&first, &resource, 448 * 1024)
+        .next(&first, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let partly = Answer {
@@ -5403,6 +6450,139 @@ fn a_history_stream_is_kept_above_its_floor() {
     let producer = small_sealer(&host, history);
     acknowledged(&producer, &consumer, &host, 8);
     assert_eq!(gc(&producer)[0].through, 8);
+}
+
+/// The `.jws` batch files left in `dir`.
+fn batch_files_in(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .expect("the run's batches")
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".jws")
+        })
+        .count()
+}
+
+/// BUG-0412: one pass deletes every acknowledged batch, in steps of at most the bound (here 4,
+/// [`super::retention::MAX_PRUNE_BATCHES`] in a build), each audited before it deletes: a stream
+/// that made more batches than a step deletes keeps none.
+#[test]
+fn a_producer_pass_deletes_more_than_one_step_of_acknowledged_batches() {
+    let bound = 4;
+    super::retention::TEST_PRUNE_BOUND.with(|held| held.set(Some(4)));
+    let host = Host::new("prune-producer-steps");
+    let consumer = consumer_on(&host);
+    let producer = host.sealer();
+    let run = acknowledged(&producer, &consumer, &host, 2 * (bound as usize + 3));
+    let audited = std::sync::Mutex::new(Vec::new());
+    let pruned = super::retention::Prunable::run(&producer, 0, &|record| {
+        audited.lock().expect("held").push(record.clone());
+        Ok(())
+    })
+    .expect("a pass")
+    .expect("no pass running");
+    let steps: Vec<_> = pruned
+        .iter()
+        .map(|step| (step.run, step.through, step.batches))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            (Some(run), 2 * bound, bound),
+            (Some(run), 2 * (bound + 3), 3)
+        ]
+    );
+    assert_eq!(pruned, audited.into_inner().expect("held"));
+    let batches = host
+        .producer_dir(&ledger(1))
+        .join("batches")
+        .join(hex(&run));
+    assert_eq!(batch_files_in(&batches), 0);
+}
+
+/// BUG-0412: a consumer's pass, as a producer's, steps until every batch past its retention went.
+#[test]
+fn a_consumer_pass_deletes_more_than_one_step_past_its_retention() {
+    struct Source;
+    impl super::retention::RetentionSource for Source {
+        fn retention_seconds(&self, _: &str, _: &[u8; 16]) -> Option<u64> {
+            Some(60)
+        }
+    }
+    let bound = 4;
+    super::retention::TEST_PRUNE_BOUND.with(|held| held.set(Some(4)));
+    let (host, wall, mono) = manual_host("prune-consumer-steps");
+    let (producer, run, batches) = shipped(&host, bound as usize + 3, 1);
+    drop(producer);
+    let consumer = consumer_on(&host).with_retention_source(Arc::new(Source));
+    for body in &batches {
+        ingest(&consumer, &host, &ship_of(&host, body)).expect("ingested");
+    }
+    let now = host.time.now_secs();
+    wall.jump(61);
+    mono.advance(Duration::from_secs(61));
+    let pruned = gc_at(&consumer, now + 61);
+    let steps: Vec<_> = pruned
+        .iter()
+        .map(|step| (step.run, step.through, step.batches))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![(Some(run), bound, bound), (Some(run), bound + 3, 3)]
+    );
+    assert_eq!(batch_files_in(&run_dir_of(&host, run).join("batches")), 0);
+}
+
+/// BUG-0413: a page's batches in one lookup: those covering the sequences asked, each once, by
+/// first sequence, whatever order the sequences came in; a sequence nothing held covers has none.
+#[test]
+fn a_consumer_answers_the_batches_covering_a_page_at_once() {
+    use permguard_host::composition::StreamConsumerReads as _;
+    let host = Host::new("consumer-batches");
+    let consumer = consumer_on(&host);
+    let (_producer, run, batches) = shipped(&host, 7, 2);
+    for body in &batches {
+        ingest(&consumer, &host, &ship_of(&host, body)).expect("ingested");
+    }
+    let producer = host.identity.host_id();
+    let spans = |seqs: &[u64]| -> Vec<(u64, u64)> {
+        consumer
+            .batches(&ledger(1), &producer, &run, seqs)
+            .expect("read")
+            .iter()
+            .map(|bytes| {
+                let envelope = batch::SealedBatch::decode(bytes)
+                    .expect("a batch file")
+                    .envelope_unverified()
+                    .expect("an envelope");
+                (envelope.first_seq, envelope.last_seq)
+            })
+            .collect()
+    };
+    assert_eq!(spans(&[3, 4, 5]), vec![(3, 4), (5, 6)]);
+    assert_eq!(spans(&[6, 1, 9]), vec![(1, 2), (5, 6)]);
+    assert_eq!(spans(&[7]), vec![(7, 7)]);
+    assert!(spans(&[]).is_empty());
+    assert!(
+        consumer
+            .batches(&ledger(1), &producer, &[9; 16], &[1])
+            .expect("read")
+            .is_empty()
+    );
+    let one = consumer
+        .batch(&ledger(1), &producer, &run, 5)
+        .expect("read")
+        .expect("a batch covers it");
+    assert_eq!(
+        consumer
+            .batches(&ledger(1), &producer, &run, &[5])
+            .expect("read"),
+        vec![one]
+    );
 }
 
 /// WP-5.6b: a consumer deletes the batches admitted at least its task's retention ago, after
@@ -7335,7 +8515,7 @@ fn drilled(host: &Host, prune_first: bool) -> (Producer<Text>, [u8; 16], PathBuf
     let before = under(1);
     producer.due(&before).expect("due");
     let first = producer
-        .next(&before, &resource, 448 * 1024)
+        .next(&before, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let (answer, _) = ingest(&consumer, host, &first.body).expect("ingested");
@@ -7410,7 +8590,10 @@ fn a_restored_coordinator_is_resent_from_its_restored_position() {
     let resource = ledger(1).to_string();
     let mut outcomes = Vec::new();
     let mut resent = Vec::new();
-    while let Some(shipment) = producer.next(&after, &resource, 448 * 1024).expect("next") {
+    while let Some(shipment) = producer
+        .next(&after, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+    {
         resent.push(shipment.body.clone());
         let (answer, _) = ingest(&consumer, &host, &shipment.body).expect("ingested");
         outcomes.push(answer.outcome);
@@ -7450,7 +8633,7 @@ fn a_restored_coordinator_is_resent_from_its_restored_position() {
         .append(&ledger(1), &"r7".to_owned())
         .expect("appended");
     let shipment = producer
-        .next(&after, &resource, 448 * 1024)
+        .next(&after, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let behind = Answer {
@@ -7589,7 +8772,7 @@ fn a_fully_acknowledged_stream_is_named_for_a_restored_coordinator() {
     let restored = under(2);
     let mut outcomes = Vec::new();
     while let Some(shipment) = producer
-        .next(&restored, &resource, 448 * 1024)
+        .next(&restored, &resource, 448 * 1024, u64::MAX)
         .expect("next")
     {
         let (answer, _) =
@@ -7621,6 +8804,42 @@ fn a_fully_acknowledged_stream_is_named_for_a_restored_coordinator() {
             .expect("read")
             .is_empty(),
         "nothing more under that incarnation"
+    );
+}
+
+/// BUG-0476: a run acknowledged whole under another incarnation whose batches are all deleted
+/// cannot be probed, so it is not named: naming it opened a session and warned at every pass.
+#[test]
+fn a_run_with_no_batch_left_to_probe_is_not_named_for_another_incarnation() {
+    use permguard_host::composition::StreamShipping as _;
+    let host = Host::new("drill-pruned");
+    let (producer, run, _, _) = drilled(&host, false);
+    let resource = ledger(1).to_string();
+    gc(&producer);
+    let batches = host
+        .producer_dir(&ledger(1))
+        .join("batches")
+        .join(hex(&run));
+    assert!(
+        std::fs::read_dir(&batches).map_or(true, |mut entries| !entries.any(|entry| entry
+            .expect("an entry")
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".jws"))),
+        "every acknowledged batch went"
+    );
+    assert!(
+        producer
+            .acked_elsewhere(&under(2))
+            .expect("read")
+            .is_empty(),
+        "nothing to probe, nothing named"
+    );
+    assert_eq!(
+        producer
+            .next(&under(2), &resource, 448 * 1024, u64::MAX)
+            .expect("next"),
+        None
     );
 }
 
@@ -7720,7 +8939,7 @@ fn an_unverifiable_first_answer_leaves_the_restore_to_the_next() {
     let resource = ledger(1).to_string();
     let after = under(2);
     let shipment = producer
-        .next(&after, &resource, 448 * 1024)
+        .next(&after, &resource, 448 * 1024, u64::MAX)
         .expect("next")
         .expect("a batch");
     let unverifiable = Answer {
@@ -8168,13 +9387,25 @@ fn a_run_fenced_by_a_membership_that_ended_is_rolled_over_for_the_live_one() {
         .expect("read")
         .expect("held");
     assert_eq!(subscription.acked(&own), 1, "shipped");
+    // Held by nobody any more; the ended run's records, which no Plane here rewrites to carry,
+    // stay named on health with their count, not on a log line alone (BUG-0115).
+    let refused = producer.refused().expect("read");
     assert!(
-        producer
-            .refused()
-            .expect("read")
+        refused
             .iter()
-            .all(|refusal| refusal.membership_id != MEMBERSHIP),
-        "nothing named once it ships"
+            .filter(|refusal| refusal.membership_id == MEMBERSHIP)
+            .all(|refusal| refusal.state.starts_with(&format!(
+                "2 record(s) of run {} are not shipped",
+                permguard_core::encoding::hex(&held)
+            ))),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .iter()
+            .any(|refusal| refusal.membership_id == MEMBERSHIP
+                && refusal.state.contains("fenced by a membership that ended")),
+        "{refused:?}"
     );
 }
 
@@ -8197,7 +9428,7 @@ fn decisions_before_the_first_ship_pass_ship_and_an_earlier_run_is_stated() {
     let membership = subscribed_by(MEMBERSHIP, &covering, 1);
     producer.due(&membership).expect("registered");
     assert!(
-        producer.stated.lock().expect("lock").contains(&before),
+        producer.stated.lock().expect("lock").contains_key(&before),
         "the run no membership ships is stated"
     );
     let fenced = producer
@@ -8329,6 +9560,140 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
             .run_id,
         shipped_run
     );
+}
+
+/// BUG-0115, BUG-0398: on a Host running both Planes, the records its local task's run holds when
+/// a membership first covers the stream are carried into the membership's run, as on a data-only
+/// member, so its coordinator receives them; each copy names the place it was first written, and
+/// the run is neither stated nor named on health. The local task reads the original and the copy.
+#[test]
+fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
+    use permguard_host::composition::{CarriedFrom, StreamAppender as _};
+    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+
+    let host = Host::new("both-carry");
+    let coordinator = Host::new("both-carry-c");
+    let remote = consumer_on(&coordinator);
+    let own = Arc::new(consumer_on(&host));
+    let producer = Arc::new(host.sealer());
+    let from = Arc::new(Mutex::new(Vec::<CarriedFrom>::new()));
+    let named = Arc::clone(&from);
+    producer.carry_with(Arc::new(move |bytes: &[u8], _, carried| {
+        named.lock().expect("lock").push(carried);
+        Ok(bytes.to_vec())
+    }));
+    let pins = Arc::new(super::ingest::LocalPins {
+        ring: Arc::clone(&host.attest),
+    });
+    let ingest = || {
+        Arc::new(super::ingest::Ingest {
+            zones: None,
+            consumer: Arc::clone(&own),
+            pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
+        })
+    };
+    let local = LocalShipping::new(
+        Arc::clone(&producer) as Arc<dyn StreamShipping>,
+        Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>,
+        ingest(),
+        ingest(),
+        host.identity.host_id(),
+        Arc::clone(&host.attest),
+    );
+    assert_eq!(local.ship_due(), 0, "nothing to fence yet");
+    producer
+        .append(&ledger(1), &"before".to_owned())
+        .expect("appended");
+    assert_eq!(
+        local.ship_due(),
+        1,
+        "the local task's run, fenced at its genesis"
+    );
+    let local_run = producer
+        .append(&ledger(1), &"local".to_owned())
+        .expect("appended")
+        .run_id;
+    assert!(local.ship_due() >= 1);
+
+    // The membership's first pass takes the stream from the local task, carries its run and
+    // ships the copy.
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let membership = subscribed_by(MEMBERSHIP, &covering, 1);
+    assert_eq!(
+        pump(
+            &producer,
+            &remote,
+            &host,
+            &membership,
+            vec![pin_of(&host)],
+            1
+        ),
+        vec![Outcome::Ok]
+    );
+    assert_eq!(
+        *from.lock().expect("lock"),
+        vec![
+            CarriedFrom {
+                run_id: local_run,
+                seq: 1,
+            },
+            CarriedFrom {
+                run_id: local_run,
+                seq: 2,
+            },
+        ],
+        "the local run's records, each named by its first place"
+    );
+    let shipped_run = producer
+        .append(&ledger(1), &"m1".to_owned())
+        .expect("appended")
+        .run_id;
+    assert_ne!(shipped_run, local_run, "the membership's own run");
+    assert_eq!(
+        pump(
+            &producer,
+            &remote,
+            &host,
+            &membership,
+            vec![pin_of(&host)],
+            1
+        ),
+        vec![Outcome::Ok]
+    );
+    let to_coordinator = producer
+        .subscription(&ledger(1), &MEMBERSHIP, "decisions")
+        .expect("read")
+        .expect("held");
+    assert_eq!(
+        to_coordinator.acked(&shipped_run),
+        3,
+        "the coordinator holds the carried records and the one after"
+    );
+    assert!(
+        !producer
+            .stated
+            .lock()
+            .expect("lock")
+            .contains_key(&local_run),
+        "a carried run is not stated"
+    );
+    assert!(
+        producer
+            .refused()
+            .expect("read")
+            .iter()
+            .all(|refusal| refusal.membership_id != MEMBERSHIP),
+        "nothing named on health"
+    );
+
+    // The local task reads the original and the copy: its Control Plane leaves the copy out.
+    assert!(local.ship_due() >= 1);
+    let to_itself = producer
+        .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
+        .expect("read")
+        .expect("held");
+    assert_eq!(to_itself.acked(&local_run), 2);
+    assert_eq!(to_itself.acked(&shipped_run), 3);
 }
 
 /// A Host stuck by the bug the local cutover fixes resumes once upgraded: its stream waits for a
@@ -8589,6 +9954,16 @@ fn a_run_started_past_its_beginning_admits_the_batch_that_chains_from_its_anchor
         .start_run(&ledger(1), &host_id, &run, 3, &envelope.previous_head)
         .expect("started");
     assert_eq!(consumer.held(&ledger(1), &host_id, &run).expect("read"), 2);
+    // Listed as held through 2 before any batch lands: what a shared decision compares with the
+    // checkpoint (BUG-0128).
+    let listed = StreamConsumerReads::runs(&consumer, &ledger(1)).expect("listed");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|held| (held.producer, held.run, held.acked))
+            .collect::<Vec<_>>(),
+        vec![(host_id, run, 2)]
+    );
     assert_eq!(
         consumer
             .import(&ledger(1), &from, &ship_of(&origin, &batches[1]))
@@ -8628,7 +10003,7 @@ fn records_before_the_first_membership_are_carried_into_its_run_and_ship() {
     let producer = host.sealer();
     let rebased = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counting = Arc::clone(&rebased);
-    producer.carry_with(Arc::new(move |bytes: &[u8], position| {
+    producer.carry_with(Arc::new(move |bytes: &[u8], position, _| {
         assert!(position.seq >= 1);
         counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(bytes.to_vec())
@@ -8646,7 +10021,7 @@ fn records_before_the_first_membership_are_carried_into_its_run_and_ship() {
     producer.due(&membership).expect("registered");
     assert_eq!(rebased.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert!(
-        !producer.stated.lock().expect("lock").contains(&before),
+        !producer.stated.lock().expect("lock").contains_key(&before),
         "a carried run is not stated as unshipped"
     );
     let fenced = producer
@@ -8691,6 +10066,62 @@ fn records_before_the_first_membership_are_carried_into_its_run_and_ship() {
     assert_eq!(subscription.acked(&fenced), 3, "two carried and one after");
 }
 
+/// BUG-0408: on a Host running both Planes the local task, first to cover a stream with records,
+/// rolls the unfenced run over without carrying it: it reads that run itself, so a carried copy
+/// reached its Control Plane twice.
+#[test]
+fn the_local_task_never_carries_a_run_it_reads_itself() {
+    use permguard_host::composition::StreamAppender as _;
+    use permguard_host::membership::local::LOCAL_MEMBERSHIP;
+
+    let host = Host::new("carry-local");
+    let consumer = consumer_on(&host);
+    let producer = host.sealer();
+    let rebased = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counting = Arc::clone(&rebased);
+    producer.carry_with(Arc::new(move |bytes: &[u8], _, _| {
+        counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(bytes.to_vec())
+    }));
+    let unfenced = producer
+        .append(&ledger(1), &"e1".to_owned())
+        .expect("appended")
+        .run_id;
+    producer
+        .append(&ledger(1), &"e2".to_owned())
+        .expect("appended");
+    let covering = permguard_core::authz::Selector::exactly(ledger(1));
+    let local = subscribed_by(LOCAL_MEMBERSHIP, &covering, 1);
+    producer.due(&local).expect("registered");
+    assert_eq!(
+        rebased.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing carried"
+    );
+    let fenced = producer
+        .append(&ledger(1), &"d1".to_owned())
+        .expect("appended")
+        .run_id;
+    assert_ne!(fenced, unfenced, "rolled over to the local task's run");
+    assert_eq!(
+        producer
+            .produced_records(&ledger(1), &fenced, 1, 10)
+            .expect("read")
+            .records
+            .len(),
+        1,
+        "only what followed"
+    );
+    // Every record reaches the consumer once: the two of the unfenced run, the one after.
+    pump_as(&producer, &consumer, &host, &local);
+    let acked = |run: &[u8; 16]| {
+        consumer
+            .acked(&ledger(1), host.identity.host_id(), *run)
+            .expect("acked")
+    };
+    assert_eq!((acked(&unfenced), acked(&fenced)), (2, 1));
+}
+
 /// [`pump`], each shipment ingested under `subscription`'s own membership, as its coordinator
 /// would: what a test of two memberships of one stream needs.
 fn pump_as(
@@ -8708,7 +10139,7 @@ fn pump_as(
     let pins = vec![pin_of(member)];
     let pinned = move |_: &str, _: u64| pins.clone();
     while let Some(shipment) = producer
-        .next(subscription, &resource, 448 * 1024)
+        .next(subscription, &resource, 448 * 1024, u64::MAX)
         .expect("next")
     {
         let (answer, _) = consumer
@@ -8751,7 +10182,7 @@ fn what_an_ended_membership_never_acknowledged_is_carried_to_the_next_one() {
     let coordinator = Host::new("ended-carry-c");
     let consumer = consumer_on(&coordinator);
     let producer = host.sealer();
-    producer.carry_with(Arc::new(|bytes: &[u8], _| Ok(bytes.to_vec())));
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let old = subscribed_by(ENDED, &covering, 1);
     let new = subscribed_by(MEMBERSHIP, &covering, 1);
@@ -8836,7 +10267,7 @@ fn what_an_ended_membership_never_acknowledged_is_carried_to_the_next_one() {
         "shipped to the live membership"
     );
     assert!(
-        !producer.stated.lock().expect("lock").contains(&held),
+        !producer.stated.lock().expect("lock").contains_key(&held),
         "a carried run is not stated as unshipped"
     );
 }
@@ -8853,7 +10284,7 @@ fn an_ended_run_of_an_ended_membership_is_carried_too() {
     let coordinator = Host::new("ended-run-carry-c");
     let consumer = consumer_on(&coordinator);
     let producer = host.sealer();
-    producer.carry_with(Arc::new(|bytes: &[u8], _| Ok(bytes.to_vec())));
+    producer.carry_with(Arc::new(|bytes: &[u8], _, _| Ok(bytes.to_vec())));
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let old = subscribed_by(ENDED, &covering, 1);
     let new = subscribed_by(MEMBERSHIP, &covering, 1);

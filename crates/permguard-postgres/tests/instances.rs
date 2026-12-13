@@ -750,3 +750,69 @@ fn instances_that_provision_together_make_one_identity_on_postgresql() {
         assert_eq!(&opened.host_id(), made[0]);
     }
 }
+
+/// BUG-0433: instances that record on one trail together, every request a record, lose none:
+/// they take their turn on the trail's row rather than race for it until one gives up.
+#[test]
+fn instances_that_record_on_one_trail_together_lose_no_record_on_postgresql() {
+    use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
+
+    const CLIENTS: usize = 4;
+    const RECORDS: usize = 25;
+    let Some(server) =
+        server("instances_that_record_on_one_trail_together_lose_no_record_on_postgresql")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let engines = instances(&server, &scratch.schema, |database| {
+        permguard_postgres::testing::audit(&database)
+    });
+    // Four clients on each instance, as many as the pool's connections twice over.
+    let barrier = Barrier::new(INSTANCES * CLIENTS);
+    let answered: Vec<Result<(), String>> = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..INSTANCES * CLIENTS)
+            .map(|client| {
+                let (barrier, engine) = (&barrier, &engines[client % INSTANCES]);
+                scope.spawn(move || {
+                    barrier.wait();
+                    (0..RECORDS)
+                        .map(|record| {
+                            let mut operation = [0u8; 16];
+                            operation[0] = u8::try_from(client).expect("a few clients");
+                            operation[1] = u8::try_from(record).expect("a few records");
+                            engine
+                                .record(
+                                    &AuditEvent::new("suite.operated", Subject::System("suite"))
+                                        .in_operation(&operation, AuditPhase::Intent)
+                                        .with_outcome(AuditOutcome::Ok),
+                                    None,
+                                )
+                                .map(|_| ())
+                                .map_err(|refused| refused.to_string())
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|client| client.join().expect("a client finished"))
+            .collect()
+    });
+    for answer in &answered {
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+    let written: i64 = scratch
+        .database
+        .write(|unit| {
+            Ok(unit
+                .query_one("SELECT count(*) FROM permguard_audit_records", &[])?
+                .get(0))
+        })
+        .expect("read");
+    assert_eq!(
+        written,
+        i64::try_from(INSTANCES * CLIENTS * RECORDS).expect("a count")
+    );
+}

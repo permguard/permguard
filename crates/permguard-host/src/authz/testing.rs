@@ -26,13 +26,16 @@ const KID: &str = "authority.tokens:test";
 
 /// A test Authority Plane.
 pub struct TestAuthority {
-    pair: Ed25519KeyPair,
+    /// The key it signs with, and its `kid`.
+    key: std::sync::Mutex<(String, Ed25519KeyPair)>,
     trust: Arc<AuthorityTrust>,
     list: std::sync::Mutex<StatusList>,
     /// The list token last published, as the Authority Plane serves it.
     published: std::sync::Mutex<String>,
     next: AtomicU64,
     iat: AtomicU64,
+    /// How many times the key was rotated.
+    rotations: AtomicU64,
 }
 
 impl Default for TestAuthority {
@@ -47,12 +50,13 @@ impl TestAuthority {
         let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).expect("a key");
         let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
         let authority = Self {
-            pair,
+            key: std::sync::Mutex::new((KID.to_owned(), pair)),
             trust,
             list: std::sync::Mutex::new(StatusList::new(2, ENTRIES).expect("a list")),
             published: std::sync::Mutex::new(String::new()),
             next: AtomicU64::new(0),
             iat: AtomicU64::new(permguard_core::time::unix_now().saturating_sub(10)),
+            rotations: AtomicU64::new(0),
         };
         authority
             .trust
@@ -62,13 +66,19 @@ impl TestAuthority {
         authority
     }
 
-    fn sign(&self, header: &serde_json::Value, claims: &serde_json::Value) -> String {
+    /// Signs under the key in force, its `kid` and `typ` in the header.
+    fn sign(&self, typ: &str, claims: &serde_json::Value) -> String {
+        let key = self
+            .key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let header = serde_json::json!({"alg": "EdDSA", "kid": key.0, "typ": typ});
         let input = format!(
             "{}.{}",
             URL_SAFE_NO_PAD.encode(header.to_string()),
             URL_SAFE_NO_PAD.encode(claims.to_string())
         );
-        let signature = URL_SAFE_NO_PAD.encode(self.pair.sign(input.as_bytes()));
+        let signature = URL_SAFE_NO_PAD.encode(key.1.sign(input.as_bytes()));
         format!("{input}.{signature}")
     }
 
@@ -78,10 +88,36 @@ impl TestAuthority {
 
     /// The key set, as `GET /authority/v1/keys` answers it.
     pub fn key_set(&self) -> serde_json::Value {
+        let key = self
+            .key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         serde_json::json!({"keys": [{
-            "kid": KID, "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig",
-            "x": URL_SAFE_NO_PAD.encode(self.pair.public_key().as_ref()),
+            "kid": key.0, "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig",
+            "x": URL_SAFE_NO_PAD.encode(key.1.public_key().as_ref()),
         }]})
+    }
+
+    /// Rotates to a new key and revokes the old one, as after a compromise: the key set holds the
+    /// new key alone, and everything is signed with it from now on. Its own trust takes the new
+    /// set; a remote Host's holds the old one until it fetches again.
+    pub fn rotate(&self) {
+        {
+            let mut key = self
+                .key
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let rotation = self.rotations.fetch_add(1, Ordering::SeqCst) + 1;
+            let seed = 7u8.wrapping_add(u8::try_from(rotation % 200).expect("under 200"));
+            *key = (
+                format!("{KID}-{rotation}"),
+                Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("a key"),
+            );
+        }
+        self.trust
+            .accept_keys(&self.key_set())
+            .expect("the key set is held");
+        self.publish();
     }
 
     /// The list token last published, as `GET /authority/v1/status-lists/{id}` answers it.
@@ -102,7 +138,7 @@ impl TestAuthority {
             .expect("encoded");
         let iat = self.iat.fetch_add(1, Ordering::SeqCst) + 1;
         let token = self.sign(
-            &serde_json::json!({"alg": "EdDSA", "kid": KID, "typ": permguard_core::domains::jwt::STATUS_LIST_TOKEN}),
+            permguard_core::domains::jwt::STATUS_LIST_TOKEN,
             &serde_json::json!({
                 "iss": ISSUER, "sub": Self::uri(), "iat": iat, "exp": iat + 24 * 3_600,
                 "ttl": 30, "status_list": {"bits": 2, "lst": lst},
@@ -148,7 +184,7 @@ impl TestAuthority {
             })
             .collect();
         let token = self.sign(
-            &serde_json::json!({"alg": "EdDSA", "kid": KID, "typ": permguard_core::domains::jwt::ACCESS_TOKEN}),
+            permguard_core::domains::jwt::ACCESS_TOKEN,
             &serde_json::json!({
                 "iss": ISSUER, "sub": format!("sa:{account}"), "client_id": "pgak_TESTTESTTESTTESTTEST",
                 "aud": DEFAULT_AUDIENCE, "scope": "", "permguard_scopes": scopes,

@@ -156,7 +156,10 @@ impl PlaneModule for ControlPlaneModule {
                 Some(facade) => {
                     // The holdings gauges start truthful, not at zero.
                     facade.refresh_holdings();
-                    routes.merge(crate::catalog::http::routes(facade))
+                    routes.merge(crate::catalog::http::routes(
+                        facade,
+                        context.config().limits().body_bytes(),
+                    ))
                 }
                 None => routes,
             };

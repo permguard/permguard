@@ -916,6 +916,114 @@ mod host_verify {
         assert_eq!(verified.included, 2);
     }
 
+    /// `records`, carried into the run `run` as releases 0.1.34 to 0.1.39 wrote a copy: its run,
+    /// sequence and predecessor those of the new place, nothing naming the original.
+    fn carried_into(records: &[Value], run: &str) -> Vec<Value> {
+        let mut prev = permguard_events::GENESIS.to_owned();
+        records
+            .iter()
+            .enumerate()
+            .map(|(at, record)| {
+                let mut copy = record.clone();
+                copy["stream"]["producer"]["instance"] = json!(run);
+                copy["seq"] = json!(at as u64 + 1);
+                copy["prev"] = json!(prev.clone());
+                prev = permguard_events::digest_of(&copy).expect("a digest");
+                copy
+            })
+            .collect()
+    }
+
+    /// The read of each run's records with its Host entry and one path per record, in order.
+    fn proven(key: &Key, runs: &[(&str, Vec<Value>)]) -> Read {
+        let mut read = page(key);
+        (read.records, read.proof, read.inclusion) = (Vec::new(), Vec::new(), Vec::new());
+        for (run, held) in runs {
+            let bytes: Vec<Vec<u8>> = held
+                .iter()
+                .map(|record| permguard_stream::jcs::canonicalize(record).expect("canonical"))
+                .collect();
+            let leaves: Vec<String> = held
+                .iter()
+                .map(|record| permguard_events::digest_of(record).expect("a digest"))
+                .collect();
+            let root = permguard_stream::merkle::root(&leaves).expect("a root");
+            read.proof.push(sealed(
+                key,
+                permguard_core::domains::protected::EVENT_BATCH,
+                permguard_core::domains::digest::EVENT_RECORD,
+                &"01".repeat(16),
+                run,
+                1,
+                &bytes,
+            ));
+            read.inclusion.extend((0..held.len()).map(|at| {
+                json!({
+                    "seq": at + 1,
+                    "leaf": leaves[at],
+                    "root": root,
+                    "path": permguard_stream::merkle::path(&leaves, at).expect("a path"),
+                })
+            }));
+            read.records.extend(held.iter().cloned());
+        }
+        read
+    }
+
+    /// BUG-0408: an event carried into another run before copies named their original is held
+    /// twice; the verification names each with both places, keeps every record, and still holds.
+    #[test]
+    fn an_event_carried_without_its_original_named_is_reported_and_both_are_kept() {
+        let key = Key::new("k1");
+        let (original, copy) = ("07".repeat(16), "08".repeat(16));
+        let read = proven(
+            &key,
+            &[
+                (original.as_str(), records()),
+                (copy.as_str(), carried_into(&records(), &copy)),
+            ],
+        );
+        let verified = check(&tenant(), &read, Some(&[key.jwk()]));
+        assert_eq!((verified.included, verified.not_included), (4, 0));
+        assert!(verified.holds(), "a duplicate is no failure");
+        assert_eq!(verified.duplicated.len(), 2, "{:?}", verified.duplicated);
+        let host = "01".repeat(16);
+        for (said, seq) in verified.duplicated.iter().zip(1..) {
+            assert!(
+                said.starts_with(&format!("event `e-{seq}` is held at 2 places")),
+                "{said}"
+            );
+            assert!(
+                said.contains(&format!(
+                    "`{host}/{original}` seq {seq}, `{host}/{copy}` seq {seq}"
+                )),
+                "{said}"
+            );
+        }
+    }
+
+    /// BUG-0408: two events under one `event_id` that differ in anything but their place are two
+    /// recordings: both kept, neither reported.
+    #[test]
+    fn two_events_alike_but_not_identical_are_both_kept_and_not_reported() {
+        let key = Key::new("k1");
+        let (first, second) = ("07".repeat(16), "08".repeat(16));
+        let mut again = records();
+        for record in &mut again {
+            record["observed_at"] = json!("2026-10-19T10:00:02Z");
+        }
+        let read = proven(
+            &key,
+            &[
+                (first.as_str(), records()),
+                (second.as_str(), carried_into(&again, &second)),
+            ],
+        );
+        let verified = check(&tenant(), &read, Some(&[key.jwk()]));
+        assert_eq!((verified.included, verified.not_included), (4, 0));
+        assert!(verified.duplicated.is_empty(), "{:?}", verified.duplicated);
+    }
+
     #[test]
     fn a_host_run_read_as_a_stream_verifies_its_chain() {
         let key = Key::new("k1");

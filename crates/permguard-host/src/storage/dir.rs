@@ -70,16 +70,9 @@ pub fn component(name: &str) -> Result<&str> {
 
 /// Whether Windows reads `name` as the plain file name it spells.
 fn plain_on_windows(name: &str) -> bool {
-    const RESERVED: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    let stem = name.split('.').next().unwrap_or(name).trim_end();
     !name.contains(':')
         && !name.ends_with(['.', ' '])
-        && !RESERVED
-            .iter()
-            .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+        && !permguard_objects::grammar::windows_device_name(name)
 }
 
 /// A fresh temporary name: the prefix and 16 hex characters.
@@ -137,13 +130,36 @@ impl Dir {
     /// Every directory it creates is flushed into its parent, outermost first, so a power loss
     /// cannot take away a directory whose files were already flushed. `path` is the operator's
     /// configuration and is resolved as given.
+    ///
+    /// Every directory it creates is owner-only, as `subdir` makes them, whatever the process's
+    /// creation mask: a startup check may create one before the mask is narrowed, and the
+    /// hardening check that follows refuses what the group or others can reach (BUG-0489). On
+    /// Windows the outermost one it creates gets an access list that is its owner's alone, which
+    /// every directory and file below it inherits, rather than the list of the folder it was made
+    /// in (BUG-0324).
     pub fn create_root(path: &Path) -> Result<Self> {
         let missing: Vec<PathBuf> = path
             .ancestors()
             .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
             .map(Path::to_path_buf)
             .collect();
-        std::fs::create_dir_all(path).map_err(io(format!("creating {}", path.display())))?;
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path)
+        };
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir_all(path);
+        created.map_err(io(format!("creating {}", path.display())))?;
+        if let Some(outermost) = missing.last() {
+            permguard_owner_only::restrict_to_owner(outermost).map_err(io(format!(
+                "restricting {} to its owner",
+                outermost.display()
+            )))?;
+        }
         let parent_of = |dir: &Path| match dir.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
             _ => PathBuf::from("."),
@@ -1082,6 +1098,28 @@ mod tests {
         let again = dir.subdir("c", true).expect("created");
         let _ = dir.subdir("c", true).expect("found");
         assert_eq!(again.path(), root.join("a").join("b").join("c"));
+    }
+
+    /// BUG-0489: every directory `create_root` makes is owner-only, whatever the creation mask of
+    /// the process that makes it.
+    #[cfg(unix)]
+    #[test]
+    fn create_root_makes_every_directory_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = scratch("owner-only");
+        let _ = Dir::create_root(&root.join("data").join("streams")).expect("created");
+        for created in [
+            root.clone(),
+            root.join("data"),
+            root.join("data").join("streams"),
+        ] {
+            let mode = std::fs::metadata(&created)
+                .expect("created")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{}: {mode:o}", created.display());
+        }
     }
 
     /// A directory that `subdir` or `create_root` creates is flushed into its parent, and a failed

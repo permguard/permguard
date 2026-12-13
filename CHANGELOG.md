@@ -17,7 +17,460 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- **`development_mode` is refused under the `production` and `regulated` assurance profiles.**
+  It turns refusals into acceptances (an unencrypted or plain-HTTP bucket, PostgreSQL without TLS on loopback, keys retained less than the audit, a key published inside the cache horizon), and under a profile that promises them discovery published that profile with none drawn and no relaxation named.
+  The process now refuses to start, naming both settings: set `assurance.profile: development` for a local run, as every shipped `config.local*.yml` already does.
+  The Helm chart refuses `developmentMode` for any unit above `development` at render, where it refused only `regulated`.
+  A process in development mode says so once at start, `server.development_mode` at WARN.
+
+### Fixed
+
+- **A ledger the Data Plane has not mirrored yet is refused `ledger_not_mirrored`, not `ledger_empty`.**
+  A ledger a coordinator lists and no round had mirrored, its pulls refused or abandoned, was refused `ledger_empty` ("the ledger has no history yet") while it had history on its coordinator.
+  It is now refused `ledger_not_mirrored`, `unavailable` and retryable like `ledger_empty`, until a round verifies a head of it.
+  `ledger_empty` now means mirrored and genuinely empty: it is answered only once a round's coordinator answered that the ledger has no history (BUG-0435).
+- **A mirror whose checkpoint does not parse is repaired at the next round.**
+  A mirror's `refs/main` overwritten with garbage, truncated or emptied kept its ledger refused `ledger_damaged` for good, new commits included: every round failed reading it before it pulled anything.
+  The next round now writes it again from the mirror's journal, the state last verified, and goes on from there, so a head below it is still refused as a rollback and another head at its counter as equivocation (`sync.checkpoint_repaired` at WARN).
+  A mirror whose journal holds no state is pulled as one never verified, bound to the authority and the `control.attest` set its membership pins, and stays refused `ledger_damaged` until that pull replaces the file (`sync.checkpoint_unreadable` at WARN).
+  A round that could not repair a damaged mirror, its pull failed or past its deadline, now reports it damaged and names it in the plane's readiness, instead of logging that what it holds is still served, and a checkpoint that does not parse is read as damaged, never as an empty ledger (BUG-0431).
+- **A Windows pull of a ledger holding a file named after a device exits 65, not 64.**
+  `clone`, `checkout` and `pull` on Windows refused a ledger that holds a file such as `lpt9.cedar`, applied by a release that still accepted such an alias, with exit `64` (usage), although the command line was right and the operator could not fix it from there.
+  The refusal now exits `65` (`EX_DATAERR`) with the code `name_unportable`, names the ledger, the file and the alias it is named after and what to do, and writes nothing.
+  A regression test applies an alias `lpt9` as such a release did and clones and pulls the ledger as Windows does, on every platform and on Windows itself (BUG-0427).
+- **A ledger a re-home created and did not fill is shown incomplete, and serves nothing until it is filled.**
+  A re-home stopped between creating a ledger and keeping the source's heads as its roots left a ledger that `ledgers get` and `ledgers list` showed `active`, as a completed import, and a push into it started a new history that left the imported one behind.
+  `GetLedger` and `ListLedgers` now answer such a ledger with `import_incomplete: true`, over REST and gRPC, told from one read of its roots, and the CLI marks it `import incomplete` and tells the operator to run the same import again, which fills it.
+  Until then a ref, a pull, a fetch and a push of it are refused `409 import_incomplete` (BUG-0390).
+- **An ended run's batches removed right after a rollover are found, though its successor has sealed nothing yet.**
+  Right after a `dr` restore, while the successor run held no record, removing the ended run's batches still passed `streams verify`, exit `0`, and a Host started on that volume sealed the run again over whatever its journal then held: nothing later was sealed to prove the run had been.
+  A successor's run statement, signed under `host.operations`, now names how far its predecessor was sealed when it opened, `predecessor_sealed_seq`; batches that no longer reach it are a finding of `streams verify` naming the run, exit `2`, and the Host refuses to seal that range again, reports the stream corrupt on `/health` and keeps the run sealed through that sequence in `host streams runs`.
+  `streams verify` also checks that a run's journal ends at the sequence and record digest its successor's statement names, and with `--run-keys`, the producer's `host.operations` keys, it verifies every run statement, so a statement rewritten by a holder of the volume is found.
+  A successor written by an earlier release names no sealed watermark, and its stream verifies as before.
+  Readers of earlier releases elsewhere never decode the new label, because a run statement never leaves the producer's volume: a member ships its batches with their ring statement, and `host streams runs` answers watermarks, so coordinators and members upgrade in any order.
+  An earlier release's Host, `restore` or `streams verify` run on a volume holding such a successor refuses it rather than passing it, which is the downgrade the upgrade rules already forbid (BUG-0116).
+- **A member records its decisions under the zone keys its coordinator delivered, so its pseudonyms compare with the coordinator's.**
+  A Data Plane with the decision log on refused to start without `operations.secrets.coordinator_root_ref`, and one holding a root of its own kept keying with it after its coordinator delivered the zone's keys over `zone.secrets`: two Data Planes of one coordinator wrote different pseudonyms, and different fingerprints, for one subject.
+  The decision log no longer needs a root: it reads the zone keys the Host holds at each use, records nothing and holds the plane's readiness until they are delivered, and takes a key received or rotated later without a restart.
+  A Host holding a root keys with it only the purposes no coordinator delivered to it.
+  A run whose keys change is marked again before its next record, and `decisions list` and `get` name each decision by the keys of the marker that governs it, the last of its run at or before it; records and markers written before verify as they did (BUG-0344).
+- **A start refused on `postgresql-s3` exits with its refusal, not a panic.**
+  A start refused after the backend was opened, a key-encryption key that does not resolve or no longer matches among others, ended in exit 101 and a panic of the `postgres` driver whose message was withheld: the database's readiness connection was closed inside the runtime.
+  Every connection is now closed apart, and the start exits 1 naming what refused it, as on `files` (BUG-0368).
+- **A `postgresql-s3` instance stopped while members ship exits once it has drained.**
+  Its notification listeners looked at their stop only after half a second with no notification, which steady shipping never leaves: the process logged `server.drained` and went on running for minutes.
+  A listener now stops after the notification it is handling (BUG-0432).
+- **An instance on `postgresql-s3` that holds readiness for its backend makes no change and issues no token.**
+  With the bucket down, readiness was held as `degraded: storage_backend` while zones, ledgers and service accounts were still created and access tokens still issued: nothing on those paths read the hold.
+  While the database or the bucket does not answer, every change is now refused `unavailable` before it begins, as under a barrier, and every token request `temporarily_unavailable`; an operation that cuts a credential off is still applied, as a barrier lets it through (BUG-0383).
+- **A push or a pull that meets a database or a bucket that does not answer exits `69`, not `70`.**
+  On `postgresql-s3`, `apply` and `pull` were answered `internal`, `catalog_failed` or `notp_failed`, exit `70`, while the instance itself reported the outage as `degraded: storage_backend`.
+  A database or a bucket that does not answer is now answered `unavailable`, exit `69`, which a retry later serves; a store that answered and failed is still `internal` (BUG-0452).
+- **A database that accepts and never answers no longer stops an instance from answering on every listener.**
+  On `postgresql-s3`, with PostgreSQL frozen, or a scope held elsewhere during a push or a pull, the work waiting on the database held the runtime's workers: `/healthz`, `/readyz` and every Plane listener stopped answering until the database did.
+  Every wait on the database, its statements, the pool, the queue and the pauses between attempts, now moves the runtime off the worker it holds: liveness keeps answering `200` and readiness `503` for as long as the database does not answer (BUG-0382).
+- **Instances on `postgresql-s3` that serve Host API requests together lose no audit record.**
+  Every instance appends to one trail row: under load an append lost the serialization race sixteen times and gave up, and a serialization failure inside the trail's own unit was taken for the work's refusal and dropped the record, with `audit.record_unwritten` and `degraded: audit`.
+  A trail held alone now takes its turn under the trail's scope instead of racing for its row, and work that refuses after a statement the database could not serialize is run again with its unit (BUG-0433).
+- **A new deployment refused a populated bucket prefix is refused at every start.**
+  It was told new only by the start that minted its id, so its second start, or a CLI command, took a prefix holding another deployment's objects, logged `storage.prefix_adopted`, and refused the owner from then on.
+  The database now records whether the deployment has claimed a prefix (schema version 23; a deployment kept from an earlier build counts as having claimed one): one that has not adopts nothing, at every start, until the prefix is emptied or another is named (BUG-0483).
+- **The sessions an instance killed left open no longer suspend a member or hold its task's concurrency.**
+  On `postgresql-s3` a session row outlived an instance killed without closing it until its lease ended, an hour: a member restarted then was taken for a clone and every membership suspended, and a task at its `max_concurrency` refused every new session (`task_busy`).
+  Every instance now holds a presence in the database while it runs, which the database lets go when its connection ends; the sessions of an instance that no longer holds it meet no incarnation, count against no concurrency, are not listed by `host members sessions`, and are removed by the next open (BUG-0405, BUG-0406).
+- **A decision stream a failed write stopped is refused, not measured as if it could record.**
+  One append that failed stops the stream, until a restart unless the write was refused for want of space (below): its journal is not reopened on what may be only the page cache.
+  Its pressure measure answered as if it could still record; it is now refused, `store_unavailable`, said by `decisions.pressure_unknown`, so the plane's readiness is held as below (BUG-0430).
+- **A decision stream a full volume stopped resumes once the volume has room, without a restart.**
+  One append refused for a full volume or a quota stopped the stream until the process started again, so every decision was refused `decision_unrecordable` long after the space came back.
+  The journal now cuts what a write refused for want of space left and keeps its handle, so nothing is left to recover, and the stream is retried a full-jitter backoff apart, 100 ms doubling to 30 s, from the plane's measure and from its appends.
+  It resumes once its journal has room for the write it refused, `host.stream.write_refused` at WARN when it stops and `host.stream.resumed` at INFO when it resumes, and the readiness it held is released at the next measure.
+  The next record takes the sequence and the `prev` that follow the last durable one, and the decision log writes again the marker the refused write held; a failed flush, or a write that failed for another reason, still stops the stream until a restart.
+  A volume full before the first decision is handled the same way: a stream whose `RUN_OPEN` or STATE could not be written refuses its decisions and holds the readiness, its run opens once when there is room, and a `RUN_OPEN` already durable is never written again, which left the volume refusing to open with two runs (BUG-0430).
+- **A data plane that records no decision is not ready.**
+  A plane whose every decision stream refused its decisions, past `spool.bytes` or `spool.age` with its coordinator down, or unmeasurable, answered `ready` while it refused every decision, so a balancer kept sending it requests.
+  Readiness is now held while every stream it writes refuses, a stopped one among them, the Host's line naming `decisions.recordable` and the reason, `decisions.unrecordable` at WARN, and released at the first measure that finds one recording again, `decisions.recordable` at INFO (BUG-0417).
+- **`host status` and `inspect` name what a plane serves without.**
+  A data plane refusing a lost coordinator's ledgers `ledger_expired` said so only in its own `/health`: `host status` listed the Host's degraded capabilities alone, and `inspect` printed none.
+  `host status` now lists in `degraded` the Host's capabilities, then every plane's and service's; `inspect` prints each as a `degraded:` line and adds them to its JSON as `degraded` (BUG-0426).
+- **A required task `mirrors.tasks` leaves out is named as what the plane waits for.**
+  A coordinator whose required `policy.mirror` task the file leaves out is still awaited, as its signed manifest says, but the plane in load blamed it for not answering, and the refusal of a contested ledger advised leaving a task out without saying it keeps the plane in load.
+  The reason now says the required task is left out and how to end the wait, following it again or ending its membership, and the contested refusal names the two ways out that leave the plane ready, an alias in `mirrors.aliases` or a `mirrors.tasks` entry whose `zones` and `ledgers` leave the ledger out of all but one task (BUG-0424).
+- **A member stops serving a coordinator's policies past the offline grace that coordinator signed.**
+  The lease policy's `offline_grace_seconds`, "how long a member keeps serving unreached", was never applied: a data plane cut off from its coordinator served its mirrors for as long as `mirrors.expire_after` allowed, by default forever, and nothing said the task was offline.
+  Once the last lease a member kept for a `policy.mirror` task has expired and the grace counted from its issue has passed, the round marks the task's mirrors, `sync.mirror_lapsed` at WARN: their ledgers are refused `ledger_expired`, naming the grace, they count as unservable for readiness, and the round that leases the task again serves them again.
+  The default grace is 86400 seconds; a task this Host never leased, or leased under another incarnation, is not bounded by it (BUG-0437).
+- **`host members approve --lease-policy <FILE>` sets the lease policy the manifest signs.**
+  The contract's `ApproveMemberBody.lease_policy` had no flag, so every membership approved from the command line signed the default policy and its offline grace could not be chosen; the flag takes a closed JSON `LeasePolicy` file, and without it the default is signed as before (BUG-0437).
+- **A member shows where each task stands by its lease, and `host status` names a required task offline.**
+  Nothing an operator could read said whether a task was leased, in its offline grace or past it: the membership view had no such field and `host status` stayed clean while one task of several was offline.
+  On a member, `host members get` and `list` now carry `task_leases`, each task of a live membership `unleased`, `live`, `grace` or `offline` with `lease_expires_at` and `grace_until`, on REST and gRPC (`Member.task_leases`), judged as the lapse of its mirrors is.
+  `host status` lists every required task of an active membership that is `offline` under `degraded`, as `membership.<membership_id>.<task_id>`, naming since when and the signed grace, until a session leases it again (BUG-0437).
+- **An append under way while the decision spool is measured stays counted against `spool.bytes`.**
+  A measure reset the bytes appended since the last one to zero, and an append still under way while the measure read the journal was counted by neither, so concurrent decisions could overshoot the bound by what was in flight.
+  The log now counts the bytes each append charges and those whose append ended, and a measure keeps what was charged after the appends it could read had settled (BUG-0119).
+- **A held key activation names the memberships it waits for.**
+  A prepublished key of a pinned ring past its window waits until every membership holds its pin, and only an INFO line without names said so.
+  `host status` now lists `keys.<ring>.activation` under `degraded` with the epoch, when it fell due and the memberships that have not pinned it, and `host.keys.activation_held` carries them in `memberships`; the entry clears once the key takes over (BUG-0439).
+- **`host keys show` says where each key of a ring stands.**
+  The ring's view was its published set alone, bare JWKs, so an operator could not tell the active key from a prepublished one past its time, nor see a retired or revoked key.
+  `GET /host/v1/keys/{ring}/states`, `KeyService.GetKeyRingStates` under `keys.read`, answers each key `prepublished`, `active`, `retired-public` or `revoked` with its times, a prepublished key's `due_at`, the archived keys counted, and the held activation with the memberships it waits for.
+  `host keys show` prints it as `states` beside the published set, which, like its digest, carries no state and is what peers verify as before; a caller without `keys.read` gets the set and a warning (BUG-0439).
+- **A Host running both Planes reads its first decisions once.**
+  The local `decisions.ship` task, first to cover a stream whose first run no membership fenced, rolled that run over and carried its records into its own run, while it reads every run, so its Control Plane, `decisions list`, `decisions export` and Permguard Admin showed each of those decisions twice.
+  The local task no longer carries a run it reads itself; a membership's task still carries one, as before (BUG-0408).
+- **`decisions verify` and `events verify` name a decision or an event held twice.**
+  The copies releases 0.1.34 to 0.1.39 carried name no original, so a volume holding one still reads that decision twice, and the offline verification counted both as included without a word.
+  Nothing in such a copy proves it one, a decision's `id` being kept when a temporal occurrence is decided again, so no record is dropped.
+  The verification now lists, under `duplicated`, each decision by its `id` and each event by its `event_id` held at more than one place identical but for its run, sequence and predecessor, with every place; it still holds, each record being proven by its own batch (BUG-0408).
+- **A member restored `dr` from a backup taken while it shipped ships again.**
+  A coordinator holding more of the run the restore ended than the snapshot kept, the case the restore's rollover exists for, stopped the subscription `ack_ahead`, and nothing of the stream, the successors included, shipped again.
+  The restore now names the runs it ends, and such an answer counts the run as shipped, logged `host.stream.restore_ended_run_ahead` at WARN, so the successors ship; an answer past any other run is still `ack_ahead` (BUG-0410).
+- **`check --context` is read as `check -f` reads a request.**
+  The inline context was parsed by a reader that keeps the last of a member named twice, so `--context '{"time":"no","time":"ok"}'` was decided on `ok` while the same context in a request file was refused.
+  A member named twice in `--context` now exits 64 naming its path, `context.time`, and a fraction that rounds to a whole double is refused `value_unrepresentable`, as with `-f` (BUG-0420).
+- **`decisions verify --file` refuses a JSON archive that names a member twice.**
+  A repeated `decision`, `truncated`, `format` or `scope_binding` was read last-wins and the archive verified, while its YAML form was refused.
+  The JSON form is now refused too, exit 64, `decision_export_malformed`, naming the member; `events verify --file` reads its archive the same way (BUG-0366).
+- **`decisions verify --file` refuses an archive that declares more records held.**
+  An archive whose summary says `more: true` is not a whole snapshot, and is now refused `decision_export_truncated`, exit 64, as one that says `truncated: true` is (BUG-0377).
+- **`decisions signers` takes only what it honours.**
+  It accepted the options of `decisions list`, `--from`, `--limit`, `--zone` and `--ledger` among them, and ignored them.
+  It now takes `--pdp`, `--instance`, `--from-seq` and `--until-seq` alone; any other option is refused, exit 64, and its help lists only these four (BUG-0378).
+- **`config set auth.client.authority_endpoint` checks the endpoint.**
+  A value every authenticated command then refused, a bad scheme, user information, a port out of range, a query or a fragment, was stored with exit 0.
+  It is now refused, exit 64, naming the key, and a bad value already stored is refused by the command that reads it naming the key and the configuration file, or the flag or the variable that gave it (BUG-0371).
+- **`config get` and `config show` report the flags of their invocation.**
+  `--authority-endpoint`, `--access-key`, `--secret-key-file`, `--token-file`, `--authority-tls-ca-file`, `--tls-server-name`, `--tls-ca-file`, `--tls-cert-file` and `--tls-key-file` were ignored there, so the value reported was not the one a command with the same flags uses.
+  Each is now reported as the value, marked `flag` (BUG-0372).
+- **`host members invite create` refuses a coordinator address a member cannot join.**
+  A numeric host that is not an IPv4 address, such as `999.1.1.1`, `127.1` or `1.2.3.4.5`, and a DNS label longer than 63 bytes were written into the invitation, and the member's join failed saying the coordinator had refused it.
+  They are now refused at `invite create`, exit 64, and a handoff carrying such an address is refused at the join as the handoff's (BUG-0370).
+- **An `objectives.evidence_freshness` under its floor names the floor.**
+  `50ms` and `0s` were refused as "outside 0s to 3600s"; the refusal now says "outside 100ms to 3600s", and the other objectives keep their whole-second bounds (BUG-0415).
+- **A `grpcs://` endpoint that never answers its handshake fails in time.**
+  A listener that accepted the connection and never answered the TLS handshake, a frozen Data Plane among them, held `check`, `zones list` and `decisions list` over `grpcs://` for good: the connect bound covered the TCP connect alone.
+  The bound now covers the TLS handshake too, so such a call fails within it, `unavailable`, exit 69 (BUG-0444).
+- **A gRPC connection that fails is named as over HTTP.**
+  A name that did not resolve or a port nothing listened on was reported over `grpc://` and `grpcs://` as a bare `dns error` or `tcp connect error` under `unavailable`, and a connection closed or reset as `internal`, exit 70.
+  They are now `resolve_failed`, `connection_refused`, `transport_failed` or `malformed_response` with the endpoint named, class `unavailable`, exit 69, as over HTTP (BUG-0449, BUG-0493).
+- **A client identity that cannot be used is named over `grpcs://`.**
+  A certificate and a key that do not belong together, or a file holding no certificate or no key, was reported as `transport error`; it is now named as over `https://` (BUG-0450).
+- **An Authority Plane endpoint at a plain listener is named whole over `grpcs://`.**
+  The token request read the diagnosis as the token endpoint's own `error: description`, so its code was "`grpcs" and its class `unavailable`; it is now `plaintext_expected`, `validation`, exit 64, the URL named (BUG-0369).
+- **The Authority Plane has its own TLS server name.**
+  `--tls-server-name` names the certificate of the Planes and the Host, and was not applied to the Authority Plane, which could not be reached under a name its certificate does not carry.
+  `--authority-tls-server-name`, `PERMGUARD_AUTHORITY_TLS_SERVER_NAME` or `auth.client.tls_server_name` now names it, checked as `tls.server_name` is (BUG-0494).
+- **`decisions --pdp` alone names a route it takes, and why the Host listener cannot be used.**
+  Without `--instance`, the refusal sent the operator to `--host-endpoint`, which `decisions` refuses, and hid the cause, such as a secret key refused over a plain Authority Plane.
+  It now names `PERMGUARD_HOST_ENDPOINT` and `permguard config set host.endpoint <URL>` when no Host listener is configured, and carries the cause, with its class and code, when one is configured but cannot be used (BUG-0354).
+- **A followed decision tail waits out a surface that cannot serve now.**
+  Over REST it ended on a `503` whose code was not `unavailable`, `plane_not_ready` or `store_unavailable`, and on any `502`, `503` or `429` without a Permguard body; it now reads again, as the event tail does (BUG-0465).
+- **A short-lived kept token is reused across commands.**
+  The command line kept its token until a minute before it expired, so a token of a minute or less was obtained again by every command; it is now kept until the margin it was obtained with, half its lifetime when that is shorter (BUG-0466).
+- **A refused token file ends a followed tail at once.**
+  A followed tail with `--token-file` said another token was obtained, then sent the same refused token again; a token file has no other, so its refusal now ends the tail (BUG-0467).
+- **An instant past year 9999 is refused however it is spelt.**
+  An event read's `since` or `until_time` valid as written but carried past `9999-12-31T23:59:59Z` by its offset or a leap second compared as a five-digit year, before every record, and answered the whole ledger with `200`.
+  Every RFC 3339 instant Permguard reads is now within the years 0000 to 9999, so such a value is `400 invalid_argument`, as `10000-01-01T00:00:00Z` already was (BUG-0350).
+- **A damaged object the head names is listed as reached.**
+  `objects list` listed a blob damaged at rest, which the tracked head or the staged snapshot names, as reached by neither, an orphan; it is now reached as before and `corrupt` by its kind alone (BUG-0353).
+- **`ledgers get` shows a re-homed ledger's provenance.**
+  The source Host, zone and ledger, the export's time, the manifest digest and the heads the ledger continues are now printed in every format, over HTTP and gRPC (BUG-0375).
+- **An alias Windows reads as a device is refused where it is declared.**
+  `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9`, in any case and with any extension, were accepted as aliases, and the file a workspace names after the alias made the ledger one no Windows checkout could clone or pull.
+  `validate`, `apply` and the Control Plane now refuse such an alias, naming it, and a Windows pull of a ledger that already holds one stops before writing anything, naming the file and what to do (BUG-0427).
+- **A commit names its author on Windows.**
+  The author was `PERMGUARD_AUTHOR` or `USER`, which Windows does not set, so every commit made there was `unknown`; `USERNAME` is now read after them, and `website/command-line/configuration.md` documents the order (BUG-0428).
+- **An account granted one ledger can check it out and clone it.**
+  `checkout` and `clone` read the zone's own record before the ledger, which needs `catalog.read` on the zone, so an account granted the one ledger, the scope a pull is authorized under, was refused `403` before any ledger route.
+  They now read the ledger alone, over REST and gRPC, which names its zone's id (BUG-0485).
+- **`**/` before a name in `.permguardignore` meets the guard of a name entry.**
+  `**/tests` and `**/*.cedar` passed `validate` while hiding a partition's policies, which the next `apply` deleted from the ledger; `**/x` now reads as `x`, as `.gitignore` reads it, and is refused alike, naming the policy and the entry (BUG-0374).
+- **A pull that cannot finish leaves the working tree as it was.**
+  A write that failed part way, a read-only file on Windows among the causes, left the files written before it, which `status` and `plan` then offered as the author's own changes.
+  Every file the pull touches is now read first and put back when a write fails, and the refusal says the tree is as it was (BUG-0429).
+- **A clone that was stopped is named as one, not as a destination that is not empty.**
+  A clone interrupted by Ctrl-C or SIGTERM left a half-made destination, and the same clone was then refused because the folder was not empty.
+  A clone now marks its destination until it finishes, and a destination holding that mark is refused with what happened and what to do: remove the folder and clone again (BUG-0373).
+- **A required schema that fails its own check is named with its refusal.**
+  A partition's schema that did not parse was reported only as "the sources hold none", which hid the parser's message, and the build stopped before naming any other problem.
+  The schema's own refusal is now listed beside the others, and "hold none" is said only when no schema file is there (BUG-0376).
+- **An un-aliased policy deleted here and edited on the remote is a conflict.**
+  An un-aliased policy is named by its text, so an edit on the remote reads as a removal and an addition: `pull` wrote the remote's version under its new name and exited `0`, undoing the author's deletion in silence.
+  `pull` now refuses, exit `64`, naming the deleted file and the remote's addition beside it; `--resolved` keeps the deletion and leaves the addition out, which the next `apply` removes from the ledger (BUG-0363).
+- **`pull` refuses a policy the workspace's `.permguardignore` hides.**
+  A policy another author published under a path an anchored entry such as `/cedar/drafts/` hides was written, then read as the author's deletion, and the next `apply` removed it from the ledger.
+  `pull` and `clone` now refuse it, exit `64`, naming the path and the entry, `--resolved` or not, and write nothing (BUG-0364).
+- **`permguard test` reads `event.type` as the plane does.**
+  The offline runner never read it: a request or history event of a type the plane refuses `event_type_unsupported` was decided, and on a version 2 partition every valid version 2 occurrence failed `event_malformed`.
+  An occurrence is now checked in the plane's order: a registered type, its data read as that version, then the version each addressed partition accepts (BUG-0367).
+- **A storage connection value refused from the configuration file is named by its key there.**
+  On `postgresql-s3`, a refused `storage.s3.endpoint`, `storage.s3.encryption` or `storage.postgresql.tls` was reported only by its `PERMGUARD_STORAGE_*` variable, which the operator never set.
+  It is now named as every other value the file sets, `storage.s3.endpoint` in the configuration file and the variable beside it, a value from the environment keeps the variable's name, and a missing one names both (BUG-0379).
+- **A connection in the clear on `postgresql-s3` is accepted only to a loopback address.**
+  The check read text: a host name starting `127.`, such as `127.example.invalid`, and an endpoint whose host followed user information, `http://localhost:1@10.0.0.1`, passed as loopback.
+  Only `localhost` and a loopback IP address written as one are now loopback, for the storage connections and for the binds the same check judges (BUG-0358).
+- **The configuration templates name both storage backends and every storage key.**
+  They said `files` was the one backend of the build; they now list every `storage.postgresql` and `storage.s3` key with its default, and the operations page lists each with its variable (BUG-0359).
+- **The shipped configurations that grant `evidence.read` publicly say so.**
+  Seven of them said the decision and event reads were not granted while their public grant held `evidence.read`: the comment now says that any caller without a credential reads them there, and that a production configuration must not grant it (BUG-0380).
+- **`host imports gaps accept` takes the origin as `host.membership.import_gap` logs it.**
+  The warning logs the origin as UUID text, which the command refused as not 32 hex digits, and it did not name the ledger.
+  The origin is now accepted as UUID text or as 32 hex digits, over REST, gRPC and the CLI, the warning names the ledger as `resource`, and `host.imports.gap_accepted` logs the origin as the warning does (BUG-0352).
+- **A collection stopped part way counts what it removed.**
+  A sweep that lost its transfer hold, or whose removal failed, after removing objects logged "this ledger was left exactly as it was", and `gc.sweep` and the removal metrics counted none of them.
+  What it removed is now counted in the pass, the metrics and `gc.ledger_swept`, and `gc.ledger_failed` says the collection stopped part way (BUG-0486).
+- **An Authority Plane trusted elsewhere binds and publishes nothing.**
+  With `authority.external: true` and `runtime.planes` left out, the build's own Authority Plane, which stays dormant, still bound its listener, answered `404` to every path, ran its services and was published by discovery.
+  It is now treated as a Plane not selected: no listener, no service, no discovery entry over HTTP or gRPC; `runtime.planes` naming `authority` beside it is still refused at start (BUG-0463).
+- **A malformed `authority.operations` entry stops every start.**
+  An entry that is not `<plane>.<verb>` stopped the start only when the process served its own Authority Plane; it is now refused first, whatever Planes the process runs (BUG-0464).
+- **The directories a startup check creates are owner-only.**
+  The stream check of a Control Plane with the decision or event store on created `data` and `data/streams` before the creation mask was narrowed, and the `production` hardening check then refused them as reachable by the group or others.
+  The directories the Host's storage creates are now owner-only whatever the process's mask (BUG-0489).
+- **`decisions list` names the member that decided.**
+  The Control Plane consumes `decisions.ship` and `events.ship` and provides neither, and only a Plane that provided a task named its members, so `member` and `member_name` were empty on every record a member shipped.
+  A Plane now names the members of a task it declared on either side (BUG-0425).
+- **The verification bundle is served under `keys.read` on the resource asked for.**
+  The route's contract named `host` as its only target, so a caller needed `keys.read` on the Host beside the one on its Plane, zone or ledger, over REST and gRPC, and a Plane-scoped grant was refused `forbidden` for its own Plane.
+  The target is now the Host or a Plane, zone or ledger, as the audit and stream routes', and `contracts/endpoints.csv` says so (BUG-0391).
+- **The backup routes' contract lists `storage_backend_unsupported`.**
+  On `postgresql-s3` the four backup routes answer `409` with that code, which `contracts/openapi/host.json` listed for none of them; each now lists it (BUG-0384).
+- **A public grant limited to a resource type says nothing about the zones it does not reach.**
+  The first stage of a lookup by name ignored a grant's type: with `catalog.read` on `plane/control/*` typed `plane`, `ledgers list --zone` answered an anonymous caller `200` and an empty list for a zone that exists and `401` for one that does not.
+  The first stage now reads the type as the grant itself does, so both are refused alike (BUG-0392).
+- **A trail whose creation stopped before its `META.cbor` is removed at the next start.**
+  A Host killed between a trail's directory and its `META.cbor` left a directory that `audit verify` failed and that refused the offline identity reset until a record was written to it.
+  A start now removes a trail directory that holds nothing, or only a temporary file; one holding anything else is still reported (BUG-0356).
+- **`scripts/cli-tour.sh` runs on the current release.**
+  It defaulted to the `0.1.26` image, which refuses the tour's configuration, and the workspace's remote was pinned to no Host identity, which `checkout` refuses.
+  It now defaults to `0.1.39` and pins the remote to the identity the Host's operator reads with `host identity show` (BUG-0332).
+- **The chart refuses on `postgresql-s3` what the Control Plane refuses at start.**
+  It rendered a bucket reached by `http://` outside `developmentMode`, an `s3.encryption` other than `managed`, `kms:<key>` or, under `developmentMode`, `none`, no secret store for `passwordRef` and `secretRef`, and keys in the `development` custody, the default under the `development` profile; the Pod then failed at every start.
+  `helm template` now refuses each, naming the value, read as the server reads it, the environment over `extraConfig` over the values; `values.yaml` states the secret store and the custody the backend needs (BUG-0385).
+- **The chart takes the Control Plane's backend from one value.**
+  A `storage.backend` in `controlPlane.extraConfig`, or `PERMGUARD_STORAGE_BACKEND` in `controlPlane.extraEnv`, ran the server on another backend than `controlPlane.storage.backend`, which the replica guard, the volume and the `identity` init container follow: `postgresql-s3` there and `files` in either rendered three replicas, each with its own catalog on its own `emptyDir`.
+  A backend stated there that differs from `controlPlane.storage.backend` is now refused (BUG-0386).
+- **A stream's garbage collection deletes everything due at each pass.**
+  One pass deleted at most 1024 batch files of a stream, once an hour, while a member shipping continuously makes one batch a decision: at one decision a second about 2,600 acknowledged batch files stayed behind every hour, on the member and, past the retention, on the coordinator.
+  A pass now goes on in steps of at most 1024 batch files, each under the stream's lock alone and each its own `host.stream.pruned` record, until a step deletes fewer (BUG-0412).
+- **A decision or event page with a proof costs what the page holds.**
+  Each batch a proof page covered listed and sorted every batch file of its run, so a page slowed as the run grew and `decisions export -o json` took the square of the run's batches: 21.9 s for 6,005 single-record batches.
+  A page now reads the batch names of each run once, and keeps only those covering its records (BUG-0413).
+- **A mirror task signed one session mirrors.**
+  The member kept a watch open on every `policy.mirror` task it followed, so on a task signed `max_concurrency: 1` the watch held the only session and the coordinator refused each round's session `task_busy`: a fresh data plane never mirrored, and one that mirrored once, after a coordinator restart, kept deciding on that mirror while its policies changed.
+  A task signed fewer than two sessions is no longer watched, its rounds alone keep it current at `mirrors.interval`, and the skip is logged once at DEBUG (`sync.watch_skipped`) (BUG-0434).
+- **A mirror keeps each task's messages within its signed rate.**
+  Mirror rounds spent messages at `mirrors.interval` whatever the task's signed `max_rate_per_minute`, so the coordinator refused them `rate_limited`: at 1 a minute no round completed, at 5 more than half failed.
+  Every message of a mirror task, its sessions together, now takes a token of a bucket filled at that rate, as the shipper does for `decisions.ship`, and a `rate_limited` answer holds the task's next message for a second (BUG-0435).
+- **A round the coordinator refused is not reported as a coordinator that did not answer.**
+  A listing refused with a coordinator's code, `task_busy` or `rate_limited`, was logged `sync.server_unreachable` and counted among the coordinators that did not answer.
+  It is now logged `sync.server_refused` with its code, counted apart in `sync.round` (`refused`), named in the `sync` service's backoff reason, and the plane's readiness says the coordinator refused the round.
+  The coordinator, which logged nothing of a message it refused over the task's rate, now logs each at WARN (`host.task_message_refused`) (BUG-0434, BUG-0435).
+- **A coordinator's own outage no longer makes its members dormant.**
+  Dormancy counted the time since the coordinator last issued a lease, its own downtime included, so a coordinator down longer than a membership's `dormant_after_seconds` suspended the membership at its first pass after the start, and refused the lease of a member that had dialed it throughout: the member stopped mirroring until an operator resumed it.
+  The outage that preceded the start, from the clock's high-water mark the previous process left to the start, is no longer counted as silence: back from it, a member has its threshold again, and one that never opens a session is suspended a threshold of running time later.
+  A member whose `policy.mirror` membership is suspended no longer logs that it serves nothing while it serves the mirrors it holds (`sync.no_task`) (BUG-0438).
+- **A member restarted behind a cut path is not taken for a clone.**
+  When the path to the coordinator died without a close, the coordinator kept the member's sessions until its keep-alive dropped the connection, about 40 s, and a member restarted in that window, on another endpoint, met them: the clone alarm suspended every membership until an operator resumed each.
+  The coordinator now refuses such a lease `task_busy`, which the member retries, for as long as its listener can take to drop a connection gone without a close (the 30 s keep-alive interval plus `limits.header_timeout`), and logs `host.membership.clone_suspected` once; an incarnation still meeting a live session after that is a clone, alarmed and suspended as before (BUG-0411).
+- **A coordinator endpoint where another Host answers is named as such.**
+  An entry of `host.coordinator_endpoints` reaching another Host, which refused the session, was reported as the coordinator refusing it, and the round as a coordinator that did not answer, though the coordinator never saw the attempt.
+  A refusal, or another Host's identity, before the endpoint proved the coordinator's identity is now said as that endpoint's: "the endpoint `<endpoint>` did not prove the coordinator's identity, and a session moves to the next endpoint only when one cannot connect".
+  The session still does not pass over such an endpoint, as decided for the endpoint list: the entry is to be corrected or removed (BUG-0436).
+- **A push whose head statement cannot be cached is answered as the push it was.**
+  A Control Plane that could not write a ref's statement cache, `signatures/`, moved the ref and answered the push `500 notp_failed`, `apply` exiting `70` for a change that landed, and failed every read signing a new statement the same way, so `verify`, `pull` and member mirrors stopped following the ledger while the plane reported ready.
+  The statement signed for the push or the read is now answered whether or not the cache takes it, and each failed write is logged at ERROR (`control.statement_uncached`).
+  A second push before the cache can be written leaves the ref's reads refused, since a statement is signed again only one push past the one signed last: the plane's readiness now names such a ref on its `ledgers` requirement, and a push once the cache can be written ends it (BUG-0447).
+- **A member's lease no longer spoils a backup taken under the barrier.**
+  A member Host rewrote its task lease, `host/members/leases/<membership>/<task>.cose`, at every session its mirror rounds opened, backup barrier or not, so a snapshot of an idle member taken inside the barrier verified only crash-consistent (`backup verify` exit `2`).
+  A lease granted while the barrier holds is now kept in memory, read from there, and written once the barrier lowers, as the key rings' maintenance waits (BUG-0475).
+- **A re-home stopped before its objects landed is resumed by the same import.**
+  A server stopped during `ledgers import --mode re-home` or `zones import --mode re-home` left a ledger created, `active`, with none of the imported history, and running the import again was refused `name_taken`, since each run of the CLI names a new request id and only the same id resumed it.
+  An import of the same archive now resumes a ledger its re-home created and did not fill, one whose provenance names this archive and its source ledger and whose imported heads are not all kept as roots, and logs it at WARN (`zone.import_resumed`); a ledger the import filled, or one it did not create, keeps the name taken (BUG-0390).
+- **A `shared-bounded` member no longer refuses decisions while it imports the history it vouches for.**
+  A member kept the coordinator's new checkpoint, and the instant it verified it, before importing the batches the checkpoint names, so every decision taken during the import read a checkpoint ahead of the history and was refused `history_stale` ("names an origin's run through … and this Host holds it through …") with a staleness of seconds; under steady traffic from another member a quarter to a half of the decisions were refused.
+  The checkpoint is now kept once every run it names is held through it, a run a gap holds back aside; until then the one kept before stands, the history it names held, and ages as the staleness gauge reports (BUG-0404).
+- **A zone renamed onto a deleted zone's name no longer lets a stale revision change its ledgers.**
+  A ledger deleted under `<zone>/<ledger>` left its revision marked on that path, but a zone renamed onto the zone's name kept its own ledgers' revisions, so a change carrying the revision read from the deleted ledger, addressed by the names, archived, renamed or deleted the renamed zone's ledger of the same name.
+  A zone's rename now raises each of its ledgers above the revision any ledger reached under its new path, as a ledger created there starts, on the file and PostgreSQL catalogs; such a change is `revision_conflict` (BUG-0146).
+- **A member that starts importing a run the coordinator pruned whole decides on it.**
+  A run started past its beginning, where the coordinator's checkpoint says the rest chains from, holds no batch until the origin ships again, and the consumer listed a run's resource only from a batch or an anchor, so `shared-bounded` read the run as held through 0 and refused every decision `history_stale` until the origin shipped another batch.
+  The runs of a ledger now list such a run, held through the sequence before its start (BUG-0128).
+- **A member whose coordinator answers as another Host says it on its health.**
+  After a coordinator's identity reset, a member's sync logged `host.membership.coordinator_changed` at WARN, but its health stayed `serving` while the membership shipped nothing, until the operator ended it.
+  A live membership with a `decisions.ship` or `events.ship` task whose coordinator answered the last sync as another Host, or under a key no pin names, is now named on `degraded: evidence_shipping` with its tasks and the way out, `permguard host members revoke plan` and `revoke run`; it is restored once the coordinator answers again or the membership is ended (BUG-0164).
+- **`task lab:where` prints only addresses that answer.**
+  It printed Grafana, Prometheus and Loki whether or not the observability profile ran, so a lab without it named addresses that refused every connection; each is now printed only while its service runs, by `task lab:where` and `make lab-where` alike (BUG-0032).
+- **A join refused on the Hosts' trust says so on every retry.**
+  When the coordinator refuses the member's client certificate after the TLS 1.3 handshake, the member can see only a request cancelled by the connection closing beneath it; that `host.join_retry` logged an empty `hint`, and now names the coordinator's `admin.tls.client_ca` as the broken-pipe one does (BUG-0337).
+- **The Compose lab's host command line gets its token.**
+  The README's command line named the planes' server name only, so the Authority Plane, reached on the host's loopback, was checked against `127.0.0.1` and refused the handshake; it now passes `--authority-tls-server-name control-plane`, and `task lab:where` and `make lab-where` alike print that flag beside the Authority Plane's address (BUG-0341).
+- **A volume a startup check creates is its owner's alone, and `volume verify` says when it is not.**
+  The Control Plane's decision store is opened before the volume is claimed, and on a fresh volume it created the volume itself with the standard library: on Windows every directory and file below took the access list of the folder it was made in, `Users` included, and on Unix its directories took the process's umask, so the start's own hardening reported them as `storage_mode`, and refused them from `production`.
+  The storage library now creates every directory owner-only on both systems, on Windows by an access list the outermost one it creates holds alone and everything below it inherits, and the decision store creates its directories through it.
+  `volume verify` also walks the volume as the start's hardening does and reports an entry others can reach, a link or a foreign file kind as a finding, without judging who owns it, as it may be run by another user than the server's (BUG-0324).
+- **An export's `until` is a bound this server sealed for that read, or it is refused.**
+  The `high_watermark` a decision or event read answered was a frontier any client could write or take from another ledger, and a read echoing it as `until` trusted it as given: a bound another ledger's export captured could leave `more` true for ever.
+  It is now `w1.<payload>.<mac>`, sealed with the read's cursor key and bound to its API, resource and filter set; an `until` without that shape is `invalid_argument`, and one this server did not seal for exactly this read is `forged`, over REST and gRPC alike (BUG-0490).
+- **A Dogwood partition reports its validator's warnings, as a Cedar partition does.**
+  A Dogwood partition is validated by Cedar's strict validator over its lowered set, and its errors were shown while its warnings were dropped: a policy that can never apply, or a string holding a right-to-left override, validated with no warning, and `regulated` served it.
+  The warning check is now asked of every artifact a partition carries, by `permguard validate`, push acceptance and load alike; a Dogwood partition's Cedar warnings carry the codes a Cedar partition reports, such as `cedar.impossible_policy`, each naming its policy, a dialect's carry `dogwood.provider`, `dogwood.temporal` or `dogwood.warning`, and `regulated` refuses them (BUG-0381).
+- **A Host running both Planes ships to its coordinator what it recorded before a membership covered it, or while one was re-joined.**
+  The records its local task's run held when a membership first covered the stream, and those a membership that ended never had acknowledged, stayed on the Host: carried on a data-only member, they were not on a Host running both Planes, whose own Control Plane would have read each one twice, so its coordinator never received them while health said nothing.
+  They are now carried as on a data-only member, and each copy names where it was first written in a new `carried_from` member of the record's stream (`stream.carried_from`, `stream.producer.carried_from` for events), its ids and body unchanged; the decision and event views of a Control Plane read a copy only where they do not hold the original, so the coordinator reads the copy, the Host's own Control Plane the original, and a read of one run still returns every record of it.
+  A run that is still not shipped, stated at WARN as before, now also makes the Host `degraded: evidence_shipping`, naming the stream, the run and its record count (BUG-0115, BUG-0398).
+- **Decision shipping survives either side rotating its Host identity.**
+  A rotation has the next key maintenance issue each ring's binding again, for the same set and epoch, under the new identity, while the other side's pin still held the old binding: after a member rotated, every batch it shipped was answered `unverifiable` and its subscription stayed paused, and a coordinator that rotated never revised its memberships for its rings bound again.
+  The member's re-pin pass, which each shipping round runs first, now also asks for a pinned set that was bound again, and the coordinator takes the new binding in place, with no retiring set and no cutover; the coordinator's own pass revises its memberships for its rings bound again, as it does for a new epoch (BUG-0442).
+- **A coordinator that restarted is not announced as restored at every pass.**
+  A run acknowledged whole under an earlier coordinator incarnation was named for a probe even when none of its batches was left to probe it with, so nothing was ever sent, the incarnation it was acknowledged under never moved, and the member logged `host.stream.coordinator_restored` every minute for as long as it ran.
+  Only a run with a batch left to probe is named now, the finding of another incarnation is logged at DEBUG (`host.stream.coordinator_probed`), since a restart answers under a new one too, and `host.stream.coordinator_restored` stays at WARN where a coordinator answers below what it had acknowledged (BUG-0476).
+- **An idle member resends to a restored coordinator on the next pass.**
+  Once a probe finds the coordinator answering under another incarnation, the ship sessions the task kept from earlier rounds, opened under the one before, are dropped, so the round ships on a session of the new one rather than waiting for the old one to fail (BUG-0186).
+- **A subscription a member stops itself is said so.**
+  A subscription stopped `unshippable`, its batch over the task's signed bound, logged nothing, and `host status` named every held stream as "shipping refused by the coordinator", although no coordinator refused anything.
+  The stop is logged `host.stream.subscription_stopped` at ERROR with the membership, task, stream, the batch's size and records and the task's bounds; `degraded: evidence_shipping` now reads "streams not shipped", and an `unshippable` entry says this member stopped it (BUG-0441).
+- **A ship task too small to carry one batch is refused before it is signed.**
+  An invitation, a join and an approval took a `decisions.ship` or `events.ship` task with `max_body_bytes: 512`, and the membership turned `active` and never shipped a decision.
+  They now refuse a ship task below 372237 bytes `400 invalid_argument`, naming the task, the value and the floor: the largest ring statement a batch travels with, 4096 bytes for its envelope, signature and framing, and one record at its stream's 256 KiB bound, base64url.
+  The approval checks the tasks as requested as well as a narrowing, and `control replace` checks its invitation as a join does; a manifest already signed is not checked again, and the `unshippable` stop stays the backstop (BUG-0441).
+- **A member re-pins a moved ring and cuts over an activated key before it ships.**
+  Shipping runs about 200 ms after a decision is recorded, while the re-pin of a published `data.attest` key and the cutover to an activated one waited for the membership pass, once a minute: each rotation answered shipments `unverifiable`, paused the subscription and turned the Host `degraded: evidence_shipping` until that pass.
+  Every shipping round now re-pins a ring the coordinator pins at an older epoch and sends a cutover that is due before it ships, as the pass did before continuous shipping; nothing is sent when nothing moved (BUG-0409).
+- **A member's batches stay within the task's signed `max_batch_records`.**
+  The coordinator signs `max_batch_records` into each ship task, "the most records a batch carries", and the member sealed batches to the stream's own bound of 1000 records instead, so a burst under `max_batch_records: 2` shipped as one batch of 11.
+  The member now seals the batches it ships under a task to that task's bound, a batch already sealed for a wider one stops the subscription `unshippable` as one over its `max_body_bytes` does, and the coordinator refuses a batch over the bound `batch_rejected`, keeping nothing of it (`host.stream.batch_over_bound` at WARN).
+  A stream shipped under two tasks is sealed for the one that asks first, so tasks sharing a stream should sign the same bound (BUG-0399).
+- **A damaged mirror object is fetched again from the coordinator.**
+  An object of the mirror whose bytes no longer match its digest kept the ledger refused `ledger_damaged` for good: the pull negotiated from what the checkpoint named, counted the object as held and never asked for it.
+  The pull now removes it, negotiates again with nothing claimed as held, and fetches what is missing, once per object, and fetches an object gone from the store the same way; a coordinator that moved meanwhile leaves it to the next round, and an object still damaged or missing stops the pull.
+  While a mirror present on the volume cannot be read for serving, the plane's degraded reason names it as refused `ledger_damaged`, instead of counting it among the ledgers that serve what they last verified (BUG-0431).
+- **An offline command given a `postgresql-s3` server configuration never acts on the volume it is also given.**
+  `host holds add|release|list|verify`, `host identity reset plan|run` and `migrate status` with `--volume` and a `--server-config` naming `postgresql-s3` acted on the directory, where that server never looks, and reported success.
+  They now answer `storage_backend_unsupported` and leave the volume as it was; `host identity provision` and `host grants bootstrap` act on the database, as they did without `--volume` (BUG-0347).
+- **A catalog change the storage refuses below its floor or past its quota is answered as not made, and stops no later change.**
+  The storage gate refuses such a write before writing anything, and the catalog took the refusal for a write that may have landed: answered `500 mutation_unrecorded`, its intent left open, and every later catalog change refused until a restart, while `/readyz` answered 200.
+  It is now answered `503 unavailable`, "nothing was changed", closed as failed, and the next change is served once the space returns; a deletion refused at its index takes its tombstone back, so no member is told a live ledger was deleted (BUG-0345).
+- **An event submission after a carried run is answered, and a wedged ledger no longer stops every decision.**
+  When the stream engine carried a ledger's event run into a fenced run (`host.stream.run_carried`), the carried copies took ordinals no submission was handed, and the next submission to that ledger waited for their turn for ever: `408` after 30 s, its blocking permit held, and after 64 of them every decision on every ledger answered `load_at_capacity` and the process no longer stopped on SIGTERM.
+  On an all-in-one this followed its first events with the default configuration.
+  The ledger now names those ordinals to its sequencer, which passes over them, and the next submission is answered at once (BUG-0407).
+  No submission waits for its turn longer than `limits.request_timeout`: past it the occurrence, already durable, is refused `history_unorderable`, its history marked for replay, and a retry answers it; `temporal.turn_abandoned` is logged at WARN.
+- **A task limit or lease bound above 2^63 - 1 is refused, and stops no later mutation.**
+  A value from `9223372036854775808` up to the `uint64` maximum passed validation and failed only when the record was signed, after its mutation intent was opened: the invitation or approval answered `mutation_unrecorded`, and every later Host and catalog mutation was refused until a restart.
+  Each task limit and lease bound is now refused above `9223372036854775807`, `invalid_argument` naming it, before anything is journaled; `host.json` and `host.proto` state that maximum (BUG-0361).
+- **A member mirrors a change of any size over its `policy.mirror` task.**
+  A fetch answer over the 448 KiB a task message carries was refused by the coordinator (`host.membership.task_answer_oversized`) at every round, so a change of about 2000 policies never reached a member, and a ledger whose first commit was that large stayed `ledger_empty` there.
+  The coordinator now answers a fetch over the task within the task's bound, the longest prefix of the objects asked, and the member asks the rest again; an object that alone is larger than one answer is refused naming its size (BUG-0443).
+- **A member follows every ledger of a task, however many it covers.**
+  A `policy.mirror` listing is answered in pages, each within the task message bound and at most 4096 ledgers, and the member asks the next page after the last ledger it was given (a new optional `after` in the listing request); the ledgers it mirrors are named to the coordinator in parts a request carries.
+  A zone of about 2200 ledgers with long names no longer freezes every ledger of the task (BUG-0446), and a ledger past the first 4096 of a coordinator, a zone created later included, is now mirrored and served, by a member and by an all-in-one (BUG-0448).
+  A coordinator that predates paging refuses the next page: the round logs `sync.listing_incomplete` at WARN, is reported `partial`, and the coordinator is named degraded on a plane that serves.
+- **A member names on `host status` the ledgers a round left behind.**
+  A coordinator that answered while some of its ledgers failed to mirror was reported satisfied, `degraded: []`; a plane that serves now names it degraded with how many failed, until a round mirrors them all.
+- **A catalog change on PostgreSQL costs one count, not a read per zone.**
+  After every change the holdings gauges listed the ledgers of every zone, one database unit of work per zone: at 150 zones a zone create took 13 s.
+  The catalog now counts its zones and ledgers in one query (BUG-0484).
+- **A member stops serving a ledger its restored coordinator no longer holds, and follows it again through the membership's re-anchor.**
+  After a `dr` restore of the coordinator to an older snapshot, a member mirror that held a later commit refused every head the coordinator signed (`rollback`, `equivocation`) while it went on deciding on the lost commit, reported ready and not degraded.
+  A mirror whose coordinator presents a history it does not continue is now marked diverged: its decisions are refused with `ledger_diverged` (unavailable), its coordinator is named degraded (or awaited) on `/health` and `host status` with the refusal, the mirror reports `diverged` in its progress, and the round logs `sync.mirror_diverged` at ERROR.
+  The coordinator's first revision of the membership after the restore (`host members fence`, as for BUG-0199) re-anchors it: the mirror takes the head the coordinator signs now in place of its checkpoint, logs `sync.mirror_reanchored` at WARN when the head changes, and serves again (BUG-0445).
+- **A ref store changed behind the Control Plane is not signed, and a head that does not descend from the one held is refused.**
+  One write to the ledger's refs (a PostgreSQL row, an S3 object) could move a ledger back to an old commit at a new counter, and the Control Plane signed it as the next head that every client and member accepted.
+  The Control Plane now signs a ref state only when it continues the last statement it signed (the same state, or one counter more whose previous state is the signed one and whose head descends from the signed head); otherwise it refuses with an internal error and logs `control.ref_unsigned` at ERROR.
+  A pull, on a workspace and on a member mirror, refuses a newer head whose closure does not hold the head held, as `not a descendant` (BUG-0481).
+- **A Cedar policy chains at most 128 operators along one path, refused where it is pushed.**
+  `a || b || c …` nests one node per operator without a bracket, which the nesting bound did not count: a chain of tens of thousands of terms aborted the server that accepted the push, and again after every restart, and a chain of a thousand made every decision of its ledger indeterminate on the Data Plane while `permguard test` passed it.
+  `validate`, `test`, the push and the load now refuse a policy whose `||`, `&&`, `+`, `-` and `*` chain past 128 along one path, naming the bound; what they accept evaluates the same on every thread.
+  A long list of alternatives is a set: `[User::"a", User::"b"].contains(principal)`.
+- **A Rego chain of rules through computed names is measured across packages.**
+  Rules of two packages reading each other by a computed name (`data.pb[k]` in one, `data.pa[k]` in the other) passed `validate` and the push, and their first decision aborted the server.
+  Every rule of such a cycle now counts toward the chain of at most 64 rules, whichever packages hold them.
+- **`permguard test` refuses a padded profile as the plane does.**
+  A profile with whitespace around it (`"gateway "`) was looked up and answered `profile_unknown` offline, while the Data Plane refuses it with `invalid_argument`; `test` now refuses it with `invalid_argument` too, whether the case or the request names it.
+- **An allow list that names no peer is refused at start.**
+  `admin.allow`, `public.tls.allow` and a plane listener's `tls.allow` written as `[]`, or with an entry that is empty or only whitespace (`- ""`), reached the listener as no list, which answers every certificate the client CA signed.
+  The start is now refused naming the key and the entry (`dataPlane.public.http.tls.allow[0]`), and an allow setting in the environment made only of blank lines is refused the same way.
+- **A plane's TLS block reads `min_version: 1.3` unquoted, as `public.tls` does.**
+  YAML reads an unquoted `1.3` as a number, which a plane section refused with `data did not match any variant of untagged enum EndpointSection`; it is now read as the version, and what is wrong inside a plane endpoint is said by key (`unknown field`, `tls.min_version is a TLS version`).
+- **`host.peers` and `host.coordinator_endpoints` refuse a value holding a space or a line break.**
+  The file layer carries them as lines of words, so a `host_id` or an endpoint holding a space or a newline became one more endpoint, coordinator or pin than the file has; the start is now refused naming the key (`host.coordinator_endpoints[0].endpoints[0]`).
+- **The configuration layers are merged setting by setting before anything is read.**
+  A TLS block split across the file and the environment (the certificate in one, the key in the other) was refused as half a pair; the layers are now merged first, the later layer winning each setting it states, and the block is read once.
+  A file value that the environment or the command line overrides is no longer parsed, so a stale value under an override no longer stops the start.
+- **A plane's own startup refusals name a file value by its key.**
+  A refusal from a plane's startup check, for example of its TLS settings, named only the environment variable even when the configuration file set the value; it now names the file and the key the operator wrote, as the other refusals do.
+- **A revocation list the client authority did not sign is refused.**
+  A list from another authority (another environment's, a rotated authority's, or one with the same name) was loaded, logged as a successful reload, and then refused every client certificate at the handshake.
+  It is now refused at start naming the file, and a reload keeps the material in use and logs `transport.tls_reload_failed`; the peer client checks the list it is given the same way.
+- **An oversized request is answered `body_too_large` over both transports.**
+  Over gRPC a body past `limits.body_bytes` broke off inside the service and was answered `UNKNOWN` `length limit exceeded` (the CLI said `internal`, exit 70); it is now answered `INVALID_ARGUMENT` with class `validation` and code `body_too_large`, naming the bound.
+  Over HTTP a body declared past the bound was refused before it was read and the connection closed with the body still arriving, so a client still sending saw a reset connection (`transport_failed`, exit 69); a body up to 4 MiB is now read off and discarded, for at most 5 seconds, before the refusal is sent.
+- **A `limits.header_bytes` below 8k is refused at start.**
+  hyper's HTTP/1 server cannot bound a request head below 8 KiB and panicked on every connection, so every plane listener served nothing while the process logged `listening`; the start is now refused naming the setting and the minimum.
+- **The Control Plane's catalog routes hold `limits.body_bytes`.**
+  The plane's surface raises its body ceiling to what a NOTP batch needs (`notp.max_batch_bytes` plus 64 KiB), and the catalog routes read bodies up to that ceiling; a zone or ledger body past `limits.body_bytes` is now refused `413 body_too_large` naming it.
+  An import carries a ledger archive and keeps the plane's protocol ceiling, as NOTP, decisions and events do.
+- **A connection that sends nothing is closed after `limits.header_timeout`.**
+  Before the first request the server reads the protocol preface with no timer of its own, so a socket that sent nothing held its connection slot for good, and a few hundred of them from two addresses filled the pool and took the readiness probe and the token endpoint with it.
+  Every surface now closes a connection that sends no byte within `limits.header_timeout` (10 seconds by default) of its handshake.
+- **An offline run refuses a plan receipt of another Host identity.**
+  Only the Host API compared a receipt's Host identity with its own, so a second `host identity reset plan` made before a reset reset, offline, the identity provisioned in its place (same epoch, same memberships); `reset run`, `restore run` and `migrate run` now refuse it as the Host API does, `plan_unknown`, "the receipt names another Host identity than this one: plan again".
+- **An offline reset and a `clone` restore retire every key ring the volume holds.**
+  They retired only the rings their configuration enabled: `authority.tokens` never, so the reset Host or the clone kept signing tokens with the old Host's key and accepted every token issued before; and a reset completed without `--server-config` left `control.attest` and `data.attest` signing under the new identity.
+  Every ring the volume holds is now retired, each starting from a new key at the next start, and every access token issued before the reset is refused from then on; the reset's report lists the rings retired and says so.
+  A ring that does not open under the default custody makes the completion say to pass `--server-config`.
+- **A key made offline for `admin` is recorded in the audit trail.**
+  `permguard authority admin-key` leaves a mark for the next start to record, but the registry declared no fact for that record, so it was refused and dropped in silence after the mark was removed.
+  The record now carries the key's identifier as `access_key_id`, the mark stays until the record is written, and a record that cannot be written is logged as `authority.admin_key.offline_unrecorded` and tried again at the next start.
+- **`restore run` is refused after a start under the claim its plan proved.**
+  `restore plan` refuses a volume a start or an offline open already recorded a boot on under the current claim, but `run` did not check it again: a server started after the plan, under the same claim, was restored over, and the marker named the snapshot's boot as the previous incarnation.
+  The plan now binds the boot its own open recorded, and `run` refuses with "a start or an offline open recorded a boot on the volume … since the plan: raise it again with `volume claim` and plan again"; a refused run leaves that boot in place, so it can run again under the same plan.
+- **A crash during a key rotation no longer leaves a ring binding twice in every bundle.**
+  A server stopped after a new epoch's binding was journaled and before `binding.cose` was rewritten opened on the binding before, and issued the new epoch's again: in the same second the two are the same bytes, so `host keys bundle export` carried one item twice and `backup verify` and `ledgers import` refused every bundle of that Host, "an item appears twice".
+  A ring now holds the binding kept for its journal's last `bound` entry, the view counting only where none is kept, and a bundle carries a binding journaled twice once, which makes a Host it already happened to verify again.
+- **A `dr` restore refuses every access token the Host lost issued.**
+  Tokens are verified by their signature and status list, so a token issued after the snapshot kept working on the restored Host, whose Authority neither listed nor could revoke it, and a token revoked after the snapshot was accepted again.
+  `restore run --mode dr` now revokes every published key of `authority.tokens`, the prepublished one included, which the Host lost may have activated; a new key signs from the next start, the report lists the keys revoked, and clients obtain new tokens with their access keys.
+- **`admin` always keeps an access key that never expires.**
+  `authority keys delete` counted a key made with `--expires` as `admin`'s live key, so `admin` could be left with only that one and, once it expired, locked out until an offline `admin-key`.
+  The delete is now refused unless `admin` keeps another live key with no expiry, "make another without `--expires` first".
+- **A prepared backup no longer holds a credential's cut-off.**
+  `host backup prepare` holds every mutation for up to ten minutes, so revoking a token (a bearer's own included), deleting an access key, suspending or deleting an account and `scopes set --revoke-tokens` were refused `unavailable`, while the same key kept obtaining tokens.
+  Those operations now pass the barrier; one that does makes `host backup finalize` refuse the backup, `conflict`, and abort it, since its snapshot may not hold the cut-off: prepare it again.
+- **A waiting tail read stops at a token revoked or an account suspended meanwhile.**
+  A decision or event read with `wait_ms` (`decisions tail --follow`, `events tail --follow`) authorized its scopes again at every reading but not the token, so it still delivered the next record after its token was revoked or its account suspended, while a plain read was already refused.
+  Every evidence read now reads the token's standing in its status list again at each reading, and a token ended since it was verified is answered `401`, "the access token is not valid".
+- **Waiting tail reads keep within the Control Plane's request bounds.**
+  The reads waiting for their next record could number 256 per stream, the whole default `limits.concurrent_requests`, so 256 held tails refused every other request of the Control Plane, catalog changes and pushes included, `overloaded`; and a wait ran to 25 s whatever `limits.request_timeout` said, so under a timeout of 10 s a caught-up tail was answered `408` and `tail --follow` ended.
+  Decisions and events now each let at most a quarter of `limits.concurrent_requests` wait, past which a read is answered at once with what it holds, and a wait ends 5 s before `limits.request_timeout`, at most 25 s; the discovery documents announce that bound as `max_wait_ms`.
+- **A token of a key rotated in is not refused while a remote Plane fetches the key.**
+  After the active `authority.tokens` key was revoked, a Control Plane or Data Plane in another process answered the first token of the new key `401`, "the access token is not valid", and the key fetch it triggered was bounded to once a minute for the whole Host, so one token naming an unknown key held every new token refused for up to a minute.
+  Such a token is now not judged until the key set fetched for it is held: the request waits up to two seconds, then `503` with `Retry-After`, never `401`; the fetch is bounded once a minute per key, and a key missing from the set fetched since is refused `401` as before.
+- **An Authority Plane listener with a client CA stays readable by the Planes that verify its tokens.**
+  A Host verifying the tokens in another process fetches the key set and the status lists with no certificate and no token, so a listener with a client CA refused it: under `client_auth: required` at the handshake, under `optional` with `401`; that Host then refused every token, or kept honouring a revoked one until its held list expired.
+  Under `optional` the key set and the status lists (`/authority/v1/keys`, `/authority/v1/status-lists`, and `GetKeys`, `ListStatusLists` and `GetStatusList` over gRPC) are now open to a caller with neither, like the discovery documents, and every other route still asks for a certificate or a token; an Authority Plane listener that requires a client certificate is refused at start, naming its `client_auth`.
+- **An import's `request_id` names one import across the zones, and a plain change's id is never taken for a re-home.**
+  An archive kept under one `request_id` in one zone did not stop the same id from keeping a second archive, or re-homing a ledger, in another zone.
+  A re-home journalled each ledger under `{id}#{index}`, an id a plain catalog change can name, so a ledger created with the id `cc#0` made an archive import under `cc` fail `409 request_id_reused`, saying it had "already re-homed" a ledger, and refused a re-home under `cc` `request_id_reused` too.
+  An import now asks every zone's archives before it keeps an archive or creates a ledger, and is answered `409 request_id_reused` when another zone keeps one under its id, without that archive named.
+  A re-home journals each ledger under a key no `request_id` can be, so `cc` and `cc#0` are two requests, and a re-home an earlier release journalled is still answered to its retry inside the replay window (BUG-0187, BUG-0349).
+- **A hold lifted together with its index line no longer passes every check.**
+  The holds' index, `host/holds/INDEX.json`, sits beside the holds unsigned, so whoever could write a stopped volume could remove a hold, or move its expiry into the past, and rewrite the index to match: `host holds list`, `host holds verify` and `audit verify` exited `0` and the garbage collection swept the ledger, while the security trail still held the hold's `host.hold.added` record and no `host.hold.released`.
+  The holds are now also read against the security trail: a hold it records added and not released that is not held, or that is held with another resource, deadline or content than its add recorded, makes `list` refuse naming it, exit `65`, `verify` report it, exit `2` (`holds_unverified`), and the garbage collection sweep nothing (`holds_unreadable`).
+  A `host.hold.added` record now also carries the hold's `expires_at` or `review_at` and the SHA-256 `digest` of the hold as written, never its owner or reason; a hold whose add an earlier release recorded is checked for its presence and its resource (BUG-0365).
+
+### Security
+
+- **Since 0.1.35, Rego partition schemas read `.` as ECMA-262, and some answers changed.**
+  Release 0.1.35 moved to `jsonschema` 0.61 and said nothing of it: in a `pattern`, `patternProperties` or `propertyNames`, `.` no longer matches a line terminator, `\n`, `\r`, U+2028 or U+2029, even under `(?s)`, and an inline flag such as `(?i)` ends with its group.
+  A deny-list such as `not: {pattern: "(?si)drop.*table"}` admits `DROP\nTABLE` since 0.1.35, so a request it refused before can be permitted, and `^.{1,64}$` refuses a value ending in `\r` that it admitted.
+  Look in the `*.regoschema` files for `.` and inline flags in patterns: write `[\s\S]` where any character is meant, and a flag before the group it governs.
+  Rolling back to 0.1.34 or earlier restores the old reading in silence (BUG-0397).
 
 ## [0.1.39] - 2026-12-10
 

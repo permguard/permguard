@@ -263,6 +263,22 @@ mod tests {
                 Resource::plane("data")
             ]
         );
+        // BUG-0391: the verification bundle is served under `keys.read` on its resource, a Plane's
+        // included, so a caller holding it on a Plane, a zone or a ledger only is admitted.
+        let bundle = host
+            .iter()
+            .find(|route| route.path == "/host/v1/keys/bundle")
+            .expect("the bundle route");
+        assert_eq!(bundle.requires, Requirement::of("keys.read"));
+        assert_eq!(
+            bundle.scopes,
+            vec![
+                Resource::host(),
+                Resource::plane("authority"),
+                Resource::plane("control"),
+                Resource::plane("data")
+            ]
+        );
         let import = routes_of("control")
             .into_iter()
             .find(|route| route.path == "/catalog/v1/zones/{zone}/import")

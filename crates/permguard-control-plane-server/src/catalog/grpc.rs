@@ -64,6 +64,7 @@ fn wire_ledger(ledger: permguard_core::Ledger) -> v1::Ledger {
                 })
                 .collect(),
         }),
+        import_incomplete: ledger.import_incomplete,
     }
 }
 
@@ -500,6 +501,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::Metrics::none(),
             exports: None,
+            ledgers: None,
         };
         fn request<T>(inner: T) -> Request<T> {
             let mut request = Request::new(inner);
@@ -573,6 +575,55 @@ mod tests {
         assert_eq!(code(refused), "revision_conflict");
     }
 
+    /// BUG-0187: over gRPC an `Import` without a `request_id`, empty or blank, is
+    /// `INVALID_ARGUMENT` in both modes, before the archive is read.
+    #[tokio::test]
+    async fn over_grpc_an_import_names_its_request_id_in_both_modes() {
+        let fixture = crate::testing::exports::fixture("grpc-import-request-id", 1 << 20);
+        let facade = CatalogFacade {
+            host: None,
+            authorization: Arc::new(Authorization::permissive()),
+            mutations: None,
+            catalog: Arc::clone(&fixture.catalog) as Arc<dyn permguard_core::Catalog>,
+            recorder: None,
+            disclosure: Disclosure::Minimal,
+            audit_refusals: false,
+            metrics: permguard_core::Metrics::none(),
+            exports: Some(Arc::new(fixture.exports)),
+            ledgers: None,
+        };
+        for mode in ["archive", "re-home"] {
+            for request_id in ["", "   "] {
+                let mut request = Request::new(v1::ImportRequest {
+                    zone: fixture.zone.id.clone(),
+                    request_id: request_id.to_owned(),
+                    mode: mode.to_owned(),
+                    name: "evidence".to_owned(),
+                    archive: vec![0xa0],
+                    bundle_manifest: vec![0xa0],
+                    bundle_items: Vec::new(),
+                    pin: "p".to_owned(),
+                });
+                request
+                    .extensions_mut()
+                    .insert(actor("spiffe://acme/operator"));
+                let refused = crate::served::Served(facade.clone())
+                    .import(request)
+                    .await
+                    .expect_err("no request id");
+                assert_eq!(
+                    refused.code(),
+                    tonic::Code::InvalidArgument,
+                    "{mode} {request_id:?}: {refused:?}"
+                );
+                assert!(
+                    refused.message().contains("request_id"),
+                    "{mode} {request_id:?}: {refused:?}"
+                );
+            }
+        }
+    }
+
     /// WP-7.3a, after the review: a change is authorized before anything about it is looked at,
     /// its replay window included; nobody is `UNAUTHENTICATED` whatever the request carries.
     #[tokio::test]
@@ -590,6 +641,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::Metrics::none(),
             exports: None,
+            ledgers: None,
         };
         fn anonymous<T>(inner: T) -> Request<T> {
             let mut request = Request::new(inner);
@@ -647,6 +699,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::Metrics::none(),
             exports: None,
+            ledgers: None,
         };
         let create = |principal: &str, name: &str| {
             let mut request = Request::new(v1::CreateZoneRequest {
@@ -708,6 +761,7 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             authorization: Arc::new(Authorization::closed()),
             exports: None,
+            ledgers: None,
         };
 
         // Nobody: UNAUTHENTICATED, with the code as metadata and no class.

@@ -197,12 +197,34 @@ fn ledger() -> proto::Ledger {
         revision: 1,
         state: "active".into(),
         provenance: None,
+        import_incomplete: false,
+    }
+}
+
+/// A re-homed ledger its re-home has not filled (BUG-0390), as both transports answer it.
+fn incomplete_ledger() -> proto::Ledger {
+    proto::Ledger {
+        id: "l-2".into(),
+        name: "copy-crash".into(),
+        provenance: Some(proto::LedgerProvenance {
+            manifest_digest: "sha256:ef".into(),
+            source_host_id: "09c5".into(),
+            source_zone_id: "z-src".into(),
+            source_ledger_id: "l-src".into(),
+            exported_at: 1_790_000_000,
+            heads: vec![proto::LedgerImportedHead {
+                r#ref: "main".into(),
+                head: "sha256:12".into(),
+            }],
+        }),
+        import_incomplete: true,
+        ..ledger()
     }
 }
 
 fn rest() -> Router {
     let zones = r#"[{"id":"z-1","name":"acme","created_at":1,"updated_at":1,"revision":1},{"id":"z-2","name":"beta","created_at":1,"updated_at":1,"revision":1}]"#;
-    let ledgers = r#"[{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}]"#;
+    let ledgers = r#"[{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"},{"id":"l-2","zone_id":"z-1","name":"copy-crash","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active","provenance":{"manifest_digest":"sha256:ef","source_host_id":"09c5","source_zone_id":"z-src","source_ledger_id":"l-src","exported_at":1790000000,"heads":[{"ref":"main","head":"sha256:12"}]},"import_incomplete":true}]"#;
     let json = |body: String| {
         move || {
             let body = body.clone();
@@ -223,6 +245,12 @@ fn rest() -> Router {
                 serde_json::json!({
                     "id": "l-1", "zone_id": "z-1", "name": "main-ledger", "default_ref": "main",
                     "created_at": 1, "updated_at": 1, "revision": 1, "state": "active",
+                    "provenance": {
+                        "manifest_digest": "sha256:ef", "source_host_id": "09c5",
+                        "source_zone_id": "z-src", "source_ledger_id": "l-src",
+                        "exported_at": 1_790_000_000_u64,
+                        "heads": [{"ref": "main", "head": "sha256:12"}]
+                    },
                     "serving_members": [{
                         "host_id": "01a3", "membership_id": "m-1", "task_id": "mirror",
                         "declared_assurance": "production",
@@ -243,6 +271,24 @@ fn rest() -> Router {
                         "host_id": "02b4", "membership_id": "m-2", "task_id": "mirror",
                         "declared_assurance": "development", "lease_state": "none"
                     }]
+                })
+                .to_string(),
+            )),
+        )
+        .route(
+            "/catalog/v1/zones/acme/ledgers/copy-crash",
+            // A re-homed ledger its re-home has not filled (BUG-0390).
+            get(json(
+                serde_json::json!({
+                    "id": "l-2", "zone_id": "z-1", "name": "copy-crash", "default_ref": "main",
+                    "created_at": 1, "updated_at": 1, "revision": 1, "state": "active",
+                    "provenance": {
+                        "manifest_digest": "sha256:ef", "source_host_id": "09c5",
+                        "source_zone_id": "z-src", "source_ledger_id": "l-src",
+                        "exported_at": 1_790_000_000_u64,
+                        "heads": [{"ref": "main", "head": "sha256:12"}]
+                    },
+                    "import_incomplete": true
                 })
                 .to_string(),
             )),
@@ -509,14 +555,19 @@ impl ZoneCatalog for Plane {
         _request: Request<proto::ListLedgersRequest>,
     ) -> Result<Response<proto::ListLedgersResponse>, Status> {
         Ok(Response::new(proto::ListLedgersResponse {
-            ledgers: vec![ledger()],
+            ledgers: vec![ledger(), incomplete_ledger()],
         }))
     }
 
     async fn get_ledger(
         &self,
-        _request: Request<proto::GetLedgerRequest>,
+        request: Request<proto::GetLedgerRequest>,
     ) -> Result<Response<proto::LedgerResponse>, Status> {
+        if request.get_ref().ledger == "copy-crash" {
+            return Ok(Response::new(proto::LedgerResponse {
+                ledger: Some(incomplete_ledger()),
+            }));
+        }
         Ok(Response::new(proto::LedgerResponse {
             ledger: Some(proto::Ledger {
                 serving_members: vec![
@@ -558,6 +609,17 @@ impl ZoneCatalog for Plane {
                         progress: None,
                     },
                 ],
+                provenance: Some(proto::LedgerProvenance {
+                    manifest_digest: "sha256:ef".into(),
+                    source_host_id: "09c5".into(),
+                    source_zone_id: "z-src".into(),
+                    source_ledger_id: "l-src".into(),
+                    exported_at: 1_790_000_000,
+                    heads: vec![proto::LedgerImportedHead {
+                        r#ref: "main".into(),
+                        head: "sha256:12".into(),
+                    }],
+                }),
                 ..ledger()
             }),
         }))
@@ -1672,6 +1734,92 @@ fn a_decision_read_of_an_unknown_ledger_keeps_the_servers_class() {
     }
 }
 
+/// BUG-0465: a followed decision tail reads again, rather than ending, when the surface says it
+/// cannot serve now: a `503` whose code is not `unavailable`, `plane_not_ready`, or a gateway's
+/// `502`, `503` or `429` with no Permguard body; a refusal of what was asked still ends it.
+#[test]
+fn a_followed_decision_tail_waits_out_a_surface_that_cannot_serve_now() {
+    use axum::http::StatusCode;
+
+    let dir = scratch("decisions-tail-waits");
+    let pki = pki(&dir);
+    let answer = |status: StatusCode, body: &'static str| {
+        get(move || async move { (status, [("content-type", "text/plain")], body) })
+    };
+    let router = Router::new()
+        .route(
+            "/decisions/v1/zones/acme/ledgers/not-ready/records",
+            answer(
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"class":"unavailable","code":"plane_not_ready","message":"the plane is not Ready"}"#,
+            ),
+        )
+        .route(
+            "/decisions/v1/zones/acme/ledgers/gateway-502/records",
+            answer(StatusCode::BAD_GATEWAY, "Bad Gateway"),
+        )
+        .route(
+            "/decisions/v1/zones/acme/ledgers/gateway-503/records",
+            answer(StatusCode::SERVICE_UNAVAILABLE, "no healthy upstream"),
+        )
+        .route(
+            "/decisions/v1/zones/acme/ledgers/gateway-429/records",
+            answer(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests"),
+        )
+        .route(
+            "/decisions/v1/zones/acme/ledgers/refused/records",
+            answer(
+                StatusCode::BAD_REQUEST,
+                r#"{"class":"validation","code":"offset_invalid","message":"no such offset"}"#,
+            ),
+        );
+    let address = serve(router, &pki, Seen::default());
+    let endpoint = format!("https://localhost:{}", address.port());
+    let tail = |ledger: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("PERMGUARD_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .current_dir(&dir)
+            .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+            .args([
+                "--tls-ca-file",
+                &pki.authority.display().to_string(),
+                "decisions",
+                "tail",
+                "--zone",
+                "acme",
+                "--ledger",
+                ledger,
+                "--follow",
+                "--control-endpoint",
+                &endpoint,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the CLI runs")
+    };
+    for ledger in ["not-ready", "gateway-502", "gateway-503", "gateway-429"] {
+        let mut child = tail(ledger);
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let ended = child.try_wait().expect("the tail is polled");
+        let _ = child.kill();
+        let output = child.wait_with_output().expect("the tail is reaped");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            ended.is_none(),
+            "{ledger}: the tail ended ({ended:?}): {said}"
+        );
+        assert!(said.contains("read again"), "{ledger}: {said}");
+    }
+    let output = tail("refused").wait_with_output().expect("the tail ends");
+    assert_eq!(output.status.code(), Some(64), "{output:?}");
+}
+
 /// The CLI with `env` set, beside the hermetic environment of [`cli`].
 fn cli_with(workdir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
@@ -2043,9 +2191,47 @@ fn a_ledger_get_lists_its_serving_members_on_both_transports() {
             report["serving_members"][1]["progress"].is_null(),
             "{scheme}"
         );
+        // BUG-0375: a re-homed ledger's provenance, its heads included, in every format.
+        let provenance = &report["provenance"];
+        assert_eq!(provenance["source_host_id"], "09c5", "{scheme}");
+        assert_eq!(provenance["manifest_digest"], "sha256:ef", "{scheme}");
+        assert_eq!(
+            provenance["exported_at"], "2026-09-21T14:13:20Z",
+            "{scheme}"
+        );
+        assert_eq!(provenance["heads"][0]["ref"], "main", "{scheme}");
+        assert_eq!(provenance["heads"][0]["head"], "sha256:12", "{scheme}");
+        let yaml = String::from_utf8_lossy(&get("yaml").stdout).into_owned();
+        assert!(yaml.contains("source_ledger_id: l-src"), "{scheme}: {yaml}");
+        // A ledger with no provenance reads as before.
+        let listed = cli(
+            &dir,
+            &[
+                "-o",
+                "json",
+                "--tls-ca-file",
+                &pki.authority.display().to_string(),
+                "ledgers",
+                "list",
+                "--zone",
+                "acme",
+                "--control-endpoint",
+                &endpoint,
+            ],
+        );
+        assert!(listed.status.success(), "{scheme}: {listed:?}");
+        let listed: Value = serde_json::from_slice(&listed.stdout).expect("JSON");
+        assert_eq!(listed["ledgers"][0]["name"], "main-ledger", "{scheme}");
+        assert!(
+            listed["ledgers"][0].get("provenance").is_none(),
+            "{scheme}: {listed}"
+        );
         let terminal = get("terminal");
         let text = String::from_utf8_lossy(&terminal.stdout).into_owned();
         for line in [
+            "re-homed from: ledger l-src of zone z-src on host 09c5, exported 2026-09-21T14:13:20Z",
+            "manifest: sha256:ef",
+            "head: main sha256:12",
             "served by (assigned; progress is member-reported):",
             "task mirror lease live, last session 2026-10-25T10:00:00Z",
             "declared assurance production (declared, not verified); binding accepted, current \
@@ -2064,6 +2250,72 @@ fn a_ledger_get_lists_its_serving_members_on_both_transports() {
     assert_eq!(
         answers[0], answers[1],
         "the same members over REST and gRPC"
+    );
+}
+
+/// BUG-0390: a re-homed ledger its re-home has not filled is never listed as an ordinary one:
+/// `ledgers list` and `ledgers get` mark it, in every format and alike over REST and gRPC, and
+/// `ledgers get` tells the operator to run the same import again; an ordinary ledger is not marked.
+#[test]
+fn a_ledger_its_rehome_did_not_fill_is_marked_on_both_transports() {
+    let dir = scratch("import-incomplete");
+    let pki = pki(&dir);
+    let address = serve(rest().merge(grpc()), &pki, Seen::default());
+    let mut answers = Vec::new();
+    for scheme in ["https", "grpcs"] {
+        let endpoint = format!("{scheme}://localhost:{}", address.port());
+        let ca = pki.authority.display().to_string();
+        let run = |format: &str, command: &[&str]| {
+            let mut args = vec!["-o", format, "--tls-ca-file", &ca, "ledgers"];
+            args.extend_from_slice(command);
+            args.extend_from_slice(&["--zone", "acme", "--control-endpoint", &endpoint]);
+            let output = cli(&dir, &args);
+            assert!(output.status.success(), "{scheme}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let listed: Value = serde_json::from_str(&run("json", &["list"])).expect("JSON");
+        assert_eq!(listed["ledgers"][0]["name"], "main-ledger", "{scheme}");
+        assert!(
+            listed["ledgers"][0].get("import_incomplete").is_none(),
+            "{scheme}: an ordinary ledger is not marked: {listed}"
+        );
+        assert_eq!(listed["ledgers"][1]["name"], "copy-crash", "{scheme}");
+        assert_eq!(listed["ledgers"][1]["import_incomplete"], true, "{scheme}");
+        assert_eq!(listed["ledgers"][1]["state"], "active", "{scheme}");
+        let text = run("terminal", &["list"]);
+        let line = |name: &str| {
+            text.lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert!(
+            line("copy-crash").contains("import incomplete: run the same import again"),
+            "{scheme}: {text}"
+        );
+        assert!(!line("main-ledger").contains("import"), "{scheme}: {text}");
+
+        let got: Value = serde_json::from_str(&run("json", &["get", "copy-crash"])).expect("JSON");
+        assert_eq!(got["import_incomplete"], true, "{scheme}");
+        let yaml = run("yaml", &["get", "copy-crash"]);
+        assert!(yaml.contains("import_incomplete: true"), "{scheme}: {yaml}");
+        let text = run("terminal", &["get", "copy-crash"]);
+        for said in [
+            "import:  incomplete: the re-home that created this ledger has not filled it, and it \
+             serves no pull and takes no push until it is",
+            "run the same `permguard ledgers import` again, the archive of the manifest below as \
+             this ledger, and it fills it",
+            "manifest: sha256:ef",
+        ] {
+            assert!(text.contains(said), "{scheme}: `{said}` in {text}");
+        }
+        let plain = run("terminal", &["get", "main-ledger"]);
+        assert!(!plain.contains("import:"), "{scheme}: {plain}");
+        answers.push((listed, got));
+    }
+    assert_eq!(
+        answers[0], answers[1],
+        "the same answers over REST and gRPC"
     );
 }
 
@@ -2107,6 +2359,14 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         .local_addr()
         .unwrap()
         .port();
+    // A listener that accepts every connection and closes it at once (BUG-0449).
+    let closing = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dropping = closing.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for connection in closing.incoming() {
+            drop(connection);
+        }
+    });
     let ca = pki.authority.to_str().unwrap();
     let cert = pki.client_certificate.to_str().unwrap();
     let key = key.to_str().unwrap();
@@ -2179,6 +2439,44 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
             "connection_refused",
             69,
         ),
+        // Over gRPC a port nothing listens on, a name that does not resolve and a connection
+        // closed at once are the world's, named as over HTTP (BUG-0449, BUG-0493).
+        (
+            format!("grpcs://localhost:{closed}"),
+            &identity[..2],
+            "connection_refused",
+            69,
+        ),
+        (
+            format!("grpc://localhost:{closed}"),
+            &[],
+            "connection_refused",
+            69,
+        ),
+        (
+            "https://nonexistent.invalid:6443".to_owned(),
+            &identity[..2],
+            "resolve_failed",
+            69,
+        ),
+        (
+            "grpcs://nonexistent.invalid:6443".to_owned(),
+            &identity[..2],
+            "resolve_failed",
+            69,
+        ),
+        (
+            format!("http://localhost:{dropping}"),
+            &[],
+            "transport_failed|malformed_response",
+            69,
+        ),
+        (
+            format!("grpc://localhost:{dropping}"),
+            &[],
+            "transport_failed|malformed_response",
+            69,
+        ),
     ];
     for (endpoint, flags, code, status) in cases {
         let grpc = endpoint.starts_with("grpc");
@@ -2227,9 +2525,11 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
             let output = cli(&dir, &args);
             let failure: Value = serde_json::from_slice(&output.stderr)
                 .unwrap_or_else(|_| panic!("{command:?}: {output:?}"));
-            assert_eq!(
-                (output.status.code(), failure["code"].as_str()),
-                (Some(status), Some(code)),
+            // A connection closed without an answer reads as either, as over HTTP.
+            assert_eq!(output.status.code(), Some(status), "{command:?}: {failure}");
+            assert!(
+                code.split('|')
+                    .any(|code| failure["code"].as_str() == Some(code)),
                 "{command:?}: {failure}"
             );
             if code == "tls_expected" || code == "plaintext_expected" {
@@ -2246,7 +2546,105 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                 );
                 assert!(!message.contains("InvalidContentType"), "{message}");
             }
+            if status == 69 {
+                // The endpoint is named, never a bare "dns error" or "transport error".
+                let message = failure["message"].as_str().unwrap_or_default();
+                let named = endpoint.split_once("://").map_or("", |(_, rest)| rest);
+                assert!(message.contains(named), "{command:?}: {message}");
+                assert_eq!(failure["class"].as_str(), Some("unavailable"), "{failure}");
+            }
         }
+    }
+
+    // An Authority Plane endpoint pointed at a plain listener is the operator's to fix on both
+    // transports, the whole URL named, when the token is asked for an `authority` command or for
+    // any other (BUG-0369).
+    let secret = dir.join("client-secret.key");
+    std::fs::write(&secret, "pgsk_not-a-real-secret\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    for scheme in ["https", "grpcs"] {
+        let authority = format!("{scheme}://localhost:{}", plain.port());
+        for command in [
+            &["authority", "service-accounts", "list"][..],
+            &[
+                "zones",
+                "list",
+                "--control-endpoint",
+                &format!("https://localhost:{}", mutual.port()),
+            ][..],
+        ] {
+            let mut args = vec![
+                "-o",
+                "json",
+                "--tls-ca-file",
+                ca,
+                "--authority-endpoint",
+                &authority,
+                "--access-key",
+                "pgak_not-a-real-key",
+                "--secret-key-file",
+                secret.to_str().unwrap(),
+            ];
+            args.extend_from_slice(command);
+            let output = cli(&dir, &args);
+            let failure: Value = serde_json::from_slice(&output.stderr)
+                .unwrap_or_else(|_| panic!("{scheme} {command:?}: {output:?}"));
+            assert_eq!(
+                (
+                    output.status.code(),
+                    failure["class"].as_str(),
+                    failure["code"].as_str()
+                ),
+                (Some(64), Some("validation"), Some("plaintext_expected")),
+                "{scheme} {command:?}: {failure}"
+            );
+            let message = failure["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains(&authority),
+                "{scheme} {command:?}: {message}"
+            );
+        }
+    }
+
+    // A client identity that cannot be used is named on both transports, with one code, never a
+    // bare `transport error` (BUG-0450): a certificate and a key that do not belong together, and
+    // a certificate file that holds no certificate.
+    for (certificate, said) in [
+        (ca, "the client certificate and key were refused"),
+        (key, "holds no certificate"),
+    ] {
+        let mut codes = Vec::new();
+        for scheme in ["https", "grpcs"] {
+            let output = cli(
+                &dir,
+                &[
+                    "-o",
+                    "json",
+                    "--tls-ca-file",
+                    ca,
+                    "--tls-cert-file",
+                    certificate,
+                    "--tls-key-file",
+                    key,
+                    "zones",
+                    "list",
+                    "--control-endpoint",
+                    &format!("{scheme}://localhost:{}", mutual.port()),
+                ],
+            );
+            let failure: Value = serde_json::from_slice(&output.stderr)
+                .unwrap_or_else(|_| panic!("{scheme}: {output:?}"));
+            assert_eq!(output.status.code(), Some(64), "{scheme}: {failure}");
+            let message = failure["message"].as_str().unwrap_or_default();
+            assert!(message.contains(said), "{scheme}: {message}");
+            assert!(!message.contains("transport error"), "{scheme}: {message}");
+            codes.push(failure["code"].as_str().unwrap_or_default().to_owned());
+        }
+        assert_eq!(codes[0], codes[1], "one code on both transports: {codes:?}");
     }
 }
 

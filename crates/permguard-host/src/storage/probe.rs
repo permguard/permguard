@@ -306,6 +306,7 @@ fn check_permissions(dir: &Dir, checked: &mut Vec<Reason>) -> Result<(), Unsuppo
 }
 
 /// The permission guarantee: a file the store creates owner-only stays owner-only.
+#[cfg(unix)]
 fn judge_permissions(mode: u32) -> Result<(), Unsupported> {
     if mode == 0o600 {
         return Ok(());
@@ -989,12 +990,16 @@ mod tests {
             );
         }
 
-        assert_eq!(judge_permissions(0o600), Ok(()));
-        assert_eq!(
-            judge_permissions(0o644)
-                .expect_err("readable by others")
-                .reason,
-            Reason::Permissions
-        );
+        // Unix alone keeps a mode to judge.
+        #[cfg(unix)]
+        {
+            assert_eq!(judge_permissions(0o600), Ok(()));
+            assert_eq!(
+                judge_permissions(0o644)
+                    .expect_err("readable by others")
+                    .reason,
+                Reason::Permissions
+            );
+        }
     }
 }

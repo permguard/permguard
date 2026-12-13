@@ -23,7 +23,8 @@ pub const EXIT_USAGE: u8 = 64;
 /// yet. `EX_UNAVAILABLE`, from `sysexits`.
 pub const EXIT_UNAVAILABLE: u8 = 69;
 /// Data the command read is damaged at rest: an object of the local store that is not what its
-/// digest names (DEC-0008 option A, BUG-0065). `EX_DATAERR`, from `sysexits`.
+/// digest names (DEC-0008 option A, BUG-0065); or the ledger holds a file this platform cannot
+/// hold (BUG-0427). `EX_DATAERR`, from `sysexits`.
 pub const EXIT_DATAERR: u8 = 65;
 /// The command failed for an internal reason. `EX_SOFTWARE`, from `sysexits`.
 pub const EXIT_SOFTWARE: u8 = 70;
@@ -80,6 +81,24 @@ impl Failure {
             message: message.to_string(),
             status: EXIT_DATAERR,
         }
+    }
+
+    /// The ledger holds a file this platform cannot hold (BUG-0427): its content to change from
+    /// another platform, not a command line to fix, and nothing was written.
+    pub fn unportable(message: impl std::fmt::Display) -> Self {
+        Self {
+            class: "validation".to_owned(),
+            code: permguard_core::codes::client::NAME_UNPORTABLE.to_owned(),
+            message: message.to_string(),
+            status: EXIT_DATAERR,
+        }
+    }
+
+    /// The failure a workspace refusal is by itself, whatever remote the command talked to: a
+    /// file of the ledger this platform cannot hold (BUG-0427). `None` leaves the refusal to the
+    /// command's mapping.
+    pub(crate) fn of_workspace(error: &crate::engine::workspace::WorkspaceError) -> Option<Self> {
+        error.unportable.then(|| Self::unportable(error))
     }
 
     /// Something failed that the operator did not ask for.

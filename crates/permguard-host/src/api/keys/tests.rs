@@ -230,6 +230,26 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
     assert!(view.keys.iter().all(|key| key.kid != kid), "out at once");
     assert_eq!(view.keys.len(), 1, "an active replacement");
     assert_eq!(view.epoch, Some(3));
+    // BUG-0439: out of the published set, the revoked key is still in its operator's view.
+    let states = api
+        .ring_key_states(&admin(), DATA_ATTEST)
+        .expect("the states");
+    let revoked_key = states
+        .keys
+        .iter()
+        .find(|key| key.kid == kid)
+        .expect("listed");
+    assert_eq!(revoked_key.state, "revoked");
+    assert!(revoked_key.revoked_at.is_some());
+    assert_eq!(
+        states
+            .keys
+            .iter()
+            .filter(|key| key.state == "active")
+            .map(|key| key.kid.as_str())
+            .collect::<Vec<_>>(),
+        [view.keys[0].kid.as_str()]
+    );
     // The receipt names the epoch the ring is left at, the one a following mutation names
     // (BUG-0091), and the re-pin pass is woken (BUG-0223).
     assert_eq!(revoked.receipt.revision, 3);
@@ -527,4 +547,170 @@ fn the_bundle_needs_the_operations_ring_and_keys_read_on_the_resource() {
         )
         .expect_err("no grant on the resource");
     assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");
+}
+
+/// A gate answering what it is told: shut, it names one membership.
+struct Gate(std::sync::atomic::AtomicBool);
+
+impl crate::keys::ring::ActivationGate for Gate {
+    fn waiting_for(&self, _ring: &str, _epoch: u64) -> Vec<String> {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            vec!["0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned()]
+        }
+    }
+}
+
+/// BUG-0439: where each key of a ring stands is read under `keys.read`, beside the published set,
+/// which carries no state: a prepublished key past its window that the gate holds back is named
+/// with the memberships it waits for, until it takes over and retires its predecessor.
+#[test]
+fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
+    let mut api = facade_with("keys-states", vec![CONTROL_ATTEST]);
+    // A ring whose next key falls due at once, behind a shut gate.
+    let host = crate::membership::tests::Host::new("keys-states-ring");
+    let ring = Arc::new(
+        crate::keys::ring::Ring::open(
+            host.volume(),
+            CONTROL_ATTEST,
+            permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+            crate::keys::ring::Policy {
+                publish_ahead: std::time::Duration::ZERO,
+                rotate_every: std::time::Duration::from_secs(3600),
+                retain: std::time::Duration::from_secs(7200),
+            },
+            Arc::clone(&api.time),
+        )
+        .expect("the ring opens"),
+    );
+    let gate = Arc::new(Gate(std::sync::atomic::AtomicBool::new(false)));
+    ring.set_gate(Arc::clone(&gate) as Arc<dyn crate::keys::ring::ActivationGate>);
+    ring.maintain_now().expect("the first key");
+    api.keys = Arc::new(crate::keys::registry::Registry::new(
+        api.keys.identity().cloned(),
+        vec![Arc::clone(&ring)],
+    ));
+    let states = |api: &HostApi| {
+        api.ring_key_states(&admin(), CONTROL_ATTEST)
+            .expect("the states")
+    };
+    let published_kids = |api: &HostApi| {
+        api.ring(CONTROL_ATTEST)
+            .expect("public")
+            .keys
+            .into_iter()
+            .map(|key| key.kid)
+            .collect::<Vec<_>>()
+    };
+    let shown = |states: &RingKeyStates| {
+        states
+            .keys
+            .iter()
+            .map(|key| (key.kid.clone(), key.state.clone()))
+            .collect::<Vec<_>>()
+    };
+
+    let read = states(&api);
+    let first = read.keys[0].kid.clone();
+    assert_eq!(published_kids(&api), std::slice::from_ref(&first));
+    assert_eq!(read.ring, CONTROL_ATTEST);
+    assert_eq!(read.epoch, ring.epoch());
+    assert_eq!(shown(&read), [(first.clone(), "active".to_owned())]);
+    assert!(read.keys[0].activated_at.is_some() && read.keys[0].due_at.is_none());
+    assert_eq!((read.archived, read.held_activation), (0, None));
+
+    ring.rotate(
+        &crate::operations::mutation::Applying::for_tests(93),
+        ring.epoch(),
+    )
+    .expect("rotated");
+    ring.maintain_now().expect("held by the gate");
+    let read = states(&api);
+    let next = read
+        .keys
+        .iter()
+        .find(|key| key.kid != first)
+        .expect("the successor")
+        .clone();
+    assert_eq!(
+        shown(&read),
+        [
+            (first.clone(), "active".to_owned()),
+            (next.kid.clone(), "prepublished".to_owned())
+        ]
+    );
+    assert_eq!(next.due_at, next.prepublished_at, "due at once");
+    let held = read.held_activation.expect("held back");
+    assert_eq!(held.epoch, ring.epoch());
+    assert_eq!(held.waiting, ["0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"]);
+    assert_eq!(Some(held.due_at), next.due_at);
+    // And `host status` reports it under `degraded`, naming the ring, the epoch and the
+    // membership.
+    let degraded = |api: &HostApi| {
+        api.status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|entry| entry.capability == "keys.control.attest.activation")
+    };
+    let entry = degraded(&api).expect("the held activation is reported");
+    for part in [
+        format!("epoch {}", ring.epoch()),
+        "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
+    ] {
+        assert!(entry.reason.contains(&part), "{part} in {}", entry.reason);
+    }
+
+    // The published set a peer pins is the one it was: its JWKs, its digest, no state.
+    let published = api.ring(CONTROL_ATTEST).expect("public");
+    let statement = ring.statement().expect("the statement");
+    assert_eq!(published.digest, hex(&statement.key_set_digest));
+    for key in serde_json::to_value(&published).expect("serializes")["keys"]
+        .as_array()
+        .expect("keys")
+    {
+        let mut fields: Vec<&str> = key
+            .as_object()
+            .expect("a JWK")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["alg", "crv", "kid", "kty", "use", "x", "y"]);
+    }
+
+    // `keys.read` decides, as it does for the list.
+    assert!(
+        api.ring_key_states(&Actor::Anonymous, CONTROL_ATTEST)
+            .is_ok()
+    );
+    assert!(matches!(
+        api.ring_key_states(&actor("sa:other"), CONTROL_ATTEST),
+        Err(Refusal::Denied(_))
+    ));
+    let unknown = api
+        .ring_key_states(&admin(), DATA_ATTEST)
+        .expect_err("not composed");
+    assert_eq!(code(&unknown), codes::host::RING_UNKNOWN);
+    let identity = api
+        .ring_key_states(&admin(), HOST_IDENTITY)
+        .expect("the identity ring");
+    assert_eq!(identity.keys.len(), 1);
+    assert_eq!(identity.keys[0].state, "active");
+
+    // The gate opens: the key takes over, its predecessor retires, nothing is held back.
+    gate.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    ring.maintain_now().expect("activated");
+    let read = states(&api);
+    assert_eq!(
+        shown(&read),
+        [
+            (first, "retired-public".to_owned()),
+            (next.kid, "active".to_owned())
+        ]
+    );
+    assert!(read.keys[0].retired_at.is_some());
+    assert_eq!(read.held_activation, None);
+    assert!(degraded(&api).is_none(), "cleared once it took over");
 }

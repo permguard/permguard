@@ -9,7 +9,7 @@ use std::time::Duration;
 use permguard_core::AuditEvent;
 use permguard_core::assurance::AssuranceProfile;
 
-use super::files::{FileHolds, INDEX};
+use super::files::{FileHolds, INDEX, VolumeTrail};
 use super::*;
 use crate::operations::mutation::{Mutations, Projection};
 use crate::storage::volume::Volume;
@@ -261,7 +261,8 @@ fn an_expired_hold_keeps_nothing_and_one_past_review_still_keeps() {
 
 /// WP-7.3c, owner decision of 2026-10-21: adding and releasing a hold are operations of the
 /// transaction, an intent then an applied record under the phased actions, naming the hold's id
-/// and resource and never its owner or reason.
+/// and resource and never its owner or reason. An add also records, inside its operation, its
+/// deadline and the digest of the hold as written, and no free text either (BUG-0365).
 #[test]
 fn a_hold_change_is_an_operation_of_the_transaction_and_names_no_free_text() {
     let (volume, store, mutations, trail) = open("trail");
@@ -290,10 +291,19 @@ fn a_hold_change_is_an_operation_of_the_transaction_and_names_no_free_text() {
         phases,
         vec![
             (AUDIT_ADDED, "intent"),
+            (AUDIT_ADDED, "intent"),
             (AUDIT_ADDED, "applied"),
             (AUDIT_RELEASED, "intent"),
             (AUDIT_RELEASED, "applied"),
         ]
+    );
+    let digest = digest_of(&added).expect("a digest");
+    let facts = &records[1].3;
+    assert!(
+        facts.contains(FACT_EXPIRES_AT)
+            && facts.contains(&(NOW + 60).to_string())
+            && facts.contains(&digest),
+        "{facts}"
     );
     for (_, _, target, event) in &records {
         let target = target.as_deref().expect("a target");
@@ -341,7 +351,7 @@ fn a_hold_change_is_an_operation_of_the_transaction_and_names_no_free_text() {
         refused,
         Err(MutationError::Refused(HoldError::Invalid(_)))
     ));
-    assert_eq!(trail.0.lock().expect("lock").len(), 4);
+    assert_eq!(trail.0.lock().expect("lock").len(), 5);
 }
 
 /// WP-7.3c, owner decision of 2026-10-21: a hold's file that does not read is an error, never
@@ -580,4 +590,288 @@ fn the_file_backend_keeps_the_contract() {
                 .expect("the operation runs");
         },
     );
+}
+
+/// A volume whose transaction writes its own security trail, as the offline commands' does, its
+/// holds, and that trail read in place (BUG-0365).
+fn open_trailed(tag: &str) -> (Volume, Arc<FileHolds>, Mutations, Arc<VolumeTrail>) {
+    let volume =
+        Volume::claim(&scratch(tag), AssuranceProfile::Development).expect("a test volume");
+    let store = Arc::new(FileHolds::open(&volume).expect("the holds open"));
+    let mutations = Mutations::open_offline(&volume, "test").expect("the transaction opens");
+    let trail = Arc::new(VolumeTrail::open(&volume).expect("the trail opens"));
+    (volume, store, mutations, trail)
+}
+
+fn checked(store: &Arc<FileHolds>, trail: &Arc<VolumeTrail>) -> trail::TrailChecked {
+    trail::TrailChecked::new(
+        Arc::clone(store) as Arc<dyn HoldStore>,
+        Arc::clone(trail) as Arc<dyn trail::SecurityTrail>,
+    )
+}
+
+/// Removes the hold `id` and its entry in the index, as someone who can write the volume would.
+fn remove_with_its_entry(volume: &Volume, id: &str) {
+    let holds = volume.host().path().join(DIRECTORY);
+    std::fs::remove_file(holds.join(format!("{id}.json"))).expect("removed");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(holds.join(INDEX)).expect("read")).expect("json");
+    index["holds"]
+        .as_object_mut()
+        .expect("the entries")
+        .remove(id)
+        .expect("its entry");
+    std::fs::write(
+        holds.join(INDEX),
+        serde_json::to_vec_pretty(&index).expect("json"),
+    )
+    .expect("rewritten");
+}
+
+/// BUG-0365: a hold removed with its entry in the index, or whose expiry is moved into the past
+/// with its digest rewritten there, reads as sound against the index alone; against the security
+/// trail that recorded its add it does not. The listing refuses naming it, so the garbage
+/// collection sweeps nothing, `keeps` refuses, and the verification names each.
+#[test]
+fn a_hold_lifted_with_its_index_rewritten_is_named_by_the_trail() {
+    let (volume, store, mutations, trail) = open_trailed("lifted");
+    let added = |resource: String, deadline: Deadline| {
+        add(
+            &mutations,
+            &*store,
+            Initiator::System("cli".to_owned()),
+            new_hold(resource, deadline),
+            NOW,
+        )
+        .expect("added")
+    };
+    let removed = added(ledger(), Deadline::Review(NOW + 86_400));
+    let expired = added(
+        format!("plane/control/zone/{ZONE}"),
+        Deadline::Expires(NOW + 86_400),
+    );
+    let checked = checked(&store, &trail);
+    assert_eq!(checked.list().expect("sound").len(), 2);
+    assert!(checked.verify().expect("verified").is_empty());
+
+    remove_with_its_entry(&volume, &removed.id);
+    let mut moved = expired.clone();
+    moved.expires_at = Some(1);
+    store.rewrite_for_tests(&moved).expect("rewritten");
+
+    // The index agrees with the files, and alone it reads the zone's hold as expired.
+    assert_eq!(store.list().expect("the index agrees"), vec![moved.clone()]);
+    assert!(store.verify().expect("verified").is_empty());
+    assert!(!store.keeps(ZONE, OTHER, NOW).expect("read"));
+
+    let refused = checked.list().expect_err("a recorded hold is gone");
+    assert!(
+        matches!(&refused, HoldError::Record(why) if why.contains(&removed.id) && why.contains("removed without a release")),
+        "{refused}"
+    );
+    assert!(checked.keeps(ZONE, OTHER, NOW).is_err());
+    let findings = checked.verify().expect("verified");
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert!(
+        findings[0].contains(&removed.id) && findings[0].contains("not held"),
+        "{findings:?}"
+    );
+    assert!(
+        findings[1].contains(&expired.id) && findings[1].contains("changed outside"),
+        "{findings:?}"
+    );
+
+    // The hold with only its expiry moved, the other one put back as it was added: named alone.
+    store
+        .rewrite_for_tests(&removed)
+        .expect("put back with its entry");
+    let refused = checked.list().expect_err("a recorded hold changed");
+    assert!(
+        matches!(&refused, HoldError::Record(why) if why.contains(&expired.id) && why.contains("changed outside")),
+        "{refused}"
+    );
+    // Put back as added, it agrees; any other field changed, its digest no longer does.
+    store.rewrite_for_tests(&expired).expect("put back");
+    assert_eq!(checked.list().expect("sound").len(), 2);
+    let mut owned = expired.clone();
+    owned.owner = "someone else".to_owned();
+    store.rewrite_for_tests(&owned).expect("rewritten");
+    assert!(
+        matches!(checked.list(), Err(HoldError::Record(why)) if why.contains(&expired.id)),
+        "another owner"
+    );
+    // A volume whose holds are gone whole is read against its trail too.
+    std::fs::remove_dir_all(volume.host().path().join(DIRECTORY)).expect("removed");
+    let mut fold = trail::Fold::default();
+    fold.read(&*trail).expect("the trail reads");
+    assert_eq!(fold.live().len(), 2);
+    assert!(trail::list(None, &fold).is_err());
+    assert_eq!(trail::verify(None, &fold).expect("verified").len(), 2);
+}
+
+/// BUG-0365: a hold ended by its release, and a hold added again, still agree with the trail,
+/// read by one checked store that folds the trail from where it stopped at each read.
+#[test]
+fn a_hold_released_or_added_again_agrees_with_the_trail() {
+    let (_volume, store, mutations, trail) = open_trailed("released");
+    let checked = checked(&store, &trail);
+    let added = || {
+        add(
+            &mutations,
+            &*store,
+            Initiator::System("cli".to_owned()),
+            new_hold(ledger(), Deadline::Expires(NOW + 86_400)),
+            NOW,
+        )
+        .expect("added")
+    };
+    let first = added();
+    assert!(checked.keeps(ZONE, LEDGER, NOW).expect("read"));
+    release(
+        &mutations,
+        &*store,
+        Initiator::System("cli".to_owned()),
+        &first.id,
+    )
+    .expect("released");
+    assert!(checked.list().expect("sound").is_empty());
+    assert!(!checked.keeps(ZONE, LEDGER, NOW).expect("read"));
+    let again = added();
+    assert_eq!(checked.list().expect("sound"), vec![again.clone()]);
+    assert!(checked.verify().expect("verified").is_empty());
+
+    let mut fold = trail::Fold::default();
+    fold.read(&*trail).expect("the trail reads");
+    let recorded = fold.live().get(&again.id).expect("recorded");
+    assert_eq!(
+        (recorded.expires_at, recorded.review_at),
+        (Some(NOW + 86_400), None)
+    );
+    assert_eq!(
+        recorded.digest.as_deref(),
+        Some(digest_of(&again).expect("a digest").as_str())
+    );
+    assert!(!fold.live().contains_key(&first.id));
+}
+
+/// BUG-0365: an add recorded before adds recorded their deadline and digest, by an earlier
+/// release, still verifies: it is checked for its presence and its resource only.
+#[test]
+fn an_add_recorded_without_its_facts_is_checked_for_presence_and_resource() {
+    let (volume, store, mutations, trail) = open_trailed("earlier");
+    // What an earlier release's add left in the trail: the phases, and no record of facts.
+    let id = "01a00000-0000-7000-8000-0000000000aa";
+    let target = format!("hold/{id}/{}", ledger());
+    let hold = mutations
+        .run(
+            Begin {
+                domain: DOMAIN,
+                operation: ADD,
+                action: AUDIT_ADDED,
+                initiator: Initiator::System("cli".to_owned()),
+                request: None,
+                target: Some(target.clone()),
+            },
+            |applying| {
+                let hold = Hold {
+                    id: id.to_owned(),
+                    resource: ledger(),
+                    owner: "legal@acme".to_owned(),
+                    reason: "litigation 2026-17".to_owned(),
+                    created_at: NOW,
+                    expires_at: Some(NOW + 86_400),
+                    review_at: None,
+                    operation: Some(applying.operation_id().to_string()),
+                };
+                store.add(applying, &hold).map_err(failure)?;
+                Ok(Applied {
+                    revision: 1,
+                    target: Some(target.clone()),
+                    value: hold,
+                })
+            },
+        )
+        .expect("added");
+    let Outcome::Applied(hold) = hold else {
+        unreachable!("applied now")
+    };
+    let checked = checked(&store, &trail);
+    let mut fold = trail::Fold::default();
+    fold.read(&*trail).expect("the trail reads");
+    assert_eq!(
+        fold.live().get(id),
+        Some(&trail::Recorded {
+            resource: ledger(),
+            expires_at: None,
+            review_at: None,
+            digest: None,
+        })
+    );
+    assert!(checked.verify().expect("verified").is_empty());
+
+    // Its deadline is not recorded, so a new one is not a finding of the trail.
+    let mut moved = hold.clone();
+    moved.expires_at = Some(NOW + 1);
+    store.rewrite_for_tests(&moved).expect("rewritten");
+    assert_eq!(checked.list().expect("sound"), vec![moved]);
+    // Its resource is.
+    let mut widened = hold.clone();
+    widened.resource = format!("plane/control/zone/{ZONE}");
+    store.rewrite_for_tests(&widened).expect("rewritten");
+    assert!(checked.list().is_err(), "another resource");
+    // And so is its presence.
+    remove_with_its_entry(&volume, id);
+    let findings = checked.verify().expect("verified");
+    assert!(
+        findings.len() == 1 && findings[0].contains(id) && findings[0].contains("not held"),
+        "{findings:?}"
+    );
+}
+
+/// A trail that takes every record but one that carries facts.
+#[derive(Default)]
+struct RefusingFacts(Trail);
+
+impl Projection for RefusingFacts {
+    fn project(&self, event: &AuditEvent<'_>) -> Result<(), String> {
+        if !event.facts().is_empty() {
+            return Err("the trail is full".to_owned());
+        }
+        self.0.project(event)
+    }
+}
+
+/// BUG-0365: an add whose record of its deadline and digest the trail does not take is refused,
+/// nothing written: no hold is held that the trail cannot check.
+#[test]
+fn an_add_the_trail_does_not_record_is_refused() {
+    let volume =
+        Volume::claim(&scratch("unrecorded"), AssuranceProfile::Development).expect("a volume");
+    let store = FileHolds::open(&volume).expect("the holds open");
+    let time = Arc::new(TimeGuard::new(
+        Arc::new(ManualClock::at(NOW as i64)),
+        Arc::new(ManualMonotonic::default()),
+        Duration::from_secs(30),
+    ));
+    let mutations = Mutations::open(
+        &volume,
+        Arc::new(RefusingFacts::default()) as Arc<dyn Projection>,
+        time,
+    )
+    .expect("the journal opens");
+    let refused = add(
+        &mutations,
+        &store,
+        Initiator::System("cli".to_owned()),
+        new_hold(ledger(), Deadline::Expires(NOW + 60)),
+        NOW,
+    );
+    assert!(
+        matches!(
+            &refused,
+            Err(MutationError::Refused(HoldError::Unavailable(error))) if error.to_string().contains("the trail is full")
+        ),
+        "{refused:?}"
+    );
+    assert!(store.list().expect("lists").is_empty());
 }

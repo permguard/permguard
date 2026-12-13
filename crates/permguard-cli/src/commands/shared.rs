@@ -59,6 +59,36 @@ pub(crate) fn config_of(server_config: Option<&Path>) -> Result<permguard_core::
     super::offline_ops::server_config_of(server_config)
 }
 
+/// Whether the server `--server-config` names keeps its state in its database and its bucket
+/// rather than on a volume: `false` without `--server-config`.
+pub(crate) fn keeps_no_volume(server_config: Option<&Path>) -> Result<bool, Failure> {
+    match server_config {
+        Some(path) => Ok(!config_of(Some(path))?.storage_backend().has_volume()),
+        None => Ok(false),
+    }
+}
+
+/// Refuses an offline command `what` that acts on `--volume` when the server `--server-config`
+/// names keeps no volume: the directory is not where that server holds its state, so a change
+/// made there would be reported and never seen by it (BUG-0347).
+pub(crate) fn on_volume(server_config: Option<&Path>, what: &str) -> Result<(), Failure> {
+    let Some(path) = server_config else {
+        return Ok(());
+    };
+    let config = config_of(Some(path))?;
+    if config.storage_backend().has_volume() {
+        return Ok(());
+    }
+    Err(Failure::usage(permguard_core::volume::unsupported(
+        config.storage_backend(),
+        what,
+    ))
+    .named(
+        "conflict",
+        permguard_core::codes::storage::BACKEND_UNSUPPORTED,
+    ))
+}
+
 /// What `migrate import` answers: the deployment the database now keeps, and each store carried.
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct Imported {

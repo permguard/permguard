@@ -31,30 +31,33 @@ The compiled defaults point the Control Plane at `http://127.0.0.1:6443` and the
 
 ## Global flags
 
-| Flag                              | Environment                        | What it sets                                                                        |
-| --------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------- |
-| `-o, --output <OUTPUT>`           |                                    | `terminal` (default), `json` or `yaml`                                              |
-| `-v, --verbose`                   |                                    | narrates what is being done, on stderr                                              |
-| `-w, --workdir <DIR>`             |                                    | the directory relative paths are resolved against; `.` by default                   |
-| `--config <FILE>`                 | `PERMGUARD_CONFIG`                 | the configuration file, instead of `~/.permguard/cli/config.yml`                    |
-| `--control-endpoint <URL>`        | `PERMGUARD_CONTROL_PLANE_ENDPOINT` | where the Control Plane is reached                                                  |
-| `--data-endpoint <URL>`           | `PERMGUARD_DATA_PLANE_ENDPOINT`    | where the Data Plane is reached                                                     |
-| `--host-endpoint <URL>`           | `PERMGUARD_HOST_ENDPOINT`          | where the Host listener is reached                                                  |
-| `--volume <DIR>`                  |                                    | a Server Host's volume, its `working_dir`, for the offline commands: server stopped |
-| `--token-file <FILE>`             | `PERMGUARD_TOKEN_FILE`             | a bearer token file, readable by its owner only, sent over verified TLS only        |
-| `--access-key <KEY>`              | `PERMGUARD_ACCESS_KEY`             | the access key the CLI obtains its tokens with                                      |
-| `--secret-key-file <FILE>`        | `PERMGUARD_SECRET_KEY_FILE`        | the file holding that key's secret key, readable by its owner only                  |
-| `--authority-endpoint <URL>`      | `PERMGUARD_AUTHORITY_ENDPOINT`     | where the Authority Plane is reached, for tokens and the `authority` commands       |
-| `--authority-tls-ca-file <FILE>`  | `PERMGUARD_AUTHORITY_TLS_CA_FILE`  | the CA the Authority Plane is checked against, when it is not the Planes'           |
-| `--tls-ca-file <FILE>`            | `PERMGUARD_TLS_CA_FILE`            | the CA an endpoint's certificate is checked against (PEM)                           |
-| `--tls-cert-file <FILE>`          | `PERMGUARD_TLS_CERT_FILE`          | the client certificate, for an endpoint that asks for mutual TLS (PEM)              |
-| `--tls-key-file <FILE>`           | `PERMGUARD_TLS_KEY_FILE`           | the private key of that certificate (PEM)                                           |
-| `--tls-server-name <NAME>`        | `PERMGUARD_TLS_SERVER_NAME`        | the name the certificate is checked against, when it is not the endpoint's host     |
-| `--tls-skip-verify`               | `PERMGUARD_TLS_SKIP_VERIFY`        | accepts any server certificate: insecure, for development only                      |
-| `-V, --version`                   |                                    | prints the CLI's version and build                                                  |
-| `--accept-identity <FINGERPRINT>` |                                    | the Host identity to pin on a first contact with a remote that has none             |
+| Flag                                 | Environment                           | What it sets                                                                        |
+| ------------------------------------ | ------------------------------------- | ----------------------------------------------------------------------------------- |
+| `-o, --output <OUTPUT>`              |                                       | `terminal` (default), `json` or `yaml`                                              |
+| `-v, --verbose`                      |                                       | narrates what is being done, on stderr                                              |
+| `-w, --workdir <DIR>`                |                                       | the directory relative paths are resolved against; `.` by default                   |
+| `--config <FILE>`                    | `PERMGUARD_CONFIG`                    | the configuration file, instead of `~/.permguard/cli/config.yml`                    |
+| `--control-endpoint <URL>`           | `PERMGUARD_CONTROL_PLANE_ENDPOINT`    | where the Control Plane is reached                                                  |
+| `--data-endpoint <URL>`              | `PERMGUARD_DATA_PLANE_ENDPOINT`       | where the Data Plane is reached                                                     |
+| `--host-endpoint <URL>`              | `PERMGUARD_HOST_ENDPOINT`             | where the Host listener is reached                                                  |
+| `--volume <DIR>`                     |                                       | a Server Host's volume, its `working_dir`, for the offline commands: server stopped |
+| `--token-file <FILE>`                | `PERMGUARD_TOKEN_FILE`                | a bearer token file, readable by its owner only, sent over verified TLS only        |
+| `--access-key <KEY>`                 | `PERMGUARD_ACCESS_KEY`                | the access key the CLI obtains its tokens with                                      |
+| `--secret-key-file <FILE>`           | `PERMGUARD_SECRET_KEY_FILE`           | the file holding that key's secret key, readable by its owner only                  |
+| `--authority-endpoint <URL>`         | `PERMGUARD_AUTHORITY_ENDPOINT`        | where the Authority Plane is reached, for tokens and the `authority` commands       |
+| `--authority-tls-ca-file <FILE>`     | `PERMGUARD_AUTHORITY_TLS_CA_FILE`     | the CA the Authority Plane is checked against, when it is not the Planes'           |
+| `--authority-tls-server-name <NAME>` | `PERMGUARD_AUTHORITY_TLS_SERVER_NAME` | the name the Authority Plane's certificate is checked against, when not its host    |
+| `--tls-ca-file <FILE>`               | `PERMGUARD_TLS_CA_FILE`               | the CA an endpoint's certificate is checked against (PEM)                           |
+| `--tls-cert-file <FILE>`             | `PERMGUARD_TLS_CERT_FILE`             | the client certificate, for an endpoint that asks for mutual TLS (PEM)              |
+| `--tls-key-file <FILE>`              | `PERMGUARD_TLS_KEY_FILE`              | the private key of that certificate (PEM)                                           |
+| `--tls-server-name <NAME>`           | `PERMGUARD_TLS_SERVER_NAME`           | the name the certificate is checked against, when it is not the endpoint's host     |
+| `--tls-skip-verify`                  | `PERMGUARD_TLS_SKIP_VERIFY`           | accepts any server certificate: insecure, for development only                      |
+| `-V, --version`                      |                                       | prints the CLI's version and build                                                  |
+| `--accept-identity <FINGERPRINT>`    |                                       | the Host identity to pin on a first contact with a remote that has none             |
 
 A relative path to a TLS file or a token file is resolved against `--workdir` when a flag or a variable gives it, and against the file's own directory when the configuration file does.
+
+A commit `apply` makes names its author: `PERMGUARD_AUTHOR` when it is set, otherwise the login name, `USER` on Linux and macOS and `USERNAME` on Windows.
 
 ## Targets
 
@@ -93,7 +96,7 @@ A command authenticates in one of two ways:
 | a bearer token file | `--token-file`, or `auth.token_file`                             | sends the token as it is; the file is readable by its owner only                           |
 | an access key       | `--secret-key-file` (and `--access-key`), `--authority-endpoint` | obtains a token at the Authority Plane, keeps it, and sends it when no token file is given |
 
-A kept token lives under `~/.permguard/cli/tokens/`, in a file only its owner reads, and is reused until a minute before it expires.
+A kept token lives under `~/.permguard/cli/tokens/`, in a file only its owner reads, and is reused until a minute before it expires, or until half its lifetime is left when it lives less than two minutes.
 `auth.client.scope` (`PERMGUARD_CLIENT_SCOPE`) narrows the operations the token asks for; unset, it asks for all of the account's.
 `permguard authority token forget` drops the kept token, and `permguard authority token revoke` revokes it on every Plane: see [Authority](./authority#tokens).
 
@@ -130,23 +133,24 @@ permguard config show -o json | jq '.settings[].origin'
 
 These are the keys the file holds:
 
-| Key                              | Environment                               | Default                 | What it is                                                          |
-| -------------------------------- | ----------------------------------------- | ----------------------- | ------------------------------------------------------------------- |
-| `control-plane.endpoint`         | `PERMGUARD_CONTROL_PLANE_ENDPOINT`        | `http://127.0.0.1:6443` | where the Control Plane is reached                                  |
-| `data-plane.endpoint`            | `PERMGUARD_DATA_PLANE_ENDPOINT`           | `http://127.0.0.1:7443` | where the Data Plane is reached                                     |
-| `host.endpoint`                  | `PERMGUARD_HOST_ENDPOINT`                 |                         | where the Host listener is reached                                  |
-| `tls.ca_file`                    | `PERMGUARD_TLS_CA_FILE`                   |                         | the CA an endpoint's certificate is checked against (PEM)           |
-| `tls.cert_file`                  | `PERMGUARD_TLS_CERT_FILE`                 |                         | the operator's client certificate, for mutual TLS (PEM)             |
-| `tls.key_file`                   | `PERMGUARD_TLS_KEY_FILE`                  |                         | the private key of that certificate (PEM)                           |
-| `tls.key_ref`                    | `PERMGUARD_TLS_KEY_REF`                   |                         | that key by reference instead: `env:NAME` or `file:PATH`            |
-| `tls.server_name`                | `PERMGUARD_TLS_SERVER_NAME`               |                         | the name a certificate is checked against, when not its host        |
-| `workspace.one_policy_per_file`  | `PERMGUARD_WORKSPACE_ONE_POLICY_PER_FILE` | `false`                 | whether `validate` refuses a file holding more than one policy      |
-| `auth.token_file`                | `PERMGUARD_TOKEN_FILE`                    |                         | the operator's bearer token file, readable by its owner only        |
-| `auth.client.access_key`         | `PERMGUARD_ACCESS_KEY`                    |                         | the access key the CLI obtains its tokens with                      |
-| `auth.client.secret_file`        | `PERMGUARD_SECRET_KEY_FILE`               |                         | the file holding that key's secret key, readable by its owner only  |
-| `auth.client.authority_endpoint` | `PERMGUARD_AUTHORITY_ENDPOINT`            |                         | where the Authority Plane is reached: `https://` or `grpcs://`      |
-| `auth.client.tls_ca_file`        | `PERMGUARD_AUTHORITY_TLS_CA_FILE`         |                         | the CA the Authority Plane is checked against, when not the Planes' |
-| `auth.client.scope`              | `PERMGUARD_CLIENT_SCOPE`                  |                         | the operations a token asks for, narrowing the account's            |
+| Key                              | Environment                               | Default                 | What it is                                                                       |
+| -------------------------------- | ----------------------------------------- | ----------------------- | -------------------------------------------------------------------------------- |
+| `control-plane.endpoint`         | `PERMGUARD_CONTROL_PLANE_ENDPOINT`        | `http://127.0.0.1:6443` | where the Control Plane is reached                                               |
+| `data-plane.endpoint`            | `PERMGUARD_DATA_PLANE_ENDPOINT`           | `http://127.0.0.1:7443` | where the Data Plane is reached                                                  |
+| `host.endpoint`                  | `PERMGUARD_HOST_ENDPOINT`                 |                         | where the Host listener is reached                                               |
+| `tls.ca_file`                    | `PERMGUARD_TLS_CA_FILE`                   |                         | the CA an endpoint's certificate is checked against (PEM)                        |
+| `tls.cert_file`                  | `PERMGUARD_TLS_CERT_FILE`                 |                         | the operator's client certificate, for mutual TLS (PEM)                          |
+| `tls.key_file`                   | `PERMGUARD_TLS_KEY_FILE`                  |                         | the private key of that certificate (PEM)                                        |
+| `tls.key_ref`                    | `PERMGUARD_TLS_KEY_REF`                   |                         | that key by reference instead: `env:NAME` or `file:PATH`                         |
+| `tls.server_name`                | `PERMGUARD_TLS_SERVER_NAME`               |                         | the name a certificate is checked against, when not its host                     |
+| `workspace.one_policy_per_file`  | `PERMGUARD_WORKSPACE_ONE_POLICY_PER_FILE` | `false`                 | whether `validate` refuses a file holding more than one policy                   |
+| `auth.token_file`                | `PERMGUARD_TOKEN_FILE`                    |                         | the operator's bearer token file, readable by its owner only                     |
+| `auth.client.access_key`         | `PERMGUARD_ACCESS_KEY`                    |                         | the access key the CLI obtains its tokens with                                   |
+| `auth.client.secret_file`        | `PERMGUARD_SECRET_KEY_FILE`               |                         | the file holding that key's secret key, readable by its owner only               |
+| `auth.client.authority_endpoint` | `PERMGUARD_AUTHORITY_ENDPOINT`            |                         | where the Authority Plane is reached: `https://` or `grpcs://`                   |
+| `auth.client.tls_ca_file`        | `PERMGUARD_AUTHORITY_TLS_CA_FILE`         |                         | the CA the Authority Plane is checked against, when not the Planes'              |
+| `auth.client.tls_server_name`    | `PERMGUARD_AUTHORITY_TLS_SERVER_NAME`     |                         | the name the Authority Plane's certificate is checked against, when not its host |
+| `auth.client.scope`              | `PERMGUARD_CLIENT_SCOPE`                  |                         | the operations a token asks for, narrowing the account's                         |
 
 ## Output
 
@@ -170,11 +174,14 @@ A refusal for authentication or authorization, `unauthenticated` or `forbidden`,
 |    1 | `inspect` only: no Plane answered                                                                                 |
 |    2 | the command ran and its subject did not pass: a failed test, a verification that does not hold, a Plane not ready |
 |   64 | usage: the command line, or something it named, is wrong                                                          |
+|   65 | data error: a local object damaged at rest, or a ledger file this platform cannot hold                            |
 |   69 | unavailable: the target did not answer, or refused for now; retrying later is reasonable                          |
 |   70 | internal: the command failed for a reason of its own                                                              |
 
 `--help` and `--version` exit 0; a command line the parser refuses exits 64.
 `backup verify` exits 2 when a snapshot is only `crash_consistent`, and `inspect` exits 2 when a Plane answered but is not ready.
+`objects list`, `objects prune` and `objects cat` exit 65 with `object_corrupt` when the workspace holds an object damaged at rest.
+`clone`, `checkout` and `pull` on Windows exit 65 with `name_unportable` when the ledger holds a file whose name Windows reserves for a device, such as `lpt9.cedar`: nothing is written, and the policy's alias is renamed from a Linux or macOS checkout.
 
 <nav class="pgx-pager" aria-label="Documentation pages">
   <a class="pgx-pager__previous" href="../command-line"><span>Previous</span><strong><b aria-hidden="true">←</b> Command Line</strong></a>

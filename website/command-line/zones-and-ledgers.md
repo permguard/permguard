@@ -119,6 +119,9 @@ permguard zones import delivery.export --as evidence \
 
 `permguard host keys bundle export` writes a bundle in the shape `--bundle` reads; see [Server Operations](./operations#host-keys).
 
+A re-home stopped before its ledgers were filled, by a crash or a refusal, is resumed by the same import run again: a ledger it created and did not fill is filled, and one it filled keeps its name taken.
+Until then `ledgers list` and `ledgers get` mark such a ledger `import incomplete`, `"import_incomplete": true` under `-o json`, and it serves no pull and takes no push: each is refused `import_incomplete`.
+
 A re-homed ledger keeps the source's history: check it out and it starts from the head the source's ref named, with that history in `permguard history`.
 Its first `permguard apply`, an unchanged tree included, continues that history, and the ledger serves from then on.
 

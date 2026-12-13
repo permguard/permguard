@@ -154,12 +154,70 @@ impl HostApi {
 
     /// The status document, once the caller is admitted.
     fn status_view(&self) -> StatusView {
-        let report = self.health.lifecycle().report(HOST);
+        let lifecycle = self.health.lifecycle();
+        let report = lifecycle.report(HOST);
+        // What the process serves without: the Host's own capabilities, then every Plane's and
+        // service's, which their own `/health` reports and an operator reads here (BUG-0426),
+        // then every ring whose prepublished key is held back past its window (BUG-0439), then
+        // every required task of a member past its offline grace (BUG-0437).
+        let degraded = report
+            .degraded
+            .into_iter()
+            .chain(
+                lifecycle
+                    .components()
+                    .into_iter()
+                    .filter(|component| component.name != HOST)
+                    .flat_map(|component| component.degraded),
+            )
+            .map(Into::into)
+            .chain(self.keys.rings().iter().filter_map(|ring| {
+                let held = ring.held_activation()?;
+                Some(DegradedView {
+                    capability: format!("keys.{}.activation", ring.id()),
+                    reason: format!(
+                        "a prepublished key of epoch {} is due since {} and waits for the \
+                         membership(s) {} to pin it: the active key goes on signing",
+                        held.epoch,
+                        permguard_core::time::to_rfc3339(
+                            i64::try_from(held.due_at).unwrap_or(i64::MAX)
+                        ),
+                        held.waiting.join(", ")
+                    ),
+                })
+            }))
+            // Then every required task of a membership this Host holds as a member that stands
+            // past its lease and its offline grace (BUG-0437).
+            .chain(self.offline_tasks().into_iter().map(|offline| {
+                let membership = crate::identity::record::uuid_text(&offline.membership_id);
+                let what = if offline.task_type == crate::membership::record::TaskType::PolicyMirror
+                {
+                    "what it mirrors is not served"
+                } else {
+                    "it takes no remote action"
+                };
+                DegradedView {
+                    capability: format!("membership.{membership}.{}", offline.task_id),
+                    reason: format!(
+                        "the required task `{}` ({}) of membership {membership} is offline since \
+                         {}: its coordinator has not leased it within the offline grace its lease \
+                         policy signs (`offline_grace_seconds` {}), and {what} until a session \
+                         leases it again",
+                        offline.task_id,
+                        offline.task_type.as_str(),
+                        permguard_core::time::to_rfc3339(
+                            i64::try_from(offline.grace_until).unwrap_or(i64::MAX)
+                        ),
+                        offline.offline_grace_seconds
+                    ),
+                }
+            }))
+            .collect();
         StatusView {
             live: self.health.is_live(),
             ready: self.health.is_ready(),
             state: report.state.to_owned(),
-            degraded: report.degraded.into_iter().map(Into::into).collect(),
+            degraded,
             components: report.components.into_iter().map(Into::into).collect(),
             assurance: self.assurance.clone(),
             peer_sessions: self.peer_sessions(),
@@ -214,5 +272,40 @@ mod tests {
             .status(&actor("spiffe://acme/reader"))
             .expect_err("no grant");
         assert!(matches!(refused, Refusal::Denied(_)));
+    }
+
+    /// BUG-0426: what a Plane serves without is in the Host's status, beside what the Host
+    /// serves without, and leaves it once restored.
+    #[test]
+    fn the_status_names_what_every_plane_serves_without() {
+        let api = facade("status-degraded");
+        let lifecycle = api.health.lifecycle();
+        lifecycle.enter(
+            "data",
+            permguard_core::lifecycle::Kind::Plane,
+            true,
+            permguard_core::lifecycle::Phase::Serving,
+        );
+        lifecycle.degrade("data", "mirrors:host:01a2", "past `mirrors.expire_after`");
+        lifecycle.hold_as("decisions", "decisions.recordable", "spool_full");
+
+        let status = api.status(&admin()).expect("the administrator reads it");
+        assert_eq!(
+            status.degraded,
+            vec![
+                DegradedView {
+                    capability: "decisions.recordable".to_owned(),
+                    reason: "spool_full".to_owned(),
+                },
+                DegradedView {
+                    capability: "mirrors:host:01a2".to_owned(),
+                    reason: "past `mirrors.expire_after`".to_owned(),
+                },
+            ]
+        );
+
+        lifecycle.restore("data", "mirrors:host:01a2");
+        let status = api.status(&admin()).expect("the administrator reads it");
+        assert_eq!(status.degraded.len(), 1, "{:?}", status.degraded);
     }
 }

@@ -2258,6 +2258,7 @@ fn stream_samples() -> Vec<Sample> {
         predecessor: None,
         fence: None,
         approval: None,
+        predecessor_sealed_seq: None,
     };
     let successor = RunStatement {
         run_id: [6; 16],
@@ -2268,6 +2269,7 @@ fn stream_samples() -> Vec<Sample> {
             epoch: 4,
         }),
         approval: Some([7; 32]),
+        predecessor_sealed_seq: Some(2),
         ..genesis.clone()
     };
     let state = State {
@@ -3001,6 +3003,7 @@ fn notp_samples() -> Vec<Sample> {
                     zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
                     ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
                 }],
+                after: None,
             }
             .encode()
             .expect("it encodes"),

@@ -42,8 +42,8 @@ pub const PARTITION_FAILURES: Metric = Metric::counter(
 );
 
 /// Requests that never reached a decision, by why: `malformed`,
-/// `ledger_not_served`, `ledger_empty`, `ledger_incompatible`,
-/// `ledger_damaged`, `profile_unknown`.
+/// `ledger_not_served`, `ledger_not_mirrored`, `ledger_empty`,
+/// `ledger_incompatible`, `ledger_damaged`, `profile_unknown`.
 pub const REFUSALS: Metric = Metric::counter(
     "permguard_authz_refusals_total",
     "Authorization requests refused before a decision, by reason.",

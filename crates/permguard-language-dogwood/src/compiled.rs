@@ -53,6 +53,8 @@ impl Evaluating for super::Dogwood {
             footprint,
             context,
             projections,
+            // Said and refused by the load's warning check, before this compile.
+            warnings: _,
         } = analyze(policies, artifacts)?;
 
         Ok(Box::new(CompiledDogwood {

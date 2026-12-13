@@ -46,7 +46,14 @@ pub fn report(
             outcome,
             &held,
         ) {
-            Ok(()) => health.satisfy(&requirement),
+            // What it holds still serves, and a plane in load does not wait on the rest; a plane
+            // that serves names what this round left behind (BUG-0443, BUG-0448).
+            Ok(()) => match shortfall(key, outcome) {
+                Some(reason) if health.phase().accepts_work() => {
+                    health.wait(&requirement, reason, now);
+                }
+                _ => health.satisfy(&requirement),
+            },
             Err(reason) if *required || health.phase().accepts_work() => {
                 health.wait(&requirement, reason, now);
             }
@@ -75,8 +82,10 @@ pub fn hold_unservable(
     let servable = held
         .iter()
         .filter(|mirror| {
-            store::synced_age(&mirror.path)
-                .is_some_and(|age| expire_after.is_none_or(|bound| age < bound))
+            store::diverged(&mirror.path).is_none()
+                && store::lapsed(&mirror.path).is_none()
+                && store::synced_age(&mirror.path)
+                    .is_some_and(|age| expire_after.is_none_or(|bound| age < bound))
         })
         .count();
     let reason = if ready_without_mirrors || servable > 0 || (held.is_empty() && answered_once) {
@@ -89,8 +98,9 @@ pub fn hold_unservable(
         )
     } else {
         Some(format!(
-            "every mirror this plane holds ({}) is unverified or past `mirrors.expire_after`: it \
-             can answer no request until a synchronization succeeds",
+            "every mirror this plane holds ({}) is unverified, diverged from its coordinator, \
+             past `mirrors.expire_after` or past its task's offline grace: it can answer no \
+             request until a synchronization succeeds",
             held.len()
         ))
     };
@@ -98,6 +108,40 @@ pub fn hold_unservable(
         Some(reason) => health.hold(UNSERVABLE, UNSERVABLE_CAPABILITY, reason),
         None => health.release(UNSERVABLE, UNSERVABLE_CAPABILITY),
     }
+}
+
+/// What this round left behind for the coordinator `key`, when it answered: ledgers past an
+/// incomplete listing, or ledgers that failed to mirror.
+fn shortfall(key: &str, outcome: &Outcome) -> Option<String> {
+    if outcome
+        .incomplete
+        .iter()
+        .any(|incomplete| incomplete == key)
+    {
+        return Some(
+            "its listing was not complete: the ledgers past the ones it named are not mirrored"
+                .to_owned(),
+        );
+    }
+    outcome
+        .sources
+        .iter()
+        .find(|reported| reported.url == key && reported.answered && reported.failed > 0)
+        .map(|reported| {
+            let damaged = if reported.damaged.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; damaged and refused `ledger_damaged` until a round fetches them whole: {}",
+                    reported.damaged.join(", ")
+                )
+            };
+            format!(
+                "{} of its ledgers failed to mirror this round: a ledger whose mirror is whole \
+                 serves what it last verified{damaged}",
+                reported.failed
+            )
+        })
 }
 
 /// Whether the coordinator `key` is satisfied, or why not, in the terms an operator would fix it
@@ -120,6 +164,19 @@ fn satisfied(
         .filter(|mirror| follows(&mirror.identity))
         .collect();
     let round = match this_round {
+        // Never asked: the file leaves its required task out, and the signed manifest still makes
+        // the plane wait for it (WP-7.2a, BUG-0424).
+        Some(reported) if !reported.answered && outcome.left_out.iter().any(|left| left == key) => {
+            "its required `policy.mirror` task is left out by `mirrors.tasks`, so no round asks \
+             it, and a required task is awaited whatever the file follows: follow it again, or \
+             end its membership"
+                .to_owned()
+        }
+        Some(super::round::SourceOutcome {
+            answered: false,
+            refused: Some(refusal),
+            ..
+        }) => format!("the coordinator refused the round ({refusal})"),
         Some(reported) if !reported.answered => "the coordinator did not answer".to_owned(),
         Some(reported) => format!(
             "{} of its ledgers failed to mirror this round",
@@ -134,6 +191,20 @@ fn satisfied(
     }
     let mut fresh = 0;
     for mirror in &matching {
+        // A mirror its coordinator's history no longer continues is not served (BUG-0445).
+        if let Some(reason) = store::diverged(&mirror.path) {
+            return Err(format!(
+                "{round}, and the mirror {} diverged from its coordinator: {reason}",
+                mirror.log_id()
+            ));
+        }
+        // Nor one past the offline grace its coordinator signed (BUG-0437).
+        if let Some(reason) = store::lapsed(&mirror.path) {
+            return Err(format!(
+                "{round}, and the mirror {} is not served: {reason}",
+                mirror.log_id()
+            ));
+        }
         match store::synced_age(&mirror.path) {
             None => {
                 return Err(format!(
@@ -203,7 +274,9 @@ mod tests {
                     |(authority, _, answered)| super::super::round::SourceOutcome {
                         url: key(authority),
                         answered: *answered,
+                        refused: None,
                         failed: 0,
+                        damaged: Vec::new(),
                     },
                 )
                 .collect(),
@@ -244,6 +317,86 @@ mod tests {
         }
     }
 
+    /// BUG-0437: a round marks the mirrors of a task past its offline grace, which then serve no
+    /// request and satisfy no coordinator, and clears the mark once the task is leased again.
+    #[test]
+    fn a_mirror_past_its_tasks_offline_grace_serves_nothing_until_leased_again() {
+        let (health, plane) = plane_in_load();
+        health
+            .lifecycle()
+            .advance(permguard_core::lifecycle::HOST, Phase::Serving);
+        let root = scratch("lapsed");
+        mirror(&root, CP, "acme", Some(SystemTime::now()));
+        let path = store::mirrors(&root).remove(0).path;
+        let lapsed = permguard_host::composition::LapsedTask {
+            membership_id: [0; 16],
+            task_id: "local".to_owned(),
+            since: 1_700_000_000,
+        };
+
+        super::super::round::mark_lapsed(&root, std::slice::from_ref(&lapsed));
+        let reason = store::lapsed(&path).expect("marked");
+        assert!(reason.contains("offline grace"), "{reason}");
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(health.lifecycle().holds().contains_key(UNSERVABLE));
+        let refused = satisfied(
+            &key(CP),
+            |_| true,
+            None,
+            &round(&[(CP, true, false)]),
+            &store::mirrors(&root),
+        )
+        .expect_err("a lapsed mirror satisfies nothing");
+        assert!(refused.contains("offline grace"), "{refused}");
+
+        super::super::round::mark_lapsed(&root, &[]);
+        assert_eq!(store::lapsed(&path), None);
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(!health.lifecycle().holds().contains_key(UNSERVABLE));
+    }
+
+    /// BUG-0424: a coordinator whose required task `mirrors.tasks` leaves out is awaited all the
+    /// same, and the plane says that is why, not that the coordinator did not answer.
+    /// BUG-0431: a damaged mirror is named as refused, not counted among those that serve what
+    /// they last verified.
+    #[test]
+    fn a_damaged_mirror_is_named_as_refused_in_what_the_round_left_behind() {
+        let mut outcome = round(&[(CP, true, true)]);
+        outcome.sources[0].failed = 2;
+        outcome.sources[0].damaged = vec!["acme/main".to_owned()];
+        let reason = super::shortfall(&key(CP), &outcome).expect("left behind");
+        assert!(reason.starts_with("2 of its ledgers failed"), "{reason}");
+        assert!(
+            reason
+                .ends_with("refused `ledger_damaged` until a round fetches them whole: acme/main"),
+            "{reason}"
+        );
+        outcome.sources[0].damaged.clear();
+        let reason = super::shortfall(&key(CP), &outcome).expect("left behind");
+        assert!(!reason.contains("ledger_damaged"), "{reason}");
+    }
+
+    #[test]
+    fn a_required_task_left_out_is_named_as_what_the_plane_waits_for() {
+        let root = scratch("left-out");
+        let (health, plane) = plane_in_load();
+        let mut outcome = round(&[(CP, true, true), (OTHER, true, false)]);
+        outcome.left_out.push(key(OTHER));
+        report(
+            &plane,
+            &root,
+            Some(Duration::from_secs(600)),
+            &outcome,
+            SystemTime::now(),
+        );
+        health.lifecycle().settle("data");
+        let data = health.lifecycle().component("data").expect("listed");
+        assert_eq!(data.state.as_str(), "load");
+        let reason = data.reason.unwrap_or_default();
+        assert!(reason.contains("left out by `mirrors.tasks`"), "{reason}");
+        assert!(!reason.contains("did not answer"), "{reason}");
+    }
+
     #[test]
     fn f13_the_coordinator_down_and_no_checkpoint_keeps_the_plane_in_load() {
         let root = scratch("down-empty");
@@ -271,6 +424,33 @@ mod tests {
             health.is_live(),
             "a remote dependency never touches liveness"
         );
+    }
+
+    /// BUG-0434, BUG-0435: a coordinator that answered and refused the round is named as
+    /// refusing it, with its refusal, not as one that did not answer.
+    #[test]
+    fn a_coordinator_that_refused_the_round_is_named_as_refusing_it() {
+        let root = scratch("refused-empty");
+        let (health, plane) = plane_in_load();
+        let mut outcome = round(&[(CP, true, true)]);
+        outcome.sources[0].answered = false;
+        outcome.sources[0].refused = Some("rate_limited".to_owned());
+        report(
+            &plane,
+            &root,
+            Some(Duration::from_secs(600)),
+            &outcome,
+            SystemTime::now(),
+        );
+        health.lifecycle().settle("data");
+        let data = health.lifecycle().component("data").expect("listed");
+        assert_eq!(data.state.as_str(), "load");
+        let reason = data.reason.unwrap_or_default();
+        assert!(
+            reason.starts_with("the coordinator refused the round (rate_limited)"),
+            "{reason}"
+        );
+        assert!(!reason.contains("did not answer"), "{reason}");
     }
 
     #[test]
@@ -533,5 +713,116 @@ mod tests {
         );
         hold_unservable(&plane, &root, bound, true, false);
         assert!(!held(&health));
+    }
+
+    /// BUG-0448: a coordinator whose listing stayed incomplete is named degraded on a serving
+    /// plane, and never awaited by one in load; a complete listing clears it.
+    #[test]
+    fn an_incomplete_listing_is_named_once_the_plane_serves() {
+        let root = scratch("incomplete");
+        mirror(&root, CP, "acme", Some(SystemTime::now()));
+        let (health, plane) = plane_in_load();
+        let mut cut = round(&[(CP, true, true)]);
+        cut.incomplete = vec![key(CP)];
+        report(&plane, &root, None, &cut, SystemTime::now());
+        assert!(
+            health.lifecycle().awaiting("data").is_empty(),
+            "load waits on no listing"
+        );
+        health.lifecycle().settle("data");
+        health.set_ready(true);
+        report(&plane, &root, None, &cut, SystemTime::now());
+        let data = health.lifecycle().component("data").expect("listed");
+        assert_eq!(data.degraded.len(), 1, "{:?}", data.degraded);
+        assert!(
+            data.degraded[0].reason.contains("listing was not complete"),
+            "{}",
+            data.degraded[0].reason
+        );
+        report(
+            &plane,
+            &root,
+            None,
+            &round(&[(CP, true, true)]),
+            SystemTime::now(),
+        );
+        assert!(
+            health
+                .lifecycle()
+                .component("data")
+                .expect("listed")
+                .degraded
+                .is_empty()
+        );
+    }
+
+    /// BUG-0445: a fresh mirror diverged from its coordinator is not served. The coordinator
+    /// answered and its round failed: a serving plane names it degraded with the refusal, and a
+    /// plane whose only mirror diverged holds its readiness.
+    #[test]
+    fn a_diverged_mirror_degrades_its_coordinator_and_serves_nothing() {
+        let root = scratch("diverged");
+        mirror(&root, CP, "acme", Some(SystemTime::now()));
+        let (health, plane) = plane_in_load();
+        health.lifecycle().settle("data");
+        health
+            .lifecycle()
+            .advance(permguard_core::lifecycle::HOST, Phase::Serving);
+        health.set_ready(true);
+        let mut failed = round(&[(CP, true, true)]);
+        failed.sources[0].failed = 1;
+        report(&plane, &root, None, &failed, SystemTime::now());
+        let degraded = |health: &Health| {
+            health
+                .lifecycle()
+                .component("data")
+                .expect("listed")
+                .degraded
+        };
+        // BUG-0443: a ledger that failed to mirror is named, the fresh mirror still served.
+        let named = degraded(&health);
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert!(
+            named[0]
+                .reason
+                .contains("1 of its ledgers failed to mirror"),
+            "{}",
+            named[0].reason
+        );
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(!health.lifecycle().holds().contains_key(UNSERVABLE));
+
+        let path = root.join(CP).join("acme-id").join("main-id");
+        store::mark_diverged(
+            &path,
+            "equivocation: the server presented a different head for counter 2",
+        )
+        .expect("marked");
+        report(&plane, &root, None, &failed, SystemTime::now());
+        let named = degraded(&health);
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0].capability, format!("mirrors:{}", key(CP)));
+        assert!(
+            named[0]
+                .reason
+                .contains("diverged from its coordinator: equivocation"),
+            "{}",
+            named[0].reason
+        );
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(health.lifecycle().holds().contains_key(UNSERVABLE));
+        assert!(!health.is_ready());
+
+        store::clear_diverged(&path);
+        report(
+            &plane,
+            &root,
+            None,
+            &round(&[(CP, true, true)]),
+            SystemTime::now(),
+        );
+        hold_unservable(&plane, &root, None, true, false);
+        assert!(degraded(&health).is_empty());
+        assert!(health.is_ready());
     }
 }

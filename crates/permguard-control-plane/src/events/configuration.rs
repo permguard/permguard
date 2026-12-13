@@ -142,11 +142,12 @@ pub struct Offsets {
     pub editable: bool,
 }
 
-/// The document for a plane reached at `base`.
+/// The document for a plane reached at `base`, whose tails wait at most `max_wait_ms`.
 pub fn document(
     base: &str,
     store: &str,
     event_types: &[&str],
+    max_wait_ms: u64,
     header: permguard_core::stages::Header,
 ) -> Document {
     let base = base.trim_end_matches('/');
@@ -175,7 +176,7 @@ pub fn document(
             max_records: permguard_stream::window::MAX_RECORDS as u64,
             max_bytes: permguard_stream::window::MAX_BYTES,
             max_examined: permguard_stream::window::MAX_EXAMINED as u64,
-            max_wait_ms: crate::arrivals::Arrivals::max_wait_ms(),
+            max_wait_ms,
         },
     }
 }
@@ -198,6 +199,7 @@ mod tests {
             base,
             "test-store",
             &[permguard_languages::event::EVENT_TYPE],
+            crate::arrivals::Arrivals::default().max_wait_ms(),
             permguard_core::stages::Describer::detached("control-plane")
                 .header(permguard_core::domains::interface::EVENTS_NATIVE_V1ALPHA1)
                 .expect("served"),

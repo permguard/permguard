@@ -1210,15 +1210,28 @@ impl<C: RecordCodec> super::retention::Prunable for Consumer<C> {
         // One run that fails does not stop the others, nor their records (after the review).
         let mut pruned = Vec::new();
         for (key, run) in self.runs()? {
-            match self.prune_run(&key, run, now, Some(audit)) {
-                Ok(done) => pruned.push(done),
-                Err(error) => tracing::error!(
-                    event.name = "host.stream.prune_failed",
-                    component = "host",
-                    stream = %prune::pruned_name(&key, &run),
-                    error = %error,
-                    "a stream's garbage collection pass failed; the others go on"
-                ),
+            // Step after bounded step, as a producer's, until one deletes less than the bound
+            // (BUG-0412).
+            loop {
+                match self.prune_run(&key, run, now, Some(audit)) {
+                    Ok(done) => {
+                        let full = super::retention::filled_the_bound(std::slice::from_ref(&done));
+                        pruned.push(done);
+                        if !full {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            event.name = "host.stream.prune_failed",
+                            component = "host",
+                            stream = %prune::pruned_name(&key, &run),
+                            error = %error,
+                            "a stream's garbage collection pass failed; the others go on"
+                        );
+                        break;
+                    }
+                }
             }
         }
         Ok(Some(pruned))

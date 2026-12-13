@@ -231,6 +231,18 @@ impl Store {
             &binding.key_set_digest,
             true,
         ) {
+            // The pinned set, bound again under the member's identity: after its identity rotated,
+            // or its binding was renewed (BUG-0442). The keys are the pinned ones, so nothing
+            // retires and no stream cuts over: the pin takes the new binding in place.
+            crate::keys::ring::Continuity::Retry if statement.binding != pin.binding => {
+                let mut next = self.check_successor(coordinator, id, Status::Active, None, now)?;
+                for held in &mut next.ring_pins {
+                    if held.owner == Role::Member && held.ring == statement.ring && !held.retiring {
+                        held.binding = statement.binding.clone();
+                    }
+                }
+                return Ok(Repin::Successor(Box::new(next)));
+            }
             crate::keys::ring::Continuity::Retry => return Ok(Repin::Retry),
             crate::keys::ring::Continuity::Rollback => {
                 return Err(MembershipError::NotSuccessor(format!(
@@ -727,10 +739,11 @@ impl super::service::Coordinating {
         Ok(true)
     }
 
-    /// Revises every active membership this Host coordinates whose pins lag its own rings: a
-    /// successor re-pins them as they are (WP-4.5, the reverse direction). Answers how many. One
-    /// membership that cannot be revised holds no other back: every one is tried, and the first
-    /// refusal is answered once the pass is over.
+    /// Revises every active membership this Host coordinates whose pins lag its own rings, or
+    /// fix a binding its rings have since issued again: a successor re-pins them as they are
+    /// (WP-4.5, the reverse direction; BUG-0442). Answers how many. One membership that cannot be
+    /// revised holds no other back: every one is tried, and the first refusal is answered once
+    /// the pass is over.
     pub fn revise_coordinated(&self) -> Result<usize, MembershipError> {
         let coordinator = self.coordinator();
         let now = self.time.now_secs();
@@ -745,9 +758,12 @@ impl super::service::Coordinating {
                 .iter()
                 .filter(|pin| pin.owner == Role::Coordinator)
                 .any(|pin| {
-                    coordinator
-                        .statement(&pin.ring)
-                        .is_ok_and(|statement| statement.epoch > pin.epoch)
+                    // A later epoch, or the pinned set bound again under the identity that
+                    // signs now, which the member verifies this Host's answers with (BUG-0442).
+                    coordinator.statement(&pin.ring).is_ok_and(|statement| {
+                        statement.epoch > pin.epoch
+                            || (statement.epoch == pin.epoch && statement.binding != pin.binding)
+                    })
                 });
             if !lags {
                 continue;
@@ -797,30 +813,36 @@ pub struct PinGate {
 }
 
 impl crate::keys::ring::ActivationGate for PinGate {
-    fn may_activate(&self, ring: &str, epoch: u64) -> bool {
-        self.store.memberships().iter().all(|(id, held)| {
-            let Some((manifest, ..)) = &held.manifest else {
-                return true;
-            };
-            if held.status != Status::Active {
-                return true;
-            }
-            let Some(pin) = current(manifest, held.role, ring) else {
-                return true;
-            };
-            match held.role {
-                Role::Member => pin.epoch >= epoch,
-                Role::Coordinator => {
-                    pin.epoch >= epoch
-                        && self
-                            .store
-                            .delivered(id)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|delivered| delivered.epoch >= manifest.epoch)
+    fn waiting_for(&self, ring: &str, epoch: u64) -> Vec<String> {
+        self.store
+            .memberships()
+            .iter()
+            .filter(|(id, held)| {
+                let Some((manifest, ..)) = &held.manifest else {
+                    return false;
+                };
+                if held.status != Status::Active {
+                    return false;
                 }
-            }
-        })
+                let Some(pin) = current(manifest, held.role, ring) else {
+                    return false;
+                };
+                let pinned = match held.role {
+                    Role::Member => pin.epoch >= epoch,
+                    Role::Coordinator => {
+                        pin.epoch >= epoch
+                            && self
+                                .store
+                                .delivered(id)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|delivered| delivered.epoch >= manifest.epoch)
+                    }
+                };
+                !pinned
+            })
+            .map(|(id, _)| crate::identity::record::uuid_text(id))
+            .collect()
     }
 }
 

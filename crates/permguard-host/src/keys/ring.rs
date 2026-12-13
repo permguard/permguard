@@ -235,8 +235,20 @@ impl Binder for crate::identity::Identity {
 /// What a ring asks before a prepublished key takes over from the active one (WP-4.5, owner
 /// decision): every peer that verifies the ring holds the pin of its epoch.
 pub trait ActivationGate: Send + Sync {
-    /// Whether `ring`, at `epoch`, may activate its prepublished key now.
-    fn may_activate(&self, ring: &str, epoch: u64) -> bool;
+    /// The memberships, as UUID text, that do not hold the pin of `ring` at `epoch` yet: what
+    /// holds its prepublished key back. None, and the key may take over now (BUG-0439).
+    fn waiting_for(&self, ring: &str, epoch: u64) -> Vec<String>;
+}
+
+/// A prepublished key past its window that the [`ActivationGate`] holds back (BUG-0439).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldActivation {
+    /// The ring's epoch, whose pin the memberships do not hold yet.
+    pub epoch: u64,
+    /// When the key fell due, in Unix seconds.
+    pub due_at: u64,
+    /// The memberships it waits for, as UUID text.
+    pub waiting: Vec<String>,
 }
 
 /// What holds a ring's background maintenance: a backup barrier, during which no key is published,
@@ -800,11 +812,15 @@ impl Ring {
         time: Arc<TimeGuard>,
     ) -> Result<Self, RingError> {
         let mut state = Materialized::default();
+        let mut last_bound = None;
         for item in store.entries()? {
             let entry = Entry::decode(item)?;
             state
                 .apply(ring, &entry)
                 .map_err(|detail| RingError::Corrupt(format!("{}: {detail}", ring)))?;
+            if entry.kind == Kind::Bound {
+                last_bound = Some(entry.seq);
+            }
         }
         if let Some(held) = state.suite
             && held != suite
@@ -814,7 +830,7 @@ impl Ring {
                  transition is explicit, and this build makes none"
             )));
         }
-        let binding = binding_of(store.as_ref(), ring)?;
+        let binding = binding_of(store.as_ref(), ring, last_bound)?;
         let opened = Self {
             id: ring,
             suite,
@@ -875,6 +891,12 @@ impl Ring {
     /// revocations, read from its journal (WP-3.7: what an audit export verifies offline with).
     pub fn export_document(&self) -> Result<String, RingError> {
         export_of(self.store.as_ref(), self.id)
+    }
+
+    /// How long a key is published before it signs: when a prepublished key falls due to take
+    /// over, counted from its prepublication (BUG-0439).
+    pub fn publish_ahead(&self) -> Duration {
+        self.policy.publish_ahead
     }
 
     /// The ring epoch: `0` before its first key.
@@ -953,13 +975,17 @@ impl Ring {
     /// by a write the store refused takes transitions again: it now reads what the store holds.
     fn reload(&self) -> Result<(), RingError> {
         let mut state = Materialized::default();
+        let mut last_bound = None;
         for item in self.store.entries()? {
             let entry = Entry::decode(item)?;
             state
                 .apply(self.id, &entry)
                 .map_err(|detail| RingError::Corrupt(format!("{}: {detail}", self.id)))?;
+            if entry.kind == Kind::Bound {
+                last_bound = Some(entry.seq);
+            }
         }
-        let binding = binding_of(self.store.as_ref(), self.id)?;
+        let binding = binding_of(self.store.as_ref(), self.id, last_bound)?;
         *self.write() = state;
         *self.binding.write().unwrap_or_else(PoisonError::into_inner) = binding;
         self.stopped.store(false, Ordering::SeqCst);
@@ -1277,6 +1303,32 @@ impl Ring {
     /// `publish_ahead` takes over and its predecessor's private half is destroyed; a successor is
     /// prepublished `publish_ahead` before the active key's turn ends; a retired key past
     /// `retain` is archived; the binding is issued for a new epoch and before it ends.
+    /// The prepublished key past its window the gate holds back, when one is (BUG-0439): what
+    /// the Host reports as a degraded capability until every membership pins its epoch.
+    pub fn held_activation(&self) -> Option<HeldActivation> {
+        let gate = self
+            .gate
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let now = self.time.now_secs();
+        let (epoch, due_at) = {
+            let state = self.read();
+            state.active()?;
+            let due_at = state
+                .prepublished()?
+                .prepublished_at
+                .saturating_add(self.policy.publish_ahead.as_secs());
+            (due_at <= now).then_some((state.epoch, due_at))?
+        };
+        let waiting = gate.waiting_for(self.id, epoch);
+        (!waiting.is_empty()).then_some(HeldActivation {
+            epoch,
+            due_at,
+            waiting,
+        })
+    }
+
     pub fn maintain_now(&self) -> Result<Maintenance, RingError> {
         let _serial = self.writing()?;
         let now = self.time.now_secs();
@@ -1335,22 +1387,26 @@ impl Ring {
                 break;
             };
             // A key takes over only once every peer holds the pin of this epoch (WP-4.5); until
-            // then the active key goes on signing.
+            // then the active key goes on signing, and the memberships it waits for are named
+            // (BUG-0439).
             if active.is_some()
                 && let Some(gate) = self
                     .gate
                     .read()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone()
-                && !gate.may_activate(self.id, self.read().epoch)
             {
-                tracing::info!(
-                    event.name = "host.keys.activation_held",
-                    component = "host",
-                    ring = self.id,
-                    "a prepublished key waits for every peer to hold its pin"
-                );
-                break;
+                let waiting = gate.waiting_for(self.id, self.read().epoch);
+                if !waiting.is_empty() {
+                    tracing::info!(
+                        event.name = "host.keys.activation_held",
+                        component = "host",
+                        ring = self.id,
+                        memberships = waiting.join(", ").as_str(),
+                        "a prepublished key waits for every peer to hold its pin"
+                    );
+                    break;
+                }
             }
             let activated = match &active {
                 Some(active) => {
@@ -1532,10 +1588,14 @@ impl Ring {
     /// binding counts only once its `bound` entry is in the journal's prefix, so every page of a
     /// frontier carries the same ones.
     pub fn kept_bindings(&self, history: &History) -> Result<Vec<(u64, Vec<u8>)>, RingError> {
-        let mut kept = Vec::new();
+        let mut kept: Vec<(u64, Vec<u8>)> = Vec::new();
         for (seq, epoch) in &history.bound {
             if let Some(bytes) = self.store.kept_binding(*seq)? {
-                kept.push((*epoch, bytes));
+                // The same binding journaled twice, as a crash before BUG-0388's fix could leave
+                // it, is one item: a bundle never carries the same bytes twice.
+                if !kept.iter().any(|(_, held)| *held == bytes) {
+                    kept.push((*epoch, bytes));
+                }
             }
         }
         Ok(kept)
@@ -1831,9 +1891,25 @@ impl permguard_core::KeyManager for Ring {
     }
 }
 
-/// The binding `store` keeps for `ring`, with its bytes, when it holds one of this ring.
-fn binding_of(store: &dyn RingStore, ring: &str) -> Result<Option<(Binding, Vec<u8>)>, RingError> {
-    Ok(match store.binding()? {
+/// The binding `store` keeps for `ring`, with its bytes, when it holds one of this ring: the one
+/// kept for the journal's last `bound` entry, `last_bound`. The binding view is written after that
+/// entry, and a crash between the two leaves the view on the binding before, which would have the
+/// ring issue the one it holds again, a second item of the same bytes in every bundle (BUG-0388);
+/// the view counts only where no binding is kept, as before WP-3.4.
+fn binding_of(
+    store: &dyn RingStore,
+    ring: &str,
+    last_bound: Option<u64>,
+) -> Result<Option<(Binding, Vec<u8>)>, RingError> {
+    let kept = match last_bound {
+        Some(seq) => store.kept_binding(seq)?,
+        None => None,
+    };
+    let held = match kept {
+        Some(bytes) => Some(bytes),
+        None => store.binding()?,
+    };
+    Ok(match held {
         Some(bytes) => Sign1::decode(&bytes)
             .ok()
             .and_then(|sign1| Binding::decode(sign1.payload_unverified()).ok())

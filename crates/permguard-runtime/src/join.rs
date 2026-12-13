@@ -210,9 +210,16 @@ fn trust_hint(detail: &str) -> Option<&'static str> {
         );
     }
     // The coordinator closed the session's connection under it, which is how a refused client
-    // certificate often reaches this side: no alert to read, only a channel that cannot come
-    // back.
-    if detail.contains("the peer channel never reconnects") || detail.contains("broken pipe") {
+    // certificate often reaches this side: under TLS 1.3 the coordinator checks this Host's
+    // certificate after this side's handshake is done, so the refusal arrives as a channel that
+    // cannot come back, a broken pipe, or a request cancelled by the connection closing beneath it
+    // (BUG-0337), and there is no alert to read.
+    let closed_under = [
+        "the peer channel never reconnects",
+        "broken pipe",
+        "connection closed",
+    ];
+    if closed_under.iter().any(|closed| detail.contains(closed)) {
         return Some(
             "the coordinator closed the connection during the join, as it does when it does not \
              trust the authority that issued this Host's certificate: check the coordinator's \
@@ -241,6 +248,15 @@ mod trust {
         assert!(
             trust_hint("the peer channel never reconnects")
                 .is_some_and(|hint| hint.contains("the coordinator's admin.tls.client_ca"))
+        );
+        // The detail the I-49 retest logged with no hint.
+        assert!(
+            trust_hint(
+                "`unavailable`: code: 'The operation was cancelled', message: \"operation was \
+                 canceled\", source: tonic::transport::Error(Transport, hyper::Error(Canceled, \
+                 \"connection closed\"))"
+            )
+            .is_some_and(|hint| hint.contains("the coordinator's admin.tls.client_ca"))
         );
         assert_eq!(trust_hint("connection refused"), None);
     }

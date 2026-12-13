@@ -41,6 +41,71 @@ fn the_ledgers_keep_their_contract_on_postgresql_and_s3() {
     );
 }
 
+/// BUG-0452: a bucket that does not answer leaves the ledger store unavailable, not failed: a
+/// push or a pull meeting it is answered `unavailable`, which a retry later serves, as the
+/// instance's readiness already says; an object the store does hold is read again once it answers.
+#[test]
+fn a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable() {
+    use permguard_control_plane::engine::EngineError;
+    use permguard_control_plane::store::StoreError;
+
+    let test = "a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable";
+    let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
+        return;
+    };
+    // A port nothing listens on: the bucket refuses every connection.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .port();
+    let mut config =
+        permguard_s3::testing::config(test, "unanswering/", permguard_s3::Tls::Disabled)
+            .expect("the test server is named");
+    config.host = "127.0.0.1".to_owned();
+    config.port = closed;
+    config.timeout = std::time::Duration::from_secs(2);
+    let unanswering = permguard_s3::Bucket::connect(config).expect("a client");
+
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let held = PostgresLedgers::new(database.clone(), bucket)
+        .ledger("zone", "ledger")
+        .put_object(
+            &permguard_objects::object::Blob {
+                media_type: permguard_core::domains::media::POLICY_CEDAR.to_owned(),
+                data: b"permit".to_vec(),
+            }
+            .encode()
+            .expect("a blob"),
+        )
+        .expect("landed")
+        .0;
+    let store = PostgresLedgers::new(database, unanswering).ledger("zone", "ledger");
+
+    let read = store
+        .get_object(&held)
+        .expect_err("the bucket does not answer");
+    assert!(matches!(read, StoreError::Unavailable { .. }), "{read:?}");
+    assert!(matches!(
+        EngineError::from(read),
+        EngineError::StoreUnavailable { .. }
+    ));
+    let written = store
+        .put_object(
+            &permguard_objects::object::Blob {
+                media_type: permguard_core::domains::media::POLICY_CEDAR.to_owned(),
+                data: b"forbid".to_vec(),
+            }
+            .encode()
+            .expect("a blob"),
+        )
+        .expect_err("the bucket does not answer");
+    assert!(
+        matches!(written, StoreError::Unavailable { .. }),
+        "{written:?}"
+    );
+}
+
 /// The archive store passes the contract's suite, each case in a database and under a prefix
 /// of the bucket of its own; and whatever the requests of a case were answered, the bucket
 /// holds the bytes of the archives the zone keeps and no others.

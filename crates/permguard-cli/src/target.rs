@@ -196,16 +196,30 @@ const SKIP_VERIFY_ENV: &str = "PERMGUARD_TLS_SKIP_VERIFY";
 /// certificate can carry, and refused naming where it was given: the flag, the variable or the
 /// configuration file (BUG-0293). A refusal here is the operator's to fix, never a retry.
 fn server_name(globals: &Globals, store: &Store) -> Result<Option<String>, Failure> {
-    let (value, said) = match &globals.tls_server_name {
-        Some(value) => (value.clone(), "--tls-server-name".to_owned()),
-        None => match setting_value("tls.server_name", store) {
-            Some((value, crate::settings::Origin::Environment)) => {
-                (value, "PERMGUARD_TLS_SERVER_NAME".to_owned())
-            }
-            Some((value, _)) => (
+    server_name_of(
+        ("--tls-server-name", globals.tls_server_name.as_ref()),
+        "tls.server_name",
+        store,
+    )
+}
+
+/// The server name `flag` or the setting `key` gives, checked as [`server_name`] checks the
+/// planes': the Authority Plane's has its own (BUG-0494).
+pub(crate) fn server_name_of(
+    (flag, given): (&str, Option<&String>),
+    key: &str,
+    store: &Store,
+) -> Result<Option<String>, Failure> {
+    let (value, said) = match given {
+        Some(value) => (value.clone(), flag.to_owned()),
+        None => match setting_value(key, store) {
+            Some((value, crate::settings::Origin::Environment)) => (
                 value,
-                format!("`tls.server_name` in {}", store.path().display()),
+                crate::settings::setting(key)
+                    .map_or(key, |setting| setting.env)
+                    .to_owned(),
             ),
+            Some((value, _)) => (value, format!("`{key}` in {}", store.path().display())),
             None => return Ok(None),
         },
     };

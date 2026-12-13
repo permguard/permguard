@@ -58,6 +58,9 @@ pub mod catalog {
     pub const REVISION_CONFLICT: &str = "revision_conflict";
     /// A push to an archived ledger (WP-7.3b, owner decision of 2026-10-21).
     pub const LEDGER_ARCHIVED: &str = "ledger_archived";
+    /// A ref, a pull, a fetch or a push of a re-homed ledger its re-home has not filled yet: a
+    /// head its provenance names is not kept as a root (BUG-0390).
+    pub const IMPORT_INCOMPLETE: &str = "import_incomplete";
 }
 
 /// `permguard.api.pdp.native.v1`.
@@ -111,8 +114,15 @@ pub mod pdp_native {
     pub const EVALUATION_AT_CAPACITY: &str = "evaluation_at_capacity";
     pub const EVALUATION_QUARANTINED: &str = "evaluation_quarantined";
     pub const LEDGER_EXPIRED: &str = "ledger_expired";
+    /// The coordinator presented a history the mirror does not continue: a head below the one
+    /// held, another head at its counter, or one that does not descend from it (BUG-0445).
+    pub const LEDGER_DIVERGED: &str = "ledger_diverged";
     pub const LEDGER_INCOMPATIBLE: &str = "ledger_incompatible";
     pub const LEDGER_NOT_SERVED: &str = "ledger_not_served";
+    /// A ledger this plane follows and has not mirrored yet: no round verified a head of it nor
+    /// confirmed with its coordinator that it has no history (BUG-0435). Retryable, and never
+    /// `ledger_empty`, which says the ledger was mirrored and is empty.
+    pub const LEDGER_NOT_MIRRORED: &str = "ledger_not_mirrored";
 }
 
 /// `permguard.api.pdp.temporal.v1alpha1`.
@@ -335,6 +345,9 @@ pub mod client {
     pub const DECISION_EXPORT_UNREADABLE: &str = "decision_export_unreadable";
     /// An object of the local store is damaged at rest: exit 65 (BUG-0065).
     pub const OBJECT_CORRUPT: &str = "object_corrupt";
+    /// The ledger holds a file this platform cannot hold, a name Windows reserves for a device:
+    /// exit 65, and nothing is written (BUG-0427).
+    pub const NAME_UNPORTABLE: &str = "name_unportable";
     /// Another live permguard command holds the workspace's lock (BUG-0212).
     pub const WORKSPACE_LOCKED: &str = "workspace_locked";
     /// A remote pinned to no Host identity, on a run that neither asks nor names one with
@@ -349,8 +362,9 @@ pub mod client {
     pub const EVENT_EXPORT_UNREADABLE: &str = "event_export_unreadable";
     pub const EVENT_KEYS_REQUIRED: &str = "event_keys_required";
     pub const EVENTS_UNVERIFIED: &str = "events_unverified";
-    /// `host holds verify` found a hold file and the index of the holds disagreeing (BUG-0172):
-    /// the check ran and its subject did not pass, exit 2.
+    /// `host holds verify` found a hold file, the index of the holds, or the security trail that
+    /// recorded them disagreeing (BUG-0172, BUG-0365): the check ran and its subject did not pass,
+    /// exit 2.
     pub const HOLDS_UNVERIFIED: &str = "holds_unverified";
     /// A decision read with `--verify` whose chain or signatures did not hold (TC-1): the read
     /// completed and its subject did not pass, exit 2.
@@ -615,6 +629,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         catalog::CATALOG_FAILED,
         catalog::REVISION_CONFLICT,
         catalog::LEDGER_ARCHIVED,
+        catalog::IMPORT_INCOMPLETE,
         pdp_native::ZONE_REQUIRED,
         pdp_native::LEDGER_REQUIRED,
         pdp_native::PARTITION_UNKNOWN,
@@ -650,8 +665,10 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         pdp_native::EVALUATION_AT_CAPACITY,
         pdp_native::EVALUATION_QUARANTINED,
         pdp_native::LEDGER_EXPIRED,
+        pdp_native::LEDGER_DIVERGED,
         pdp_native::LEDGER_INCOMPATIBLE,
         pdp_native::LEDGER_NOT_SERVED,
+        pdp_native::LEDGER_NOT_MIRRORED,
         pdp_temporal::EVENT_REQUIRED,
         pdp_temporal::EVENT_MALFORMED,
         pdp_temporal::EVENT_NOT_CANONICAL,
@@ -828,6 +845,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         client::IDENTITY_UNPINNED,
         client::IDENTITY_MISMATCH,
         client::OBJECT_CORRUPT,
+        client::NAME_UNPORTABLE,
         client::EVENT_EXPORT_MALFORMED,
         client::EVENT_EXPORT_TRUNCATED,
         client::EVENT_EXPORT_TYPE_UNSUPPORTED,

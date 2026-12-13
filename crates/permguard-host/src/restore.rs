@@ -265,6 +265,21 @@ pub fn previous_boot(volume: &Volume) -> Result<Option<Boot>, String> {
         .transpose()
 }
 
+/// Puts back the `BOOT` a restore's run found before it opened the identity, which records the
+/// run's own: a run is not an incarnation. A refused run so leaves the plan's `BOOT`, which a run
+/// under the same plan checks again, and a start since the plan leaves its own (BUG-0402).
+pub fn put_back_boot(volume: &Volume, boot: &Boot) -> Result<(), String> {
+    let dir = volume
+        .host()
+        .subdir(crate::identity::DIRECTORY, false)
+        .map_err(|error| format!("the identity directory: {error}"))?;
+    let bytes = boot
+        .encode()
+        .map_err(|error| format!("the identity's BOOT: {error}"))?;
+    crate::storage::write::replace_bytes(&dir, crate::identity::BOOT, &bytes)
+        .map_err(|error| format!("the identity's BOOT: {error}"))
+}
+
 /// The storage fence a restore proves (WP-7.9): the volume's claim generation exceeds the one the
 /// snapshot's last start ran under, which only the recovery operator's `volume claim` raises.
 /// Answers the snapshot's `BOOT`.

@@ -194,10 +194,15 @@ pub fn provisioner(
     }))
 }
 
-/// The key rings `serve` composes on `volume`, opened as it opens them for the Host `host_id`
-/// (WP-4.1): what an offline reset signs the manifests that end its coordinated memberships with,
-/// `host.operations` first, and retires with the identity. `binder` is the identity open, absent
-/// while a reset is completed.
+/// The key rings of the Host `host_id` on `volume`, opened as `serve` opens them (WP-4.1): what an
+/// offline reset signs the manifests that end its coordinated memberships with, `host.operations`
+/// first, and retires with the identity, as a clone restore does. `binder` is the identity open,
+/// absent while a reset is completed.
+///
+/// Every ring the configuration enables and every ring the volume holds: a ring the Host signed
+/// under is retired with it whether or not `config` names it, `authority.tokens` included
+/// (BUG-0401), and a reset completed without `--server-config` retires the Planes' rings too
+/// (BUG-0360).
 pub fn rings(
     config: &Config,
     volume: &Volume,
@@ -218,10 +223,41 @@ pub fn rings(
         binder,
         recorder: None,
     };
+    use permguard_host::keys::ring::{AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST};
+    let held = |ring: &str| permguard_host::keys::ring::files::held(volume, ring);
+    // A Plane's ring the configuration does not enable, opened as its Plane opens it, under the
+    // layout it already has.
+    let open_held = |ring: &'static str| -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
+        if !held(ring) {
+            return Ok(None);
+        }
+        Ok(Some(opener.open(
+            ring,
+            permguard_host::identity::Suite::Ed25519Sha256V1,
+            crate::factories::ring_policy(config),
+            None,
+        )?))
+    };
+    let control = match crate::factories::control_signing_keys_for(config, &opener)? {
+        Some(ring) => Some(ring),
+        None => open_held(CONTROL_ATTEST)?,
+    };
+    let data = match crate::factories::data_signing_keys_for(config, &opener)? {
+        Some(ring) => Some(ring),
+        None => open_held(DATA_ATTEST)?,
+    };
+    let tokens = if held(AUTHORITY_TOKENS) {
+        Some(crate::factories::authority_tokens_keys_for(
+            config, &opener,
+        )?)
+    } else {
+        None
+    };
     Ok([
         crate::factories::key_manager_for(config, &opener)?,
-        crate::factories::control_signing_keys_for(config, &opener)?,
-        crate::factories::data_signing_keys_for(config, &opener)?,
+        control,
+        data,
+        tokens,
     ]
     .into_iter()
     .flatten()
@@ -375,5 +411,82 @@ mod tests {
             backup_policy_shortfalls(&complete, None),
             ["operations.backup.recovery_key"]
         );
+    }
+
+    /// BUG-0401, BUG-0360: every ring the volume holds is opened to be retired, whatever the
+    /// configuration enables: `authority.tokens` too, and the Planes' rings with no server
+    /// configuration.
+    #[test]
+    fn the_rings_are_every_ring_the_volume_holds() {
+        use permguard_host::keys::ring::{AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST};
+        let root = std::env::temp_dir().join(format!(
+            "pg-offline-rings-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a scratch directory");
+        let volume = Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let time = Arc::new(permguard_host::time::TimeGuard::system(
+            std::time::Duration::from_secs(30),
+        ));
+        let custodian = Arc::new(Custodian::development());
+        let bare = config(&[]);
+        let ids = |config: &Config| -> Vec<&'static str> {
+            let mut ids: Vec<_> = rings(
+                config,
+                &volume,
+                [7; 16],
+                None,
+                &custodian,
+                Arc::clone(&time),
+            )
+            .expect("the rings open")
+            .iter()
+            .map(|ring| ring.id())
+            .collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(ids(&bare), vec!["host.operations"]);
+
+        // What a server running the three Planes laid out.
+        let opener = permguard_host::keys::registry::Opener {
+            home: Box::new(permguard_host::keys::migration::VolumeHome {
+                volume: &volume,
+                profile: permguard_core::assurance::AssuranceProfile::Development,
+                time: Arc::clone(&time),
+            }),
+            host_id: [7; 16],
+            custodian: Arc::clone(&custodian),
+            time: Arc::clone(&time),
+            binder: None,
+            recorder: None,
+        };
+        for ring in [AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST] {
+            opener
+                .open(
+                    ring,
+                    permguard_host::identity::Suite::Ed25519Sha256V1,
+                    crate::factories::ring_policy(&bare),
+                    None,
+                )
+                .expect("laid out");
+        }
+        drop(opener);
+        assert_eq!(
+            ids(&bare),
+            vec![
+                AUTHORITY_TOKENS,
+                CONTROL_ATTEST,
+                DATA_ATTEST,
+                "host.operations"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

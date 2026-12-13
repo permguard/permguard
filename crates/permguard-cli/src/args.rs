@@ -311,6 +311,12 @@ pub struct Globals {
     #[arg(long, global = true, value_name = "FILE")]
     pub authority_tls_ca_file: Option<PathBuf>,
 
+    /// The name the Authority Plane's certificate is checked against, when it is not the
+    /// endpoint's host: `--tls-server-name` names the planes' and the Host's, never the Authority
+    /// Plane's [env: PERMGUARD_AUTHORITY_TLS_SERVER_NAME]
+    #[arg(long, global = true, value_name = "NAME")]
+    pub authority_tls_server_name: Option<String>,
+
     /// Certificate authority the endpoint's certificate is checked against (PEM).
     #[arg(
         long,
@@ -341,7 +347,8 @@ pub struct Globals {
     // Neither of the two below is read by clap from the environment: a variable is read where TLS
     // is, so a malformed one fails the commands that use it, naming the variable, rather than every
     // command naming a flag nobody typed (BUG-0240, BUG-0293).
-    /// Name to check the endpoint's certificate against, when it is not the endpoint's host
+    /// Name to check the endpoint's certificate against, when it is not the endpoint's host: the
+    /// planes' and the Host's endpoints; the Authority Plane's is `--authority-tls-server-name`
     /// [env: PERMGUARD_TLS_SERVER_NAME]
     #[arg(long, global = true, value_name = "NAME")]
     pub tls_server_name: Option<String>,
@@ -697,7 +704,7 @@ pub enum DecisionsAction {
     )]
     Signers {
         #[command(flatten)]
-        query: DecisionsQuery,
+        query: SignersQuery,
         /// The first offset of the range to name keys for, inclusive.
         #[arg(long, value_name = "SEQ")]
         from_seq: Option<u64>,
@@ -989,6 +996,21 @@ pub struct DecisionsQuery {
     /// Read the document exactly as asked, even inside a workspace.
     #[arg(long)]
     pub ignore_workspace: bool,
+}
+
+/// Which producer run's signers to name. A signer manifest belongs to one run, never to a ledger
+/// (BUG-0131), so `decisions signers` takes the run and nothing of `decisions list` it would not
+/// honour: an offset, a page size or a scope it ignored would answer as if it had (BUG-0378).
+#[derive(Debug, clap::Args)]
+pub struct SignersQuery {
+    /// The producer whose run to name keys for, as the records print it.
+    #[arg(long, value_name = "PDP_ID")]
+    pub pdp: Option<String>,
+
+    /// Which incarnation of that producer. Named alone, the producer's only instance the Host
+    /// listener lists is read.
+    #[arg(long, value_name = "INSTANCE", requires = "pdp")]
+    pub instance: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -2099,7 +2121,7 @@ Examples:\n  permguard host imports gaps accept --resource plane/data/zone/01a0â
         /// The ledger: `plane/data/zone/<zone id>/ledger/<ledger id>`.
         #[arg(long)]
         resource: String,
-        /// The origin Host, 32 hex digits.
+        /// The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
         #[arg(long)]
         origin: String,
         /// The origin's run, 32 hex digits.
@@ -2119,7 +2141,7 @@ pub enum KeysAction {
         after_help = "Examples:\n  permguard host keys list\n  permguard --host-endpoint grpcs://host.example:9443 host keys list -o json"
     )]
     List,
-    /// Print one ring's public keys, epoch and binding.
+    /// Print one ring's public keys, epoch and binding, and beside them where each key stands.
     #[command(
         after_help = "Examples:\n  permguard host keys show host.operations\n  permguard host keys show data.attest -o json"
     )]
@@ -2590,6 +2612,9 @@ pub enum MembersAction {
         /// A closed JSON `NarrowView` file.
         #[arg(long, value_name = "FILE")]
         narrow: Option<PathBuf>,
+        /// A closed JSON `LeasePolicy` file: the lease policy the manifest signs; the default policy without it.
+        #[arg(long, value_name = "FILE")]
+        lease_policy: Option<PathBuf>,
         /// A closed JSON `AssuranceOffer` file.
         #[arg(long, value_name = "FILE")]
         assurance_result: Option<PathBuf>,

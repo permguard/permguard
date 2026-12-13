@@ -32,6 +32,19 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     root
 }
 
+/// The frontier a sealed watermark carries, read without its MAC: what a test inspects, never what
+/// a read trusts (BUG-0490).
+fn frontier_of(watermark: &str) -> Frontier {
+    let payload = watermark
+        .strip_prefix(permguard_stream::cursor::WATERMARK_PREFIX)
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(payload, _)| payload)
+        .expect("a sealed watermark");
+    let held: serde_json::Value =
+        serde_json::from_slice(&B64.decode(payload).expect("base64")).expect("JSON");
+    serde_json::from_value(held["frontier"].clone()).expect("a frontier")
+}
+
 /// One consumer run the fake holds: its records, batched two at a time.
 struct Run {
     resource: Resource,
@@ -277,7 +290,7 @@ fn the_tenant_view_reads_every_consumer_run_of_its_ledger_in_order() {
         "each run in the order the consumer answers them"
     );
     assert!(!page.more, "read to the end");
-    let watermark = Frontier::decode(&page.high_watermark).expect("a frontier");
+    let watermark = frontier_of(&page.high_watermark);
     assert_eq!(
         watermark.covered_through(&format!("host:{}:{}", hex(&[1; 16]), hex(&[7; 16]))),
         3
@@ -646,7 +659,7 @@ fn a_lookup_past_the_examination_bound_finds_the_record_and_more_holds() {
     };
     let first = read_with(&sources, &tenant(), &filters, &keys, &Window::default()).expect("read");
     assert!(first.records.is_empty() && first.coverage.scan_bounded && first.more);
-    let bound = Frontier::decode(&first.high_watermark).expect("a frontier");
+    let bound = first.high_watermark.clone();
     let second = read_with(
         &sources,
         &tenant(),
@@ -738,7 +751,7 @@ fn an_export_reads_the_consumer_runs_to_its_bound_and_no_further() {
         },
     );
     assert_eq!(ids(&first), ["h-2-9-1", "h-2-9-2"]);
-    let bound = Frontier::decode(&first.high_watermark).expect("a frontier");
+    let bound = first.high_watermark.clone();
     {
         // The ledger moves on: a run grows, and another opens.
         let resource = Resource::ledger("data", ZONE, LEDGER);
@@ -756,11 +769,7 @@ fn an_export_reads_the_consumer_runs_to_its_bound_and_no_further() {
     let mut seen = Vec::new();
     for _ in 0..10 {
         let page = fixture.read(&tenant(), &Filters::default(), &window);
-        assert_eq!(
-            Frontier::decode(&page.high_watermark).as_ref(),
-            Some(&bound),
-            "every page echoes its bound"
-        );
+        assert_eq!(page.high_watermark, bound, "every page echoes its bound");
         seen.extend(ids(&page));
         if !page.more {
             break;
@@ -830,7 +839,7 @@ fn an_export_reads_a_run_longer_than_two_examination_bounds_to_its_end() {
         if !page.more || pages > 5 {
             break;
         }
-        window.until = Frontier::decode(&page.high_watermark);
+        window.until = Some(page.high_watermark);
         window.from = Some(page.next);
     }
     assert_eq!(
@@ -895,5 +904,100 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
                 &asked
             )
             .is_ok()
+    );
+}
+
+/// BUG-0398: an event carried into another run keeps its id and names where it was first
+/// written; the tenant view, and a lookup by id, read it there when this consumer holds that
+/// place, as the Control Plane of a Host running both Planes does, and read the copy where it does
+/// not, as a coordinator.
+#[test]
+fn a_carried_event_is_read_once_where_its_original_is_held() {
+    let fixture = Fixture::new("carried");
+    let resource = Resource::ledger("data", ZONE, LEDGER);
+    let mut copy: serde_json::Value =
+        serde_json::from_slice(&host_record(1, 7, 2, LOGIN)).expect("a record");
+    copy["seq"] = json!(1);
+    copy["stream"]["producer"]["instance"] = json!(hex(&[8; 16]));
+    copy["stream"]["producer"]["carried_from"] = json!({"instance": hex(&[7; 16]), "seq": 2});
+    fixture.held.runs.lock().unwrap().push(Run {
+        resource,
+        run: ConsumedRun {
+            producer: [1; 16],
+            run: [8; 16],
+            acked: 2,
+            oldest_retained: 1,
+        },
+        records: vec![
+            permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON"),
+            host_record(1, 8, 2, LOGIN),
+        ],
+    });
+    let instance_of = |record: &serde_json::Value| {
+        record["stream"]["producer"]["instance"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // The original held: the copy is left out, and the lookup finds the original.
+    let page = fixture.read(&tenant(), &Filters::default(), &Window::default());
+    assert_eq!(
+        ids(&page),
+        [
+            "h-2-9-1", "h-2-9-2", "h-2-9-3", "h-1-7-1", "h-1-7-2", "h-1-8-2"
+        ]
+    );
+    let found = get(&fixture.sources(), &tenant(), "h-1-7-2", &fixture.keys)
+        .expect("it reads")
+        .expect("found");
+    assert_eq!(instance_of(&found), hex(&[7; 16]));
+
+    // A coordinator, which never received the original run: the copy is read, and found.
+    fixture
+        .held
+        .runs
+        .lock()
+        .unwrap()
+        .retain(|held| held.run.run != [7; 16]);
+    let page = fixture.read(&tenant(), &Filters::default(), &Window::default());
+    assert_eq!(
+        ids(&page),
+        ["h-2-9-1", "h-2-9-2", "h-2-9-3", "h-1-7-2", "h-1-8-2"]
+    );
+    let found = get(&fixture.sources(), &tenant(), "h-1-7-2", &fixture.keys)
+        .expect("it reads")
+        .expect("found");
+    assert_eq!(instance_of(&found), hex(&[8; 16]));
+}
+
+/// BUG-0408: a copy carried before copies named their original carries nothing that proves it
+/// one, its id and body alike: the tenant view reads it beside its original, never dropping a
+/// record on a likeness.
+#[test]
+fn a_carried_event_that_names_no_original_is_read_beside_it() {
+    let fixture = Fixture::new("unnamed-copy");
+    let resource = Resource::ledger("data", ZONE, LEDGER);
+    let mut copy: serde_json::Value =
+        serde_json::from_slice(&host_record(1, 7, 2, LOGIN)).expect("a record");
+    copy["seq"] = json!(1);
+    copy["stream"]["producer"]["instance"] = json!(hex(&[8; 16]));
+    fixture.held.runs.lock().unwrap().push(Run {
+        resource,
+        run: ConsumedRun {
+            producer: [1; 16],
+            run: [8; 16],
+            acked: 1,
+            oldest_retained: 1,
+        },
+        records: vec![permguard_stream::jcs::canonicalize(&copy).expect("canonical JSON")],
+    });
+
+    let page = fixture.read(&tenant(), &Filters::default(), &Window::default());
+    assert_eq!(
+        ids(&page),
+        [
+            "h-2-9-1", "h-2-9-2", "h-2-9-3", "h-1-7-1", "h-1-7-2", "h-1-7-2"
+        ]
     );
 }

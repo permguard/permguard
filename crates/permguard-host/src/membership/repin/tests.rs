@@ -482,8 +482,12 @@ async fn the_old_set_verifies_only_below_each_streams_cutover_and_retires_once_a
 struct Fixed(std::sync::atomic::AtomicBool);
 
 impl ActivationGate for Fixed {
-    fn may_activate(&self, _ring: &str, _epoch: u64) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    fn waiting_for(&self, _ring: &str, _epoch: u64) -> Vec<String> {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            vec!["0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned()]
+        }
     }
 }
 
@@ -520,12 +524,24 @@ fn a_ring_activates_its_prepublished_key_only_once_the_gate_opens() {
         first,
         "the gate is shut"
     );
+    // BUG-0439: the held activation is said, naming the epoch and the memberships it waits for.
+    let held = ring.held_activation().expect("held back");
+    assert_eq!(held.epoch, ring.epoch());
+    assert_eq!(
+        held.waiting,
+        vec!["0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned()]
+    );
     gate.0.store(true, std::sync::atomic::Ordering::SeqCst);
     ring.maintain_now().expect("activated");
     assert_ne!(
         ring.active_key_id().expect("active"),
         first,
         "the gate opened"
+    );
+    assert_eq!(
+        ring.held_activation(),
+        None,
+        "nothing is held back once it took over"
     );
 }
 
@@ -590,13 +606,19 @@ async fn a_member_ring_does_not_activate_before_its_repin_is_persisted() {
         store: Arc::clone(&m.host.store),
     };
     let epoch = rotate(&m.host, DATA_ATTEST, 99);
-    assert!(!gate.may_activate(DATA_ATTEST, epoch), "the pin lags");
-    assert!(gate.may_activate(DATA_ATTEST, 1), "the pinned epoch itself");
+    assert!(
+        !gate.waiting_for(DATA_ATTEST, epoch).is_empty(),
+        "the pin lags"
+    );
+    assert!(
+        gate.waiting_for(DATA_ATTEST, 1).is_empty(),
+        "the pinned epoch itself"
+    );
     let connector = loopback(&m, &c);
     let repinned = member(&m, &connector).repin_due(who()).await;
     assert_eq!(repinned, 1);
     assert!(
-        gate.may_activate(DATA_ATTEST, epoch),
+        gate.waiting_for(DATA_ATTEST, epoch).is_empty(),
         "the re-pin is persisted"
     );
     assert_eq!(manifest_of(&m, &id).epoch, 2);
@@ -614,7 +636,12 @@ async fn a_coordinator_ring_activates_only_once_every_member_holds_its_new_pin()
     };
     let service = coordinating(&c);
     let epoch = rotate(&c.host, HOST_OPERATIONS, 100);
-    assert!(!gate.may_activate(HOST_OPERATIONS, epoch), "the pin lags");
+    // BUG-0439: the gate names the membership whose pin lags, as its UUID text.
+    assert_eq!(
+        gate.waiting_for(HOST_OPERATIONS, epoch),
+        vec![crate::identity::record::uuid_text(&id)],
+        "the pin lags"
+    );
     assert_eq!(service.revise_coordinated().expect("revised"), 1);
     assert_eq!(service.revise_coordinated().expect("nothing more"), 0);
     let revised = manifest_of(&c, &id);
@@ -627,7 +654,7 @@ async fn a_coordinator_ring_activates_only_once_every_member_holds_its_new_pin()
                 && pin.epoch == epoch)
     );
     assert!(
-        !gate.may_activate(HOST_OPERATIONS, epoch),
+        !gate.waiting_for(HOST_OPERATIONS, epoch).is_empty(),
         "revised, but not yet delivered"
     );
     let connector = loopback(&m, &c);
@@ -636,7 +663,7 @@ async fn a_coordinator_ring_activates_only_once_every_member_holds_its_new_pin()
         .await
         .expect("synced");
     assert!(
-        gate.may_activate(HOST_OPERATIONS, epoch),
+        gate.waiting_for(HOST_OPERATIONS, epoch).is_empty(),
         "delivered by the sync"
     );
     assert_eq!(manifest_of(&m, &id).epoch, revised.epoch);
@@ -1061,7 +1088,7 @@ async fn the_coordinators_gate_waits_for_every_member() {
         .await
         .expect("synced, then leased");
     assert!(
-        !gate.may_activate(HOST_OPERATIONS, epoch),
+        !gate.waiting_for(HOST_OPERATIONS, epoch).is_empty(),
         "the second member has not received it"
     );
     let synced = loopback(&m2, &c);
@@ -1069,5 +1096,5 @@ async fn the_coordinators_gate_waits_for_every_member() {
         .sync(who(), &second)
         .await
         .expect("synced");
-    assert!(gate.may_activate(HOST_OPERATIONS, epoch));
+    assert!(gate.waiting_for(HOST_OPERATIONS, epoch).is_empty());
 }

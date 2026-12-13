@@ -96,6 +96,12 @@ pub struct Ledger {
     /// its creation and never changed. Absent on a ledger created here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<Provenance>,
+    /// Whether the re-home that created the ledger has not filled it yet (BUG-0390): a head its
+    /// provenance names is not kept as a root, the last thing a re-home writes. Told by the
+    /// Control Plane from the ledger's store when it answers the record, never kept by a catalog,
+    /// which reads every record as `false`; answered only when `true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub import_incomplete: bool,
 }
 
 /// The export a re-homed ledger was imported from (WP-7.10): its genesis names the source, never
@@ -377,6 +383,18 @@ pub trait Catalog: Send + Sync {
     /// Lists a zone's ledgers, ordered by creation.
     fn list_ledgers(&self, zone: &Selector) -> Result<Vec<Ledger>, CatalogError>;
 
+    /// How many zones and ledgers the catalog holds: what the holdings gauges report after every
+    /// change. By default each zone's ledgers are listed, which a local catalog answers from its
+    /// directories; a backend that pays a round trip per zone counts in one (BUG-0484).
+    fn holdings(&self) -> Result<(usize, usize), CatalogError> {
+        let zones = self.list_zones()?;
+        let mut ledgers = 0;
+        for zone in &zones {
+            ledgers += self.list_ledgers(&Selector::Id(zone.id.clone()))?.len();
+        }
+        Ok((zones.len(), ledgers))
+    }
+
     /// Returns the ledger a selector refers to, inside a zone.
     fn get_ledger(&self, zone: &Selector, ledger: &Selector) -> Result<Ledger, CatalogError>;
 
@@ -461,6 +479,12 @@ pub enum CatalogError {
         selector: String,
         current: u64,
     },
+    /// The store refused the write before making it, below its storage floor or past its quota:
+    /// nothing of the change was made (BUG-0345).
+    Refused { detail: String },
+    /// The store did not answer, or not in time: a retry later is reasonable. A write it did not
+    /// answer may have been kept all the same (BUG-0452).
+    Unavailable { detail: String },
     /// The store itself failed.
     Backend { detail: String },
 }
@@ -499,6 +523,13 @@ impl fmt::Display for CatalogError {
                 "the {kind} `{selector}` is at revision {current}, not the one this change \
                  expected: read it again and retry"
             ),
+            Self::Refused { detail } => write!(
+                f,
+                "the catalog's storage refused the write, so nothing was changed: {detail}"
+            ),
+            Self::Unavailable { detail } => {
+                write!(f, "the catalog store does not answer: {detail}")
+            }
             Self::Backend { detail } => write!(f, "the catalog store failed: {detail}"),
         }
     }

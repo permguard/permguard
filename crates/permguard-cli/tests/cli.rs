@@ -559,15 +559,14 @@ fn a_damaged_object_is_listed_kept_and_exits_65() {
     let list = run(&dir, &["-o", "json", "objects", "list"]);
     let parsed: serde_json::Value = serde_json::from_str(&stdout(&list)).expect("list JSON");
     let before = parsed["objects"].as_array().expect("objects").len();
-    let blob = parsed["objects"]
+    let found = parsed["objects"]
         .as_array()
         .expect("objects")
         .iter()
-        .find(|o| o["kind"] == "blob")
-        .expect("a blob exists")["digest"]
-        .as_str()
-        .expect("a digest")
-        .to_owned();
+        .find(|o| o["kind"] == "blob" && o["staged"] == true)
+        .expect("a staged blob exists")
+        .clone();
+    let blob = found["digest"].as_str().expect("a digest").to_owned();
     let hex = blob.trim_start_matches("sha256:");
     std::fs::write(
         dir.join(".permguard/objects")
@@ -582,10 +581,16 @@ fn a_damaged_object_is_listed_kept_and_exits_65() {
     let parsed: serde_json::Value = serde_json::from_str(&stdout(&list)).expect("list JSON");
     let objects = parsed["objects"].as_array().expect("objects");
     assert_eq!(objects.len(), before, "every object is still listed");
-    assert!(
-        objects
-            .iter()
-            .any(|o| o["digest"] == blob.as_str() && o["kind"] == "corrupt")
+    // Still reached by what names it (BUG-0353): `corrupt` by its kind alone, never an orphan.
+    let damaged = objects
+        .iter()
+        .find(|o| o["digest"] == blob.as_str())
+        .expect("the damaged blob is listed");
+    assert_eq!(damaged["kind"], "corrupt", "{damaged}");
+    assert_eq!(
+        (&damaged["tracked"], &damaged["staged"]),
+        (&found["tracked"], &found["staged"]),
+        "{damaged}"
     );
     let failure: serde_json::Value = serde_json::from_str(&stderr(&list)).expect("failure JSON");
     assert_eq!(failure["code"], "object_corrupt");
@@ -1546,6 +1551,46 @@ fn test_reports_an_unknown_profile_the_way_a_plane_reports_it() {
         run(&dir, &["test"]).status.success(),
         "a case may expect an unknown profile"
     );
+}
+
+/// BUG-0179: a profile with whitespace around it is refused as the plane refuses it,
+/// `invalid_argument`, never looked up as `profile_unknown`, whether the case or the request
+/// names it.
+#[test]
+fn test_refuses_a_padded_profile_the_way_a_plane_refuses_it() {
+    let dir = scratch("test-padded-profile");
+    write_sources(&dir);
+    run(&dir, &["init"]);
+    std::fs::create_dir_all(dir.join("tests")).expect("the cases directory is created");
+    std::fs::create_dir_all(dir.join("requests")).expect("the requests directory is created");
+    std::fs::write(
+        dir.join("requests/probe.json"),
+        r#"{"subject":{"type":"u","id":"a"},"action":{"name":"read"},
+            "resource":{"type":"d","id":"b"}}"#,
+    )
+    .expect("the request is written");
+    std::fs::write(
+        dir.join("requests/padded.json"),
+        r#"{"profile":"default ","subject":{"type":"u","id":"a"},"action":{"name":"read"},
+            "resource":{"type":"d","id":"b"}}"#,
+    )
+    .expect("the request is written");
+
+    for (request, profile) in [("probe", "  profile: \"default \"\n"), ("padded", "")] {
+        std::fs::write(
+            dir.join("tests/cases.yml"),
+            format!(
+                "- name: probe\n  request: ../requests/{request}.json\n{profile}  expect: {{ error: invalid_argument }}\n"
+            ),
+        )
+        .expect("the cases are written");
+        let output = run(&dir, &["test"]);
+        assert!(
+            output.status.success(),
+            "{request}: the case expects the plane's refusal: {}",
+            stdout(&output)
+        );
+    }
 }
 
 /// Inside a boxcarred batch, every evaluation's policies are named — and an identity this
@@ -2752,6 +2797,69 @@ fn an_ambiguous_request_is_refused_by_check_and_test() {
     // (BUG-0012).
 }
 
+/// BUG-0420: `check --context` is part of the request, read under the rules `-f` reads it under:
+/// a member named twice and a fraction that rounds to a whole double are refused, exit 64,
+/// before anything is asked, rather than sent as the copy a JSON reader keeps.
+#[test]
+fn an_inline_context_is_refused_as_a_request_file_is() {
+    let dir = scratch("ambiguous-context");
+    let check = |context: &str| {
+        run(
+            &dir,
+            &[
+                "check",
+                "--subject",
+                "User:dave",
+                "--action",
+                "write",
+                "--resource",
+                "Document:budget",
+                "--context",
+                context,
+                "--zone",
+                "z",
+                "--ledger",
+                "l",
+                "--data-endpoint",
+                "http://127.0.0.1:1",
+            ],
+        )
+    };
+
+    for (repeated, path) in [
+        (r#"{"a":1,"a":2}"#, "context.a"),
+        (
+            r#"{"time":"ok","nested":{"b":1,"b":1}}"#,
+            "context.nested.b",
+        ),
+    ] {
+        let checked = check(repeated);
+        assert_eq!(checked.status.code(), Some(64), "{}", stderr(&checked));
+        assert!(
+            stderr(&checked).contains(&format!("member `{path}` appears twice")),
+            "{repeated}: {}",
+            stderr(&checked)
+        );
+    }
+
+    let rounded = check(r#"{"amount":4.9999999999999999}"#);
+    assert_eq!(rounded.status.code(), Some(64), "{}", stderr(&rounded));
+    assert!(
+        stderr(&rounded).contains("`4.9999999999999999` is not a whole number"),
+        "{}",
+        stderr(&rounded)
+    );
+
+    // A context with each member once is sent: it fails at the unreachable endpoint instead.
+    let sent = check(r#"{"a":1,"amount":5}"#);
+    assert!(
+        !stderr(&sent).contains("appears twice") && !stderr(&sent).contains("not a whole number"),
+        "{}",
+        stderr(&sent)
+    );
+    assert_ne!(sent.status.code(), Some(0), "{}", stderr(&sent));
+}
+
 /// DEC-0002 (BUG-0015, BUG-0030, BUG-0048, BUG-0205): a policy is never hidden in silence — not
 /// by a name entry reaching into a partition, not behind a link, not in a folder named like OS
 /// noise, not in a declared partition an entry hides whole.
@@ -2783,6 +2891,22 @@ fn a_policy_is_never_hidden_in_silence() {
         said.contains("app/tests/listing.cedar") && said.contains("`tests/`"),
         "{said}"
     );
+    // `**/` before a name is the same name entry, refused alike (BUG-0374).
+    for entry in ["**/tests", "**/*.cedar"] {
+        std::fs::write(dir.join(".permguardignore"), format!("{entry}\n")).expect("written");
+        let refused = run(&dir, &["validate"]);
+        assert_eq!(
+            refused.status.code(),
+            Some(64),
+            "{entry}: {}",
+            stdout(&refused)
+        );
+        let said = format!("{}{}", stdout(&refused), stderr(&refused));
+        assert!(
+            said.contains("app/tests/listing.cedar") && said.contains(&format!("`{entry}`")),
+            "{entry}: {said}"
+        );
+    }
     std::fs::remove_dir_all(dir.join("app/tests")).expect("removed");
     std::fs::write(dir.join(".permguardignore"), "").expect("written");
 
@@ -3173,6 +3297,183 @@ fn an_invalid_tls_server_name_is_refused_where_it_is_given() {
         let output = run(&dir, &["config", "set", "tls.server_name", value]);
         assert!(output.status.success(), "{value}: {}", stderr(&output));
     }
+}
+
+/// BUG-0371: `auth.client.authority_endpoint` is an endpoint, read by the parser every command
+/// reads it with: `config set` refuses what a command would refuse, naming the key and leaving
+/// the file as it was, and a bad value already stored is refused naming the key and the file.
+#[test]
+fn an_invalid_authority_endpoint_is_refused_where_it_is_given() {
+    let dir = scratch("authority-endpoint");
+    let key = "auth.client.authority_endpoint";
+    for value in [
+        "ftp://127.0.0.1:41403",
+        "https://u:p@127.0.0.1:41403",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:1#frag",
+        "https://127.0.0.1:1?x=1",
+    ] {
+        let output = run(&dir, &["config", "set", key, value]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{value}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(key),
+            "{value}: {}",
+            stderr(&output)
+        );
+        assert!(
+            !dir.join("cli-config.yml").exists()
+                || !std::fs::read_to_string(dir.join("cli-config.yml"))
+                    .expect("read")
+                    .contains("authorityEndpoint"),
+            "{value}: the file is unchanged"
+        );
+    }
+    for value in ["https://127.0.0.1:41403", "grpcs://authority.internal:9443"] {
+        let output = run(&dir, &["config", "set", key, value]);
+        assert!(output.status.success(), "{value}: {}", stderr(&output));
+    }
+
+    // A value written to the file by hand is refused by the command that reads it, naming the key
+    // and the file, before anything is sent.
+    std::fs::write(
+        dir.join("cli-config.yml"),
+        "auth:\n  client:\n    authorityEndpoint: \"https://u:p@127.0.0.1:1\"\n",
+    )
+    .expect("written");
+    let output = run(&dir, &["authority", "service-accounts", "list"]);
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(
+        said.contains("`auth.client.authority_endpoint` in") && said.contains("cli-config.yml"),
+        "{said}"
+    );
+}
+
+/// BUG-0372: `config get` and `config show` report the value a command run with the same flags
+/// would use: a global flag that maps to a key is reported as the flag's, marked `flag`, over the
+/// environment and the file; without the flag the other layers are reported as before.
+#[test]
+fn config_reports_the_flags_of_its_invocation() {
+    let dir = scratch("config-flags");
+    let get = |vars: &[(&str, &str)], args: &[&str]| {
+        let output = run_with(&dir, vars, args);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        let report: serde_json::Value =
+            serde_json::from_str(&stdout(&output)).expect("a JSON report");
+        (
+            report["value"].as_str().expect("a value").to_owned(),
+            report["origin"].as_str().expect("an origin").to_owned(),
+        )
+    };
+    let env_name = [("PERMGUARD_TLS_SERVER_NAME", "env.example")];
+    assert_eq!(
+        get(
+            &env_name,
+            &[
+                "--tls-server-name",
+                "flag.example",
+                "-o",
+                "json",
+                "config",
+                "get",
+                "tls.server_name"
+            ]
+        ),
+        ("flag.example".to_owned(), "flag".to_owned())
+    );
+    assert_eq!(
+        get(
+            &env_name,
+            &["-o", "json", "config", "get", "tls.server_name"]
+        ),
+        ("env.example".to_owned(), "environment".to_owned())
+    );
+    assert_eq!(
+        get(
+            &[("PERMGUARD_AUTHORITY_ENDPOINT", "https://127.0.0.1:41499")],
+            &[
+                "--authority-endpoint",
+                "https://127.0.0.1:41498",
+                "-o",
+                "json",
+                "config",
+                "get",
+                "auth.client.authority_endpoint"
+            ]
+        ),
+        ("https://127.0.0.1:41498".to_owned(), "flag".to_owned())
+    );
+    assert_eq!(
+        get(
+            &[],
+            &[
+                "--access-key",
+                "K1",
+                "-o",
+                "json",
+                "config",
+                "get",
+                "auth.client.access_key"
+            ]
+        ),
+        ("K1".to_owned(), "flag".to_owned())
+    );
+    // A path clap also reads from its variable: the variable's value is the environment's.
+    assert_eq!(
+        get(
+            &[("PERMGUARD_TLS_CA_FILE", "/env/ca.pem")],
+            &["-o", "json", "config", "get", "tls.ca_file"]
+        ),
+        ("/env/ca.pem".to_owned(), "environment".to_owned())
+    );
+    assert_eq!(
+        get(
+            &[("PERMGUARD_TLS_CA_FILE", "/env/ca.pem")],
+            &[
+                "--tls-ca-file",
+                "/flag/ca.pem",
+                "-o",
+                "json",
+                "config",
+                "get",
+                "tls.ca_file"
+            ]
+        ),
+        ("/flag/ca.pem".to_owned(), "flag".to_owned())
+    );
+
+    let output = run_with(
+        &dir,
+        &[],
+        &[
+            "--tls-ca-file",
+            "/flag/ca.pem",
+            "-o",
+            "json",
+            "config",
+            "show",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    let ca = report["settings"]
+        .as_array()
+        .expect("settings")
+        .iter()
+        .find(|setting| setting["key"] == "tls.ca_file")
+        .expect("tls.ca_file");
+    assert_eq!(
+        (&ca["value"], &ca["origin"]),
+        (
+            &serde_json::json!("/flag/ca.pem"),
+            &serde_json::json!("flag")
+        )
+    );
 }
 
 /// BUG-0252, DEC-0006: `--timeout 0` is refused, naming the option, rather than waiting a second
@@ -3599,6 +3900,139 @@ fn a_history_event_of_another_store_is_refused_by_its_file() {
     );
 }
 
+/// Rewrites one occurrence of the Dogwood example as version 2: its `logged` and
+/// `request_context` folded into the one `fields` map.
+fn as_version_2(path: &Path) {
+    let mut document: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("read")).expect("JSON");
+    document["event"]["type"] = "permguard.dogwood.event.v2".into();
+    let data = document["event"]["data"]
+        .as_object_mut()
+        .expect("an object");
+    let mut fields = data
+        .remove("logged")
+        .and_then(|logged| logged.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(context) = data
+        .remove("request_context")
+        .and_then(|context| context.as_object().cloned())
+    {
+        for (name, value) in context {
+            fields.entry(name).or_insert(value);
+        }
+    }
+    data.insert("fields".to_owned(), fields.into());
+    std::fs::write(path, document.to_string()).expect("written");
+}
+
+/// The Dogwood example's partition made a version 2 one, with the projections its schemas need;
+/// with `occurrences`, every event and request of it written as version 2 too.
+fn dogwood_example_v2(tag: &str, occurrences: bool) -> PathBuf {
+    let dir = dogwood_example(tag);
+    let manifest = std::fs::read_to_string(dir.join("manifest.yml")).expect("read");
+    let manifest = manifest
+        .replace(
+            "input: { type: permguard.dogwood.event.v1, required: true }",
+            "input: { type: permguard.dogwood.event.v2, required: true }",
+        )
+        .replace(
+            "      - { type: permguard.dogwood.event-schema.v1, required: false }\n",
+            "      - { type: permguard.dogwood.event-schema.v1, required: false }\n      - { type: permguard.dogwood.projections.v1, required: false }\n",
+        );
+    assert!(manifest.contains("projections.v1"), "{manifest}");
+    std::fs::write(dir.join("manifest.yml"), manifest).expect("written");
+    std::fs::write(
+        dir.join("governance/projections.json"),
+        r#"{"history_only": ["requestId", "sessionId"], "request_only": ["system"]}"#,
+    )
+    .expect("written");
+    if occurrences {
+        for folder in ["events", "requests"] {
+            for entry in std::fs::read_dir(dir.join(folder)).expect("listed") {
+                as_version_2(&entry.expect("an entry").path());
+            }
+        }
+    }
+    dir
+}
+
+/// BUG-0367: `permguard test` reads `event.type` as the plane does. A type the plane does not
+/// accept is refused `event_type_unsupported`, on the request and on a history event; a partition
+/// accepts only the version its manifest declares, and a version 2 occurrence is decided on a
+/// version 2 partition.
+#[test]
+fn test_reads_the_event_type_as_the_plane_does() {
+    // A type the plane does not accept, as the request: refused, never a permit.
+    let dir = dogwood_example("test-event-type-request");
+    let read = dir.join("requests/2-read-inside-window.json");
+    let text = std::fs::read_to_string(&read).expect("read");
+    std::fs::write(
+        &read,
+        text.replace("permguard.dogwood.event.v1", "permguard.dogwood.event.v9"),
+    )
+    .expect("written");
+    let output = run(&dir, &["test", "--name", "inside the window"]);
+    let said = stdout(&output);
+    assert!(
+        said.contains("event_type_unsupported: `permguard.dogwood.event.v9` is not an event type"),
+        "{said}"
+    );
+    assert!(said.contains("1 case(s), 0 passed, 1 failed"), "{said}");
+    assert_ne!(output.status.code(), Some(0));
+
+    // The same type on a history event: that event's refusal, named by its file.
+    let dir = dogwood_example("test-event-type-history");
+    let response = dir.join("events/2-login-response.json");
+    let text = std::fs::read_to_string(&response).expect("read");
+    std::fs::write(
+        &response,
+        text.replace("permguard.dogwood.event.v1", "permguard.dogwood.event.v9"),
+    )
+    .expect("written");
+    let output = run(&dir, &["test", "--name", "inside the window"]);
+    let said = stdout(&output);
+    assert!(
+        said.contains("the history event `")
+            && said.contains("2-login-response.json`: event_type_unsupported"),
+        "{said}"
+    );
+    assert_ne!(output.status.code(), Some(0));
+
+    // A version 2 occurrence on a version 1 partition is refused.
+    let dir = dogwood_example("test-event-type-v2-on-v1");
+    as_version_2(&dir.join("requests/2-read-inside-window.json"));
+    let output = run(&dir, &["test", "--name", "inside the window"]);
+    let said = stdout(&output);
+    assert!(
+        said.contains(
+            "event_type_unsupported: the partition `governance` accepts \
+             `permguard.dogwood.event.v1`, and the occurrence is `permguard.dogwood.event.v2`"
+        ),
+        "{said}"
+    );
+
+    // A version 2 partition refuses the version 1 occurrences...
+    let dir = dogwood_example_v2("test-event-type-v1-on-v2", false);
+    let output = run(&dir, &["test"]);
+    let said = stdout(&output);
+    assert!(
+        said.contains(
+            "event_type_unsupported: the partition `governance` accepts \
+             `permguard.dogwood.event.v2`, and the occurrence is `permguard.dogwood.event.v1`"
+        ),
+        "{said}"
+    );
+    assert!(said.contains("9 case(s), 0 passed, 9 failed"), "{said}");
+
+    // ...and decides the same occurrences written as version 2 as the example's cases say. The
+    // three left as version 1, the example's refusals, stay refused for their version.
+    let dir = dogwood_example_v2("test-event-type-v2-on-v2", true);
+    let output = run(&dir, &["test"]);
+    let said = stdout(&output);
+    assert!(said.contains("9 case(s), 6 passed, 3 failed"), "{said}");
+    assert!(!said.contains("event_malformed"), "{said}");
+}
+
 /// BUG-0294, DEC-0008: under `-o json` or `-o yaml`, a command line clap refuses is the same
 /// `{class, code, message}` document every other refusal is, wherever `-o` is written; without
 /// `-o` it is clap's text, and help and version are unchanged.
@@ -3694,8 +4128,8 @@ fn completion_ends_cleanly_when_its_reader_stops_early() {
     assert!(stdout(&whole).contains("permguard"), "the whole script");
 }
 
-/// BUG-0243, DEC-0006: `decisions get` and `decisions signers` refuse the options of `list` they
-/// would not apply, naming them, before anything is read.
+/// BUG-0243, DEC-0006: `decisions get` refuses the options of `list` it would not apply, naming
+/// them, before anything is read; `decisions signers` takes none of them (BUG-0378).
 #[test]
 fn decisions_get_and_signers_refuse_what_they_do_not_apply() {
     let dir = scratch("decisions-get-options");
@@ -3723,15 +4157,6 @@ fn decisions_get_and_signers_refuse_what_they_do_not_apply() {
             "--decision",
             "deny",
         ][..],
-        &[
-            "decisions",
-            "signers",
-            "--pdp",
-            "p",
-            "--instance",
-            "i",
-            "--verify",
-        ][..],
     ] {
         let output = run(&dir, args);
         assert_eq!(
@@ -3745,6 +4170,68 @@ fn decisions_get_and_signers_refuse_what_they_do_not_apply() {
             "{}",
             stderr(&output)
         );
+    }
+}
+
+/// BUG-0378: `decisions signers` names the keys of one producer run, so an offset, a page size, a
+/// scope, a filter or a check it would not honour is refused, exit 64, naming it, rather than
+/// answered as if it had been applied; its help lists only what it takes.
+#[test]
+fn decisions_signers_take_only_what_they_honour() {
+    let dir = scratch("decisions-signers-options");
+    for given in [
+        &["--from", "not-an-offset"][..],
+        &["--limit", "1"][..],
+        &["--zone", "nozone"][..],
+        &["--ledger", "noledger"][..],
+        &["--since", "2026-08-01T00:00:00Z"][..],
+        &["--decision", "deny"][..],
+        &["--verify"][..],
+        &["--keys", "k.json"][..],
+        &["--ignore-workspace"][..],
+    ] {
+        let mut args = vec![
+            "decisions",
+            "signers",
+            "--pdp",
+            "p",
+            "--instance",
+            "i",
+            "--control-endpoint",
+            "http://127.0.0.1:1",
+        ];
+        args.extend_from_slice(given);
+        let output = run(&dir, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{given:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(&format!("unexpected argument '{}'", given[0])),
+            "{given:?}: {}",
+            stderr(&output)
+        );
+    }
+    let help = run(&dir, &["decisions", "signers", "--help"]);
+    assert!(help.status.success(), "{}", stderr(&help));
+    let help = stdout(&help);
+    for taken in ["--pdp", "--instance", "--from-seq", "--until-seq"] {
+        assert!(help.contains(taken), "{taken}: {help}");
+    }
+    for refused in [
+        "--from ",
+        "--limit",
+        "--zone",
+        "--ledger",
+        "--since",
+        "--decision",
+        "--verify",
+        "--keys",
+        "--ignore-workspace",
+    ] {
+        assert!(!help.contains(refused), "{refused}: {help}");
     }
 }
 
@@ -3877,8 +4364,9 @@ fn a_decision_export_archive_refuses_the_filters_it_would_ignore() {
     );
 }
 
-/// BUG-0131: `decisions signers` reads one producer run's signers; asked for a ledger it says
-/// why that is not offered and how to name a run, exit 64, before anything is read.
+/// BUG-0131: `decisions signers` reads one producer run's signers; asked without one, as for the
+/// workspace's ledger, it says why a ledger is not offered and how to name a run, exit 64, before
+/// anything is read.
 #[test]
 fn decision_signers_for_a_ledger_say_how_to_name_a_run() {
     let dir = scratch("decision-signers");
@@ -3887,10 +4375,6 @@ fn decision_signers_for_a_ledger_say_how_to_name_a_run() {
         &[
             "decisions",
             "signers",
-            "--zone",
-            "z",
-            "--ledger",
-            "l",
             "--control-endpoint",
             "http://127.0.0.1:1",
         ],
@@ -4016,5 +4500,112 @@ fn the_default_configuration_is_in_the_command_lines_own_folder() {
         stdout(&shown).contains("http://127.0.0.1:7443") && !stdout(&shown).contains("old-place"),
         "{}",
         stdout(&shown)
+    );
+}
+
+/// BUG-0354: `--pdp` alone with no Host listener configured names the routes `decisions` reads
+/// (it refuses --host-endpoint), and with one configured but unusable carries why.
+#[test]
+fn a_producer_named_alone_says_how_its_instances_are_listed() {
+    let dir = scratch("decisions-pdp-alone");
+    let args = [
+        "decisions",
+        "list",
+        "--pdp",
+        "p",
+        "--control-endpoint",
+        "http://127.0.0.1:1",
+    ];
+    let output = run_with(&dir, &[], &args);
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(said.contains("PERMGUARD_HOST_ENDPOINT"), "{said}");
+    assert!(
+        said.contains("permguard config set host.endpoint <URL>"),
+        "{said}"
+    );
+    // `decisions` refuses --host-endpoint: the refusal never sends the operator there.
+    assert!(!said.contains("--host-endpoint"), "{said}");
+
+    let missing = dir.join("no-such-ca.pem");
+    let output = run_with(
+        &dir,
+        &[
+            ("PERMGUARD_HOST_ENDPOINT", "https://127.0.0.1:1"),
+            (
+                "PERMGUARD_TLS_CA_FILE",
+                missing.to_str().expect("a UTF-8 path"),
+            ),
+        ],
+        &args,
+    );
+    let said = stderr(&output);
+    assert_ne!(output.status.code(), Some(0), "{said}");
+    assert!(said.contains("cannot be used"), "{said}");
+    assert!(said.contains("no-such-ca.pem"), "{said}");
+}
+
+/// BUG-0427: an alias Windows reads as a device, alone or with an extension, is refused by
+/// `validate` on every platform, naming the alias, before any file is named after it.
+#[test]
+fn an_alias_windows_reads_as_a_device_is_refused_where_it_is_declared() {
+    for alias in ["lpt9", "con.backup"] {
+        let dir = scratch(&format!("device-alias-{alias}"));
+        write_sources(&dir);
+        std::fs::write(
+            dir.join("app/device.cedar"),
+            format!(
+                "@alias(\"{alias}\")\npermit(principal, action == Action::\"list\", resource);\n"
+            ),
+        )
+        .expect("the policy writes");
+        assert!(run(&dir, &["init", "cli-test"]).status.success());
+        let output = run(&dir, &["validate"]);
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(64), "{alias}: {said}");
+        assert!(said.contains(&format!("`{alias}`")), "{alias}: {said}");
+        assert!(said.contains("Windows"), "{alias}: {said}");
+    }
+}
+
+/// BUG-0376: a required schema that is there and refused by its own check is reported with its
+/// file and its refusal, beside the workspace's other problems, and "the sources hold none" is
+/// said only when no such file is there.
+#[test]
+fn a_required_schema_that_does_not_parse_is_named_with_its_own_refusal() {
+    let dir = scratch("required-schema-refused");
+    write_sources(&dir);
+    let manifest = std::fs::read_to_string(dir.join("manifest.yml")).expect("read");
+    std::fs::write(
+        dir.join("manifest.yml"),
+        manifest.replace(
+            "app: { runtime: cedar, schema: false }",
+            "app: { runtime: cedar, schema: true }",
+        ),
+    )
+    .expect("written");
+    std::fs::write(dir.join("app/model.cedarschema"), "entity User {").expect("written");
+    std::fs::write(dir.join("app/rules.cedr"), "not a policy").expect("written");
+    assert!(run(&dir, &["init", "cli-test"]).status.success());
+
+    let output = run(&dir, &["validate"]);
+    assert_eq!(output.status.code(), Some(64), "{}", stdout(&output));
+    let said = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(said.contains("app/model.cedarschema: "), "{said}");
+    assert!(said.contains("error parsing schema"), "{said}");
+    assert!(!said.contains("the sources hold none"), "{said}");
+    assert!(
+        said.contains("app/rules.cedr"),
+        "the other problem is listed: {said}"
+    );
+
+    std::fs::remove_file(dir.join("app/model.cedarschema")).expect("removed");
+    let output = run(&dir, &["validate"]);
+    let said = format!("{}{}", stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(64), "{said}");
+    assert!(said.contains("the sources hold none"), "{said}");
+    assert!(
+        said.contains("app/rules.cedr"),
+        "the other problem is listed: {said}"
     );
 }

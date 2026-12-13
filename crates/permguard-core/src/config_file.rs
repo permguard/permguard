@@ -1057,7 +1057,7 @@ struct AdminSection {
     /// Kept as written and joined for the settings layer, so the same list can arrive from a file as
     /// YAML and from the environment as lines without either form being the special case.
     #[serde(default)]
-    allow: Vec<String>,
+    allow: Option<Vec<String>>,
     /// Whether the listener serves peer Host sessions: `end_to_end` or `disabled` (WP-2.3).
     #[serde(default)]
     peer_sessions: Option<String>,
@@ -1289,6 +1289,26 @@ impl ConfigFile {
                  proxy or sidecar that terminates TLS"
             );
         }
+        allow_setting("admin.allow", self.admin.allow.as_deref())?;
+        allow_setting("public.tls.allow", self.public.tls.allow.as_deref())?;
+        // Each of these travels as one word of a line of words (BUG-0357): a value holding a space
+        // or a line break would be read as more endpoints, coordinators or pins than the file has.
+        for (at, peer) in self.host.peers.iter().enumerate() {
+            one_word(&format!("host.peers[{at}].host_id"), &peer.host_id)?;
+            one_word(&format!("host.peers[{at}].fingerprint"), &peer.fingerprint)?;
+        }
+        for (at, coordinator) in self.host.coordinator_endpoints.iter().enumerate() {
+            one_word(
+                &format!("host.coordinator_endpoints[{at}].host_id"),
+                &coordinator.host_id,
+            )?;
+            for (endpoint, value) in coordinator.endpoints.iter().enumerate() {
+                one_word(
+                    &format!("host.coordinator_endpoints[{at}].endpoints[{endpoint}]"),
+                    value,
+                )?;
+            }
+        }
 
         Ok(())
     }
@@ -1391,7 +1411,7 @@ impl ConfigFile {
     pub fn settings(&self) -> Vec<(String, String)> {
         // A list is one setting whose value happens to have lines in it, so it travels through the
         // same precedence layers as everything else instead of needing a mechanism of its own.
-        let allow = (!self.admin.allow.is_empty()).then(|| self.admin.allow.join("\n"));
+        let allow = self.admin.allow.as_ref().map(|entries| entries.join("\n"));
         let peers = (!self.host.peers.is_empty()).then(|| {
             self.host
                 .peers
@@ -1430,7 +1450,6 @@ impl ConfigFile {
             .tls
             .allow
             .as_ref()
-            .filter(|entries| !entries.is_empty())
             .map(|entries| entries.join("\n"));
         let trusted_proxies = self
             .public
@@ -2316,7 +2335,9 @@ fn push_endpoint_settings(
 /// when one leaf answers both: its value is `value`, and its path names the setting's words
 /// (`dataPlane.decisions.log.spool.bytes` for `PERMGUARD_DECISIONS_LOG_SPOOL_BYTES`). What lets a
 /// value refused from the file be reported by the key the operator wrote, not by an environment
-/// variable they never set (BUG-0121). `None` when no leaf, or more than one, answers.
+/// variable they never set (BUG-0121). A list of scalars is a leaf too, standing for its entries one
+/// per line or comma-separated, the two ways the file layer carries a list (BUG-0422). `None` when no
+/// leaf, or more than one, answers.
 pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
     fn words(name: &str) -> Vec<String> {
         let mut words = Vec::new();
@@ -2349,7 +2370,7 @@ pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
     fn walk(
         value: &serde_norway::Value,
         path: &mut Vec<String>,
-        leaves: &mut Vec<(Vec<String>, String)>,
+        leaves: &mut Vec<(Vec<String>, Vec<String>)>,
     ) {
         match value {
             serde_norway::Value::Mapping(mapping) => {
@@ -2362,9 +2383,15 @@ pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
                     path.pop();
                 }
             }
+            serde_norway::Value::Sequence(items) => {
+                let entries: Option<Vec<String>> = items.iter().map(scalar).collect();
+                if let Some(entries) = entries {
+                    leaves.push((path.clone(), vec![entries.join("\n"), entries.join(",")]));
+                }
+            }
             other => {
                 if let Some(text) = scalar(other) {
-                    leaves.push((path.clone(), text));
+                    leaves.push((path.clone(), vec![text]));
                 }
             }
         }
@@ -2379,7 +2406,7 @@ pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
     walk(&document, &mut Vec::new(), &mut leaves);
     let mut best: Vec<(usize, String)> = leaves
         .into_iter()
-        .filter(|(_, held)| held == value)
+        .filter(|(_, held)| held.iter().any(|text| text == value))
         .filter_map(|(path, _)| {
             let last = path.last()?;
             if !words(last).iter().all(|word| wanted.contains(word)) {
@@ -2401,6 +2428,41 @@ pub fn yaml_key_of(text: &str, env: &str, value: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Refuses a value that is not one word: empty, or holding whitespace (BUG-0357).
+fn one_word(key: &str, value: &str) -> Result<()> {
+    if value.is_empty() || value.chars().any(char::is_whitespace) {
+        anyhow::bail!(
+            "`{key}` is {value:?}: it holds exactly one value, with no space or line break"
+        );
+    }
+    Ok(())
+}
+
+/// An allow list as the settings layer carries it, one entry per line, or `None` when the file
+/// does not state it.
+///
+/// A list written with no entry, or with an entry that is empty or only whitespace, is refused
+/// naming its key (BUG-0418): it would reach the listener as no list at all, and no list answers
+/// every certificate the client CA signed, the opposite of what writing one asks.
+pub(crate) fn allow_setting(key: &str, entries: Option<&[String]>) -> Result<Option<String>> {
+    let Some(entries) = entries else {
+        return Ok(None);
+    };
+    if entries.is_empty() {
+        anyhow::bail!(
+            "`{key}` lists no peer: remove it to answer every certificate the client CA signed, \
+             or list the peers (`cn:`, `dn:` or `sha256:`)"
+        );
+    }
+    if let Some(at) = entries.iter().position(|entry| entry.trim().is_empty()) {
+        anyhow::bail!(
+            "`{key}[{at}]` is empty: an entry names one peer (`cn:`, `dn:` or `sha256:`), and an \
+             empty one would leave the list answering every certificate the client CA signed"
+        );
+    }
+    Ok(Some(entries.join("\n")))
 }
 
 #[cfg(test)]

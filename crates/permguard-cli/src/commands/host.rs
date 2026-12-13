@@ -84,10 +84,13 @@ fn grants_bootstrap(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let now = permguard_core::time::unix_now();
-    // Without --volume, on the `postgresql-s3` backend the server's configuration names: the
-    // commitment its database keeps (iteration 03, WP-28.1).
-    let (commitment, written) = match (&globals.volume, server_config) {
-        (None, Some(path)) => {
+    // On the `postgresql-s3` backend the server's configuration names: the commitment its
+    // database keeps (iteration 03, WP-28.1), a --volume or not, since that server reads no
+    // volume's (BUG-0347).
+    let shared = server_config.is_some()
+        && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?);
+    let (commitment, written) = match server_config.filter(|_| shared) {
+        Some(path) => {
             let config = super::shared::config_of(Some(path))?;
             let Some(shared) = super::shared::open(&config)? else {
                 return Err(Failure::usage(
@@ -106,7 +109,7 @@ fn grants_bootstrap(
             )
             .map_err(refused)?
         }
-        _ => {
+        None => {
             let volume = volume_of(globals)?;
             let (store, mutations) = open_mutable(&volume, server_config, trace)?;
             grants::bootstrap(&mutations, store.as_ref(), fingerprint, now).map_err(refused)?
@@ -198,8 +201,9 @@ fn holds(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     use permguard_host::holds::files::FileHolds;
-    use permguard_host::holds::{self, Deadline, HoldStore as _, NewHold};
+    use permguard_host::holds::{self, Deadline, NewHold};
 
+    super::shared::on_volume(server_config, "`host holds` on a volume")?;
     let volume = volume_of(globals)?;
     let now = permguard_core::time::unix_now();
     // What a change of the holds writes through: the volume claimed with the forensic refusal, the
@@ -213,15 +217,13 @@ fn holds(
     match action {
         // A list is a read: it holds the volume without the forensic refusal and opens the holds
         // creating nothing, so a volume restored for forensics is read and left as it was
-        // (BUG-0188).
+        // (BUG-0188). The holds are read against the security trail that recorded them, even
+        // where the volume has no holds left (BUG-0365).
         HoldsAction::List => {
             let held = hold(&volume, trace)?;
-            let listed = match FileHolds::open_to_read(&held)
-                .map_err(|error| Failure::unavailable(format!("opening the holds: {error}")))?
-            {
-                Some(store) => store.list().map_err(hold_refused)?,
-                None => Vec::new(),
-            };
+            let (store, fold) = holds_to_read(&held)?;
+            let listed = holds::trail::list(store.as_ref().map(|store| store as _), &fold)
+                .map_err(hold_refused)?;
             std::mem::forget(held);
             render(
                 &HoldListReport {
@@ -233,18 +235,16 @@ fn holds(
         }
         HoldsAction::Verify => {
             let held = hold(&volume, trace)?;
-            let findings = match FileHolds::open_to_read(&held)
-                .map_err(|error| Failure::unavailable(format!("opening the holds: {error}")))?
-            {
-                Some(store) => store.verify().map_err(hold_refused)?,
-                None => Vec::new(),
-            };
+            let (store, fold) = holds_to_read(&held)?;
+            let findings = holds::trail::verify(store.as_ref().map(|store| store as _), &fold)
+                .map_err(hold_refused)?;
             std::mem::forget(held);
             let passed = findings.is_empty();
             render(&HoldVerifyReport { findings }, globals.output, trace)?;
             if !passed {
                 return Err(Failure::not_passed(
-                    "the holds do not agree with their index: see the report above",
+                    "the holds do not agree with their index or the security trail: see the \
+                     report above",
                     permguard_core::codes::client::HOLDS_UNVERIFIED,
                 ));
             }
@@ -318,6 +318,29 @@ fn holds(
     Ok(ExitCode::from(EXIT_READY))
 }
 
+/// The holds of `held` and what its security trail recorded of them, both read creating nothing
+/// (BUG-0188, BUG-0365).
+fn holds_to_read(
+    held: &Volume,
+) -> Result<
+    (
+        Option<permguard_host::holds::files::FileHolds>,
+        permguard_host::holds::trail::Fold,
+    ),
+    Failure,
+> {
+    use permguard_host::holds::files::VolumeTrail;
+    use permguard_host::holds::trail::Fold;
+
+    let store = permguard_host::holds::files::FileHolds::open_to_read(held)
+        .map_err(|error| Failure::unavailable(format!("opening the holds: {error}")))?;
+    let trail = VolumeTrail::open(held)
+        .map_err(|error| Failure::unavailable(format!("opening the security trail: {error}")))?;
+    let mut fold = Fold::default();
+    fold.read(&trail).map_err(hold_refused)?;
+    Ok((store, fold))
+}
+
 /// Refuses a hold whose zone, or whose ledger in that zone, the volume's catalog does not hold.
 /// A resource that is not a zone or a ledger by ids is left to the hold's own validation, which
 /// says what one is.
@@ -387,8 +410,9 @@ fn hold_refused(error: permguard_host::holds::HoldError) -> Failure {
     match error {
         HoldError::Invalid(_) | HoldError::NotFound(_) => Failure::usage(error.to_string()),
         HoldError::Unavailable(_) => Failure::unavailable(error.to_string()),
-        // A hold file, or the index beside the files, that is not what the operations wrote:
-        // damaged at rest, exit 65, named (BUG-0172).
+        // A hold file, or the index beside the files, that is not what the operations wrote, or
+        // a hold that is not what the security trail recorded: damaged at rest, exit 65, named
+        // (BUG-0172, BUG-0365).
         HoldError::Record(_) => Failure::corrupt(error.to_string()),
     }
 }
@@ -478,7 +502,10 @@ struct HoldVerifyReport {
 impl Report for HoldVerifyReport {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         if self.findings.is_empty() {
-            return writeln!(out, "the holds agree with their index");
+            return writeln!(
+                out,
+                "the holds agree with their index and the security trail"
+            );
         }
         for finding in &self.findings {
             writeln!(out, "  {finding}")?;
@@ -652,10 +679,11 @@ fn identity(
     let now = permguard_core::time::unix_now();
     match action {
         IdentityAction::Provision { suite, if_missing } => {
-            // Without --volume, in the `postgresql-s3` backend the server's configuration names:
-            // the identity every instance opens, made before the first starts (WP-28.5).
-            if globals.volume.is_none()
-                && let Some(path) = server_config
+            // In the `postgresql-s3` backend the server's configuration names: the identity every
+            // instance opens, made before the first starts (WP-28.5), a --volume or not, since
+            // that server reads no volume's identity (BUG-0347).
+            if let Some(path) = server_config
+                && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?)
             {
                 return provision_shared(globals, path, &suite, if_missing, trace);
             }
@@ -1255,6 +1283,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             id,
             expected_revision,
             narrow,
+            lease_policy,
             assurance_result,
             name,
             groups,
@@ -1262,6 +1291,10 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             let narrow = narrow
                 .as_deref()
                 .map(|path| read_json(&rooted_file(globals, path), "membership narrowing"))
+                .transpose()?;
+            let lease_policy = lease_policy
+                .as_deref()
+                .map(|path| read_json(&rooted_file(globals, path), "lease policy"))
                 .transpose()?;
             let assurance: Option<AssuranceOffer> = assurance_result
                 .as_deref()
@@ -1274,7 +1307,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                         request_id: request_id(),
                         expected_revision,
                         narrow,
-                        lease_policy: None,
+                        lease_policy,
                         assurance,
                         name,
                         groups: (!groups.is_empty()).then_some(groups),
@@ -1645,6 +1678,8 @@ pub(super) struct ResetReport {
     ended: Vec<String>,
     /// Each membership left `orphaned`, with the coordinator to revoke it out of band.
     orphaned: Vec<ResetOrphanedReport>,
+    /// The key rings retired with the identity, each starting from a new key at the next start.
+    retired: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -1661,6 +1696,9 @@ impl Report for ResetReport {
         writeln!(out, "host_id           {}", self.host_id)?;
         writeln!(out, "first fingerprint {}", self.fingerprint)?;
         writeln!(out, "witness           {}", self.witness)?;
+        for ring in &self.retired {
+            writeln!(out, "  retired   {ring}")?;
+        }
         for id in &self.ended {
             writeln!(out, "  ended     {id}")?;
         }
@@ -1683,8 +1721,26 @@ impl Report for ResetReport {
             "Give the server the new witness as `host.identity.witness`. Each orphaned \
              membership's coordinator must revoke it: until then the old identity's key may still \
              use it there."
-        )
+        )?;
+        // A token is verified under the ring that signed it, retired now (BUG-0401).
+        if self
+            .retired
+            .iter()
+            .any(|ring| ring == permguard_host::keys::ring::AUTHORITY_TOKENS)
+        {
+            writeln!(
+                out,
+                "Every access token this Host issued before the reset is refused from the next \
+                 start: clients obtain new ones."
+            )?;
+        }
+        Ok(())
     }
+}
+
+/// The ids of `rings`, as a reset report lists them.
+fn retired_ids(rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>]) -> Vec<String> {
+    rings.iter().map(|ring| ring.id().to_owned()).collect()
 }
 
 /// The plan of `held`'s state: its identity and every live membership, and the memberships as it
@@ -1736,6 +1792,7 @@ fn reset(
     action: ResetAction,
     trace: &Trace,
 ) -> Result<(), Failure> {
+    super::shared::on_volume(server_config, "`host identity reset` on a volume")?;
     let volume = volume_of(globals)?;
     use permguard_host::identity;
     use permguard_host::membership::Store;
@@ -1884,7 +1941,17 @@ fn reset(
                     &custodian,
                     std::sync::Arc::clone(&time),
                 )
-                .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
+                .map_err(|error| {
+                    // Every ring the volume holds is retired, each under the custody the server
+                    // configuration names (BUG-0360).
+                    let hint = if server_config.is_none() {
+                        ": pass --server-config, the server's configuration, so each ring opens \
+                         under its custody"
+                    } else {
+                        ""
+                    };
+                    Failure::unavailable(format!("the key rings: {error:#}{hint}"))
+                })?;
                 let mutations =
                     Mutations::open_offline_as(&held, permguard_core::build::VERSION, None)
                         .map_err(|error| {
@@ -1910,6 +1977,7 @@ fn reset(
                         witness: resumed.witness,
                         ended: Vec::new(),
                         orphaned: Vec::new(),
+                        retired: retired_ids(&rings),
                     },
                     globals.output,
                     trace,
@@ -1951,6 +2019,7 @@ fn reset(
                 &replay,
                 &planner,
                 &receipt,
+                opened.host_id(),
                 now,
                 &permguard_host::api::plans::Standing::offline(),
             )
@@ -2003,7 +2072,7 @@ fn reset(
             )
             .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
             let done = emergency(&store, &mutations, &opened, &rings, &audit, now, trace)?;
-            render(&reset_report(&done), globals.output, trace)?;
+            render(&reset_report(&done, &rings), globals.output, trace)?;
             std::mem::forget(held);
         }
     }
@@ -2061,8 +2130,11 @@ pub(super) fn emergency(
     })
 }
 
-/// What a reset `done` reports.
-pub(super) fn reset_report(done: &permguard_host::membership::reset::Emergency) -> ResetReport {
+/// What a reset `done` reports, `rings` retired with it.
+pub(super) fn reset_report(
+    done: &permguard_host::membership::reset::Emergency,
+    rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>],
+) -> ResetReport {
     use permguard_host::identity::record::uuid_text;
     ResetReport {
         old_host_id: uuid_text(&done.reset.old_host_id),
@@ -2083,6 +2155,7 @@ pub(super) fn reset_report(done: &permguard_host::membership::reset::Emergency) 
                 address: held.request.coordinator_address.clone(),
             })
             .collect(),
+        retired: retired_ids(rings),
     }
 }
 

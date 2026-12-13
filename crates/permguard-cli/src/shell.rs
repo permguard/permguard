@@ -23,13 +23,14 @@
 //! | `0` | the command succeeded, and every plane it asked about is ready |
 //! | `2` | the command ran and its subject did not pass: planes answered and not all are ready, or cases failed |
 //! | `64` | the command line, or something it named, was wrong: a certificate either side refused at the TLS handshake, or a scheme that does not match the listener, included (`EX_USAGE`) |
-//! | `65` | data the command read is damaged at rest: an object of the local store that is not what its digest names (`EX_DATAERR`) |
-//! | `69` | the plane could not answer right now — unreachable, no plane answered `inspect`, or a ledger with no history yet — and retrying is reasonable (`EX_UNAVAILABLE`) |
+//! | `65` | data the command read is damaged at rest: an object of the local store that is not what its digest names; or the ledger holds a file this platform cannot hold, a name Windows reserves for a device (`EX_DATAERR`) |
+//! | `69` | the plane could not answer right now — unreachable, no plane answered `inspect`, a ledger not mirrored yet, or one with no history yet — and retrying is reasonable (`EX_UNAVAILABLE`) |
 //! | `70` | the command failed for an internal reason (`EX_SOFTWARE`) |
 //!
 //! `69` and `70` are the line between "wait" and "page somebody": a data plane that has not
-//! mirrored a ledger's first commit yet answers `ledger_empty`, which is nothing the operator
-//! typed and nothing in this CLI, and used to exit `70` beside a decode failure.
+//! mirrored a ledger yet answers `ledger_not_mirrored`, and one whose ledger has no history yet
+//! `ledger_empty`; neither is anything the operator typed nor anything in this CLI, and the
+//! second used to exit `70` beside a decode failure.
 //!
 //! The distinction between `69` and `2` is what makes `permguard inspect` usable as a gate: a
 //! deployment that waits for `0` waits for a runtime that is actually serving, and can tell "not up
@@ -54,6 +55,14 @@ pub use crate::failure::{
     EXIT_NOT_READY, EXIT_READY, EXIT_SOFTWARE, EXIT_UNAVAILABLE, EXIT_UNREACHABLE, EXIT_USAGE,
 };
 use crate::{args, commands, version};
+
+/// The exit status and the code a workspace refusal carries by itself, whatever remote the
+/// command talked to; `None` for a refusal the command's own mapping decides. What `clone`,
+/// `checkout` and `pull` exit with when the ledger holds a file this platform cannot hold: `65`,
+/// `name_unportable` (BUG-0427).
+pub fn workspace_refusal(error: &crate::engine::workspace::WorkspaceError) -> Option<(u8, String)> {
+    Failure::of_workspace(error).map(|failure| (failure.status, failure.code))
+}
 
 /// What a captured command line wrote, and the status the binary would have exited with.
 #[derive(Debug, Default)]

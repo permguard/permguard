@@ -29,7 +29,7 @@ use permguard_core::Jwk;
 use permguard_decisions::envelope::Signed;
 use serde_json::Value;
 
-use crate::args::{DecisionsAction, DecisionsQuery, Globals};
+use crate::args::{DecisionsAction, DecisionsQuery, Globals, SignersQuery};
 use crate::decision_out::{
     DecisionArchive, DecisionArchiveScope, DecisionArchiveSummary, DecisionReport,
     DecisionSignersReport, DecisionsReport,
@@ -52,10 +52,7 @@ pub fn decisions(globals: &Globals, action: &DecisionsAction) -> Result<ExitCode
             query,
             from_seq,
             until_seq,
-        } => {
-            not_taken("decisions signers", query)?;
-            signers(globals, query, *from_seq, *until_seq)
-        }
+        } => signers(globals, query, *from_seq, *until_seq),
         DecisionsAction::Export(query) => list(globals, query, true),
         DecisionsAction::Verify { file, keys } => verify_file(globals, file, keys),
     }
@@ -317,12 +314,24 @@ fn only_instance(globals: &Globals, pdp_id: &str, trace: &Trace) -> Result<Strin
              with --instance"
         ))
     };
-    let host = super::host::online_host(globals, trace, false).map_err(|_| {
-        unnamed(
-            "no Host listener is reached to list them (--host-endpoint), and `permguard host \
-             streams runs data decisions --resource <ledger>` lists them there"
+    // `decisions` refuses --host-endpoint, so the refusal names the routes it does read, and a
+    // Host listener configured but unusable is refused with its own cause (BUG-0354).
+    let store = crate::session::open_store(globals, trace)?;
+    if crate::target::setting_value("host.endpoint", &store).is_none() {
+        return Err(unnamed(
+            "no Host listener is configured to list them: set PERMGUARD_HOST_ENDPOINT or run \
+             `permguard config set host.endpoint <URL>`, or list them with `permguard host \
+             streams runs data decisions --resource <ledger>`"
                 .to_owned(),
-        )
+        ));
+    }
+    let host = super::host::online_host(globals, trace, false).map_err(|failure| Failure {
+        message: format!(
+            "--pdp {pdp_id} names a producer and not which of its instances, and the Host \
+             listener that lists them cannot be used: {}; name one with --instance",
+            failure.message
+        ),
+        ..failure
     })?;
     let failed = |failure: permguard_client::catalog::Failure| Failure::from_client(&failure);
     let mut runs = Vec::new();
@@ -563,7 +572,8 @@ fn format_unsupported(declared: &str) -> Failure {
 }
 
 /// Whether `archive` verifies under `keys`, and its report: refused before anything is checked
-/// for another format or a truncated export. Verified means the chain or every inclusion path
+/// for another format or an export that is not whole, `truncated` or declaring `more` held
+/// (BUG-0151, BUG-0377). Verified means the chain or every inclusion path
 /// holds, no signature failed, and a non-empty archive carries at least one envelope the keys
 /// verify: an archive stripped of its envelopes is well-formed and attributed to nobody.
 fn verify_archive(
@@ -574,10 +584,13 @@ fn verify_archive(
     if archive.format != permguard_core::domains::interface::DECISIONS_EXPORT_V1 {
         return Err(format_unsupported(&archive.format));
     }
-    if archive.summary.truncated {
-        return Err(Failure::usage(
-            "the file is a truncated export, so it cannot establish a complete snapshot",
-        )
+    if archive.summary.truncated || archive.summary.more {
+        return Err(Failure::usage(if archive.summary.truncated {
+            "the file is a truncated export, so it cannot establish a complete snapshot"
+        } else {
+            "the file declares more records held past its last, so it cannot establish a \
+             complete snapshot"
+        })
         .named(
             "validation",
             permguard_core::codes::client::DECISION_EXPORT_TRUNCATED,
@@ -683,7 +696,8 @@ pub(crate) enum Resume {
 }
 
 /// How a followed tail outlasts what a long run meets (`6-command-line`, a followed tail): a token
-/// that expires or is revoked is dropped and the tail connects again once with another; a surface
+/// the client obtained that expires or is revoked is dropped and the tail connects again once with
+/// another, while a token given as a file, which has no other, ends the tail (BUG-0467); a surface
 /// away is read again after a wait that doubles from a second to thirty. A second refusal in a row,
 /// or any other failure, ends the tail as before, and so does every failure of a tail not followed.
 pub(crate) struct Recovery {
@@ -719,7 +733,7 @@ impl Recovery {
             return None;
         }
         match failed {
-            Failed::TokenRefused if !self.reconnected => {
+            Failed::TokenRefused if !self.reconnected && crate::client_token::sent_obtained() => {
                 self.reconnected = true;
                 crate::trace::warn(
                     "the token was refused, expired or revoked: another is obtained and the tail reads on",
@@ -749,9 +763,15 @@ fn failed_of(error: &ReadError) -> Failed<'_> {
         {
             Failed::TokenRefused
         }
-        ReadError::Refused { code, detail, .. }
-            if code == permguard_core::codes::common::UNAVAILABLE =>
-        {
+        // A surface that said it cannot serve now, whatever its code: `plane_not_ready` before a
+        // plane is Ready, `store_unavailable` from the decision store, as the event tail weighs
+        // them (BUG-0465).
+        ReadError::Refused {
+            class,
+            code,
+            detail,
+            ..
+        } if class == "unavailable" || code == permguard_core::codes::common::UNAVAILABLE => {
             Failed::Unreachable(detail)
         }
         ReadError::Unavailable(reason) => Failed::Unreachable(reason),
@@ -848,34 +868,22 @@ fn get(globals: &Globals, query: &DecisionsQuery, id: &str) -> Result<ExitCode, 
         ..ReadWindow::default()
     };
 
-    // The markers read on the way: a decision's run's marker precedes it (BUG-0344).
-    let mut keys = std::collections::BTreeMap::new();
+    // The markers read on the way: a decision's governing marker precedes it (BUG-0344).
+    let mut keys = crate::decisions::MarkerKeys::default();
     for page_number in 0..MAX_PAGES {
         let page = reader.read(&scope, &window).map_err(read_failure)?;
         if page_number == 0 {
             window.until = Some(page.high_watermark.clone());
         }
-        keys.extend(crate::decisions::run_keys(&page.records));
+        keys.extend(&page.records);
         if let Some(record) = page
             .records
             .iter()
             .find(|record| record.get("id").and_then(Value::as_str) == Some(id))
         {
-            let run = (
-                record
-                    .pointer("/stream/id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                record
-                    .pointer("/stream/instance")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            );
             let report = DecisionReport {
                 record: record.clone(),
-                keys: keys.get(&run).cloned(),
+                keys: keys.governing(record),
             };
             render(&report, globals.output, &trace)?;
 
@@ -905,21 +913,40 @@ fn get(globals: &Globals, query: &DecisionsQuery, id: &str) -> Result<ExitCode, 
 /// Which key signed which stretch of one producer stream, public keys included.
 fn signers(
     globals: &Globals,
-    query: &DecisionsQuery,
+    query: &SignersQuery,
     from_seq: Option<u64>,
     until_seq: Option<u64>,
 ) -> Result<ExitCode, Failure> {
-    let trace = Trace::new(globals.verbose);
-    let (reader, scope) = connect(globals, query, &trace)?;
-    let ReadScope::Stream { pdp_id, instance } = scope else {
-        // A ledger's decisions come from many producer runs, each signed by its own keys, and the
-        // decision log serves signers per run: there is no per-ledger listing to answer, and a
-        // merged one would not say which key signed which run (BUG-0131).
-        return Err(Failure::usage(
+    // A ledger's decisions come from many producer runs, each signed by its own keys, and the
+    // decision log serves signers per run: there is no per-ledger listing to answer, and a merged
+    // one would not say which key signed which run (BUG-0131).
+    let run_not_named = || {
+        Failure::usage(
             "a signer manifest belongs to one producer run, not to a ledger: every decision record \
              names the run that wrote it, which `decisions list` prints as `pdp` and `instance`; \
              name it with --pdp and --instance, a Host's id and run as printed",
-        ));
+        )
+    };
+    if query.pdp.is_none() {
+        return Err(run_not_named());
+    }
+    let trace = Trace::new(globals.verbose);
+    let stream = DecisionsQuery {
+        zone: None,
+        ledger: None,
+        pdp: query.pdp.clone(),
+        instance: query.instance.clone(),
+        from: None,
+        limit: 1,
+        since: None,
+        decision: None,
+        verify: false,
+        keys: Vec::new(),
+        ignore_workspace: true,
+    };
+    let (reader, scope) = connect(globals, &stream, &trace)?;
+    let ReadScope::Stream { pdp_id, instance } = scope else {
+        return Err(run_not_named());
     };
 
     let document = reader
@@ -1374,6 +1401,129 @@ mod host_verify {
         );
     }
 
+    /// `records`, carried into the run `run` as releases 0.1.34 to 0.1.39 wrote a copy: its run,
+    /// sequence and predecessor those of the new place, nothing naming the original.
+    fn carried_into(records: &[Value], run: &str) -> Vec<Value> {
+        let mut prev = GENESIS.to_owned();
+        records
+            .iter()
+            .enumerate()
+            .map(|(at, record)| {
+                let mut copy = record.clone();
+                copy["stream"]["instance"] = Value::from(run);
+                copy["seq"] = Value::from(at as u64 + 1);
+                copy["prev"] = Value::from(prev.clone());
+                prev = record::digest_of(&copy).expect("a digest");
+                copy
+            })
+            .collect()
+    }
+
+    /// Each run's records with its Host entry and one path per record, the runs in order.
+    fn proven(key: &Key, runs: &[(&str, Vec<Value>)]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+        let (mut records, mut proof, mut inclusion) = (Vec::new(), Vec::new(), Vec::new());
+        for (run, held) in runs {
+            let bytes: Vec<Vec<u8>> = held
+                .iter()
+                .map(|record| permguard_stream::jcs::canonicalize(record).expect("canonical"))
+                .collect();
+            let leaves: Vec<String> = held
+                .iter()
+                .map(|record| record::digest_of(record).expect("a digest"))
+                .collect();
+            let root = merkle::root(&leaves).expect("a root");
+            proof.push(sealed(
+                key,
+                permguard_core::domains::protected::DECISION_BATCH,
+                permguard_core::domains::digest::DECISION_RECORD,
+                &"01".repeat(16),
+                run,
+                1,
+                &bytes,
+            ));
+            inclusion.extend((0..held.len()).map(|at| {
+                serde_json::json!({
+                    "seq": at + 1,
+                    "leaf": leaves[at],
+                    "root": root,
+                    "path": merkle::path(&leaves, at).expect("a path"),
+                })
+            }));
+            records.extend(held.iter().cloned());
+        }
+        (records, proof, inclusion)
+    }
+
+    /// BUG-0408: a decision carried into another run before copies named their original is held
+    /// twice; the verification names it with both places, keeps both records, and still holds.
+    /// The marker carried with it is not compared.
+    #[test]
+    fn a_decision_carried_without_its_original_named_is_reported_and_both_are_kept() {
+        let key = Key::new("k1");
+        let (original, copy) = ("07".repeat(16), "08".repeat(16));
+        let (held, proof, inclusion) = proven(
+            &key,
+            &[
+                (original.as_str(), records()),
+                (copy.as_str(), carried_into(&records(), &copy)),
+            ],
+        );
+        let verified = verify(&tenant(), &held, &proof, &inclusion, Some(&[key.jwk()]));
+        assert_eq!(verified.included, Some(4), "{:?}", verified.refused);
+        assert_eq!(verified.not_included, Some(0));
+        assert!(verified.holds(), "a duplicate is no failure");
+        assert_eq!(verified.duplicated.len(), 1, "{:?}", verified.duplicated);
+        let said = &verified.duplicated[0];
+        assert!(
+            said.starts_with("decision `d-2` is held at 2 places"),
+            "{said}"
+        );
+        let host = "01".repeat(16);
+        assert!(
+            said.contains(&format!("`{host}/{original}` seq 2, `{host}/{copy}` seq 2")),
+            "{said}"
+        );
+
+        // A copy that names its original is the same decision held twice, and said so alike.
+        let mut named = carried_into(&records(), &copy);
+        named[1]["stream"]["carried_from"] = serde_json::json!({"instance": original, "seq": 2});
+        let (held, proof, inclusion) = proven(
+            &key,
+            &[(original.as_str(), records()), (copy.as_str(), named)],
+        );
+        let verified = verify(&tenant(), &held, &proof, &inclusion, Some(&[key.jwk()]));
+        assert!(verified.holds());
+        assert_eq!(verified.duplicated.len(), 1, "{:?}", verified.duplicated);
+    }
+
+    /// BUG-0408: two decisions under one `id` that differ in anything but their place, as a
+    /// temporal occurrence decided again, are two recordings: both kept, neither reported.
+    #[test]
+    fn two_decisions_alike_but_not_identical_are_both_kept_and_not_reported() {
+        let key = Key::new("k1");
+        let (first, second) = ("07".repeat(16), "08".repeat(16));
+        let mut again = records();
+        again[1]["latency_us"] = Value::from(144);
+        let (held, proof, inclusion) = proven(
+            &key,
+            &[
+                (first.as_str(), records()),
+                (second.as_str(), carried_into(&again, &second)),
+            ],
+        );
+        let verified = verify(&tenant(), &held, &proof, &inclusion, Some(&[key.jwk()]));
+        assert_eq!(verified.included, Some(4));
+        assert!(verified.holds());
+        assert!(verified.duplicated.is_empty(), "{:?}", verified.duplicated);
+    }
+
+    fn tenant() -> ReadScope {
+        ReadScope::Tenant {
+            zone: "acme".to_owned(),
+            ledger: "main".to_owned(),
+        }
+    }
+
     #[test]
     fn a_host_run_read_as_a_stream_is_attested_by_its_batch() {
         let key = Key::new("k1");
@@ -1471,7 +1621,17 @@ mod archive_verify {
 
     /// An export of `scope` of the run `run` of the producer `pdp`, signed by `key`.
     fn archive_by(key: &Key, scope: DecisionArchiveScope, pdp: &str, run: &str) -> DecisionArchive {
-        let records = records_by(pdp, run);
+        archive_holding(key, scope, pdp, run, records_by(pdp, run))
+    }
+
+    /// An export of `scope` of `records`, the run `run` of the producer `pdp`, signed by `key`.
+    fn archive_holding(
+        key: &Key,
+        scope: DecisionArchiveScope,
+        pdp: &str,
+        run: &str,
+        records: Vec<Value>,
+    ) -> DecisionArchive {
         let bytes: Vec<Vec<u8>> = records
             .iter()
             .map(|record| permguard_stream::jcs::canonicalize(record).expect("canonical"))
@@ -1550,6 +1710,7 @@ mod archive_verify {
             authority_endpoint: None,
             accept_identity: None,
             authority_tls_ca_file: None,
+            authority_tls_server_name: None,
             tls_ca_file: None,
             tls_cert_file: None,
             tls_key_file: None,
@@ -1670,6 +1831,56 @@ mod archive_verify {
         }
     }
 
+    /// BUG-0344: a run whose keys changed is marked again. An export of a marker written before
+    /// fingerprints, then two naming two keys under one version, verifies offline, each marker's
+    /// fingerprints are what it carries, and a fingerprint changed by hand does not verify.
+    #[test]
+    fn an_export_of_a_run_marked_again_under_another_key_verifies() {
+        let key = Key::new("k1");
+        let fingerprints = [None, Some("aa"), Some("bb")];
+        let mut records = records_by("01", "07");
+        let mut prev = GENESIS.to_owned();
+        for (record, fingerprint) in records.iter_mut().zip(fingerprints) {
+            record["commitments"]["key_version"] = serde_json::json!("v1");
+            if let Some(fingerprint) = fingerprint {
+                record["commitments"]["key_fingerprint"] =
+                    serde_json::json!(fingerprint.repeat(16));
+                record["pseudonyms"] = serde_json::json!({
+                    "alg": "HMAC-SHA256",
+                    "key_version": "v1",
+                    "key_fingerprint": fingerprint.repeat(16),
+                });
+            }
+            record["prev"] = serde_json::json!(prev);
+            prev = record::digest_of(record).expect("a digest");
+        }
+        for scope in scopes() {
+            let held_archive = archive_holding(&key, scope.clone(), "01", "07", records.clone());
+            let (verified, _) = verify_archive(held_archive.clone(), &held(&[key.jwk()]))
+                .ok()
+                .expect("checked");
+            assert!(verified, "{scope:?}");
+            let read = parse_archive(&serde_json::to_string(&held_archive).expect("JSON"))
+                .expect("it reads back");
+            assert!(
+                read.records[0].get("pseudonyms").is_none(),
+                "written before"
+            );
+            assert_eq!(
+                read.records[2]["pseudonyms"]["key_fingerprint"],
+                "bb".repeat(16)
+            );
+
+            let mut altered = held_archive;
+            altered.records[1]["pseudonyms"]["key_fingerprint"] =
+                serde_json::json!("cc".repeat(16));
+            let (verified, _) = verify_archive(altered, &held(&[key.jwk()]))
+                .ok()
+                .expect("checked");
+            assert!(!verified, "{scope:?}: a fingerprint changed by hand");
+        }
+    }
+
     #[test]
     fn a_decision_export_that_cannot_be_read_or_parsed_is_refused() {
         let key = Key::new("k1");
@@ -1708,6 +1919,50 @@ mod archive_verify {
         assert_eq!(
             refused.code,
             permguard_core::codes::client::DECISION_EXPORT_TRUNCATED
+        );
+        // An archive declaring more records held past it is not whole either (BUG-0377).
+        let mut more = archive(&key, scopes()[0].clone());
+        more.summary.more = true;
+        let refused = verify_archive(more, &held(&[key.jwk()])).expect_err("more held");
+        assert_eq!(refused.status, crate::failure::EXIT_USAGE);
+        assert_eq!(
+            refused.code,
+            permguard_core::codes::client::DECISION_EXPORT_TRUNCATED
+        );
+        let whole = archive(&key, scopes()[0].clone());
+        assert!(!whole.summary.more && !whole.summary.truncated);
+        assert!(verify_archive(whole, &held(&[key.jwk()])).is_ok_and(|(verified, _)| verified));
+    }
+
+    /// BUG-0366: a JSON archive naming a member twice is refused `decision_export_malformed`,
+    /// exit 64, naming it, as its YAML form is, rather than verified on the copy read last.
+    #[test]
+    fn a_decision_export_naming_a_member_twice_is_refused() {
+        let key = Key::new("k1");
+        let root = written("repeated", &archive(&key, scopes()[0].clone()), &key);
+        let text = std::fs::read_to_string(root.join("archive.json")).expect("read");
+        assert!(
+            verify_file(&globals(&root), "archive.json", &["keys.json".to_string()]).is_ok(),
+            "the archive as written verifies"
+        );
+        let repeated = text.replacen(
+            r#""truncated":false"#,
+            r#""truncated":true,"truncated":false"#,
+            1,
+        );
+        assert_ne!(repeated, text);
+        std::fs::write(root.join("repeated.json"), repeated).expect("written");
+        let refused = verify_file(&globals(&root), "repeated.json", &["keys.json".to_string()])
+            .expect_err("a member twice");
+        assert_eq!(refused.status, crate::failure::EXIT_USAGE);
+        assert_eq!(
+            refused.code,
+            permguard_core::codes::client::DECISION_EXPORT_MALFORMED
+        );
+        assert!(
+            refused.message.contains("summary.truncated"),
+            "{}",
+            refused.message
         );
     }
 
@@ -2122,5 +2377,79 @@ mod instances {
             pick_instance("cc", &several),
             Err("the Host holds no run of it".to_owned())
         );
+    }
+}
+
+#[cfg(test)]
+mod recovery {
+    //! How a followed tail weighs a failed read (BUG-0465, BUG-0467).
+
+    use super::*;
+
+    fn refused(class: &str, code: &str) -> ReadError {
+        ReadError::Refused {
+            class: class.to_owned(),
+            code: code.to_owned(),
+            detail: format!("{code} refused"),
+        }
+    }
+
+    /// BUG-0465: a surface that says it cannot serve now is read again whatever its code, and an
+    /// intermediary's `5xx` or `429`, read as the surface away, too; a refusal of what was asked
+    /// is not.
+    #[test]
+    fn a_surface_that_cannot_serve_now_is_read_again_whatever_its_code() {
+        for waited in [
+            refused("unavailable", "plane_not_ready"),
+            refused("unavailable", "store_unavailable"),
+            refused("unavailable", permguard_core::codes::common::UNAVAILABLE),
+            ReadError::Unavailable("status 502: bad gateway".to_owned()),
+            ReadError::Unavailable("status 429: too many requests".to_owned()),
+        ] {
+            assert!(
+                matches!(failed_of(&waited), Failed::Unreachable(_)),
+                "{waited}"
+            );
+        }
+        for ended in [
+            refused("not_found", "scope_unknown"),
+            refused("validation", "offset_invalid"),
+            refused("", permguard_core::codes::client::HTTP_STATUS),
+        ] {
+            assert!(matches!(failed_of(&ended), Failed::Other), "{ended}");
+        }
+        assert!(matches!(
+            failed_of(&refused("", permguard_core::codes::common::UNAUTHENTICATED)),
+            Failed::TokenRefused
+        ));
+    }
+
+    /// BUG-0467: a token this run did not obtain, a token file's, has no other: its refusal ends
+    /// a followed tail at once rather than sending it again. A tail not followed ends on every
+    /// failure, as before.
+    #[test]
+    fn a_refused_token_file_ends_a_followed_tail() {
+        let globals = <crate::args::Cli as clap::Parser>::try_parse_from(["permguard", "version"])
+            .expect("parsed")
+            .globals;
+        assert!(
+            !crate::client_token::sent_obtained(),
+            "no client token here"
+        );
+        let mut recovery = Recovery::new();
+        assert!(
+            recovery
+                .after(&globals, true, Failed::TokenRefused)
+                .is_none()
+        );
+        assert!(
+            recovery
+                .after(&globals, false, Failed::Unreachable("away"))
+                .is_none()
+        );
+        assert!(matches!(
+            recovery.after(&globals, true, Failed::Unreachable("away")),
+            Some(Resume::Wait(_))
+        ));
     }
 }

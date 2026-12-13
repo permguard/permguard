@@ -120,6 +120,9 @@ pub struct Submitter {
     /// reading from a submission's replay to its apply: a prewarm never replaces an engine a
     /// submission is feeding, and never holds another ledger's submissions (after the review).
     prewarming: std::sync::Mutex<Exclusions>,
+    /// How long a submission waits for its turn: the request's own bound, past which its caller
+    /// was already answered (BUG-0407).
+    turn_wait: std::time::Duration,
 }
 
 /// The prewarm exclusion of each ledger, by zone and ledger.
@@ -224,6 +227,7 @@ impl Submitter {
             replay: ReplayPlan::default(),
             replaying: std::sync::atomic::AtomicUsize::new(0),
             prewarming: std::sync::Mutex::new(std::collections::HashMap::new()),
+            turn_wait: permguard_core::limits::Limits::default().request_timeout(),
         }
     }
 
@@ -367,6 +371,13 @@ impl Submitter {
     /// Replays cold histories under this plan (DOGWOOD-03).
     pub fn with_replay(mut self, plan: ReplayPlan) -> Self {
         self.replay = plan;
+
+        self
+    }
+
+    /// Waits at most `bound` for a submission's turn (BUG-0407).
+    pub fn with_turn_wait(mut self, bound: std::time::Duration) -> Self {
+        self.turn_wait = bound;
 
         self
     }
@@ -772,6 +783,40 @@ impl Submitter {
         Ok(response)
     }
 
+    /// The refusal of a durable occurrence whose turn did not come within the wait (BUG-0407).
+    ///
+    /// Its sequence was given up, so no later one waits for it, and its history is marked for
+    /// replay: the next occurrence in it is evaluated against a run rebuilt from the journal,
+    /// which holds this record. A retry of it is answered from that journal.
+    fn turn_not_given(&self, zone: &str, ledger: &str, partition_key: &str, seq: u64) -> ApiError {
+        self.invalidate_history(zone, ledger, partition_key);
+        self.metrics.count(
+            &measure::REFUSALS,
+            &[(
+                permguard_core::metrics::labels::REASON,
+                permguard_core::codes::pdp_temporal::HISTORY_UNORDERABLE,
+            )],
+        );
+        warn!(
+            event.name = "temporal.turn_abandoned",
+            component = COMPONENT,
+            zone,
+            ledger,
+            sequence = seq,
+            "an occurrence was recorded and its turn did not come within the wait: given up, its \
+             history marked for replay"
+        );
+        ApiError::new(
+            ErrorClass::Unavailable,
+            permguard_core::codes::pdp_temporal::HISTORY_UNORDERABLE,
+            format!(
+                "`{zone}/{ledger}` recorded this occurrence at sequence {seq} and could not order \
+                 it against the ones before it within {:?}: retry it to read its answer",
+                self.turn_wait
+            ),
+        )
+    }
+
     /// The uncancellable core: validate, append, order, replay, evaluate.
     ///
     /// Called only through [`crate::blocking::Blocking`], and everything in it is synchronous by
@@ -1004,7 +1049,9 @@ impl Submitter {
             let appended = self.streams.append(&zone, &ledger, proposed);
             let appending = started.elapsed();
             let prepared = match &appended {
-                Ok((Written::Appended { seq, .. }, _)) => Some(sequencer.turn(*seq)),
+                Ok((Written::Appended { seq, .. }, _)) => {
+                    Some(sequencer.turn_within(*seq, self.turn_wait))
+                }
                 _ => None,
             };
 
@@ -1018,6 +1065,10 @@ impl Submitter {
         self.metrics
             .observe(&measure::APPEND_SECONDS, &[], appending.as_secs_f64());
         self.publish_watermarks(&zone, &ledger);
+        if let (Some(None), Written::Appended { seq, .. }) = (&prepared, &written) {
+            return Err(self.turn_not_given(&zone, &ledger, &partition_key, *seq));
+        }
+        let prepared = prepared.flatten();
         let mut recovering = false;
         let (sequence, instance) = match written {
             Written::Appended {
@@ -1218,7 +1269,9 @@ impl Submitter {
                     )
                 })?;
 
-                sequencer.turn(sequence)
+                sequencer
+                    .turn_within(sequence, self.turn_wait)
+                    .ok_or_else(|| self.turn_not_given(&zone, &ledger, &partition_key, sequence))?
             }
         };
 

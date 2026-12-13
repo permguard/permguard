@@ -31,6 +31,21 @@ pub fn validate_entry_name(name: &str) -> Result<(), GrammarError> {
     Ok(())
 }
 
+/// Whether Windows reads `name` as a device rather than the file it spells: `CON`, `PRN`, `AUX`,
+/// `NUL`, `COM1` to `COM9` and `LPT1` to `LPT9`, in any case and with any extension
+/// (`con.backup`). A name valid by [`validate_entry_name`] can still be one, and no Windows
+/// checkout can hold a file of that name (BUG-0427).
+pub fn windows_device_name(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    RESERVED
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+}
+
 /// Validate a ref name: `/`-separated segments, charset `a-z 0-9 - _`,
 /// each segment starts with a letter and ends alphanumeric (1–63 bytes),
 /// total length ≤ 255 bytes, no empty segments.
@@ -115,6 +130,36 @@ impl std::error::Error for GrammarError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-0427: Windows' device names, in any case and with any extension, and nothing else.
+    #[test]
+    fn windows_device_names_are_told_from_plain_ones() {
+        for device in [
+            "con",
+            "PRN",
+            "aux",
+            "nul",
+            "com1",
+            "com9",
+            "lpt9",
+            "con.backup",
+            "Nul.txt",
+        ] {
+            assert!(windows_device_name(device), "{device}");
+        }
+        for plain in [
+            "console",
+            "readers",
+            "com10",
+            "lpt",
+            "com0",
+            "acon",
+            "rules.con",
+            "nul_",
+        ] {
+            assert!(!windows_device_name(plain), "{plain}");
+        }
+    }
 
     #[test]
     fn entry_names() {
