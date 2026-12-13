@@ -812,6 +812,10 @@ pub struct LedgerView {
     /// A re-homed ledger's source and the heads it continues (WP-7.10, BUG-0185, BUG-0375).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provenance: Option<ProvenanceView>,
+    /// A re-homed ledger its re-home has not filled: it serves no pull and takes no push until the
+    /// same import run again fills it (BUG-0390). Said only when `true`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub import_incomplete: bool,
     /// On `ledgers get`: the members assigned to serve it, and what they reported (TC-5).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub serving_members: Vec<permguard_client::catalog::ServingMember>,
@@ -855,6 +859,7 @@ impl From<Ledger> for LedgerView {
             revision: ledger.revision,
             state: ledger.state,
             provenance: ledger.provenance.map(ProvenanceView::from),
+            import_incomplete: ledger.import_incomplete,
             serving_members: ledger.serving_members,
         }
     }
@@ -983,6 +988,25 @@ impl Report for LedgerReport {
             self.ledger.revision
         )?;
         writeln!(out, "  {} {}", style::dim("state:  "), self.ledger.state)?;
+        if self.ledger.import_incomplete {
+            writeln!(
+                out,
+                "  {} {}",
+                style::dim("import: "),
+                style::delete(
+                    "incomplete: the re-home that created this ledger has not filled it, and it \
+                     serves no pull and takes no push until it is"
+                )
+            )?;
+            writeln!(
+                out,
+                "    {}",
+                style::dim(
+                    "run the same `permguard ledgers import` again, the archive of the manifest \
+                     below as this ledger, and it fills it"
+                )
+            )?;
+        }
         if let Some(provenance) = &self.ledger.provenance {
             writeln!(
                 out,
@@ -1093,7 +1117,16 @@ impl Report for LedgerListReport {
 
         writeln!(out, "{}", style::dim(&format!("{:<38} name", "id")))?;
         for ledger in &self.ledgers {
-            writeln!(out, "{:<38} {}", style::id(&ledger.id), ledger.name)?;
+            // A ledger its re-home has not filled is never listed as an ordinary one (BUG-0390).
+            let marked = if ledger.import_incomplete {
+                format!(
+                    "  {}",
+                    style::delete("import incomplete: run the same import again")
+                )
+            } else {
+                String::new()
+            };
+            writeln!(out, "{:<38} {}{marked}", style::id(&ledger.id), ledger.name)?;
         }
         writeln!(out)?;
         let summary = match self.page {

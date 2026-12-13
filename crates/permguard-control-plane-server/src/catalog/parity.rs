@@ -69,6 +69,7 @@ mod tests {
             audit_refusals: false,
             metrics: Metrics::none(),
             exports: None,
+            ledgers: None,
         }
     }
 

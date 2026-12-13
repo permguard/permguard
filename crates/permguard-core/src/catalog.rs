@@ -96,6 +96,12 @@ pub struct Ledger {
     /// its creation and never changed. Absent on a ledger created here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<Provenance>,
+    /// Whether the re-home that created the ledger has not filled it yet (BUG-0390): a head its
+    /// provenance names is not kept as a root, the last thing a re-home writes. Told by the
+    /// Control Plane from the ledger's store when it answers the record, never kept by a catalog,
+    /// which reads every record as `false`; answered only when `true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub import_incomplete: bool,
 }
 
 /// The export a re-homed ledger was imported from (WP-7.10): its genesis names the source, never

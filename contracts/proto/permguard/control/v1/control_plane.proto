@@ -132,6 +132,10 @@ message Ledger {
   // A re-homed ledger's provenance, set at its creation and never changed; absent on a ledger
   // created here (WP-7.10).
   LedgerProvenance provenance = 10;
+  // On GetLedger and ListLedgers: whether the re-home that created the ledger has not filled it
+  // yet, a head its provenance names not kept as a root (BUG-0390). Such a ledger serves no pull
+  // and takes no push, refused `import_incomplete`, until the same import run again fills it.
+  bool import_incomplete = 11;
 }
 
 // The export a re-homed ledger was imported from (WP-7.10): its genesis names the source, never

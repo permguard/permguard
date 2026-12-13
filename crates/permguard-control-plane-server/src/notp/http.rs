@@ -1516,6 +1516,107 @@ mod tests {
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     }
 
+    /// BUG-0390: a re-homed ledger its re-home has not filled serves no ref, no pull and no
+    /// fetch, and takes no push, each refused `409 import_incomplete`; once its objects landed and
+    /// its imported head is kept as a root, it serves that head and takes a push.
+    #[tokio::test]
+    async fn a_ledger_its_rehome_did_not_fill_serves_nothing_and_takes_nothing() {
+        use permguard_core::catalog::{Selector, Write};
+
+        let (facade, zone, _) = testing_facade_with(None, None);
+        let routes = routes(facade.clone());
+        let (objects, head) = build_commit();
+        let provenance = permguard_core::Provenance {
+            manifest_digest: format!("sha256:{}", "ab".repeat(32)),
+            source_host_id: "07".repeat(16),
+            source_zone_id: "source-zone".into(),
+            source_ledger_id: "source-ledger".into(),
+            exported_at: 1_700_000_000,
+            heads: vec![permguard_core::ImportedHead {
+                r#ref: "main".into(),
+                head: head.to_string(),
+            }],
+        };
+        facade
+            .catalog
+            .create_ledger_with(
+                &Selector::parse(&zone),
+                "rehomed",
+                &Write {
+                    provenance: Some(&provenance),
+                    ..Write::default()
+                },
+            )
+            .expect("a re-homed ledger, created and not filled");
+        let base = format!("/notp/v1/zones/{zone}/ledgers/rehomed");
+        let imported_pull = NegotiatePullRequest {
+            r#ref: "main".into(),
+            at: Some(head.clone()),
+            have: Vec::new(),
+            checkpoint: None,
+        }
+        .encode()
+        .expect("encodes");
+        let incomplete = |status: u16, body: &[u8]| {
+            assert_eq!(status, 409, "{}", String::from_utf8_lossy(body));
+            let body: serde_json::Value = serde_json::from_slice(body).expect("a refusal");
+            assert_eq!(body["code"], "import_incomplete", "{body}");
+        };
+
+        let (status, body) = post(
+            &routes,
+            &format!("{base}/pull/negotiate"),
+            imported_pull.clone(),
+        )
+        .await;
+        incomplete(status, &body);
+        let (status, body) = get_of(&routes, &format!("{base}/refs/main")).await;
+        incomplete(status, &body);
+        let fetch = FetchObjectsRequest {
+            transfer_id: [7; 16],
+            digests: vec![head.clone()],
+            accept_compression: None,
+        };
+        let (status, body) = post(
+            &routes,
+            &format!("{base}/objects/fetch"),
+            fetch.encode().expect("encodes"),
+        )
+        .await;
+        incomplete(status, &body);
+        let (status, body) = post(
+            &routes,
+            &format!("{base}/push/negotiate"),
+            negotiation(&objects, &head, "push-hollow"),
+        )
+        .await;
+        incomplete(status, &body);
+
+        // What the same import run again does: the objects landed, then the head kept.
+        let (zone_id, ledger_id) = facade.ledger_ids(&zone, "rehomed").expect("the ledger");
+        let store = facade.ledgers.ledger(&zone_id, &ledger_id);
+        for bytes in &objects {
+            store.publish_object(bytes).expect("landed");
+        }
+        let (status, body) = post(
+            &routes,
+            &format!("{base}/pull/negotiate"),
+            imported_pull.clone(),
+        )
+        .await;
+        incomplete(status, &body);
+        store.keep_roots(std::slice::from_ref(&head)).expect("kept");
+        let (status, body) = post(&routes, &format!("{base}/pull/negotiate"), imported_pull).await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let (status, body) = post(
+            &routes,
+            &format!("{base}/push/negotiate"),
+            negotiation(&objects, &head, "push-filled"),
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    }
+
     /// WP-7.3b, owner decision of 2026-10-20: a deleted ledger serves no ref and takes no push,
     /// and what it held stays on disk.
     #[tokio::test]

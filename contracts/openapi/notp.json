@@ -76,6 +76,16 @@
               }
             }
           },
+          "409": {
+            "description": "A re-homed ledger its import has not filled (`import_incomplete`, BUG-0390): it serves nothing until the same import fills it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
           "500": {
             "description": "An answer this plane could not encode.",
             "content": {
@@ -179,7 +189,7 @@
             }
           },
           "409": {
-            "description": "A conflict: not a fast-forward, or the ref moved since negotiation; the ledger is archived (`ledger_archived`), a push waiting for its restore.",
+            "description": "A conflict: not a fast-forward, or the ref moved since negotiation; the ledger is archived (`ledger_archived`), a push waiting for its restore; or a re-homed ledger its import has not filled (`import_incomplete`, BUG-0390), which takes no push until the same import fills it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -292,7 +302,7 @@
             }
           },
           "409": {
-            "description": "A conflict: not a fast-forward, or the ref moved since negotiation; the ledger is archived (`ledger_archived`), a push waiting for its restore.",
+            "description": "A conflict: not a fast-forward, or the ref moved since negotiation; the ledger is archived (`ledger_archived`), a push waiting for its restore; or a re-homed ledger its import has not filled (`import_incomplete`, BUG-0390), which takes no push until the same import fills it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -405,7 +415,7 @@
             }
           },
           "409": {
-            "description": "A conflict: not a fast-forward, or the ref moved since negotiation; the ledger is archived (`ledger_archived`), a push waiting for its restore.",
+            "description": "A conflict: not a fast-forward, or the ref moved since negotiation; the ledger is archived (`ledger_archived`), a push waiting for its restore; or a re-homed ledger its import has not filled (`import_incomplete`, BUG-0390), which takes no push until the same import fills it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -518,7 +528,7 @@
             }
           },
           "409": {
-            "description": "A conflict: not a fast-forward, or the ref moved since negotiation.",
+            "description": "A conflict: not a fast-forward, or the ref moved since negotiation; or a re-homed ledger its import has not filled (`import_incomplete`, BUG-0390), which serves nothing until the same import fills it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -631,7 +641,7 @@
             }
           },
           "409": {
-            "description": "A conflict: not a fast-forward, or the ref moved since negotiation.",
+            "description": "A conflict: not a fast-forward, or the ref moved since negotiation; or a re-homed ledger its import has not filled (`import_incomplete`, BUG-0390), which serves nothing until the same import fills it.",
             "content": {
               "application/json": {
                 "schema": {

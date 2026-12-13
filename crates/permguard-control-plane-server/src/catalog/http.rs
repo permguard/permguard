@@ -596,6 +596,7 @@ mod tests {
                 audit_refusals: false,
                 metrics: permguard_core::metrics::Metrics::none(),
                 exports: None,
+                ledgers: None,
             },
             body_bytes,
         )
@@ -866,6 +867,7 @@ mod tests {
             audit_refusals: true,
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
+            ledgers: None,
         });
 
         // A success, then the same name again: the success is the transaction's record, not this
@@ -964,6 +966,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
+            ledgers: None,
         })
     }
 
@@ -1004,6 +1007,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
+            ledgers: None,
         });
         engine
             .quiesce(
@@ -1406,6 +1410,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
             exports,
+            ledgers: None,
         };
         let base = format!(
             "/catalog/v1/zones/{}/ledgers/{}",
@@ -1477,6 +1482,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
             exports: Some(Arc::clone(&shared)),
+            ledgers: None,
         };
         let status = |refused: wire::Refusal| match refused {
             wire::Refusal::Api(error) => error.http_status(),
@@ -1537,6 +1543,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
             exports,
+            ledgers: None,
         };
         let path = format!("/catalog/v1/zones/{}/import", fixture.zone.id);
         let body = |mode: &str, archive: &str| {
@@ -1574,6 +1581,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
             exports: Some(Arc::new(fixture.exports)),
+            ledgers: None,
         });
         let path = format!("/catalog/v1/zones/{}/import", fixture.zone.id);
         for mode in ["archive", "re-home"] {
@@ -1607,6 +1615,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
+            ledgers: None,
         });
         let (status, body) = send(
             &routes,
@@ -2281,6 +2290,16 @@ mod tests {
             ..fixture.ledger.clone()
         };
         doc.check("Ledger", &rehomed);
+        // A re-homed ledger its re-home has not filled is answered so (BUG-0390).
+        let incomplete = permguard_core::Ledger {
+            import_incomplete: true,
+            ..rehomed.clone()
+        };
+        doc.check("Ledger", &incomplete);
+        assert_eq!(
+            serde_json::to_value(&incomplete).expect("serializes")["import_incomplete"],
+            true
+        );
         let record = super::super::imports::ArchiveRecord {
             id: "a-1".to_owned(),
             name: "evidence".to_owned(),
@@ -2399,6 +2418,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
+            ledgers: None,
         });
         let (_, created) = send(
             &routes,

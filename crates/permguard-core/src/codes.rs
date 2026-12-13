@@ -58,6 +58,9 @@ pub mod catalog {
     pub const REVISION_CONFLICT: &str = "revision_conflict";
     /// A push to an archived ledger (WP-7.3b, owner decision of 2026-10-21).
     pub const LEDGER_ARCHIVED: &str = "ledger_archived";
+    /// A ref, a pull, a fetch or a push of a re-homed ledger its re-home has not filled yet: a
+    /// head its provenance names is not kept as a root (BUG-0390).
+    pub const IMPORT_INCOMPLETE: &str = "import_incomplete";
 }
 
 /// `permguard.api.pdp.native.v1`.
@@ -623,6 +626,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         catalog::CATALOG_FAILED,
         catalog::REVISION_CONFLICT,
         catalog::LEDGER_ARCHIVED,
+        catalog::IMPORT_INCOMPLETE,
         pdp_native::ZONE_REQUIRED,
         pdp_native::LEDGER_REQUIRED,
         pdp_native::PARTITION_UNKNOWN,

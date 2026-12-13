@@ -581,7 +581,6 @@ fn reused_by_rehome(request_id: &str, what: &str) -> Refusal {
     .into()
 }
 
-/// Creates a ledger per source ledger, its provenance recorded, and lands its objects.
 /// Whether `ledger` is one a re-home of this archive's `source` created and did not fill: its
 /// provenance this archive's and that ledger's, and a head of the source not yet kept as a root,
 /// which a re-home does last, once the head's closure landed (BUG-0390).
@@ -608,6 +607,29 @@ fn unfilled(
     Ok(source.refs.iter().any(|named| !roots.contains(&named.head)))
 }
 
+/// Whether `ledger` is a re-homed one its re-home has not filled yet (BUG-0390): a head its
+/// catalog provenance names is not kept as a root in `store`, which a re-home keeps last, once the
+/// head's closure landed. One read of the roots, never a walk of the objects; a ledger created
+/// here, or one re-homed before its provenance recorded its heads, is never incomplete.
+pub(crate) fn incomplete(
+    store: &dyn crate::store::LedgerStore,
+    ledger: &Ledger,
+) -> Result<bool, crate::store::StoreError> {
+    let Some(provenance) = ledger
+        .provenance
+        .as_ref()
+        .filter(|provenance| !provenance.heads.is_empty())
+    else {
+        return Ok(false);
+    };
+    let roots: BTreeSet<String> = store.roots()?.iter().map(ToString::to_string).collect();
+    Ok(provenance
+        .heads
+        .iter()
+        .any(|named| !roots.contains(&named.head)))
+}
+
+/// Creates a ledger per source ledger, its provenance recorded, and lands its objects.
 async fn rehome(
     facade: &CatalogFacade,
     actor: &Actor,
@@ -830,6 +852,8 @@ mod tests {
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
         let zone = catalog.create_zone("target").expect("a zone");
         let ring = crate::handles::ring_for_tests(&root.join("ring"));
+        let ledgers: Arc<dyn crate::store::Ledgers> =
+            Arc::new(crate::store::FileLedgers::new(root.join("zones")));
         let target = CatalogFacade {
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
@@ -841,8 +865,9 @@ mod tests {
             disclosure: Disclosure::Full,
             audit_refusals: false,
             metrics: permguard_core::metrics::Metrics::none(),
+            ledgers: Some(Arc::clone(&ledgers)),
             exports: Some(Arc::new(Exports::new(
-                Arc::new(crate::store::FileLedgers::new(root.join("zones"))),
+                ledgers,
                 Arc::new(FileArchives::new(root.join("zones"))),
                 crate::handles::export_signer_for_tests(ring),
                 [9; 16],
@@ -1535,6 +1560,157 @@ mod tests {
             .await
             .expect_err("not this archive's: the name is taken");
         assert_eq!(status(refused), 409);
+    }
+
+    /// BUG-0390: a ledger a re-home created and did not fill is answered `import_incomplete` by
+    /// `GetLedger` and `ListLedgers`, beside an ordinary ledger that is not; the same import run
+    /// again fills it, and it is answered as any other ledger.
+    #[tokio::test]
+    async fn a_ledger_its_rehome_did_not_fill_is_answered_incomplete_until_it_is_filled() {
+        let fixture = fixture("rehome-incomplete");
+        let check = under(&fixture.ring);
+        let (held, check) = (&fixture, &check);
+        let import = move |id: &'static str| async move {
+            import_with(
+                &held.target,
+                &actor(),
+                &held.zone.id,
+                &request(held, Mode::ReHome, None, id),
+                check,
+            )
+            .await
+        };
+        let told = |name: String| {
+            let facade = &fixture.target;
+            let zone = fixture.zone.id.clone();
+            move || {
+                let got = super::super::ledgers::get_served(facade, &actor(), &zone, &name)
+                    .expect("got")
+                    .ledger
+                    .import_incomplete;
+                let listed = super::super::ledgers::list(
+                    facade,
+                    &actor(),
+                    &zone,
+                    super::super::ListWindow::of(None, None),
+                )
+                .expect("listed")
+                .into_iter()
+                .find(|ledger| ledger.name == name)
+                .expect("listed")
+                .import_incomplete;
+                assert_eq!(got, listed, "get and list agree");
+                got
+            }
+        };
+        let ledger = import("r-1").await.expect("imported").ledgers[0].clone();
+        fixture
+            .target
+            .catalog
+            .create_ledger(&Selector::Id(fixture.zone.id.clone()), "plain")
+            .expect("a ledger of the catalog");
+        let imported = told(ledger.name.clone());
+        let plain = told("plain".to_owned());
+        assert!(!imported(), "a filled ledger is an ordinary one");
+        assert!(!plain());
+
+        // What a crash right after the ledger's create leaves: the record, no object, no root.
+        let directory = fixture
+            .root
+            .join("zones")
+            .join(&fixture.zone.id)
+            .join("ledgers")
+            .join(&ledger.id);
+        for kept in ["objects", "roots"] {
+            std::fs::remove_dir_all(directory.join(kept)).expect("removed");
+        }
+        assert!(imported(), "not filled: answered incomplete");
+        assert!(!plain(), "the other ledger stays ordinary");
+        let wire = serde_json::to_value(
+            super::super::ledgers::get_served(
+                &fixture.target,
+                &actor(),
+                &fixture.zone.id,
+                &ledger.name,
+            )
+            .expect("got"),
+        )
+        .expect("serializes");
+        assert_eq!(wire["import_incomplete"], true, "{wire}");
+        assert_eq!(wire["state"], "active", "{wire}");
+
+        import("r-2").await.expect("resumed");
+        assert!(!imported(), "filled by the same import run again");
+        let wire = serde_json::to_value(
+            super::super::ledgers::get_served(
+                &fixture.target,
+                &actor(),
+                &fixture.zone.id,
+                &ledger.name,
+            )
+            .expect("got"),
+        )
+        .expect("serializes");
+        assert!(wire.get("import_incomplete").is_none(), "{wire}");
+    }
+
+    /// BUG-0390: a re-homed ledger is incomplete while any head its provenance names is not a
+    /// root, one of two included; a ledger with no provenance, or one whose provenance recorded
+    /// no head, never is.
+    #[test]
+    fn a_rehomed_ledger_is_incomplete_while_a_head_it_names_is_not_a_root() {
+        let root = std::env::temp_dir().join(format!(
+            "permguard-import-incomplete-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = crate::store::FileObjectStore::new(&root);
+        let (one, two) = (Digest::compute(b"one"), Digest::compute(b"two"));
+        let ledger = |heads: &[&Digest]| Ledger {
+            id: "l".to_owned(),
+            zone_id: "z".to_owned(),
+            name: "imported".to_owned(),
+            default_ref: "main".to_owned(),
+            created_at: 1,
+            updated_at: 1,
+            revision: 1,
+            operation: None,
+            state: permguard_core::LedgerState::Active,
+            provenance: Some(Provenance {
+                manifest_digest: "sha256:00".to_owned(),
+                source_host_id: hex(&[7; 16]),
+                source_zone_id: "sz".to_owned(),
+                source_ledger_id: "sl".to_owned(),
+                exported_at: 1,
+                heads: heads
+                    .iter()
+                    .enumerate()
+                    .map(|(index, head)| permguard_core::ImportedHead {
+                        r#ref: format!("r{index}"),
+                        head: head.to_string(),
+                    })
+                    .collect(),
+            }),
+            import_incomplete: false,
+        };
+        let both = ledger(&[&one, &two]);
+        assert!(incomplete(&store, &both).expect("read"), "no root kept");
+        store.keep_roots(std::slice::from_ref(&one)).expect("kept");
+        assert!(incomplete(&store, &both).expect("read"), "one of two");
+        store.keep_roots(std::slice::from_ref(&two)).expect("kept");
+        assert!(!incomplete(&store, &both).expect("read"), "both kept");
+
+        assert!(
+            !incomplete(&store, &ledger(&[])).expect("read"),
+            "no head recorded"
+        );
+        let plain = Ledger {
+            provenance: None,
+            ..ledger(&[&Digest::compute(b"never kept")])
+        };
+        assert!(!incomplete(&store, &plain).expect("read"), "created here");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// WP-7.10: an import needs `catalog.write` and `policy.push` on the zone; either alone is

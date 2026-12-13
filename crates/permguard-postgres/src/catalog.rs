@@ -105,6 +105,7 @@ fn ledger_of(row: &Row) -> Step<Ledger> {
             _ => return Err(unread("a ledger's state")),
         },
         provenance,
+        import_incomplete: false,
     })
 }
 
@@ -577,6 +578,7 @@ impl Catalog for PostgresCatalog {
                 operation: write.operation.map(str::to_owned),
                 state: LedgerState::Active,
                 provenance: write.provenance.cloned(),
+                import_incomplete: false,
             };
             let provenance = ledger
                 .provenance

@@ -197,12 +197,34 @@ fn ledger() -> proto::Ledger {
         revision: 1,
         state: "active".into(),
         provenance: None,
+        import_incomplete: false,
+    }
+}
+
+/// A re-homed ledger its re-home has not filled (BUG-0390), as both transports answer it.
+fn incomplete_ledger() -> proto::Ledger {
+    proto::Ledger {
+        id: "l-2".into(),
+        name: "copy-crash".into(),
+        provenance: Some(proto::LedgerProvenance {
+            manifest_digest: "sha256:ef".into(),
+            source_host_id: "09c5".into(),
+            source_zone_id: "z-src".into(),
+            source_ledger_id: "l-src".into(),
+            exported_at: 1_790_000_000,
+            heads: vec![proto::LedgerImportedHead {
+                r#ref: "main".into(),
+                head: "sha256:12".into(),
+            }],
+        }),
+        import_incomplete: true,
+        ..ledger()
     }
 }
 
 fn rest() -> Router {
     let zones = r#"[{"id":"z-1","name":"acme","created_at":1,"updated_at":1,"revision":1},{"id":"z-2","name":"beta","created_at":1,"updated_at":1,"revision":1}]"#;
-    let ledgers = r#"[{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}]"#;
+    let ledgers = r#"[{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"},{"id":"l-2","zone_id":"z-1","name":"copy-crash","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active","provenance":{"manifest_digest":"sha256:ef","source_host_id":"09c5","source_zone_id":"z-src","source_ledger_id":"l-src","exported_at":1790000000,"heads":[{"ref":"main","head":"sha256:12"}]},"import_incomplete":true}]"#;
     let json = |body: String| {
         move || {
             let body = body.clone();
@@ -249,6 +271,24 @@ fn rest() -> Router {
                         "host_id": "02b4", "membership_id": "m-2", "task_id": "mirror",
                         "declared_assurance": "development", "lease_state": "none"
                     }]
+                })
+                .to_string(),
+            )),
+        )
+        .route(
+            "/catalog/v1/zones/acme/ledgers/copy-crash",
+            // A re-homed ledger its re-home has not filled (BUG-0390).
+            get(json(
+                serde_json::json!({
+                    "id": "l-2", "zone_id": "z-1", "name": "copy-crash", "default_ref": "main",
+                    "created_at": 1, "updated_at": 1, "revision": 1, "state": "active",
+                    "provenance": {
+                        "manifest_digest": "sha256:ef", "source_host_id": "09c5",
+                        "source_zone_id": "z-src", "source_ledger_id": "l-src",
+                        "exported_at": 1_790_000_000_u64,
+                        "heads": [{"ref": "main", "head": "sha256:12"}]
+                    },
+                    "import_incomplete": true
                 })
                 .to_string(),
             )),
@@ -515,14 +555,19 @@ impl ZoneCatalog for Plane {
         _request: Request<proto::ListLedgersRequest>,
     ) -> Result<Response<proto::ListLedgersResponse>, Status> {
         Ok(Response::new(proto::ListLedgersResponse {
-            ledgers: vec![ledger()],
+            ledgers: vec![ledger(), incomplete_ledger()],
         }))
     }
 
     async fn get_ledger(
         &self,
-        _request: Request<proto::GetLedgerRequest>,
+        request: Request<proto::GetLedgerRequest>,
     ) -> Result<Response<proto::LedgerResponse>, Status> {
+        if request.get_ref().ledger == "copy-crash" {
+            return Ok(Response::new(proto::LedgerResponse {
+                ledger: Some(incomplete_ledger()),
+            }));
+        }
         Ok(Response::new(proto::LedgerResponse {
             ledger: Some(proto::Ledger {
                 serving_members: vec![
@@ -2175,9 +2220,12 @@ fn a_ledger_get_lists_its_serving_members_on_both_transports() {
             ],
         );
         assert!(listed.status.success(), "{scheme}: {listed:?}");
-        let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
-        assert!(listed.contains("main-ledger"), "{scheme}: {listed}");
-        assert!(!listed.contains("provenance"), "{scheme}: {listed}");
+        let listed: Value = serde_json::from_slice(&listed.stdout).expect("JSON");
+        assert_eq!(listed["ledgers"][0]["name"], "main-ledger", "{scheme}");
+        assert!(
+            listed["ledgers"][0].get("provenance").is_none(),
+            "{scheme}: {listed}"
+        );
         let terminal = get("terminal");
         let text = String::from_utf8_lossy(&terminal.stdout).into_owned();
         for line in [
@@ -2202,6 +2250,72 @@ fn a_ledger_get_lists_its_serving_members_on_both_transports() {
     assert_eq!(
         answers[0], answers[1],
         "the same members over REST and gRPC"
+    );
+}
+
+/// BUG-0390: a re-homed ledger its re-home has not filled is never listed as an ordinary one:
+/// `ledgers list` and `ledgers get` mark it, in every format and alike over REST and gRPC, and
+/// `ledgers get` tells the operator to run the same import again; an ordinary ledger is not marked.
+#[test]
+fn a_ledger_its_rehome_did_not_fill_is_marked_on_both_transports() {
+    let dir = scratch("import-incomplete");
+    let pki = pki(&dir);
+    let address = serve(rest().merge(grpc()), &pki, Seen::default());
+    let mut answers = Vec::new();
+    for scheme in ["https", "grpcs"] {
+        let endpoint = format!("{scheme}://localhost:{}", address.port());
+        let ca = pki.authority.display().to_string();
+        let run = |format: &str, command: &[&str]| {
+            let mut args = vec!["-o", format, "--tls-ca-file", &ca, "ledgers"];
+            args.extend_from_slice(command);
+            args.extend_from_slice(&["--zone", "acme", "--control-endpoint", &endpoint]);
+            let output = cli(&dir, &args);
+            assert!(output.status.success(), "{scheme}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let listed: Value = serde_json::from_str(&run("json", &["list"])).expect("JSON");
+        assert_eq!(listed["ledgers"][0]["name"], "main-ledger", "{scheme}");
+        assert!(
+            listed["ledgers"][0].get("import_incomplete").is_none(),
+            "{scheme}: an ordinary ledger is not marked: {listed}"
+        );
+        assert_eq!(listed["ledgers"][1]["name"], "copy-crash", "{scheme}");
+        assert_eq!(listed["ledgers"][1]["import_incomplete"], true, "{scheme}");
+        assert_eq!(listed["ledgers"][1]["state"], "active", "{scheme}");
+        let text = run("terminal", &["list"]);
+        let line = |name: &str| {
+            text.lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert!(
+            line("copy-crash").contains("import incomplete: run the same import again"),
+            "{scheme}: {text}"
+        );
+        assert!(!line("main-ledger").contains("import"), "{scheme}: {text}");
+
+        let got: Value = serde_json::from_str(&run("json", &["get", "copy-crash"])).expect("JSON");
+        assert_eq!(got["import_incomplete"], true, "{scheme}");
+        let yaml = run("yaml", &["get", "copy-crash"]);
+        assert!(yaml.contains("import_incomplete: true"), "{scheme}: {yaml}");
+        let text = run("terminal", &["get", "copy-crash"]);
+        for said in [
+            "import:  incomplete: the re-home that created this ledger has not filled it, and it \
+             serves no pull and takes no push until it is",
+            "run the same `permguard ledgers import` again, the archive of the manifest below as \
+             this ledger, and it fills it",
+            "manifest: sha256:ef",
+        ] {
+            assert!(text.contains(said), "{scheme}: `{said}` in {text}");
+        }
+        let plain = run("terminal", &["get", "main-ledger"]);
+        assert!(!plain.contains("import:"), "{scheme}: {plain}");
+        answers.push((listed, got));
+    }
+    assert_eq!(
+        answers[0], answers[1],
+        "the same answers over REST and gRPC"
     );
 }
 

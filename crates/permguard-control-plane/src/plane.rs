@@ -702,6 +702,7 @@ pub fn catalog_facade(
     context: &PlaneContext<'_>,
 ) -> Option<CatalogFacade> {
     let catalog = context.catalog()?;
+    let stores = composition.stores.under(context);
     Some(CatalogFacade {
         catalog: std::sync::Arc::clone(catalog),
         recorder: crate::handles::audit(context),
@@ -711,7 +712,8 @@ pub fn catalog_facade(
         authorization: crate::handles::authorization(context),
         host: crate::handles::registration(context),
         mutations: catalog_mutations(context, catalog),
-        exports: exports_of(context, composition.stores.under(context)),
+        ledgers: Some(std::sync::Arc::clone(&stores.ledgers)),
+        exports: exports_of(context, stores),
     })
 }
 

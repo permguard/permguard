@@ -793,6 +793,7 @@ impl crate::catalog::Catalog for GrpcAdmin {
             revision: ledger.revision,
             state: active_unless_said(ledger.state),
             provenance: ledger.provenance.map(provenance_of),
+            import_incomplete: ledger.import_incomplete,
             serving_members: Vec::new(),
         };
         Ok(crate::catalog::Imported {
@@ -952,6 +953,7 @@ impl GrpcAdmin {
             revision: ledger.revision,
             state: active_unless_said(ledger.state),
             provenance: ledger.provenance.map(provenance_of),
+            import_incomplete: ledger.import_incomplete,
             serving_members: ledger
                 .serving_members
                 .into_iter()
@@ -1097,6 +1099,7 @@ impl GrpcAdmin {
                 revision: ledger.revision,
                 state: active_unless_said(ledger.state),
                 provenance: ledger.provenance.map(provenance_of),
+                import_incomplete: ledger.import_incomplete,
                 serving_members: Vec::new(),
             })
             .collect())

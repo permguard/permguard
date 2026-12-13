@@ -162,6 +162,9 @@ pub struct CatalogFacade {
     /// What exports a zone or a ledger (WP-7.10); `None` when the Host composes no
     /// `host.operations` signer, and then every export is refused `unavailable`.
     pub exports: Option<Arc<exports::Exports>>,
+    /// Every ledger's store, from which a re-homed ledger its re-home has not filled is told
+    /// (BUG-0390); `None` in a composition that holds no ledger, where none can be.
+    pub ledgers: Option<Arc<dyn crate::store::Ledgers>>,
 }
 
 /// The domain of the catalog's mutations (WP-7.3a): what recovery asks of zones and ledgers.
@@ -435,6 +438,25 @@ pub fn ledger_resource(zone_id: &str, ledger_id: &str) -> permguard_core::authz:
 }
 
 impl CatalogFacade {
+    /// `ledger` as `GetLedger` and `ListLedgers` answer it: without the operation that wrote it,
+    /// and `import_incomplete` when its re-home has not filled it (BUG-0390), from one read of its
+    /// roots. A store that cannot answer fails the read, never reads as a filled ledger.
+    pub(crate) fn answered(&self, ledger: Ledger) -> Result<Ledger, crate::refusal::Refusal> {
+        let mut ledger = ledger.public();
+        if let Some(ledgers) = &self.ledgers {
+            let store = ledgers.ledger(&ledger.zone_id, &ledger.id);
+            ledger.import_incomplete =
+                imports::incomplete(store.as_ref(), &ledger).map_err(|error| {
+                    ApiError::new(
+                        ErrorClass::Internal,
+                        codes::common::INTERNAL,
+                        format!("reading the ledger's roots: {error}"),
+                    )
+                })?;
+        }
+        Ok(ledger)
+    }
+
     /// The transaction and the start of one catalog mutation: refused before anything when the
     /// request id is empty or the Host composes no transaction. The request is bound to the
     /// operation and to the request as sent, so a retry is recognised before anything is

@@ -784,6 +784,7 @@ impl Catalog for FileCatalog {
             operation: write.operation.map(str::to_owned),
             state: LedgerState::Active,
             provenance: write.provenance.cloned(),
+            import_incomplete: false,
         };
 
         // Born with its own directory: the address of whatever a ledger will hold is part of

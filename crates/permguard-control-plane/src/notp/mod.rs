@@ -273,7 +273,8 @@ impl NotpFacade {
 
     /// Resolves the ledger a request names — name or id, like every surface —
     /// and answers its identity plus its process-shared store. A push to an archived ledger is
-    /// refused `ledger_archived` (WP-7.3b); a pull or a fetch keeps reading it.
+    /// refused `ledger_archived` (WP-7.3b); a pull or a fetch keeps reading it. Every access to a
+    /// re-homed ledger its re-home has not filled is refused `import_incomplete` (BUG-0390).
     fn resolve(
         &self,
         zone: &str,
@@ -297,6 +298,23 @@ impl NotpFacade {
         }
 
         let store = self.ledgers.ledger(&zone.id, &ledger.id);
+        // A re-homed ledger its re-home has not filled serves nothing and takes nothing: no part
+        // of the imported history is answered as if it were whole, and no push starts a history
+        // that leaves it behind (BUG-0390).
+        if crate::catalog::imports::incomplete(store.as_ref(), &ledger)
+            .map_err(|error| api_error(error.into()))?
+        {
+            return Err(ApiError::new(
+                ErrorClass::Conflict,
+                permguard_core::codes::catalog::IMPORT_INCOMPLETE,
+                format!(
+                    "the re-home that created the ledger `{}` has not filled it: it serves no \
+                     pull and takes no push until it is; if that import stopped, run it again, \
+                     the same archive as the same ledger, and it fills this one",
+                    ledger.name
+                ),
+            ));
+        }
 
         Ok((
             LedgerIdentity {

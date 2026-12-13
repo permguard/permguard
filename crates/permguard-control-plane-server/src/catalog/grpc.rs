@@ -64,6 +64,7 @@ fn wire_ledger(ledger: permguard_core::Ledger) -> v1::Ledger {
                 })
                 .collect(),
         }),
+        import_incomplete: ledger.import_incomplete,
     }
 }
 
@@ -500,6 +501,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::Metrics::none(),
             exports: None,
+            ledgers: None,
         };
         fn request<T>(inner: T) -> Request<T> {
             let mut request = Request::new(inner);
@@ -588,6 +590,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::Metrics::none(),
             exports: Some(Arc::new(fixture.exports)),
+            ledgers: None,
         };
         for mode in ["archive", "re-home"] {
             for request_id in ["", "   "] {
@@ -638,6 +641,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::Metrics::none(),
             exports: None,
+            ledgers: None,
         };
         fn anonymous<T>(inner: T) -> Request<T> {
             let mut request = Request::new(inner);
@@ -695,6 +699,7 @@ mod tests {
             audit_refusals: false,
             metrics: permguard_core::Metrics::none(),
             exports: None,
+            ledgers: None,
         };
         let create = |principal: &str, name: &str| {
             let mut request = Request::new(v1::CreateZoneRequest {
@@ -756,6 +761,7 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             authorization: Arc::new(Authorization::closed()),
             exports: None,
+            ledgers: None,
         };
 
         // Nobody: UNAUTHENTICATED, with the code as metadata and no class.

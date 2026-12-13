@@ -111,6 +111,7 @@ fn ledger(id: &str, zone_id: &str, name: &str) -> proto::Ledger {
         revision: 1,
         state: "active".into(),
         provenance: None,
+        import_incomplete: false,
     }
 }
 

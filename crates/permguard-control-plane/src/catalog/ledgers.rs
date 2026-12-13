@@ -101,7 +101,7 @@ pub fn list(
     window: super::ListWindow,
 ) -> Result<Vec<Ledger>, Refusal> {
     let resolved = facade.resolve_zone_for_children(actor, operations::CATALOG_READ, zone)?;
-    let ledgers = facade
+    let ledgers: Vec<Ledger> = facade
         .catalog
         .list_ledgers(&Selector::Id(resolved.id.clone()))
         .map_err(super::api_error)?
@@ -115,10 +115,13 @@ pub fn list(
                 )
                 .is_ok()
         })
-        .map(Ledger::public)
         .collect();
-
-    Ok(window.apply(ledgers))
+    // The window first: only the ledgers answered have their roots read.
+    window
+        .apply(ledgers)
+        .into_iter()
+        .map(|ledger| facade.answered(ledger))
+        .collect()
 }
 
 /// The ledger with the members this Host coordinates whose `policy.mirror` task covers it
@@ -141,7 +144,7 @@ pub fn get_served(
         })
         .unwrap_or_default();
     Ok(super::serving::LedgerServed {
-        ledger: ledger.public(),
+        ledger: facade.answered(ledger)?,
         serving_members,
     })
 }

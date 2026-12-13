@@ -24,6 +24,12 @@
       "kind": "refusal",
       "class": "conflict"
     },
+    "catalog.IMPORT_INCOMPLETE": {
+      "code": "import_incomplete",
+      "contract": "7-contracts/7-contract-catalog-discovery.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
     "catalog.INVALID_NAME": {
       "code": "invalid_name",
       "contract": "7-contracts/7-contract-catalog-discovery.md",
