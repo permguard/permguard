@@ -345,6 +345,9 @@ pub mod client {
     pub const DECISION_EXPORT_UNREADABLE: &str = "decision_export_unreadable";
     /// An object of the local store is damaged at rest: exit 65 (BUG-0065).
     pub const OBJECT_CORRUPT: &str = "object_corrupt";
+    /// The ledger holds a file this platform cannot hold, a name Windows reserves for a device:
+    /// exit 65, and nothing is written (BUG-0427).
+    pub const NAME_UNPORTABLE: &str = "name_unportable";
     /// Another live permguard command holds the workspace's lock (BUG-0212).
     pub const WORKSPACE_LOCKED: &str = "workspace_locked";
     /// A remote pinned to no Host identity, on a run that neither asks nor names one with
@@ -842,6 +845,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         client::IDENTITY_UNPINNED,
         client::IDENTITY_MISMATCH,
         client::OBJECT_CORRUPT,
+        client::NAME_UNPORTABLE,
         client::EVENT_EXPORT_MALFORMED,
         client::EVENT_EXPORT_TRUNCATED,
         client::EVENT_EXPORT_TYPE_UNSUPPORTED,

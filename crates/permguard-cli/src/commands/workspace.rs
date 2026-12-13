@@ -500,6 +500,19 @@ fn remote_failed(remote: &AnyRemote, error: impl std::fmt::Display) -> Failure {
     }
 }
 
+/// What a clone, a checkout or a pull that talked to `remote` and wrote the workspace failed
+/// with: a file of the ledger this platform cannot hold is the ledger's, exit 65 (BUG-0427);
+/// anything else as [`remote_failed`].
+fn pull_failed(remote: &AnyRemote, error: crate::engine::workspace::WorkspaceError) -> Failure {
+    unportable_failure(&error).unwrap_or_else(|| remote_failed(remote, error))
+}
+
+/// The failure a workspace refusal of a file this platform cannot hold is, and nothing for any
+/// other refusal (BUG-0427).
+fn unportable_failure(error: &crate::engine::workspace::WorkspaceError) -> Option<Failure> {
+    error.unportable.then(|| Failure::unportable(error))
+}
+
 /// `remote`, its key ring verified under the Host identity `name` is pinned to (iteration 06, D8
 /// to D10), and the fingerprint to pin when it was pinned to none and this run pinned it.
 ///
@@ -1094,7 +1107,7 @@ pub fn workspace_command(
             )?;
             let pulled =
                 crate::engine::workspace::clone::clone(&target, &base, &zone, &ledger, &remote)
-                    .map_err(|error| remote_failed(&remote, error))?;
+                    .map_err(|error| pull_failed(&remote, error))?;
             let cloned = FsStore::new(&target);
             let cloned = Workspace::open(&cloned);
             let mut config = cloned.config().map_err(usage)?;
@@ -1148,7 +1161,7 @@ pub fn workspace_command(
             )?;
             let pulled = ws
                 .checkout(&remote, &remote_name, &zone, &ledger, &r#ref)
-                .map_err(|error| remote_failed(&remote, error))?;
+                .map_err(|error| pull_failed(&remote, error))?;
             // The resolved URL is remembered under the name, so the next command finds it, once
             // the checkout succeeded: a failed one leaves the configuration as it was (BUG-0111).
             // So is the Host identity this run pinned (iteration 06, D8).
@@ -1188,7 +1201,7 @@ pub fn workspace_command(
             let remote = tracked_remote(trace)?;
             let pulled = ws
                 .pull(&remote, resolved)
-                .map_err(|error| remote_failed(&remote, error))?;
+                .map_err(|error| pull_failed(&remote, error))?;
             render(
                 &PullReport {
                     action: "pull",
@@ -1736,6 +1749,29 @@ mod tests {
             vectors["pin"].as_str().expect("the pin").to_owned(),
             vectors["verify_at"].as_u64().expect("the time"),
         )
+    }
+
+    /// BUG-0427: a file of the ledger Windows cannot hold, refused before a pull writes it, exits
+    /// 65 with `name_unportable`, the ledger's to change and never the command line's 64; the
+    /// decision is the one a Windows pull takes, asked here as Windows. Any other refusal of the
+    /// workspace is left to the remote's mapping.
+    #[test]
+    fn a_file_windows_cannot_hold_exits_with_the_data_error_status() {
+        let refused = crate::engine::workspace::sync::refuse_unportable(["cedar/lpt9.cedar"], true)
+            .expect_err("Windows cannot hold it");
+        let failure = super::unportable_failure(&refused).expect("the ledger's");
+        assert_eq!(failure.status, crate::failure::EXIT_DATAERR);
+        assert_eq!(failure.status, 65);
+        assert_eq!(failure.class, "validation");
+        assert_eq!(failure.code, permguard_core::codes::client::NAME_UNPORTABLE);
+        assert!(
+            failure.message.contains("`cedar/lpt9.cedar`"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            super::unportable_failure(&crate::engine::workspace::err("another refusal")).is_none()
+        );
     }
 
     fn accepted<T>(result: Result<T, Failure>, what: &str) -> T {

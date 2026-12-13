@@ -23,7 +23,7 @@
 //! | `0` | the command succeeded, and every plane it asked about is ready |
 //! | `2` | the command ran and its subject did not pass: planes answered and not all are ready, or cases failed |
 //! | `64` | the command line, or something it named, was wrong: a certificate either side refused at the TLS handshake, or a scheme that does not match the listener, included (`EX_USAGE`) |
-//! | `65` | data the command read is damaged at rest: an object of the local store that is not what its digest names (`EX_DATAERR`) |
+//! | `65` | data the command read is damaged at rest: an object of the local store that is not what its digest names; or the ledger holds a file this platform cannot hold, a name Windows reserves for a device (`EX_DATAERR`) |
 //! | `69` | the plane could not answer right now — unreachable, no plane answered `inspect`, a ledger not mirrored yet, or one with no history yet — and retrying is reasonable (`EX_UNAVAILABLE`) |
 //! | `70` | the command failed for an internal reason (`EX_SOFTWARE`) |
 //!

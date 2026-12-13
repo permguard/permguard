@@ -144,6 +144,12 @@
       "kind": "local",
       "class": "internal"
     },
+    "client.NAME_UNPORTABLE": {
+      "code": "name_unportable",
+      "contract": "6-command-line/1-command-line.md",
+      "kind": "local",
+      "class": "validation"
+    },
     "client.PLAINTEXT_EXPECTED": {
       "code": "plaintext_expected",
       "contract": "6-command-line/1-command-line.md",

@@ -183,6 +183,7 @@ fn reachable(
             ),
             unverified: false,
             corrupt: false,
+            unportable: false,
         })?;
         match object::decode(&bytes).map_err(|error| err(format!("{digest}: {error}")))? {
             Object::Commit(commit) => {

@@ -767,17 +767,13 @@ impl Workspace<'_> {
         }
         // A file this platform cannot hold stops the pull before anything is written, named with
         // what to do, rather than halfway through as a path the operator never typed (BUG-0427).
-        if cfg!(windows)
-            && let Some((path, _)) = plan.creates.iter().chain(&plan.updates).find(|(path, _)| {
-                path.split(['/', '\\'])
-                    .any(permguard_objects::grammar::windows_device_name)
-            })
-        {
-            return Err(err(format!(
-                "the ledger holds `{path}`, a name Windows reserves for a device: rename its alias \
-                 on a Linux or macOS checkout, apply, and pull again; nothing was written"
-            )));
-        }
+        refuse_unportable(
+            plan.creates
+                .iter()
+                .chain(&plan.updates)
+                .map(|(path, _)| path.as_str()),
+            cfg!(windows),
+        )?;
         // A file the workspace's own `.permguardignore` hides is one its build never reads: landed,
         // it reads as the author's deletion, and the next `apply` removes another author's policy
         // from the ledger. Refused by path and entry, `--resolved` or not (BUG-0364, DEC-0002).
@@ -1857,9 +1853,57 @@ fn now() -> i64 {
         .map_or(0, |since| since.as_secs() as i64)
 }
 
+/// Refuses the first of `paths` a checkout cannot hold on Windows, when `windows`: a component
+/// that is a name Windows reserves for a device, alone or with an extension (BUG-0427). The
+/// refusal names the file and what to do, and is the ledger's, never the command line's: the
+/// command exits 65. Elsewhere every path is held, and nothing is refused.
+pub(crate) fn refuse_unportable<'p>(
+    paths: impl IntoIterator<Item = &'p str>,
+    windows: bool,
+) -> Result<()> {
+    if !windows {
+        return Ok(());
+    }
+    match paths.into_iter().find(|path| {
+        path.split(['/', '\\'])
+            .any(permguard_objects::grammar::windows_device_name)
+    }) {
+        Some(path) => Err(super::unportable(format!(
+            "the ledger holds `{path}`, a name Windows reserves for a device: rename its alias on \
+             a Linux or macOS checkout, apply, and pull again; nothing was written"
+        ))),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-0427: on Windows a file named after a device, alone or with an extension and in any
+    /// case, is refused naming it, as the ledger's content and not the command line's; a plain
+    /// name passes, and off Windows nothing is refused.
+    #[test]
+    fn a_file_windows_reserves_for_a_device_is_refused_on_windows_alone() {
+        for held in [
+            "cedar/lpt9.cedar",
+            "cedar/con.backup.cedar",
+            "rego\\NUL.rego",
+        ] {
+            let refused = refuse_unportable(["cedar/plain.cedar", held], true)
+                .expect_err("Windows cannot hold it");
+            assert!(refused.unportable, "{held}: {refused:?}");
+            assert!(!refused.corrupt && !refused.unverified, "{held}");
+            assert!(
+                refused.message.contains(&format!("`{held}`")),
+                "{held}: {}",
+                refused.message
+            );
+            assert!(refused.message.contains("nothing was written"), "{held}");
+            refuse_unportable([held], false).expect("held off Windows");
+        }
+        refuse_unportable(["cedar/lpt10.cedar", "cedar/console.cedar"], true).expect("plain names");
+    }
 
     fn tracked(zone: &str, ledger: &str) -> config::LedgerConfig {
         config::LedgerConfig {

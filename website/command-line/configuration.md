@@ -174,11 +174,14 @@ A refusal for authentication or authorization, `unauthenticated` or `forbidden`,
 |    1 | `inspect` only: no Plane answered                                                                                 |
 |    2 | the command ran and its subject did not pass: a failed test, a verification that does not hold, a Plane not ready |
 |   64 | usage: the command line, or something it named, is wrong                                                          |
+|   65 | data error: a local object damaged at rest, or a ledger file this platform cannot hold                            |
 |   69 | unavailable: the target did not answer, or refused for now; retrying later is reasonable                          |
 |   70 | internal: the command failed for a reason of its own                                                              |
 
 `--help` and `--version` exit 0; a command line the parser refuses exits 64.
 `backup verify` exits 2 when a snapshot is only `crash_consistent`, and `inspect` exits 2 when a Plane answered but is not ready.
+`objects list`, `objects prune` and `objects cat` exit 65 with `object_corrupt` when the workspace holds an object damaged at rest.
+`clone`, `checkout` and `pull` on Windows exit 65 with `name_unportable` when the ledger holds a file whose name Windows reserves for a device, such as `lpt9.cedar`: nothing is written, and the policy's alias is renamed from a Linux or macOS checkout.
 
 <nav class="pgx-pager" aria-label="Documentation pages">
   <a class="pgx-pager__previous" href="../command-line"><span>Previous</span><strong><b aria-hidden="true">←</b> Command Line</strong></a>

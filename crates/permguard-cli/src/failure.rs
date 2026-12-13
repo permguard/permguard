@@ -23,7 +23,8 @@ pub const EXIT_USAGE: u8 = 64;
 /// yet. `EX_UNAVAILABLE`, from `sysexits`.
 pub const EXIT_UNAVAILABLE: u8 = 69;
 /// Data the command read is damaged at rest: an object of the local store that is not what its
-/// digest names (DEC-0008 option A, BUG-0065). `EX_DATAERR`, from `sysexits`.
+/// digest names (DEC-0008 option A, BUG-0065); or the ledger holds a file this platform cannot
+/// hold (BUG-0427). `EX_DATAERR`, from `sysexits`.
 pub const EXIT_DATAERR: u8 = 65;
 /// The command failed for an internal reason. `EX_SOFTWARE`, from `sysexits`.
 pub const EXIT_SOFTWARE: u8 = 70;
@@ -77,6 +78,17 @@ impl Failure {
         Self {
             class: "internal".to_owned(),
             code: permguard_core::codes::client::OBJECT_CORRUPT.to_owned(),
+            message: message.to_string(),
+            status: EXIT_DATAERR,
+        }
+    }
+
+    /// The ledger holds a file this platform cannot hold (BUG-0427): its content to change from
+    /// another platform, not a command line to fix, and nothing was written.
+    pub fn unportable(message: impl std::fmt::Display) -> Self {
+        Self {
+            class: "validation".to_owned(),
+            code: permguard_core::codes::client::NAME_UNPORTABLE.to_owned(),
             message: message.to_string(),
             status: EXIT_DATAERR,
         }
