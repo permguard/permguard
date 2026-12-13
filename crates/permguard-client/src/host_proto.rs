@@ -200,6 +200,16 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
                 reported_at: endpoints.reported_at,
             }
         }),
+        task_leases: member
+            .task_leases
+            .into_iter()
+            .map(|lease| permguard_host::api::members::TaskLeaseView {
+                task_id: lease.task_id,
+                state: lease.state,
+                lease_expires_at: lease.lease_expires_at,
+                grace_until: lease.grace_until,
+            })
+            .collect(),
         audit_forks: member
             .audit_forks
             .into_iter()

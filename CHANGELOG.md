@@ -91,6 +91,10 @@ is cut.
   The default grace is 86400 seconds; a task this Host never leased, or leased under another incarnation, is not bounded by it (BUG-0437).
 - **`host members approve --lease-policy <FILE>` sets the lease policy the manifest signs.**
   The contract's `ApproveMemberBody.lease_policy` had no flag, so every membership approved from the command line signed the default policy and its offline grace could not be chosen; the flag takes a closed JSON `LeasePolicy` file, and without it the default is signed as before (BUG-0437).
+- **A member shows where each task stands by its lease, and `host status` names a required task offline.**
+  Nothing an operator could read said whether a task was leased, in its offline grace or past it: the membership view had no such field and `host status` stayed clean while one task of several was offline.
+  On a member, `host members get` and `list` now carry `task_leases`, each task of a live membership `unleased`, `live`, `grace` or `offline` with `lease_expires_at` and `grace_until`, on REST and gRPC (`Member.task_leases`), judged as the lapse of its mirrors is.
+  `host status` lists every required task of an active membership that is `offline` under `degraded`, as `membership.<membership_id>.<task_id>`, naming since when and the signed grace, until a session leases it again (BUG-0437).
 - **An append under way while the decision spool is measured stays counted against `spool.bytes`.**
   A measure reset the bytes appended since the last one to zero, and an append still under way while the measure read the journal was counted by neither, so concurrent decisions could overshoot the bound by what was in flight.
   The log now counts the bytes each append charges and those whose append ended, and a measure keeps what was charged after the appends it could read had settled (BUG-0119).

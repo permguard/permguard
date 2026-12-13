@@ -818,6 +818,33 @@ fn lifecycle(scheme: &str) {
         (Some("active"), Some("member"), Some(1), Some(id)),
         "{scheme}: {synced}"
     );
+    // Each task stands as the lease the member kept for it: its times shown once it holds one;
+    // the coordinator keeps no lease and shows none (BUG-0437).
+    let standing = call(
+        &root,
+        &member_endpoint,
+        &tls,
+        &words(&["host", "members", "get", id]),
+    );
+    let tasks = standing["tasks"].as_array().expect("tasks").len();
+    let leases = standing["task_leases"].as_array().expect("task leases");
+    assert!(
+        tasks > 0
+            && leases.len() == tasks
+            && leases.iter().all(|lease| {
+                let unleased = lease["state"] == "unleased";
+                ["unleased", "live", "grace", "offline"]
+                    .contains(&lease["state"].as_str().unwrap_or(""))
+                    && lease["lease_expires_at"].is_null() == unleased
+                    && lease["grace_until"].is_null() == unleased
+            }),
+        "{scheme}: {standing}"
+    );
+    assert_eq!(
+        held["task_leases"].as_array().map(Vec::len),
+        Some(0),
+        "{scheme}: {held}"
+    );
 
     let scheduled = call(
         &root,

@@ -8215,6 +8215,14 @@
             ],
             "description": "On a coordinator, where the member last said it is reached, labelled member-reported (iteration 05); `null` on a member and before the first report.",
             "x-grpc-field": "member_endpoints"
+          },
+          "task_leases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskLease"
+            },
+            "description": "On a member, for a live membership, each task of its manifest as the last lease this incarnation kept for it stands, by the offline grace the manifest signs (BUG-0437); empty on a coordinator, while pending and once the membership ended.",
+            "x-grpc-field": "task_leases"
           }
         },
         "required": [
@@ -8242,6 +8250,54 @@
         "additionalProperties": false,
         "description": "One membership, as an operator reads it: per task, the coordinator's last session and the member-reported progress (WP-4.4); dormancy arrives with WP-4.6.",
         "x-grpc-message": "permguard.host.v1.Member"
+      },
+      "TaskLease": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "description": "The task, as the manifest names it.",
+            "x-grpc-field": "task_id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unleased",
+              "live",
+              "grace",
+              "offline"
+            ],
+            "description": "`unleased`: no lease kept since this Host started, nothing bounds the task yet; `live`: its lease runs; `grace`: its lease expired and the offline grace runs; `offline`: past both, what a `policy.mirror` task mirrors is not served until a session leases it again.",
+            "x-grpc-field": "state"
+          },
+          "lease_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the lease kept expires or expired; `null` while `unleased`.",
+            "x-grpc-field": "lease_expires_at"
+          },
+          "grace_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the offline grace ends or ended, counted from the lease's issue; `null` while `unleased`.",
+            "x-grpc-field": "grace_until"
+          }
+        },
+        "required": [
+          "task_id",
+          "state",
+          "lease_expires_at",
+          "grace_until"
+        ],
+        "additionalProperties": false,
+        "description": "Where one task of a member's membership stands, by the last lease this incarnation kept and the offline grace the manifest in force signs (BUG-0437).",
+        "x-grpc-message": "permguard.host.v1.TaskLease"
       },
       "MemberEndpoints": {
         "type": "object",

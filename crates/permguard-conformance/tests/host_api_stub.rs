@@ -229,6 +229,8 @@ const SHAPED: &[&str] = &[
     "MembershipAuthority",
     // Where a member said it is reached (iteration 05, WP-38.4).
     "MemberEndpoints",
+    // Where a member's task stands by its lease and offline grace (BUG-0437).
+    "TaskLease",
 ];
 
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.

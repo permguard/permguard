@@ -2846,3 +2846,132 @@ async fn a_zone_secrets_task_is_offered_only_when_it_can_be_served() {
         .expect_err("no coordinator root here");
     assert_eq!(code(&refused), codes::host::TASK_UNSERVED, "{refused:?}");
 }
+
+/// BUG-0437: a member's view shows each task as the last lease this incarnation kept for it
+/// stands, live, then in its offline grace, then offline, and `host status` names a required task
+/// offline until a lease ends it.
+#[tokio::test]
+async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_named_on_health() {
+    use crate::membership::tests::protocol::{Side, active};
+    let root = scratch("members-task-leases");
+    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (c, m) = (
+        Side::new("members-leases-c", true),
+        Side::new("members-leases-m", false),
+    );
+    let policy = LeasePolicy {
+        max_session_seconds: 30,
+        offline_grace_seconds: 60,
+        clock_skew_seconds: 5,
+        dormant_after_seconds: 600,
+        revoke_after_seconds: 1200,
+    };
+    let raw = active(&c, &m, Some(policy)).await;
+    let id = uuid_text(&raw);
+    let boot_id = api.host_identity().expect("an identity").boot_id();
+    let (manifest, ..) = m
+        .host
+        .store
+        .membership(&raw)
+        .and_then(|held| held.manifest)
+        .expect("active");
+    // The lease of `decisions` this Host kept, issued at `issued_at` for the signed session.
+    let keep = |issued_at: u64| {
+        let task = &manifest.tasks[0];
+        let lease = crate::membership::record::Lease {
+            membership_id: raw,
+            task_id: task.task_id.clone(),
+            epoch: manifest.epoch,
+            coordinator: manifest.coordinator.host_id,
+            member: manifest.member.host_id,
+            coordinator_boot_id: [0x0c; 16],
+            member_boot_id: boot_id,
+            selector: task.selector.clone(),
+            resource: task.selector.prefix().to_string(),
+            limits: task.limits,
+            issued_at,
+            expires_at: issued_at + 30,
+            channel_binding: [0; 32],
+            binding_digest: None,
+        };
+        let envelope = permguard_objects::cose::Sign1::sign_with(
+            permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+            permguard_core::domains::protected::MEMBERSHIP_LEASE,
+            b"host.operations:test",
+            lease.encode().expect("encodes"),
+            |_| Ok(vec![0; 64]),
+        )
+        .expect("an envelope")
+        .encode()
+        .expect("encodes");
+        m.host
+            .store
+            .keep_lease(&raw, &task.task_id, &envelope)
+            .expect("kept");
+    };
+    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        .expect("the test owns the membership service")
+        .store = Arc::clone(&m.host.store);
+    let standing = |api: &HostApi| {
+        let view = api.member(&admin(), &id).expect("the view");
+        let listed = api
+            .members(&admin(), None)
+            .expect("listed")
+            .members
+            .into_iter()
+            .find(|listed| listed.membership_id == id)
+            .expect("listed");
+        assert_eq!(listed.task_leases, view.task_leases, "list and get agree");
+        let [lease] = <[TaskLeaseView; 1]>::try_from(view.task_leases).expect("one task");
+        lease
+    };
+    let offline = |api: &HostApi| {
+        api.status(&admin())
+            .expect("the status")
+            .degraded
+            .into_iter()
+            .find(|held| held.capability == format!("membership.{id}.decisions"))
+    };
+
+    // Never leased by this incarnation: nothing bounds it, nothing is named.
+    let lease = standing(&api);
+    assert_eq!(lease.task_id, "decisions");
+    assert_eq!(lease.state, "unleased");
+    assert_eq!((lease.lease_expires_at, lease.grace_until), (None, None));
+    assert!(offline(&api).is_none());
+
+    let now = permguard_core::time::unix_now();
+    for (issued_at, state) in [
+        (now - 10, "live"),
+        (now - 40, "grace"),
+        (now - 100, "offline"),
+    ] {
+        keep(issued_at);
+        let lease = standing(&api);
+        assert_eq!(lease.state, state, "issued {} s ago", now - issued_at);
+        assert_eq!(
+            lease.lease_expires_at.as_deref(),
+            Some(rfc3339(issued_at + 30).as_str())
+        );
+        assert_eq!(
+            lease.grace_until.as_deref(),
+            Some(rfc3339(issued_at + 60).as_str())
+        );
+        assert_eq!(offline(&api).is_some(), state == "offline", "{state}");
+    }
+    let named = offline(&api).expect("the offline task is named");
+    for part in [
+        "`decisions`",
+        "decisions.ship",
+        id.as_str(),
+        rfc3339(now - 40).as_str(),
+        "`offline_grace_seconds` 60",
+    ] {
+        assert!(named.reason.contains(part), "{part} in {}", named.reason);
+    }
+
+    // The coordinator reached again: the next lease ends the offline state.
+    keep(now);
+    assert_eq!(standing(&api).state, "live");
+    assert!(offline(&api).is_none(), "cleared by the lease");
+}

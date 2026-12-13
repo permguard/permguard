@@ -158,7 +158,8 @@ impl HostApi {
         let report = lifecycle.report(HOST);
         // What the process serves without: the Host's own capabilities, then every Plane's and
         // service's, which their own `/health` reports and an operator reads here (BUG-0426),
-        // then every ring whose prepublished key is held back past its window (BUG-0439).
+        // then every ring whose prepublished key is held back past its window (BUG-0439), then
+        // every required task of a member past its offline grace (BUG-0437).
         let degraded = report
             .degraded
             .into_iter()
@@ -184,6 +185,32 @@ impl HostApi {
                         held.waiting.join(", ")
                     ),
                 })
+            }))
+            // Then every required task of a membership this Host holds as a member that stands
+            // past its lease and its offline grace (BUG-0437).
+            .chain(self.offline_tasks().into_iter().map(|offline| {
+                let membership = crate::identity::record::uuid_text(&offline.membership_id);
+                let what = if offline.task_type == crate::membership::record::TaskType::PolicyMirror
+                {
+                    "what it mirrors is not served"
+                } else {
+                    "it takes no remote action"
+                };
+                DegradedView {
+                    capability: format!("membership.{membership}.{}", offline.task_id),
+                    reason: format!(
+                        "the required task `{}` ({}) of membership {membership} is offline since \
+                         {}: its coordinator has not leased it within the offline grace its lease \
+                         policy signs (`offline_grace_seconds` {}), and {what} until a session \
+                         leases it again",
+                        offline.task_id,
+                        offline.task_type.as_str(),
+                        permguard_core::time::to_rfc3339(
+                            i64::try_from(offline.grace_until).unwrap_or(i64::MAX)
+                        ),
+                        offline.offline_grace_seconds
+                    ),
+                }
             }))
             .collect();
         StatusView {

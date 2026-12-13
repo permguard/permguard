@@ -451,6 +451,20 @@ message Member {
   optional string authority_mismatch = 27;
   // On a coordinator, where the member last said it is reached (iteration 05).
   MemberEndpoints member_endpoints = 28;
+  // On a member, for a live membership, each task of its manifest as the last lease this
+  // incarnation kept for it stands (BUG-0437); empty on a coordinator.
+  repeated TaskLease task_leases = 29;
+}
+// Where one task of a member's membership stands, by the last lease this incarnation kept and the
+// offline grace the manifest signs (BUG-0437).
+message TaskLease {
+  string task_id = 1;
+  // `unleased`, `live`, `grace` or `offline`.
+  string state = 2;
+  // When the lease kept expires or expired, RFC 3339; absent while `unleased`.
+  optional string lease_expires_at = 3;
+  // When the offline grace ends or ended, RFC 3339; absent while `unleased`.
+  optional string grace_until = 4;
 }
 // Where a member said it is reached: informative, never dialed by the coordinator (iteration 05).
 message MemberEndpoints {

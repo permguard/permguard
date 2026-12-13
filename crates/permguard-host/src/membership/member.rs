@@ -169,6 +169,50 @@ pub enum TaskState {
     Offline,
 }
 
+/// Where a leased task stands by time alone, as an operator reads it (BUG-0437).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Its lease runs.
+    Live,
+    /// Its lease expired and the offline grace runs: what it mirrors is still served.
+    Grace,
+    /// Past its lease and its offline grace: what it mirrors is not served until a lease.
+    Offline,
+}
+
+impl Standing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Grace => "grace",
+            Self::Offline => "offline",
+        }
+    }
+}
+
+/// The bounds of the last lease a member kept for one task (BUG-0437), Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseBounds {
+    /// When the lease expires.
+    pub expires_at: u64,
+    /// When the offline grace the manifest in force signs ends, counted from the lease's issue.
+    pub grace_until: u64,
+}
+
+impl LeaseBounds {
+    /// Where the task stands at `now`: `live` before its lease expires, `offline` once both the
+    /// lease and the grace have run out, `grace` in between.
+    pub fn standing(&self, now: u64) -> Standing {
+        if now < self.expires_at {
+            Standing::Live
+        } else if now < self.grace_until {
+            Standing::Grace
+        } else {
+            Standing::Offline
+        }
+    }
+}
+
 /// An open task session, as the member holds it.
 pub struct MemberTask {
     pub lease: Lease,
@@ -1879,16 +1923,34 @@ impl Member<'_> {
         boot_id: &[u8; 16],
         now: u64,
     ) -> Result<Option<u64>, MembershipError> {
+        Ok(Self::lease_bounds(store, id, task_id, boot_id)?
+            .filter(|bounds| bounds.standing(now) == Standing::Offline)
+            .map(|bounds| bounds.grace_until))
+    }
+
+    /// The bounds of the last lease this incarnation kept for the task `task_id` of `id`: when
+    /// it expires, and when the offline grace the manifest in force signs, counted from its
+    /// issue, ends (BUG-0437). `None` for a membership with no manifest and for a task not leased
+    /// by this incarnation. What [`Member::grace_ended`] bounds serving by, and what an operator
+    /// reads of the task in the membership view, so the two never disagree.
+    pub fn lease_bounds(
+        store: &Store,
+        id: &[u8; 16],
+        task_id: &str,
+        boot_id: &[u8; 16],
+    ) -> Result<Option<LeaseBounds>, MembershipError> {
         let Some((manifest, ..)) = store.membership(id).and_then(|held| held.manifest) else {
             return Ok(None);
         };
         let Some(lease) = Self::kept_lease(store, id, task_id, boot_id)? else {
             return Ok(None);
         };
-        let until = lease
-            .issued_at
-            .saturating_add(manifest.lease_policy.offline_grace_seconds);
-        Ok((now >= lease.expires_at && now >= until).then_some(until))
+        Ok(Some(LeaseBounds {
+            expires_at: lease.expires_at,
+            grace_until: lease
+                .issued_at
+                .saturating_add(manifest.lease_policy.offline_grace_seconds),
+        }))
     }
 
     /// The lease this incarnation kept for the task `task_id` of `id`, when it kept one.

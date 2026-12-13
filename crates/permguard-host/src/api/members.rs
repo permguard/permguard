@@ -528,6 +528,30 @@ pub struct MemberView {
     /// (iteration 05, decision C8); `null` on a member and before the first report.
     #[serde(default)]
     pub member_endpoints: Option<MemberEndpointsView>,
+    /// On a member, for a live membership, each task of its manifest as the last lease this
+    /// incarnation kept for it stands: `unleased`, `live`, `grace` or `offline` (BUG-0437);
+    /// empty on a coordinator, while pending and once the membership ended.
+    #[serde(default)]
+    pub task_leases: Vec<TaskLeaseView>,
+}
+
+/// Where one task of a member's membership stands, by the last lease this incarnation kept for it
+/// and the offline grace the manifest in force signs (BUG-0437): what a `policy.mirror` task's
+/// mirrors are served by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskLeaseView {
+    pub task_id: String,
+    /// `unleased`: no lease kept since this Host started, nothing bounds it yet; `live`: its
+    /// lease runs; `grace`: its lease expired and the offline grace runs; `offline`: past both,
+    /// what it mirrors is not served until a session leases it again.
+    pub state: String,
+    /// When the lease kept expires or expired, RFC 3339; `null` while `unleased`.
+    #[serde(default)]
+    pub lease_expires_at: Option<String>,
+    /// When the offline grace ends or ended, counted from the lease's issue, RFC 3339; `null`
+    /// while `unleased`.
+    #[serde(default)]
+    pub grace_until: Option<String>,
 }
 
 /// Where a member said it is reached: informative, never dialed by the coordinator (iteration 05,
@@ -790,6 +814,9 @@ struct Viewing<'a> {
     ignored: std::collections::BTreeMap<[u8; 16], [u8; 16]>,
     /// The differences of Authority Plane the last passes found (iteration 05, C7).
     drift: std::collections::BTreeMap<[u8; 16], String>,
+    /// This Host's incarnation: the leases it kept are the ones a member's tasks stand by
+    /// (BUG-0437); `None` without an identity.
+    boot_id: Option<[u8; 16]>,
 }
 
 impl AssuranceView {
@@ -940,6 +967,27 @@ impl MemberView {
                 .unwrap_or_default(),
             Role::Member => Vec::new(),
         };
+        // Where each task stands by the lease this incarnation kept (BUG-0437): a lease that
+        // cannot be read shows its task as nothing rather than a guess.
+        let task_leases: Vec<TaskLeaseView> = match (&held.manifest, held.role, viewing.boot_id) {
+            (Some((manifest, ..)), Role::Member, Some(boot_id)) if !held.status.is_terminal() => {
+                manifest
+                    .tasks
+                    .iter()
+                    .filter_map(|task| {
+                        let bounds = crate::membership::member::Member::lease_bounds(
+                            viewing.store,
+                            id,
+                            &task.task_id,
+                            &boot_id,
+                        )
+                        .ok()?;
+                        Some(TaskLeaseView::of(&task.task_id, bounds, viewing.now))
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         Self {
             membership_id: uuid_text(&held.request.membership_id),
             role: held.role.as_str().to_owned(),
@@ -1006,6 +1054,32 @@ impl MemberView {
                 }),
                 Role::Member => None,
             },
+            task_leases,
+        }
+    }
+}
+
+/// A required task of a member's active membership past its lease and its offline grace
+/// (BUG-0437).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OfflineTask {
+    pub membership_id: [u8; 16],
+    pub task_id: String,
+    pub task_type: TaskType,
+    /// When its grace ended, Unix seconds.
+    pub grace_until: u64,
+    pub offline_grace_seconds: u64,
+}
+
+impl TaskLeaseView {
+    fn of(task_id: &str, bounds: Option<crate::membership::member::LeaseBounds>, now: u64) -> Self {
+        Self {
+            task_id: task_id.to_owned(),
+            state: bounds
+                .map_or("unleased", |bounds| bounds.standing(now).as_str())
+                .to_owned(),
+            lease_expires_at: bounds.map(|bounds| rfc3339(bounds.expires_at)),
+            grace_until: bounds.map(|bounds| rfc3339(bounds.grace_until)),
         }
     }
 }
@@ -1454,6 +1528,7 @@ impl HostApi {
             store: &memberships.store,
             ignored: memberships.store.ignored(),
             drift: memberships.store.authority_drift(),
+            boot_id: self.host_identity().ok().map(|identity| identity.boot_id()),
         }
     }
 
@@ -3447,6 +3522,47 @@ impl HostApi {
                 }
             })
             .collect()
+    }
+
+    /// The required tasks of the active memberships this Host holds as a member that stand
+    /// `offline`: past the last lease this incarnation kept and the offline grace the manifest
+    /// signs (BUG-0437). What `host status` reports as degraded until a session leases them
+    /// again; a lease that cannot be read is logged where the lapse is judged and left out here.
+    pub(crate) fn offline_tasks(&self) -> Vec<OfflineTask> {
+        let (Ok(memberships), Ok(identity)) = (self.memberships(), self.host_identity()) else {
+            return Vec::new();
+        };
+        let boot_id = identity.boot_id();
+        let now = self.time.now_secs();
+        let mut offline = Vec::new();
+        for (id, held) in memberships.store.memberships() {
+            let Some((manifest, ..)) = &held.manifest else {
+                continue;
+            };
+            if held.role != Role::Member || held.status != Status::Active {
+                continue;
+            }
+            for task in manifest.tasks.iter().filter(|task| task.required) {
+                let Ok(Some(bounds)) = crate::membership::member::Member::lease_bounds(
+                    &memberships.store,
+                    &id,
+                    &task.task_id,
+                    &boot_id,
+                ) else {
+                    continue;
+                };
+                if bounds.standing(now) == crate::membership::member::Standing::Offline {
+                    offline.push(OfflineTask {
+                        membership_id: id,
+                        task_id: task.task_id.clone(),
+                        task_type: task.task_type,
+                        grace_until: bounds.grace_until,
+                        offline_grace_seconds: manifest.lease_policy.offline_grace_seconds,
+                    });
+                }
+            }
+        }
+        offline
     }
 
     /// Opens a `policy.mirror` task session for `task` and turns it into a watch from

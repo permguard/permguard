@@ -331,6 +331,10 @@ Without `--pin-fingerprint`, `join` and `control replace` require an exact local
 The tasks that mirror policies, ship decisions and events, import events and deliver zone keys are of the `control` kind: a member holds them with one coordinator, under the same Authority Plane, and a join that would add a second is refused `membership_conflict`.
 `control replace` checks the new invitation first, waits until every stream has shipped, revokes the coordinator in force and joins the new one; one that cannot ship in time is refused `control_not_drained` and changes nothing.
 
+On a member, `list` and `get` show each task of a live membership in `task_leases`, as the last lease this Host kept for it stands, with `lease_expires_at` and `grace_until`.
+A task is `unleased` until a session leases it, `live` while its lease runs, `grace` once the lease expired and until the offline grace the coordinator signed (`offline_grace_seconds`) ends, then `offline`.
+What an `offline` `policy.mirror` task mirrors is not served, and `host status` names every required task that is `offline` under `degraded` until a session leases it again.
+
 A Host started with `PERMGUARD_HOST_JOIN_INVITATION_FILE` and `PERMGUARD_HOST_JOIN_PIN_FINGERPRINT` joins on its own when it starts, with `PERMGUARD_HOST_JOIN_NAME` and `PERMGUARD_HOST_JOIN_GROUPS` when the invitation leaves them open.
 The pinned fingerprint proves the coordinator's identity, and the Host listeners' TLS still has to hold beneath it: each Host checks the other's certificate.
 The member checks the coordinator's server certificate under its own `admin.tls.client_ca`, and the coordinator checks the member's client certificate under its own `admin.tls.client_ca`.
