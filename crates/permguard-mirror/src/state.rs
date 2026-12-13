@@ -15,7 +15,8 @@
 //! VERIFIED.cose       views of the last item, written after it, rewritten from it whenever
 //! RING-BINDING.cose   they differ: a crash between the append and the views leaves the journal
 //! CHECKPOINT.cbor     authoritative and the views behind it, never ahead
-//! refs/main           the JSON checkpoint the pull and the decision path read
+//! refs/main           the JSON checkpoint the pull and the decision path read; one that does not
+//!                     parse is a damaged view, rewritten from the journal (BUG-0431)
 //! ```
 //!
 //! A crash before the append leaves the previous item authoritative and the objects already
@@ -283,7 +284,8 @@ pub fn reanchor(mirror: &Path, state: &MirrorState) -> Result<(), String> {
 }
 
 /// The state in force, the last item of the journal, a torn final item cut; the views rewritten
-/// from it wherever they differ. `None` for a mirror that has never switched.
+/// from it wherever they differ, a JSON checkpoint that does not parse among them (BUG-0431).
+/// `None` for a mirror that has never switched.
 pub fn recover(mirror: &Path) -> Result<Option<MirrorState>, String> {
     let dir = Dir::open(mirror).map_err(storage)?;
     layout(&dir, false)?;
@@ -332,12 +334,18 @@ fn materialize(mirror: &Path, dir: &Dir, state: &MirrorState) -> Result<(), Stri
     Ok(())
 }
 
-/// The JSON checkpoint the mirror holds, refused when it is ahead of `state`.
+/// The JSON checkpoint the mirror holds, refused when it is ahead of `state`; `None` when there is
+/// none, or one that does not parse.
 ///
 /// The journal is the authority, and a JSON checkpoint ahead of it was written by no switch: no
-/// view is ever rewritten backwards from it, which would reopen a rollback window.
+/// view is ever rewritten backwards from it, which would reopen a rollback window. One that does
+/// not parse — garbage, truncated, empty — names no state, so none it names can be ahead: it is a
+/// view damaged at rest, written again from the journal like any other (BUG-0431).
 fn unrewound(store: &FsStore, state: &MirrorState) -> Result<Option<Checkpoint>, String> {
-    let held = checkpoint::read(store, REFS_MAIN)?;
+    let held = match checkpoint::stored(store, REFS_MAIN)? {
+        checkpoint::Stored::Parsed(held) => Some(held),
+        checkpoint::Stored::Absent | checkpoint::Stored::Unparseable(_) => None,
+    };
     if let Some(ahead) = held.as_ref().filter(|held| held.counter > state.counter) {
         return Err(format!(
             "the mirror's checkpoint is at counter {}, ahead of its journal at {}",
@@ -613,6 +621,43 @@ mod tests {
         write::replace_view(&dir, FORMAT, format::VIEW, b"one").expect("written");
         let refused = recover(&mirror).expect_err("not a layout");
         assert!(refused.contains("layout is unreadable"), "{refused}");
+    }
+
+    /// BUG-0431: a JSON checkpoint that does not parse — garbage, truncated, empty — is a view
+    /// damaged at rest: the recovery writes it again from the journal, the state last verified,
+    /// ring and counter included, and appends nothing.
+    #[test]
+    fn a_checkpoint_that_does_not_parse_is_written_again_from_the_journal() {
+        let whole = serde_json::to_vec(&state(2).json()).expect("encodes");
+        for (case, bytes) in [
+            ("garbage", b"garbage".to_vec()),
+            ("truncated", whole[..whole.len() / 2].to_vec()),
+            ("empty", Vec::new()),
+        ] {
+            let mirror = scratch(&format!("unparseable-{case}"));
+            commit(&mirror, &state(1)).expect("switched");
+            commit(&mirror, &state(2)).expect("switched");
+            std::fs::write(mirror.join(REFS_MAIN), &bytes).expect("damaged");
+            let store = FsStore::new(&mirror);
+            assert!(
+                checkpoint::read(&store, REFS_MAIN).is_err(),
+                "{case}: it does not parse"
+            );
+
+            assert_eq!(
+                recover(&mirror).expect("recovers"),
+                Some(state(2)),
+                "{case}"
+            );
+            assert_eq!(
+                checkpoint::read(&store, REFS_MAIN)
+                    .expect("parses")
+                    .expect("held"),
+                state(2).json(),
+                "{case}: the journal's state, ring and counter included"
+            );
+            assert_eq!(recover_items(&mirror), 2, "{case}: nothing appended");
+        }
     }
 
     /// WP-7.2c: a JSON checkpoint ahead of the journal is never rewritten backwards.

@@ -870,10 +870,12 @@ impl Decider {
     /// commit: an incompatible ledger costs one small file read per round
     /// instead of a full read-and-compile that reaches the same refusal.
     pub fn warm(&self, mirror: &store::Mirror) -> Warmed {
-        let commit = current_commit(&mirror.path);
-        if commit.is_empty() {
-            return Warmed::Empty;
-        }
+        // A checkpoint that does not parse is a damaged mirror, never an empty one (BUG-0431).
+        let commit = match snapshot::checkpoint_of(&mirror.path) {
+            Ok(checkpoint) => checkpoint.head,
+            Err(Refusal::Damaged(detail)) => return Warmed::Damaged(detail),
+            Err(_) => return Warmed::Empty,
+        };
         if let Some(blocked) = block::blocks(&mirror.path, &commit) {
             self.metrics.set_aggregated(
                 &super::measure::BLOCKED,

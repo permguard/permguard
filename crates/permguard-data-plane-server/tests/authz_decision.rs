@@ -1385,6 +1385,41 @@ async fn warming_compiles_every_partition_and_a_second_pass_compiles_nothing() {
     assert!(bytes > 0, "and the accounting knows what they weigh");
 }
 
+/// BUG-0431: a mirror whose checkpoint does not parse — garbage, truncated, empty — is damaged,
+/// never empty: the warm says so, which is what a round reports and readiness names, and a
+/// decision is refused `ledger_damaged`.
+#[tokio::test]
+async fn a_checkpoint_that_does_not_parse_is_damaged_not_empty() {
+    let root = scratch("warm-unparseable").join("mirrors");
+    let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+    let mirror = provision(
+        &root,
+        "acme",
+        "main-ledger",
+        &manifest,
+        &[("app", vec![&CEDAR_READ], None)],
+    );
+    let whole = std::fs::read(mirror.path.join("refs/main")).expect("the checkpoint");
+    let decider = decider(&root);
+    for (case, bytes) in [
+        ("garbage", b"garbage".to_vec()),
+        ("truncated", whole[..whole.len() / 2].to_vec()),
+        ("empty", Vec::new()),
+    ] {
+        std::fs::write(mirror.path.join("refs/main"), &bytes).expect("damaged");
+
+        assert!(
+            matches!(decider.warm(&mirror), Warmed::Damaged(_)),
+            "{case}: damaged, not empty"
+        );
+        let refused = decider
+            .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+            .await
+            .expect_err("a damaged ledger is never decided on");
+        assert_eq!(refused.code(), "ledger_damaged", "{case}");
+    }
+}
+
 /// WP-7.5a, IFACE-03: what a warm compiled is what the first request finds. The warm keys each
 /// partition by the interfaces it promises, or its runtime's for a legacy partition promising
 /// none, and a decide by its profile's interface, the legacy spelling read as the native one:

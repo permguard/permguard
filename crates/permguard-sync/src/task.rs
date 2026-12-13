@@ -224,7 +224,9 @@ pub use super::state::RING_BINDING;
 ///
 /// `reanchor` when the membership was re-anchored since the mirror was last verified: the
 /// coordinator was restored from a snapshot, and its head is taken in place of the checkpoint,
-/// which names a history the coordinator lost (BUG-0445).
+/// which names a history the coordinator lost (BUG-0445). Also when the checkpoint does not parse
+/// and no journal holds a state: the mirror is pulled as one never verified, still bound to the
+/// coordinator and the pinned set (BUG-0431).
 pub fn verified_pull(
     store: &dyn permguard_mirror::store::Store,
     tracked: &permguard_mirror::pull::TrackedRef,
@@ -419,7 +421,7 @@ mod tests {
     use permguard_mirror::pull::TrackedRef;
     use permguard_mirror::store::Store as _;
     use permguard_objects::digest::Digest;
-    use permguard_objects::object::{Blob, Commit, Tree};
+    use permguard_objects::object::{Blob, Commit, Object, Tree};
     use permguard_objects::statement::{HeadStatement, SignedHead};
     use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
@@ -1294,6 +1296,260 @@ mod tests {
         assert_eq!(held(&mirror), (kept, 1, reanchored));
         let diverged = permguard_mirror::held::diverged(&mirror).expect("marked diverged");
         assert!(diverged.starts_with("not a descendant:"), "{diverged}");
+    }
+
+    /// Reads a mirror as the decision path does: what a round concludes of what it holds.
+    struct Reading;
+
+    impl crate::Warm for Reading {
+        fn warm(&self, mirror: &permguard_mirror::held::Mirror) -> crate::Warmed {
+            let store = permguard_mirror::store::FsStore::new(&mirror.path);
+            match permguard_mirror::checkpoint::read(&store, "refs/main") {
+                Ok(Some(_)) => crate::Warmed::Ready { compiled: 0 },
+                Ok(None) => crate::Warmed::Empty,
+                Err(error) => crate::Warmed::Damaged(error),
+            }
+        }
+    }
+
+    /// A round's context over the one task `answer` serves, warmed by [`Reading`].
+    fn reading_context(
+        root: &std::path::Path,
+        ring: &PinnedRing,
+        answer: &std::sync::Arc<Mutex<Answer>>,
+    ) -> std::sync::Arc<super::super::round::Context> {
+        std::sync::Arc::new(super::super::round::Context {
+            tasks: Some(std::sync::Arc::new(OneTask {
+                ring: ring.clone(),
+                answer: std::sync::Arc::clone(answer),
+                reported: Default::default(),
+                revision: std::sync::Arc::new(5.into()),
+            })),
+            selections: Default::default(),
+            root: root.to_path_buf(),
+            decider: Some(std::sync::Arc::new(Reading)),
+            deadline: std::time::Duration::from_secs(30),
+            parallelism: 1,
+            stale_after: None,
+            reap_grace: std::time::Duration::ZERO,
+            holds: Default::default(),
+            permits: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
+            metrics: permguard_core::Metrics::none(),
+        })
+    }
+
+    /// The task's mirror under `root`, and how a round's outcome names it.
+    fn task_mirror(root: &std::path::Path) -> (std::path::PathBuf, String) {
+        let mirror = super::super::layout::Mirror {
+            authority: Some(super::super::layout::authority_name(&COORDINATOR)),
+            zone_id: "zone-id".into(),
+            ledger_id: "ledger-id".into(),
+        };
+        (mirror.path(root), mirror.label())
+    }
+
+    /// The ways a checkpoint is damaged at rest so that it no longer parses.
+    fn unparseable(whole: &[u8]) -> [(&'static str, Vec<u8>); 3] {
+        [
+            ("garbage", b"garbage".to_vec()),
+            ("truncated", whole[..whole.len() / 2].to_vec()),
+            ("empty", Vec::new()),
+        ]
+    }
+
+    /// A one-commit closure on top of `parent`: its objects and its head.
+    fn descendant_of(parent: &Digest, message: &str) -> (Vec<Vec<u8>>, Digest) {
+        let (mut objects, _) = closure_of(message);
+        let Ok(Object::Commit(mut commit)) = permguard_objects::object::decode(&objects[0]) else {
+            panic!("a commit");
+        };
+        commit.predecessors = vec![parent.clone()];
+        objects[0] = commit.encode().expect("a commit");
+        let head = Digest::compute(&objects[0]);
+        (objects, head)
+    }
+
+    /// BUG-0431: a mirror's checkpoint that does not parse — garbage, truncated, empty — is
+    /// written again from the journal at the next round, which then goes on from the state last
+    /// verified: a head below it is refused as a rollback and another head at its counter as
+    /// equivocation, the mirror kept where it was, and a head that continues it is taken.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_checkpoint_that_does_not_parse_is_repaired_and_lets_no_older_or_forked_head_in() {
+        let key = keypair(1);
+        let ring = pinned(&key);
+        let set = Digest::from_raw(ring.key_set_digest);
+        let serve = |head: &Digest, counter: u64, objects: Vec<Vec<u8>>| {
+            let mut statement = statement(head, COORDINATOR, ring.epoch, &set);
+            statement.counter = counter;
+            // The ref state is the head's: another head, another ref digest.
+            statement.ref_digest = Digest::compute(format!("{head}@{counter}").as_bytes());
+            let signed = SignedHead::sign(&statement, &key, kid_of(&key).as_bytes())
+                .expect("signed")
+                .encode()
+                .expect("encoded");
+            serving(signed, statement, objects)
+        };
+        let (objects, first) = closure();
+        let answer = std::sync::Arc::new(Mutex::new(serve(&first, 2, objects)));
+        let root = scratch("round-unparseable");
+        let context = reading_context(&root, &ring, &answer);
+        let (mirror, _) = task_mirror(&root);
+        // The view as the round left it, read before anything could write it again.
+        let held = |mirror: &std::path::Path| {
+            let json = permguard_mirror::checkpoint::read(
+                &permguard_mirror::store::FsStore::new(mirror),
+                "refs/main",
+            )
+            .expect("the checkpoint parses")
+            .expect("a view");
+            let state = super::super::state::peek(mirror)
+                .expect("reads")
+                .expect("switched");
+            assert_eq!(
+                (
+                    json.counter,
+                    json.head.as_str(),
+                    json.ring_epoch,
+                    json.key_set_digest
+                ),
+                (
+                    state.counter,
+                    state.head.to_string().as_str(),
+                    Some(ring.epoch),
+                    Some(set.to_string())
+                ),
+                "the view is the journal's"
+            );
+            (state.head, state.counter)
+        };
+        let damage =
+            |bytes: &[u8]| std::fs::write(mirror.join("refs/main"), bytes).expect("damaged");
+
+        let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
+        assert_eq!(outcome.failed, 0, "{outcome:?}");
+        let (mut head, mut counter) = held(&mirror);
+        assert_eq!((&head, counter), (&first, 2));
+
+        let whole = std::fs::read(mirror.join("refs/main")).expect("the checkpoint");
+        for (case, bytes) in unparseable(&whole) {
+            // An older head: refused, whatever the damaged file said.
+            damage(&bytes);
+            let (objects, older) = closure_of(&format!("older, {case}"));
+            *answer.lock().expect("the script") = serve(&older, counter - 1, objects);
+            let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
+            assert_eq!(outcome.failed, 1, "{case}: {outcome:?}");
+            assert_eq!(held(&mirror), (head.clone(), counter), "{case}: kept");
+            let diverged = permguard_mirror::held::diverged(&mirror).expect("marked diverged");
+            assert!(diverged.starts_with("rollback:"), "{case}: {diverged}");
+
+            // Another head at the counter held: refused.
+            damage(&bytes);
+            let (objects, fork) = closure_of(&format!("forked, {case}"));
+            *answer.lock().expect("the script") = serve(&fork, counter, objects);
+            let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
+            assert_eq!(outcome.failed, 1, "{case}: {outcome:?}");
+            assert_eq!(held(&mirror), (head.clone(), counter), "{case}: kept");
+            let diverged = permguard_mirror::held::diverged(&mirror).expect("marked diverged");
+            assert!(diverged.starts_with("equivocation:"), "{case}: {diverged}");
+
+            // A head that continues the one held: taken, the view whole again.
+            damage(&bytes);
+            let (objects, next) = descendant_of(&head, &format!("next, {case}"));
+            *answer.lock().expect("the script") = serve(&next, counter + 1, objects);
+            let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
+            assert_eq!(outcome.failed, 0, "{case}: {outcome:?}");
+            assert!(
+                outcome
+                    .sources
+                    .iter()
+                    .all(|source| source.damaged.is_empty()),
+                "{case}: {outcome:?}"
+            );
+            assert_eq!(held(&mirror), (next.clone(), counter + 1), "{case}");
+            assert_eq!(permguard_mirror::held::diverged(&mirror), None, "{case}");
+            (head, counter) = (next, counter + 1);
+        }
+    }
+
+    /// BUG-0431: a checkpoint that does not parse beside no journal state names nothing to continue
+    /// from: the mirror is pulled as one never verified, still bound to the authority and the set
+    /// the membership pins. Until a round switches it, it is reported damaged, never served, and
+    /// the damaged file is left as it is; the switch replaces it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_checkpoint_that_does_not_parse_with_no_journal_is_pulled_bound_to_the_pin() {
+        let key = keypair(1);
+        let ring = pinned(&key);
+        let set = Digest::from_raw(ring.key_set_digest);
+        let (objects, head) = closure();
+        let serve = |epoch: u64| {
+            let mut statement = statement(&head, COORDINATOR, epoch, &set);
+            statement.counter = 4;
+            let signed = SignedHead::sign(&statement, &key, kid_of(&key).as_bytes())
+                .expect("signed")
+                .encode()
+                .expect("encoded");
+            serving(signed, statement, objects.clone())
+        };
+        let whole = serde_json::to_vec(&permguard_mirror::checkpoint::Checkpoint {
+            head: head.to_string(),
+            counter: 4,
+            ..Default::default()
+        })
+        .expect("encodes");
+        for (case, bytes) in unparseable(&whole) {
+            let root = scratch(&format!("round-unparseable-unjournaled-{case}"));
+            let (mirror, label) = task_mirror(&root);
+            std::fs::create_dir_all(mirror.join("refs")).expect("the mirror");
+            std::fs::write(mirror.join("refs/main"), &bytes).expect("damaged");
+
+            // A statement under another epoch than the pin: refused, the mirror damaged still.
+            let answer = std::sync::Arc::new(Mutex::new(serve(ring.epoch + 1)));
+            let context = reading_context(&root, &ring, &answer);
+            let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
+            assert_eq!(outcome.failed, 1, "{case}: {outcome:?}");
+            assert_eq!(
+                outcome
+                    .sources
+                    .iter()
+                    .flat_map(|source| source.damaged.clone())
+                    .collect::<Vec<_>>(),
+                vec![label.clone()],
+                "{case}: named damaged"
+            );
+            assert_eq!(
+                std::fs::read(mirror.join("refs/main")).expect("left"),
+                bytes,
+                "{case}"
+            );
+            assert_eq!(
+                super::super::state::peek(&mirror).expect("reads"),
+                None,
+                "{case}: nothing switched"
+            );
+
+            // Under the pin: pulled, switched, and the view whole.
+            *answer.lock().expect("the script") = serve(ring.epoch);
+            let outcome = super::super::round::run(context).await;
+            assert_eq!(outcome.failed, 0, "{case}: {outcome:?}");
+            assert!(
+                outcome
+                    .sources
+                    .iter()
+                    .all(|source| source.damaged.is_empty()),
+                "{case}: {outcome:?}"
+            );
+            let json = permguard_mirror::checkpoint::read(
+                &permguard_mirror::store::FsStore::new(&mirror),
+                "refs/main",
+            )
+            .expect("the checkpoint parses")
+            .expect("a view");
+            assert_eq!((json.counter, json.ring_epoch), (4, Some(ring.epoch)));
+            let state = super::super::state::peek(&mirror)
+                .expect("reads")
+                .expect("switched");
+            assert_eq!((state.head.clone(), state.counter), (head.clone(), 4));
+        }
     }
 
     /// BUG-0192: a listing names the ledgers the member mirrors and reads back those the

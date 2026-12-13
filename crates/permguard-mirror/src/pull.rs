@@ -119,7 +119,9 @@ pub fn fetch_closure_expecting(
 ///
 /// Only for a mirror whose coordinator was restored from a snapshot since it was last verified,
 /// as the membership's re-anchor says: the checkpoint names a history the coordinator lost, and
-/// holding to it would refuse every head the coordinator signs from now on.
+/// holding to it would refuse every head the coordinator signs from now on. And for a mirror whose
+/// checkpoint does not parse and that holds no other verified state to continue from, pulled as
+/// one never verified (BUG-0431).
 pub fn fetch_closure_reanchoring(
     store: &dyn Store,
     objects_root: &str,

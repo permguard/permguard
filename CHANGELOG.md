@@ -27,6 +27,11 @@ is cut.
 
 ### Fixed
 
+- **A mirror whose checkpoint does not parse is repaired at the next round.**
+  A mirror's `refs/main` overwritten with garbage, truncated or emptied kept its ledger refused `ledger_damaged` for good, new commits included: every round failed reading it before it pulled anything.
+  The next round now writes it again from the mirror's journal, the state last verified, and goes on from there, so a head below it is still refused as a rollback and another head at its counter as equivocation (`sync.checkpoint_repaired` at WARN).
+  A mirror whose journal holds no state is pulled as one never verified, bound to the authority and the `control.attest` set its membership pins, and stays refused `ledger_damaged` until that pull replaces the file (`sync.checkpoint_unreadable` at WARN).
+  A round that could not repair a damaged mirror now reports it damaged and names it in the plane's readiness, instead of logging that what it holds is still served, and a checkpoint that does not parse is read as damaged, never as an empty ledger (BUG-0431).
 - **A member records its decisions under the zone keys its coordinator delivered, so its pseudonyms compare with the coordinator's.**
   A Data Plane with the decision log on refused to start without `operations.secrets.coordinator_root_ref`, and one holding a root of its own kept keying with it after its coordinator delivered the zone's keys over `zone.secrets`: two Data Planes of one coordinator wrote different pseudonyms, and different fingerprints, for one subject.
   The decision log no longer needs a root: it reads the zone keys the Host holds at each use, records nothing and holds the plane's readiness until they are delivered, and takes a key received or rotated later without a restart.

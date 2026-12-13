@@ -829,6 +829,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
 
     let identity = served.identity.clone();
     let via = served.via.clone();
+    let label = mirror.label();
     let runtime = tokio::runtime::Handle::current();
     // Held by the work, not by the wait: see `Context::permits`.
     let permit = match Arc::clone(&context.permits).acquire_owned().await {
@@ -852,7 +853,14 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             coordinator,
             revision,
         } = via;
-        // The state in force first: views a crash left behind the journal are rewritten.
+        // A checkpoint that does not parse is a view damaged at rest, refused `ledger_damaged`
+        // until it is repaired (BUG-0431).
+        let unparseable = match permguard_mirror::checkpoint::stored(&store, "refs/main")? {
+            permguard_mirror::checkpoint::Stored::Unparseable(error) => Some(error),
+            _ => None,
+        };
+        // The state in force first: views a crash left behind the journal are rewritten, and a
+        // checkpoint that does not parse with them.
         let held = super::state::recover(&path)?;
         // The coordinator restored from a snapshot since this mirror was verified, as its
         // membership's re-anchor says: the head it signs now replaces the history it lost
@@ -860,6 +868,33 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         let reanchor = held.as_ref().is_some_and(|held| {
             permguard_host::membership::reanchored_since(held.revision, revision)
         });
+        // A checkpoint that did not parse, and no journal state to write it again from: nothing on
+        // the volume names a state to continue from. The mirror is pulled as one never verified,
+        // bound to the authority and the `control.attest` set its membership pins, and the switch
+        // replaces the damaged view.
+        let unanchored = unparseable.is_some() && held.is_none();
+        if let Some(error) = unparseable {
+            if unanchored {
+                warn!(
+                    event.name = "sync.checkpoint_unreadable",
+                    component = COMPONENT,
+                    ledger = label.as_str(),
+                    error = error.as_str(),
+                    "the mirror's checkpoint did not parse and its journal holds no state: it is \
+                     pulled as a mirror never verified, bound to what its membership pins, and \
+                     refused `ledger_damaged` until then"
+                );
+            } else {
+                warn!(
+                    event.name = "sync.checkpoint_repaired",
+                    component = COMPONENT,
+                    ledger = label.as_str(),
+                    error = error.as_str(),
+                    "the mirror's checkpoint did not parse: it is written again from the mirror's \
+                     journal, the state last verified, and the round goes on from there"
+                );
+            }
+        }
         let remote = super::task::TaskRemote::new(
             session,
             runtime,
@@ -868,8 +903,14 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             max_body_bytes,
             &ring,
         );
-        let verified =
-            super::task::verified_pull(&store, &tracked, &remote, &ring, coordinator, reanchor)?;
+        let verified = super::task::verified_pull(
+            &store,
+            &tracked,
+            &remote,
+            &ring,
+            coordinator,
+            reanchor || unanchored,
+        )?;
         let state = super::state::MirrorState {
             revision,
             authority: verified.authority_host_id,
@@ -1021,6 +1062,22 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
                 &measure::MIRRORS,
                 &[(permguard_core::metrics::labels::OUTCOME, "failed")],
             );
+            // What the mirror holds is still served only when it can be read: one damaged — an
+            // object, or a checkpoint that does not parse — that this round could not repair is
+            // refused, and said so (BUG-0431).
+            if matches!(warm(context, served).await, Attempt::Damaged) {
+                warn!(
+                    event.name = "sync.mirror_failed",
+                    component = COMPONENT,
+                    server = server,
+                    ledger = mirror.label().as_str(),
+                    error = %error,
+                    "the mirror did not advance, and what it holds is damaged: it is refused \
+                     `ledger_damaged` until a round fetches it whole"
+                );
+
+                return Attempt::Damaged;
+            }
             warn!(
                 event.name = "sync.mirror_failed",
                 component = COMPONENT,
