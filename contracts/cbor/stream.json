@@ -17,7 +17,7 @@
         { "label": 9, "name": "predecessor", "type": "map:run_end", "occurs": "optional", "note": "absent at genesis; the run a rollover or a successor after a fork ends" },
         { "label": 10, "name": "fence", "type": "map:run_fence", "occurs": "optional", "note": "the membership task the run ships under; absent on a standalone Host" },
         { "label": 11, "name": "approval", "type": "bytes", "occurs": "optional", "note": "32 bytes: the digest of the operator-approved plan a successor after a fork carries; only with a predecessor" },
-        { "label": 12, "name": "predecessor_sealed_seq", "type": "uint", "occurs": "optional", "note": "BUG-0116: the predecessor's last sequence sealed in a signed batch when this run opened, from 1 to its last_seq; only with a predecessor, absent when none of it was sealed and in statements of earlier releases" }
+        { "label": 12, "name": "predecessor_sealed_seq", "type": "uint", "occurs": "optional", "note": "BUG-0116: the predecessor's last sequence sealed in a signed batch when this run opened, from 1 to its last_seq; only with a predecessor, absent when none of it was sealed and in statements of earlier releases; a run statement never leaves the producer's volume, so no reader of another release elsewhere decodes it" }
       ]
     },
     "run_fence": {

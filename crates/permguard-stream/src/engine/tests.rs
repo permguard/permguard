@@ -844,6 +844,72 @@ fn a_successor_statement_of_an_earlier_release_verifies_as_before() {
     assert_eq!((run, from, through), (successor.run_id, 1, 1));
 }
 
+/// BUG-0116: a successor's statement naming how far its predecessor was sealed never leaves the
+/// producer's volume. What a member ships is the batch and its `data.attest` ring statement, so a
+/// coordinator of an earlier release, whose decoder refuses a label it does not know, never meets
+/// `predecessor_sealed_seq`: both runs ship and are acknowledged.
+#[test]
+fn a_successor_naming_its_predecessors_seal_is_never_shipped() {
+    let member = Host::new("sealed-successor-member");
+    let coordinator = Host::new("sealed-successor-coordinator");
+    let consumer = consumer_on(&coordinator);
+    let producer = member.sealer();
+    let first = producer
+        .open_run(&ledger(1), Some(fence(1)))
+        .expect("opened");
+    producer.append(&ledger(1), &"a".to_owned()).expect("a");
+    producer.append(&ledger(1), &"b".to_owned()).expect("b");
+    sealed(producer.seal(&ledger(1), 10).expect("the first run"));
+    let successor = producer
+        .rollover(&ledger(1), Some(fence(1)))
+        .expect("rolled over");
+    assert_eq!(successor.predecessor_sealed_seq, Some(2));
+    producer.append(&ledger(1), &"c".to_owned()).expect("c");
+    sealed(producer.seal(&ledger(1), 10).expect("the successor"));
+    let payload = successor.encode().expect("encodes");
+
+    let subscription = subscribed("decisions", true, 1);
+    let resource = ledger(1).to_string();
+    assert!(
+        producer
+            .due(&subscription)
+            .expect("due")
+            .contains(&resource)
+    );
+    let mut shipped = Vec::new();
+    while let Some(shipment) = producer
+        .next(&subscription, &resource, 448 * 1024, u64::MAX)
+        .expect("next")
+    {
+        // The batch and the ring statement, nothing else: no run statement rides along.
+        let ship = Ship::decode(&shipment.body).expect("a shipped batch");
+        batch::SealedBatch::decode(&ship.batch).expect("a sealed batch");
+        permguard_host::membership::record::RingStatement::decode(&ship.statement)
+            .expect("a ring statement");
+        assert!(
+            !shipment
+                .body
+                .windows(payload.len())
+                .any(|window| window == payload.as_slice()),
+            "the successor's statement is shipped"
+        );
+        let (answer, _) = ingest(&consumer, &member, &shipment.body).expect("ingested");
+        assert_eq!(answer.outcome, Outcome::Ok);
+        shipped.push(shipment.run);
+        assert!(
+            producer
+                .answered(
+                    &subscription,
+                    &resource,
+                    &shipment,
+                    &answer.encode().expect("encodes"),
+                )
+                .expect("answered")
+        );
+    }
+    assert_eq!(shipped, vec![first.run_id, successor.run_id]);
+}
+
 /// BUG-0191: a run sealed through its end, then an ended run with no record, then a run with
 /// records: the seal moves past the empty run, in the same handle and without a restart.
 #[test]
