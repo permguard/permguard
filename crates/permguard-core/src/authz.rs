@@ -1627,13 +1627,20 @@ impl Actor {
         }
     }
 
-    /// A label for the log: the display name, the principal, or what went wrong.
+    /// A label for the log: the display name, the principal, or what went wrong; a principal a
+    /// token named with its issuer beside it, since a principal is the pair (`iss`, `sub`).
     pub fn label(&self) -> String {
         match self {
-            Self::Authenticated(context) => context.display().map_or_else(
-                || context.authorization_principal().to_string(),
-                str::to_owned,
-            ),
+            Self::Authenticated(context) => {
+                let principal = context.authorization_principal();
+                let name = context
+                    .display()
+                    .map_or_else(|| principal.to_string(), str::to_owned);
+                match principal.issuer() {
+                    Some(issuer) => format!("{name} (issuer {issuer})"),
+                    None => name,
+                }
+            }
             Self::Anonymous => Principal::Anonymous.to_string(),
             Self::Unmapped { reason } => format!("unmapped: {reason}"),
         }
@@ -2670,6 +2677,42 @@ mod tests {
             Principal::Anonymous
         );
         assert_eq!(somebody.label(), "CN=billing", "the display is for the log");
+    }
+
+    /// CL Core: what the log names of a principal carries its issuer beside its identifier, and
+    /// the audit event its own field for it; a principal no token named has no issuer.
+    #[test]
+    fn a_principal_is_named_with_its_issuer_in_the_log_and_the_audit() {
+        let lucia = Principal::of_subject(
+            "https://ap.acme.com:8443",
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+        )
+        .expect("an identifier");
+        let actor = Actor::Authenticated(ActorContext::new(
+            lucia.clone(),
+            Credential::AccessToken,
+            None,
+        ));
+        assert_eq!(
+            actor.label(),
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia \
+             (issuer https://ap.acme.com:8443)"
+        );
+        let subject = lucia.to_string();
+        let event = crate::AuditEvent::new("zone.created", crate::Subject::Principal(&subject))
+            .issued_by(lucia.issuer());
+        assert_eq!(event.issuer(), Some("https://ap.acme.com:8443"));
+        assert_eq!(
+            event.subject().value(),
+            Some(subject.as_str()),
+            "the identifier stays the subject, the issuer its own field"
+        );
+        let bootstrap = Principal::bootstrap(&"ab".repeat(32)).expect("a fingerprint");
+        assert_eq!(bootstrap.issuer(), None, "no token named it");
+        let label =
+            Actor::Authenticated(ActorContext::new(bootstrap, Credential::Certificate, None))
+                .label();
+        assert_eq!(label, format!("cert:sha256:{}", "ab".repeat(32)));
     }
 
     #[test]

@@ -213,7 +213,7 @@ listener_env() {
     # certificate asked, a client proving itself by its access key or its token.
     case "${host}" in
     control-plane | all-in-one)
-        export "PERMGUARD_AUTHORITY_HTTP_ADVERTISED_URL=https://${host}:8443"
+        export "PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL=https://${host}:8443"
         export "PERMGUARD_AUTHORITY_HTTP_TLS_CERT=${pki}/${host}.crt"
         export "PERMGUARD_AUTHORITY_HTTP_TLS_KEY=${pki}/${host}.key"
         export "PERMGUARD_AUTHORITY_GRPC_TLS_CERT=${pki}/${host}.crt"
@@ -224,9 +224,9 @@ listener_env() {
     # lab's authority.
     export "PERMGUARD_AUTHORITY_TLS_CA=${pki}/ca.crt"
     # Where clients reach each listener: the service's name, the name its certificate carries.
-    export "PERMGUARD_ADMIN_ADVERTISED_URL=https://${host}:5444"
-    case "${listeners[*]}" in *CONTROL_HTTP*) export "PERMGUARD_CONTROL_HTTP_ADVERTISED_URL=https://${host}:6443" ;; esac
-    case "${listeners[*]}" in *DATA_HTTP*) export "PERMGUARD_DATA_HTTP_ADVERTISED_URL=https://${host}:7443" ;; esac
+    export "PERMGUARD_ADMIN_PUBLIC_URL=https://${host}:5444"
+    case "${listeners[*]}" in *CONTROL_HTTP*) export "PERMGUARD_CONTROL_HTTP_PUBLIC_URL=https://${host}:6443" ;; esac
+    case "${listeners[*]}" in *DATA_HTTP*) export "PERMGUARD_DATA_HTTP_PUBLIC_URL=https://${host}:7443" ;; esac
     for listener in "${listeners[@]}"; do
         export "PERMGUARD_${listener}_TLS_CERT=${pki}/${host}.crt"
         export "PERMGUARD_${listener}_TLS_KEY=${pki}/${host}.key"

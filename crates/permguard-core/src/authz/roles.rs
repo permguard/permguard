@@ -384,56 +384,120 @@ mod tests {
         Scope::parse(text).expect("a scope")
     }
 
-    /// The table of Roles, whole: each role's operations, every one registered, and its class.
+    /// The table of Roles, whole: each role's exact operations, spelt as the specification writes
+    /// them, every one registered, and its class.
     #[test]
     fn the_built_in_roles_are_the_table_of_roles() {
-        for (name, class) in [
-            ("ledger-reader", Reach::Zone),
-            ("ledger-pusher", Reach::Zone),
-            ("ledger-manager", Reach::Zone),
-            ("evidence-reader", Reach::Zone),
-            ("evaluator", Reach::Zone),
-            ("event-producer", Reach::Zone),
-            ("auditor", Reach::Zone),
-            ("data-plane-member", Reach::Member),
-            ("audit-member", Reach::Member),
-            ("host-member", Reach::Member),
-            ("key-reporter", Reach::Member),
-            ("zone-manager", Reach::Platform),
-            ("membership-manager", Reach::Platform),
-            ("authority-admin", Reach::Platform),
-            ("inventory-reader", Reach::Platform),
-            ("operator", Reach::Platform),
-            ("platform-admin", Reach::Platform),
-        ] {
+        const ZONE_MANAGER: &[&str] = &["zones.write", "tenants.fence", "catalog.read"];
+        const MEMBERSHIP_MANAGER: &[&str] = &["members.grant", "members.approve", "members.revoke"];
+        const AUTHORITY_ADMIN: &[&str] = &[
+            "rights.read",
+            "rights.write",
+            "attestations.read",
+            "attestations.write",
+            "accounts.read",
+            "accounts.write",
+            "tokens.read",
+            "tokens.revoke",
+        ];
+        const INVENTORY_READER: &[&str] = &["inventory.read"];
+        const OPERATOR: &[&str] = &[
+            "lifecycle.read",
+            "config.read",
+            "keys.read",
+            "keys.admin",
+            "identity.read",
+            "identity.admin",
+            "membership.read",
+            "membership.admin",
+            "streams.read",
+            "audit.read",
+            "backup.read",
+            "backup.manage",
+            "gc.manage",
+        ];
+        let platform_admin: Vec<&str> = [
+            ZONE_MANAGER,
+            MEMBERSHIP_MANAGER,
+            AUTHORITY_ADMIN,
+            INVENTORY_READER,
+            OPERATOR,
+        ]
+        .concat();
+        let table: [(&str, &[&str], Reach); 17] = [
+            ("ledger-reader", &["catalog.read"], Reach::Zone),
+            (
+                "ledger-pusher",
+                &["catalog.read", "policy.push"],
+                Reach::Zone,
+            ),
+            (
+                "ledger-manager",
+                &["catalog.read", "catalog.write"],
+                Reach::Zone,
+            ),
+            ("evidence-reader", &["evidence.read"], Reach::Zone),
+            ("evaluator", &["decision.evaluate"], Reach::Zone),
+            ("event-producer", &["event.submit"], Reach::Zone),
+            ("auditor", &["audit.read"], Reach::Zone),
+            (
+                "data-plane-member",
+                &[
+                    "members.join",
+                    "policy.mirror",
+                    "events.import",
+                    "zone.secrets",
+                    "decisions.ship",
+                    "events.ship",
+                ],
+                Reach::Member,
+            ),
+            (
+                "audit-member",
+                &["members.join", "audit.ship"],
+                Reach::Member,
+            ),
+            (
+                "host-member",
+                &[
+                    "hosts.enroll",
+                    "members.join",
+                    "audit.ship",
+                    "inventory.report",
+                ],
+                Reach::Member,
+            ),
+            ("key-reporter", &["keys.report"], Reach::Member),
+            ("zone-manager", ZONE_MANAGER, Reach::Platform),
+            ("membership-manager", MEMBERSHIP_MANAGER, Reach::Platform),
+            ("authority-admin", AUTHORITY_ADMIN, Reach::Platform),
+            ("inventory-reader", INVENTORY_READER, Reach::Platform),
+            ("operator", OPERATOR, Reach::Platform),
+            ("platform-admin", &platform_admin, Reach::Platform),
+        ];
+        for (name, operations, class) in table {
             let role = Role::find(name).expect(name);
+            let held: BTreeSet<&str> = role.operations.iter().copied().collect();
+            let specified: BTreeSet<&str> = operations.iter().copied().collect();
+            assert_eq!(held, specified, "{name}: its operations are the table's");
+            assert_eq!(
+                role.operations.len(),
+                operations.len(),
+                "{name}: no operation twice"
+            );
             assert_eq!(role.class(), class, "{name}");
             assert!(!role.name.contains('.'), "{name}");
             for operation in role.operations {
                 assert!(op::is_registered(operation), "{name}: {operation}");
             }
         }
-        assert_eq!(BUILT_IN_ROLES.len(), 17);
-        let union: BTreeSet<&str> = [
-            "zone-manager",
-            "membership-manager",
-            "authority-admin",
-            "inventory-reader",
-            "operator",
-        ]
-        .iter()
-        .flat_map(|name| Role::find(name).expect(name).operations.iter().copied())
-        .collect();
-        let admin: BTreeSet<&str> = Role::find("platform-admin")
-            .expect("platform-admin")
-            .operations
-            .iter()
-            .copied()
-            .collect();
+        let names: BTreeSet<&str> = BUILT_IN_ROLES.iter().map(|role| role.name).collect();
+        let specified: BTreeSet<&str> = table.iter().map(|(name, _, _)| *name).collect();
         assert_eq!(
-            admin, union,
-            "platform-admin is every operation of the five"
+            names, specified,
+            "the built-in roles are the table's, and no other"
         );
+        assert_eq!(BUILT_IN_ROLES.len(), 17);
     }
 
     /// One form: roles comma separated, an operation standing for itself, then a selector.

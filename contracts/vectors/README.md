@@ -72,6 +72,13 @@ Beside them: every kind with its naming, `always`, `never` or `successor`, and t
 It also checks that a text accepted as one form is refused as the other two.
 `crates/permguard-conformance/tests/identifier_vectors.rs` reads them with `permguard_core::identifier` and writes every accepted text back unchanged; the SDKs read the same file.
 
+`selectors.json` freezes the resources and selectors of the Planes in the native form (iteration 1, SEC-048): every row of the selector table of Partitions and tenants, and every rule of Resource profile.
+Each accepted resource carries its type and parts, and each accepted selector its form, `exactly`, `under`, `native` or `every_tenant`, its parts, and the resources it covers and does not cover, compared segment by segment, so `…/zone/app/*` never covers `…/zone/application2`.
+Each refused text carries its code, `invalid_argument` for a resource and `invalid_selector` for a selector, and the reason in prose: another profile, none where a zone follows, `profile/*`, a profile or a zone below the Authority, Audit or Inventory Plane, `plane/authority/tenant/<tenant>/*`, a wildcard before the end, and today's `plane/<plane>/zone/…`.
+A selector of every tenant, `plane/<plane>/tenant/*`, reads here; which rights entry may hold one is the Authority Plane's check, not the grammar's.
+`selectors.py` reads every input with a parser of its own, written from the specification with Python's standard library alone, and stops when it disagrees with the outcome written by hand beside the input.
+`crates/permguard-conformance/tests/selector_vectors.rs` reads them with `permguard_core::authz::Resource` and `Selector` and writes every accepted text back unchanged; the SDKs read the same file.
+
 ## How the values were computed
 
 `generate.py` computes every value with Python's standard library and the `cryptography` package, from the published rules, without calling the Rust codecs.

@@ -17,7 +17,7 @@
 //! platformPlane:
 //!   attestation: { cert: …, key: …, chain: … }
 //!   public:
-//!     http: { addr: 0.0.0.0:11443, advertised_url: "https://platform.acme.com:11443" }
+//!     http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
 //!   authority: { identifier: "permguard://acme.com/global/eu-west-1/authority-plane", url: … }
 //!   audit: { identifier: …, peer: …, url: …, history: [] }
 //!   inventory: { identifier: …, peer: …, url: …, history: [] }
@@ -37,7 +37,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::attestation::{Attestation, AttestationSection};
-use crate::config::{SETTING_PLATFORM_IDENTIFIER, SETTING_PLATFORM_URL};
+use crate::config::{SETTING_PLATFORM_IDENTIFIER, SETTING_PLATFORM_URL, check_listen_address};
 use crate::identifier::{Identifier, Kind};
 
 mod record;
@@ -105,7 +105,7 @@ impl Platform {
 pub struct PlatformPlaneConfig {
     attestation: Attestation,
     addr: String,
-    advertised_url: Option<String>,
+    public_url: Option<String>,
     authority: PublishedPlane,
     audit: SuccessivePlane,
     inventory: SuccessivePlane,
@@ -181,8 +181,8 @@ impl PlatformPlaneConfig {
             }
             None => default_addr(),
         };
-        if let Some(url) = &http.advertised_url {
-            check_https(url).context("platformPlane.public.http.advertised_url")?;
+        if let Some(url) = &http.public_url {
+            check_https(url).context("platformPlane.public.http.public_url")?;
         }
 
         let authority = section
@@ -198,7 +198,7 @@ impl PlatformPlaneConfig {
         let config = Self {
             attestation,
             addr,
-            advertised_url: http.advertised_url,
+            public_url: http.public_url,
             authority,
             audit,
             inventory,
@@ -244,9 +244,9 @@ impl PlatformPlaneConfig {
         &self.addr
     }
 
-    /// Where its listener is reached: the advertised URL, else `https://` and the bound address.
-    pub fn advertised_url(&self) -> String {
-        self.advertised_url
+    /// Where its listener is reached: the public URL, else `https://` and the bound address.
+    pub fn public_url(&self) -> String {
+        self.public_url
             .clone()
             .unwrap_or_else(|| format!("https://{}", self.addr))
     }
@@ -314,7 +314,7 @@ struct HttpSection {
     #[serde(default)]
     addr: Option<String>,
     #[serde(default)]
-    advertised_url: Option<String>,
+    public_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -441,19 +441,6 @@ fn check_https(url: &str) -> Result<()> {
     crate::authz::check_service_url(url, false).map_err(|why| {
         anyhow::anyhow!("{why}: the Plane there is checked by its attestation, so it is https")
     })
-}
-
-/// Refuses a listen address that is not a host and a port.
-fn check_listen_address(addr: &str) -> Result<()> {
-    let port = addr
-        .rsplit_once(':')
-        .filter(|(host, _)| !host.is_empty())
-        .and_then(|(_, port)| port.parse::<u16>().ok())
-        .filter(|port| *port != 0);
-    if port.is_none() {
-        bail!("`{addr}` is not a host and a port, such as `0.0.0.0:11443`");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

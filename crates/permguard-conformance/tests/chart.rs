@@ -474,7 +474,7 @@ fn group_names_are_labels_and_object_names_only() {
     let advertised = config["dataPlane"]["public"]["http"]
         .as_object_mut()
         .unwrap()
-        .remove("advertised_url")
+        .remove("public_url")
         .unwrap();
     assert_eq!(advertised, "https://permguard-data-plane-billing:7443");
     // Otherwise the configuration never names the group: identity is the Host's, from its volume.
@@ -2451,13 +2451,13 @@ fn the_host_listener_serves_tls_from_its_secret_and_admits_tokens() {
         assert!(admin.get("allow").is_none());
     }
     assert_eq!(
-        rendered.config("permguard-control-plane")["admin"]["advertised_url"],
+        rendered.config("permguard-control-plane")["admin"]["public_url"],
         "https://permguard-control-plane-host:5444"
     );
     // The Authority Plane is published as the URL its tokens name as their issuer, never as the
     // address the pod binds.
     assert_eq!(
-        rendered.config("permguard-control-plane")["authorityPlane"]["public"]["http"]["advertised_url"],
+        rendered.config("permguard-control-plane")["authorityPlane"]["public"]["http"]["public_url"],
         "https://authority.example:8443"
     );
     let service = rendered.get("Service", "permguard-control-plane-host");

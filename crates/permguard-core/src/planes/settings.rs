@@ -11,7 +11,9 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::assurance::AssuranceProfile;
 use crate::attestation::{Attestation, AttestationKeys, AttestationSection};
+use crate::config::SETTING_MIRRORS_EXPIRE_AFTER;
 use crate::decisions::{
     DecisionStoreSection, DecisionsSection, EventStoreSection, EventsSection, IncludeSection,
     LogDestination,
@@ -30,12 +32,12 @@ pub use crate::config::SETTING_RUNTIME_PLANES;
 pub const SETTING_RUNTIME_OPTIONAL_PLANES: &str = "PERMGUARD_RUNTIME_OPTIONAL_PLANES";
 
 /// Runtime setting keys for control-plane public addresses.
-/// Where this plane tells the world to reach it. See [`SETTING_DATA_HTTP_ADVERTISED_URL`].
-pub const SETTING_CONTROL_HTTP_ADVERTISED_URL: &str = "PERMGUARD_CONTROL_HTTP_ADVERTISED_URL";
+/// Where this plane tells the world to reach it. See [`SETTING_DATA_HTTP_PUBLIC_URL`].
+pub const SETTING_CONTROL_HTTP_PUBLIC_URL: &str = "PERMGUARD_CONTROL_HTTP_PUBLIC_URL";
 /// Where this plane's gRPC is reached, when that is not where it binds: what the process registry
 /// names as its `grpc_endpoint` (owner decision of 2026-11-15). See
-/// [`SETTING_DATA_HTTP_ADVERTISED_URL`].
-pub const SETTING_CONTROL_GRPC_ADVERTISED_URL: &str = "PERMGUARD_CONTROL_GRPC_ADVERTISED_URL";
+/// [`SETTING_DATA_HTTP_PUBLIC_URL`].
+pub const SETTING_CONTROL_GRPC_PUBLIC_URL: &str = "PERMGUARD_CONTROL_GRPC_PUBLIC_URL";
 pub const SETTING_CONTROL_HTTP_ENABLED: &str = "PERMGUARD_CONTROL_HTTP_ENABLED";
 pub const SETTING_CONTROL_HTTP_ADDR: &str = "PERMGUARD_CONTROL_HTTP_ADDR";
 pub const SETTING_CONTROL_HTTP_TLS_ENABLED: &str = "PERMGUARD_CONTROL_HTTP_TLS_ENABLED";
@@ -68,10 +70,10 @@ pub const SETTING_CONTROL_GRPC_TLS_TERMINATED_UPSTREAM: &str =
 /// or a load balancer they are not the same string. `0.0.0.0` in particular is a *listening*
 /// address and nothing can dial it — a document naming it sends every client that follows a link
 /// nowhere.
-pub const SETTING_DATA_HTTP_ADVERTISED_URL: &str = "PERMGUARD_DATA_HTTP_ADVERTISED_URL";
+pub const SETTING_DATA_HTTP_PUBLIC_URL: &str = "PERMGUARD_DATA_HTTP_PUBLIC_URL";
 /// Where this plane's gRPC is reached, when that is not where it binds. See
-/// [`SETTING_CONTROL_GRPC_ADVERTISED_URL`].
-pub const SETTING_DATA_GRPC_ADVERTISED_URL: &str = "PERMGUARD_DATA_GRPC_ADVERTISED_URL";
+/// [`SETTING_CONTROL_GRPC_PUBLIC_URL`].
+pub const SETTING_DATA_GRPC_PUBLIC_URL: &str = "PERMGUARD_DATA_GRPC_PUBLIC_URL";
 pub const SETTING_DATA_HTTP_ENABLED: &str = "PERMGUARD_DATA_HTTP_ENABLED";
 pub const SETTING_DATA_HTTP_ADDR: &str = "PERMGUARD_DATA_HTTP_ADDR";
 pub const SETTING_DATA_HTTP_TLS_ENABLED: &str = "PERMGUARD_DATA_HTTP_TLS_ENABLED";
@@ -97,11 +99,11 @@ pub const SETTING_DATA_GRPC_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_DATA_GRPC_TLS_TERMINATED_UPSTREAM";
 
 /// Runtime setting keys for authority-plane public addresses: its token endpoint, keys, lists and
-/// accounts, over HTTP and gRPC alike. See [`SETTING_DATA_HTTP_ADVERTISED_URL`].
-pub const SETTING_AUTHORITY_HTTP_ADVERTISED_URL: &str = "PERMGUARD_AUTHORITY_HTTP_ADVERTISED_URL";
+/// accounts, over HTTP and gRPC alike. See [`SETTING_DATA_HTTP_PUBLIC_URL`].
+pub const SETTING_AUTHORITY_HTTP_PUBLIC_URL: &str = "PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL";
 /// Where this plane's gRPC is reached, when that is not where it binds. See
-/// [`SETTING_CONTROL_GRPC_ADVERTISED_URL`].
-pub const SETTING_AUTHORITY_GRPC_ADVERTISED_URL: &str = "PERMGUARD_AUTHORITY_GRPC_ADVERTISED_URL";
+/// [`SETTING_CONTROL_GRPC_PUBLIC_URL`].
+pub const SETTING_AUTHORITY_GRPC_PUBLIC_URL: &str = "PERMGUARD_AUTHORITY_GRPC_PUBLIC_URL";
 pub const SETTING_AUTHORITY_HTTP_ENABLED: &str = "PERMGUARD_AUTHORITY_HTTP_ENABLED";
 pub const SETTING_AUTHORITY_HTTP_ADDR: &str = "PERMGUARD_AUTHORITY_HTTP_ADDR";
 pub const SETTING_AUTHORITY_HTTP_TLS_ENABLED: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_ENABLED";
@@ -250,7 +252,7 @@ pub struct PlaneEndpointKeys {
     /// Where this endpoint is advertised, when it differs from where it binds. Empty for gRPC:
     /// discovery documents publish HTTP addresses, and there is nothing to advertise for a
     /// surface no document links to.
-    pub advertised_url: Option<&'static str>,
+    pub public_url: Option<&'static str>,
     pub tls: PlaneTlsKeys,
 }
 
@@ -319,7 +321,7 @@ impl PlaneSettingKeys {
         http: PlaneEndpointKeys {
             enabled: SETTING_CONTROL_HTTP_ENABLED,
             addr: SETTING_CONTROL_HTTP_ADDR,
-            advertised_url: Some(SETTING_CONTROL_HTTP_ADVERTISED_URL),
+            public_url: Some(SETTING_CONTROL_HTTP_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_CONTROL_HTTP_TLS_ENABLED,
                 cert: SETTING_CONTROL_HTTP_TLS_CERT,
@@ -335,7 +337,7 @@ impl PlaneSettingKeys {
         grpc: PlaneEndpointKeys {
             enabled: SETTING_CONTROL_GRPC_ENABLED,
             addr: SETTING_CONTROL_GRPC_ADDR,
-            advertised_url: Some(SETTING_CONTROL_GRPC_ADVERTISED_URL),
+            public_url: Some(SETTING_CONTROL_GRPC_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_CONTROL_GRPC_TLS_ENABLED,
                 cert: SETTING_CONTROL_GRPC_TLS_CERT,
@@ -360,7 +362,7 @@ impl PlaneSettingKeys {
         http: PlaneEndpointKeys {
             enabled: SETTING_DATA_HTTP_ENABLED,
             addr: SETTING_DATA_HTTP_ADDR,
-            advertised_url: Some(SETTING_DATA_HTTP_ADVERTISED_URL),
+            public_url: Some(SETTING_DATA_HTTP_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_DATA_HTTP_TLS_ENABLED,
                 cert: SETTING_DATA_HTTP_TLS_CERT,
@@ -376,7 +378,7 @@ impl PlaneSettingKeys {
         grpc: PlaneEndpointKeys {
             enabled: SETTING_DATA_GRPC_ENABLED,
             addr: SETTING_DATA_GRPC_ADDR,
-            advertised_url: Some(SETTING_DATA_GRPC_ADVERTISED_URL),
+            public_url: Some(SETTING_DATA_GRPC_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_DATA_GRPC_TLS_ENABLED,
                 cert: SETTING_DATA_GRPC_TLS_CERT,
@@ -401,7 +403,7 @@ impl PlaneSettingKeys {
         http: PlaneEndpointKeys {
             enabled: SETTING_AUTHORITY_HTTP_ENABLED,
             addr: SETTING_AUTHORITY_HTTP_ADDR,
-            advertised_url: Some(SETTING_AUTHORITY_HTTP_ADVERTISED_URL),
+            public_url: Some(SETTING_AUTHORITY_HTTP_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_AUTHORITY_HTTP_TLS_ENABLED,
                 cert: SETTING_AUTHORITY_HTTP_TLS_CERT,
@@ -417,7 +419,7 @@ impl PlaneSettingKeys {
         grpc: PlaneEndpointKeys {
             enabled: SETTING_AUTHORITY_GRPC_ENABLED,
             addr: SETTING_AUTHORITY_GRPC_ADDR,
-            advertised_url: Some(SETTING_AUTHORITY_GRPC_ADVERTISED_URL),
+            public_url: Some(SETTING_AUTHORITY_GRPC_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_AUTHORITY_GRPC_TLS_ENABLED,
                 cert: SETTING_AUTHORITY_GRPC_TLS_CERT,
@@ -451,7 +453,7 @@ impl PlaneSettingKeys {
         }
         // Where each transport is reached: the documents' links, and the registry's
         // `grpc_endpoint`.
-        for key in [self.http.advertised_url, self.grpc.advertised_url]
+        for key in [self.http.public_url, self.grpc.public_url]
             .into_iter()
             .flatten()
         {
@@ -516,7 +518,7 @@ macro_rules! plane_setting_keys {
         $crate::planes::settings::PlaneEndpointKeys {
             enabled: concat!($prefix, "_", $protocol, "_ENABLED"),
             addr: concat!($prefix, "_", $protocol, "_ADDR"),
-            advertised_url: Some(concat!($prefix, "_", $protocol, "_ADVERTISED_URL")),
+            public_url: Some(concat!($prefix, "_", $protocol, "_PUBLIC_URL")),
             tls: $crate::planes::settings::PlaneTlsKeys {
                 enabled: concat!($prefix, "_", $protocol, "_TLS_ENABLED"),
                 cert: concat!($prefix, "_", $protocol, "_TLS_CERT"),
@@ -793,7 +795,7 @@ fn push_endpoint_settings(
         settings.push((keys.addr.to_owned(), addr));
     }
 
-    if let (Some(key), Some(url)) = (keys.advertised_url, endpoint.advertised_url()) {
+    if let (Some(key), Some(url)) = (keys.public_url, endpoint.public_url()) {
         settings.push(((*key).to_owned(), url));
     }
 
@@ -995,12 +997,32 @@ pub fn authority_egress_allow(config: &Config) -> Result<Vec<Network>> {
         .with_context(|| format!("reading {SETTING_AUTHORITY_EGRESS_ALLOW}"))
 }
 
-/// Refuses, at start, a plane's target settings that cannot be read: its own attestation, and the
-/// Authority Plane's egress rules.
+/// Refuses, at start, a plane's target settings that cannot be read or that its profile forbids:
+/// its own attestation, the Authority Plane's egress rules, and a Data Plane under `regulated`
+/// without `mirrors.expire_after`.
 pub fn check_plane_settings(config: &Config, keys: PlaneSettingKeys) -> Result<()> {
     plane_attestation(config, keys)?;
-    if keys.id == "authority" {
+    if keys.id == PlaneSettingKeys::AUTHORITY.id {
         authority_egress_allow(config)?;
+    }
+    if keys.id == PlaneSettingKeys::DATA.id {
+        regulated_mirrors_bound(config)?;
+    }
+    Ok(())
+}
+
+/// Under `regulated` a Data Plane bounds how long it serves from mirrors it cannot refresh:
+/// `dataPlane.mirrors.expire_after` is the bound of a tenant fence on a Data Plane cut off from its
+/// Control Plane, so it is required, and above zero, which states no bound.
+fn regulated_mirrors_bound(config: &Config) -> Result<()> {
+    if config.assurance().profile() == AssuranceProfile::Regulated
+        && config.mirrors_expire_after().is_none()
+    {
+        anyhow::bail!(
+            "the `regulated` profile requires `dataPlane.mirrors.expire_after` \
+             ({SETTING_MIRRORS_EXPIRE_AFTER}), a duration above zero: past it a Data Plane cut off \
+             from its Control Plane refuses its zones, so a tenant fence takes effect within a bound"
+        );
     }
     Ok(())
 }
@@ -1238,7 +1260,7 @@ struct PlanePublicSection {
 
 #[derive(Debug)]
 // Boxed because the two arms are lopsided — a bare address is a string, the settings form now
-// carries an advertised URL on top of the TLS block — and this is deserialized once at startup,
+// carries a public URL on top of the TLS block — and this is deserialized once at startup,
 // where an indirection costs nothing and the size of the enum matters even less.
 enum EndpointSection {
     Addr(String),
@@ -1302,10 +1324,10 @@ impl EndpointSection {
     }
 
     /// Where this endpoint is advertised, when it differs from where it binds.
-    fn advertised_url(&self) -> Option<String> {
+    fn public_url(&self) -> Option<String> {
         match self {
             Self::Addr(_) => None,
-            Self::Settings(settings) => settings.advertised_url.clone(),
+            Self::Settings(settings) => settings.public_url.clone(),
         }
     }
 }
@@ -1320,7 +1342,7 @@ struct EndpointSettings {
     /// What the discovery documents publish, when that is not `addr`. A pod binds `0.0.0.0` and
     /// is reached at its Service; the two are different strings and both have to be stated.
     #[serde(default)]
-    advertised_url: Option<String>,
+    public_url: Option<String>,
     #[serde(default)]
     tls: Option<TlsSection>,
 }
@@ -1726,6 +1748,44 @@ mod tests {
         );
     }
 
+    /// Target (Revocation bounds, Extension points: Fence bound): under `regulated` a Data Plane
+    /// states `mirrors.expire_after`, above zero, or does not start; below `regulated`, and for
+    /// every other Plane, it stays optional.
+    #[test]
+    fn a_regulated_data_plane_without_mirrors_expire_after_is_refused_at_start() {
+        let planes = [PlaneSettingKeys::DATA, PlaneSettingKeys::CONTROL];
+        let regulated = (crate::config::SETTING_ASSURANCE_PROFILE, "regulated");
+        for stated in [None, Some("0s")] {
+            let mut pairs = vec![regulated];
+            pairs.extend(stated.map(|bound| (SETTING_MIRRORS_EXPIRE_AFTER, bound)));
+            let refused = format!(
+                "{:#}",
+                check_plane_settings(&config_of(&planes, &pairs), PlaneSettingKeys::DATA)
+                    .expect_err("a regulated Data Plane without a bound")
+            );
+            assert!(
+                refused.contains("dataPlane.mirrors.expire_after")
+                    && refused.contains(SETTING_MIRRORS_EXPIRE_AFTER),
+                "{refused}"
+            );
+        }
+        check_plane_settings(
+            &config_of(&planes, &[regulated, (SETTING_MIRRORS_EXPIRE_AFTER, "10m")]),
+            PlaneSettingKeys::DATA,
+        )
+        .expect("a regulated Data Plane with its bound");
+        check_plane_settings(&config_of(&planes, &[regulated]), PlaneSettingKeys::CONTROL)
+            .expect("a Control Plane mirrors nothing");
+        check_plane_settings(
+            &config_of(
+                &planes,
+                &[(crate::config::SETTING_ASSURANCE_PROFILE, "production")],
+            ),
+            PlaneSettingKeys::DATA,
+        )
+        .expect("optional in production");
+    }
+
     const EDGE: PlaneSettingKeys = crate::plane_setting_keys!("edge", "PERMGUARD_EDGE");
 
     /// A Plane written outside the workspace reads its listeners from its own section, as the
@@ -1734,7 +1794,7 @@ mod tests {
     fn an_outside_plane_reads_its_listeners_and_tls_from_its_section() {
         let settings = plane_settings(
             &value(
-                "public:\n  http:\n    addr: 127.0.0.1:9443\n    advertised_url: https://edge.example\n    tls:\n      cert: certs/edge.pem\n      key: certs/edge.key\n  grpc: 127.0.0.1:9444\n",
+                "public:\n  http:\n    addr: 127.0.0.1:9443\n    public_url: https://edge.example\n    tls:\n      cert: certs/edge.pem\n      key: certs/edge.key\n  grpc: 127.0.0.1:9444\n",
             ),
             EDGE,
         )
@@ -1742,7 +1802,7 @@ mod tests {
 
         for (key, expected) in [
             ("PERMGUARD_EDGE_HTTP_ADDR", "127.0.0.1:9443"),
-            ("PERMGUARD_EDGE_HTTP_ADVERTISED_URL", "https://edge.example"),
+            ("PERMGUARD_EDGE_HTTP_PUBLIC_URL", "https://edge.example"),
             ("PERMGUARD_EDGE_HTTP_TLS_CERT", "certs/edge.pem"),
             ("PERMGUARD_EDGE_HTTP_TLS_KEY", "certs/edge.key"),
             ("PERMGUARD_EDGE_GRPC_ADDR", "127.0.0.1:9444"),

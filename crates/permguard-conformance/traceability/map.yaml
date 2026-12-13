@@ -4591,8 +4591,8 @@ sections:
       - crates/permguard-control-plane-server/src/service.rs
     tests:
       - crates/permguard-server/src/plane/discovery.rs::the_process_document_names_the_host_and_every_state
-      - crates/permguard-server/src/plane/discovery.rs::an_advertised_url_replaces_the_bind_address_everywhere
-      - crates/permguard-server/src/plane/discovery.rs::a_wildcard_bind_without_an_advertised_url_is_reported
+      - crates/permguard-server/src/plane/discovery.rs::a_public_url_replaces_the_bind_address_everywhere
+      - crates/permguard-server/src/plane/discovery.rs::a_wildcard_bind_without_a_public_url_is_reported
       - crates/permguard-server/src/plane/discovery.rs::discovery_advertises_no_interface_the_registry_does_not_serve
       - crates/permguard-control-plane-server/src/service.rs::test_the_discovery_documents_match_openapi_discovery
       - crates/permguard-control-plane-server/tests/event_discovery.rs::the_chain_leads_from_the_plane_to_the_endpoints_a_producer_ships_to

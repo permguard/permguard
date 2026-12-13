@@ -1572,6 +1572,7 @@ impl HostApi {
         mutations
             .project(
                 &AuditEvent::new(action, Subject::Principal(&principal.to_string()))
+                    .issued_by(principal.issuer())
                     .in_operation(operation_id.as_bytes(), AuditPhase::Intent)
                     .with_outcome(AuditOutcome::Ok)
                     .on(membership_id)

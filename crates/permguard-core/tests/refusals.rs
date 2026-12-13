@@ -123,7 +123,7 @@ fn test_a_host_listener_the_world_can_reach_must_demand_a_certificate() {
 }
 
 #[test]
-fn test_the_host_listener_advertised_url_is_optional_and_https() {
+fn test_the_host_listener_public_url_is_optional_and_https() {
     let tls = host_listener_tls("advertised", true);
     let mut settings: Vec<(&str, &str)> = tls
         .iter()
@@ -133,27 +133,24 @@ fn test_the_host_listener_advertised_url_is_optional_and_https() {
     settings.push((SETTING_ADMIN_ALLOW, "cn:operator"));
     serving(&settings)
         .validate()
-        .expect("a mutual listener on every interface needs no advertised URL");
+        .expect("a mutual listener on every interface needs no public URL");
 
-    settings.push((SETTING_ADMIN_ADVERTISED_URL, "http://ops.example.com:5444"));
+    settings.push((SETTING_ADMIN_PUBLIC_URL, "http://ops.example.com:5444"));
     let why = refusal(&serving(&settings));
     assert!(why.contains("https"), "{why}");
     // Checked whether or not a listener is configured: a stated URL is a stated URL.
     let why = refusal(&serving(&[(
-        SETTING_ADMIN_ADVERTISED_URL,
+        SETTING_ADMIN_PUBLIC_URL,
         "http://ops.example.com:5444",
     )]));
     assert!(why.contains("https"), "{why}");
 
     settings.pop();
-    settings.push((
-        SETTING_ADMIN_ADVERTISED_URL,
-        "https://ops.example.com:5444/",
-    ));
+    settings.push((SETTING_ADMIN_PUBLIC_URL, "https://ops.example.com:5444/"));
     let config = serving(&settings);
     config.validate().expect("an https URL is accepted");
     assert_eq!(
-        config.admin_advertised_url(),
+        config.admin_public_url(),
         Some("https://ops.example.com:5444")
     );
 }

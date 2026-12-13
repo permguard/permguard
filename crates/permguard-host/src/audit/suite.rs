@@ -74,6 +74,7 @@ fn record(class: Class, resource: &str, at: u64, target: &str) -> AuditRecord {
         component: "host".to_owned(),
         action: "suite.recorded".to_owned(),
         principal: "system:suite".to_owned(),
+        issuer: None,
         resource: resource.to_owned(),
         target: Some(target.to_owned()),
         outcome: "ok".to_owned(),

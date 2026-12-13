@@ -851,6 +851,15 @@
         "class": "validation"
       }
     },
+    "iam.INVALID_DPOP_PROOF": {
+      "code": "invalid_dpop_proof",
+      "contract": "req1-iam-community.md",
+      "kind": "unused",
+      "planned": {
+        "kind": "denial",
+        "status": 401
+      }
+    },
     "iam.INVALID_TARGET": {
       "code": "invalid_target",
       "contract": "req1-iam-community.md",
@@ -989,6 +998,15 @@
       "planned": {
         "kind": "refusal",
         "class": "conflict"
+      }
+    },
+    "iam.USE_DPOP_NONCE": {
+      "code": "use_dpop_nonce",
+      "contract": "req1-iam-community.md",
+      "kind": "unused",
+      "planned": {
+        "kind": "denial",
+        "status": 401
       }
     },
     "legacy.REJECTED": {

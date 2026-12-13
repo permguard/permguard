@@ -73,7 +73,7 @@ admin:
   # Where the listener is reached from outside the container, when something names it to a
   # client: the keys redirect and the registry's `jwks_uri` while the listener serves plain TLS,
   # the Host's own documents later. Optional.
-  advertised_url: "https://localhost:5444"
+  public_url: "https://localhost:5444"
   tls:
     cert: tls/server.pem
     key: tls/server.key

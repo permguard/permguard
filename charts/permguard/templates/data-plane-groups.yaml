@@ -51,8 +51,8 @@ spec:
       "host" (dict "addr" (printf "0.0.0.0:%d" (int $dp.ports.telemetry)))
 }}
 {{- $scheme := ternary "https" "http" (or (not (empty $dp.tls.secretName)) (eq (toString (dig "public" "http" "tls" "enabled" false $g.extraConfig)) "true")) }}
-{{- $advertised := $dp.advertisedUrl | default (printf "%s://%s:%d" $scheme $g.base (int $dp.ports.http)) | trimSuffix "/" }}
-{{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.http)) "advertised_url" $advertised }}
+{{- $publicUrl := $dp.publicUrl | default (printf "%s://%s:%d" $scheme $g.base (int $dp.ports.http)) | trimSuffix "/" }}
+{{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.http)) "public_url" $publicUrl }}
 {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.grpc)) }}
 {{- if $tls }}
 {{- $_ := set $http "tls" $tls }}

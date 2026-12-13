@@ -3,7 +3,8 @@
 
 //! The contract every management API keeps (`req1-iam-community.md`, Management APIs), for the
 //! part a contract states: SEC-041 and ARCH-006. The rights, the roles and the authorities of the
-//! Authority Plane and the tenant fences of the Control Plane are read from their protos, the
+//! Authority Plane, the tenant fences of the Control Plane and the grants of a coordinating
+//! space are read from their protos, the
 //! shapes every REST surface shares from `common.json`, and the stable codes from `codes.json`;
 //! the behaviour behind them is proved by the packages that serve them.
 //!
@@ -24,15 +25,16 @@ use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorSet};
 use serde_json::{Value, json};
 
 /// The management services and their package.
-const SERVICES: [(&str, &str); 4] = [
+const SERVICES: [(&str, &str); 5] = [
     ("permguard.authority.v1", "RightsService"),
     ("permguard.authority.v1", "RolesService"),
     ("permguard.authority.v1", "AttestationService"),
     ("permguard.control.v1", "TenantFenceService"),
+    ("permguard.host.v1", "GrantService"),
 ];
 
 /// The changes that compare the revision of what they change: `Update` of the contract.
-const REVISED: [&str; 7] = [
+const REVISED: [&str; 10] = [
     "permguard.authority.v1.RightsService/SetGrant",
     "permguard.authority.v1.RightsService/DeleteGrant",
     "permguard.authority.v1.AttestationService/SetAuthority",
@@ -40,6 +42,9 @@ const REVISED: [&str; 7] = [
     "permguard.authority.v1.AttestationService/EnableAuthority",
     "permguard.authority.v1.AttestationService/RetireAuthority",
     "permguard.control.v1.TenantFenceService/SetFence",
+    "permguard.host.v1.GrantService/SuspendGrant",
+    "permguard.host.v1.GrantService/ResumeGrant",
+    "permguard.host.v1.GrantService/RevokeGrant",
 ];
 
 /// The reads: a list, a get, an explanation and an export change nothing.
@@ -119,8 +124,8 @@ fn arch_006_every_management_list_is_paginated_within_bounds() {
         assert_eq!(next.r#type(), Type::String, "{rpc}: next_page_token");
     }
     assert_eq!(
-        lists, 3,
-        "the rights, the roles and the authorities are listed"
+        lists, 4,
+        "the rights, the roles, the authorities and the grants are listed"
     );
 
     // REST: `page_size` 100 by default and at most 1 000, `page_token` the page before's.
@@ -197,13 +202,171 @@ fn arch_006_every_management_change_takes_expected_revision_and_answers_how_far_
             "{package}.ManagementAnswer is common.json's"
         );
     }
-    assert_eq!(changes, 10, "every change of the four services was checked");
+    assert_eq!(changes, 14, "every change of the five services was checked");
     for rpc in REVISED {
         assert!(
             methods(&set).iter().any(|(held, ..)| held == rpc),
             "{rpc} is a method"
         );
     }
+}
+
+/// CL Contracts, the grants (Grants and delegation): `host members grants create`, `list`, `get`,
+/// `suspend`, `resume` and `revoke` are one RPC each, a grant carries every flag the CLI names and
+/// its lineage, and a change names how far it reached below the grant.
+#[test]
+fn the_grants_contract_carries_every_flag_of_host_members_grants() {
+    let set = descriptors();
+    let methods: BTreeSet<String> = methods(&set)
+        .into_iter()
+        .filter_map(|(rpc, ..)| {
+            rpc.strip_prefix("permguard.host.v1.GrantService/")
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "CreateGrant",
+            "GetGrant",
+            "ListGrants",
+            "ResumeGrant",
+            "RevokeGrant",
+            "SuspendGrant"
+        ]
+        .map(str::to_owned)
+        .into(),
+    );
+    // `--prefix`, `--selector`, `--tasks`, `--approval`, `--auto-approve-limit`,
+    // `--max-instances`, `--max-depth`, `--expires`, `--min-assurance`; `--space` is the token's
+    // `aud`, never a field.
+    let create = message(&set, "permguard.host.v1.CreateGrantRequest");
+    for (member, kind) in [
+        ("prefix", Type::String),
+        ("selector", Type::String),
+        ("tasks", Type::Message),
+        ("approval", Type::String),
+        ("auto_approve_limit", Type::Uint64),
+        ("max_instances", Type::Uint64),
+        ("max_depth", Type::Uint64),
+        ("expires", Type::String),
+        ("min_assurance", Type::String),
+        ("parent", Type::String),
+    ] {
+        let held = field(create, member).unwrap_or_else(|| panic!("CreateGrantRequest.{member}"));
+        assert_eq!(held.r#type(), kind, "CreateGrantRequest.{member}");
+    }
+    assert_eq!(
+        field(create, "tasks").expect("tasks").label(),
+        Label::Repeated
+    );
+    assert!(field(create, "space").is_none(), "the space is the token's");
+    let grant = message(&set, "permguard.host.v1.Grant");
+    for member in [
+        "grant_id",
+        "parent",
+        "prefix",
+        "selector",
+        "tasks",
+        "approval",
+        "auto_approve_limit",
+        "max_instances",
+        "max_depth",
+        "expires",
+        "min_assurance",
+        "status",
+        "revision",
+    ] {
+        assert!(field(grant, member).is_some(), "Grant.{member}");
+    }
+    let answer = message(&set, "permguard.host.v1.GrantResponse");
+    for member in ["grants_affected", "memberships_affected"] {
+        assert_eq!(
+            field(answer, member)
+                .unwrap_or_else(|| panic!("GrantResponse.{member}"))
+                .r#type(),
+            Type::Uint64,
+            "a change says what it reached below the grant"
+        );
+    }
+    // A grant outside its lineage has its stable code, `400`, a validation.
+    assert_eq!(iam::GRANT_OUTSIDE_LINEAGE, "grant_outside_lineage");
+    assert!(permguard_core::codes::is_registered(
+        iam::GRANT_OUTSIDE_LINEAGE
+    ));
+}
+
+/// CL Contracts, the DPoP refusals (Transport; What a Plane checks): the `DPoP` scheme with its
+/// gRPC metadata, the proof header, the replica's `DPoP-Nonce`, and the two refusals of RFC 9449,
+/// `use_dpop_nonce` with a fresh nonce and `invalid_dpop_proof`, each a `401` with its challenge.
+#[test]
+fn the_dpop_refusals_are_in_the_common_contract() {
+    let components = &common()["components"];
+    let scheme = &components["securitySchemes"]["DPoP"];
+    assert_eq!(
+        (scheme["type"].as_str(), scheme["scheme"].as_str()),
+        (Some("http"), Some("DPoP"))
+    );
+    let said = scheme["description"].as_str().expect("a description");
+    for bound in [
+        "`Authorization: DPoP <JWT>`",
+        "`DPoP` header",
+        "never sent as `Bearer`",
+        "`authorization` `DPoP <JWT>`",
+        "`dpop` the proof",
+        "`https://<host>:<port>/<service>/<method>`",
+    ] {
+        assert!(said.contains(bound), "the DPoP scheme says {bound}");
+    }
+    let bearer = &components["securitySchemes"]["Bearer"];
+    assert_eq!(
+        (bearer["type"].as_str(), bearer["scheme"].as_str()),
+        (Some("http"), Some("bearer"))
+    );
+
+    let proof = &components["parameters"]["DPoP"];
+    assert_eq!(
+        (proof["name"].as_str(), proof["in"].as_str()),
+        (Some("DPoP"), Some("header"))
+    );
+    let said = proof["description"].as_str().expect("a description");
+    for bound in [
+        "`public_url`",
+        "`nonce`",
+        "`ath`",
+        "`cnf.jkt`",
+        "`dpop_proof_replayed`",
+    ] {
+        assert!(said.contains(bound), "the proof's contract says {bound}");
+    }
+    assert!(components["headers"]["DPoP-Nonce"]["schema"].is_object());
+
+    for (response, code) in [
+        ("UseDpopNonce", iam::USE_DPOP_NONCE),
+        ("InvalidDpopProof", iam::INVALID_DPOP_PROOF),
+    ] {
+        let answer = &components["responses"][response];
+        assert_eq!(
+            answer["headers"]["WWW-Authenticate"]["schema"]["const"].as_str(),
+            Some(format!("DPoP error=\"{code}\"").as_str()),
+            "{response}"
+        );
+        assert_eq!(
+            planned(&format!("iam.{}", code.to_uppercase())),
+            json!({ "kind": "denial", "status": 401 }),
+            "{code} is a 401 no path answers yet"
+        );
+        let denial = AccessDenial::unauthenticated("planned");
+        assert_eq!(
+            (denial.http_status(), denial.grpc_code()),
+            (401, GrpcCode::Unauthenticated)
+        );
+    }
+    assert_eq!(
+        components["responses"]["UseDpopNonce"]["headers"]["DPoP-Nonce"]["$ref"].as_str(),
+        Some("#/components/headers/DPoP-Nonce"),
+        "the refusal hands the nonce to sign with"
+    );
 }
 
 #[test]
@@ -387,7 +550,7 @@ type Row = (&'static str, &'static str, Option<(u16, GrpcCode)>);
 
 #[test]
 fn every_code_of_the_specification_travels_as_its_table_says() {
-    let table: [Row; 26] = [
+    let table: [Row; 28] = [
         (
             "TENANT_FORBIDDEN",
             iam::TENANT_FORBIDDEN,
@@ -493,6 +656,16 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
         (
             "DPOP_PROOF_REPLAYED",
             iam::DPOP_PROOF_REPLAYED,
+            Some((401, GrpcCode::Unauthenticated)),
+        ),
+        (
+            "USE_DPOP_NONCE",
+            iam::USE_DPOP_NONCE,
+            Some((401, GrpcCode::Unauthenticated)),
+        ),
+        (
+            "INVALID_DPOP_PROOF",
+            iam::INVALID_DPOP_PROOF,
             Some((401, GrpcCode::Unauthenticated)),
         ),
         (

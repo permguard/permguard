@@ -87,8 +87,8 @@ fn every_core_setting_renders_under_the_defaults() {
         absent,
         vec![
             SETTING_ADMIN_ADDR,
-            SETTING_ADMIN_ADVERTISED_URL,
             SETTING_ADMIN_ALLOW,
+            SETTING_ADMIN_PUBLIC_URL,
             SETTING_ADMIN_TLS_CERT,
             SETTING_ADMIN_TLS_CLIENT_AUTH,
             SETTING_ADMIN_TLS_CLIENT_CA,
@@ -139,7 +139,7 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_MIRRORS_STALE_AFTER,
             // Unset: no Peer API listener, no Platform Plane named (target).
             SETTING_PEER_ADDR,
-            SETTING_PEER_ADVERTISED_URL,
+            SETTING_PEER_PUBLIC_URL,
             SETTING_PLATFORM_ANCHOR,
             SETTING_PLATFORM_IDENTIFIER,
             SETTING_PLATFORM_URL,
@@ -170,7 +170,7 @@ fn every_core_setting_renders_under_the_defaults() {
             permguard_core::config::SETTING_STORAGE_S3_SECRET_REF,
             permguard_core::config::SETTING_STORAGE_S3_SESSION_TOKEN_REF,
             SETTING_TELEMETRY_ADDR,
-            SETTING_TELEMETRY_ADVERTISED_URL,
+            SETTING_TELEMETRY_PUBLIC_URL,
             SETTING_TELEMETRY_TLS_CERT,
             SETTING_TELEMETRY_TLS_KEY,
             SETTING_TELEMETRY_TLS_MIN_VERSION,

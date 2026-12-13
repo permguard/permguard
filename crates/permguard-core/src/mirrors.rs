@@ -59,7 +59,7 @@ pub struct MirrorsSection {
     #[serde(default)]
     stale_after: Option<String>,
     /// How old it may grow before this plane refuses to answer from the
-    /// mirror (`503`). Absent or `0s`: no bound.
+    /// mirror (`503`). Absent or `0s`: no bound, which `regulated` refuses at start.
     #[serde(default)]
     expire_after: Option<String>,
     /// Whether this plane is ready while it holds no mirror it can answer from (BUG-0046).

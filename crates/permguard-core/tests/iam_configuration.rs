@@ -57,10 +57,7 @@ fn the_defaults_are_the_specifications() {
     assert_eq!(config.platform(), None, "no Platform Plane named");
     assert_eq!(config.platform_refresh(), 5 * MINUTE);
     assert_eq!(config.attestation(), None);
-    assert_eq!(
-        (config.peer_addr(), config.peer_advertised_url()),
-        (None, None)
-    );
+    assert_eq!((config.peer_addr(), config.peer_public_url()), (None, None));
     assert_eq!(config.revocation_refresh(), Duration::from_secs(30));
     assert_eq!(config.revocation_max_staleness(), 5 * MINUTE);
     assert_eq!(config.dpop_nonce_lifetime(), 5 * MINUTE);
@@ -87,7 +84,7 @@ attestation:
   chain: attestation/chain.pem
 peer:
   addr: 0.0.0.0:5445
-  advertised_url: https://h-01a26437.acme.internal:5445/
+  public_url: https://h-01a26437.acme.internal:5445/
 revocation:
   refresh: 15s
   max_staleness: 2m
@@ -129,7 +126,7 @@ inventory:
     );
     assert_eq!(config.peer_addr(), Some("0.0.0.0:5445"));
     assert_eq!(
-        config.peer_advertised_url().as_deref(),
+        config.peer_public_url().as_deref(),
         Some("https://h-01a26437.acme.internal:5445")
     );
     assert_eq!(config.revocation_refresh(), Duration::from_secs(15));
@@ -327,17 +324,58 @@ fn the_host_attestation_is_files_or_an_svid_never_both() {
 fn the_peer_api_binds_a_host_and_port_and_is_reached_over_https() {
     let config = read("peer:\n  addr: 0.0.0.0:5445\n");
     assert_eq!(
-        config.peer_advertised_url().as_deref(),
+        config.peer_public_url().as_deref(),
         Some("https://0.0.0.0:5445"),
         "the listener's address unless stated"
     );
     let said = refused("peer:\n  addr: \"5445\"\n", &[]);
     assert!(said.contains("PERMGUARD_PEER_ADDR"), "{said}");
     let said = refused(
-        "peer:\n  addr: 0.0.0.0:5445\n  advertised_url: http://h.acme.internal:5445\n",
+        "peer:\n  addr: 0.0.0.0:5445\n  public_url: http://h.acme.internal:5445\n",
         &[],
     );
-    assert!(said.contains("PERMGUARD_PEER_ADVERTISED_URL"), "{said}");
+    assert!(said.contains("PERMGUARD_PEER_PUBLIC_URL"), "{said}");
+}
+
+/// Where a listener is reached from outside is `public_url`, as the specification names it: the
+/// old name, in a file or in the environment, is refused at start naming `public_url`, never read.
+#[test]
+fn a_listener_s_advertised_url_is_refused_naming_public_url() {
+    for (file, old, new) in [
+        (
+            "peer:\n  addr: 0.0.0.0:5445\n  advertised_url: https://h.acme.internal:5445\n",
+            "`peer.advertised_url`",
+            "`peer.public_url`",
+        ),
+        (
+            "admin:\n  advertised_url: https://ops.acme.com:5444\n",
+            "`admin.advertised_url`",
+            "`admin.public_url`",
+        ),
+        (
+            "dataPlane:\n  public:\n    http:\n      addr: 0.0.0.0:7443\n      advertised_url: https://dp.acme.com:7443\n",
+            "`dataPlane.public.http.advertised_url`",
+            "`dataPlane.public.http.public_url`",
+        ),
+        (
+            "platformPlane:\n  public:\n    http: { advertised_url: \"https://platform.acme.com:11443\" }\n",
+            "`platformPlane.public.http.advertised_url`",
+            "`platformPlane.public.http.public_url`",
+        ),
+    ] {
+        let said = refused(file, &[]);
+        assert!(said.contains(old) && said.contains(new), "{said}");
+    }
+
+    let config = read("");
+    let said = config
+        .check_environment(["PERMGUARD_PEER_ADVERTISED_URL"])
+        .expect_err("the old name is refused")
+        .to_string();
+    assert!(said.contains("`PERMGUARD_PEER_PUBLIC_URL`"), "{said}");
+    config
+        .check_environment(["PERMGUARD_PEER_PUBLIC_URL", "PERMGUARD_ADMIN_PUBLIC_URL"])
+        .expect("the setting's name is read");
 }
 
 /// No Host names its Audit or Inventory Plane: an address or an identifier under `audit` or
@@ -405,7 +443,7 @@ fn every_new_setting_is_listed_in_force_with_its_class() {
             Some("0.0.0.0:5445"),
             SettingClass::Startup,
         ),
-        (SETTING_PEER_ADVERTISED_URL, None, SettingClass::Startup),
+        (SETTING_PEER_PUBLIC_URL, None, SettingClass::Startup),
         (
             SETTING_REVOCATION_REFRESH,
             Some("30s"),

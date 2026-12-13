@@ -77,7 +77,7 @@ fn the_platform_plane_reads_its_attestation_its_listener_and_the_planes_it_names
         Attestation::Files { chain: Some(_), .. }
     ));
     assert_eq!(config.addr(), "0.0.0.0:11443", "the port the kind owns");
-    assert_eq!(config.advertised_url(), "https://0.0.0.0:11443");
+    assert_eq!(config.public_url(), "https://0.0.0.0:11443");
     assert_eq!(
         config.authority().identifier(),
         &identifier(&format!("{PLANES}/authority-plane"))
@@ -93,11 +93,11 @@ fn the_platform_plane_reads_its_attestation_its_listener_and_the_planes_it_names
 
     let listener = parsed(|text| {
         format!(
-            "{text}public:\n  http: {{ addr: 0.0.0.0:12443, advertised_url: \"https://platform.acme.com:11443\" }}\n"
+            "{text}public:\n  http: {{ addr: 0.0.0.0:12443, public_url: \"https://platform.acme.com:11443\" }}\n"
         )
     });
     assert_eq!(listener.addr(), "0.0.0.0:12443");
-    assert_eq!(listener.advertised_url(), "https://platform.acme.com:11443");
+    assert_eq!(listener.public_url(), "https://platform.acme.com:11443");
 }
 
 #[test]
@@ -123,10 +123,10 @@ fn a_listener_that_is_no_address_or_no_https_or_grpc_is_refused() {
     let said = refused(|text| format!("{text}public:\n  http: {{ addr: \"11443\" }}\n"));
     assert!(said.contains("platformPlane.public.http.addr"), "{said}");
     let said = refused(|text| {
-        format!("{text}public:\n  http: {{ advertised_url: \"http://platform.acme.com\" }}\n")
+        format!("{text}public:\n  http: {{ public_url: \"http://platform.acme.com\" }}\n")
     });
     assert!(
-        said.contains("platformPlane.public.http.advertised_url"),
+        said.contains("platformPlane.public.http.public_url"),
         "{said}"
     );
     let said = refused(|text| format!("{text}public:\n  grpc: {{ addr: 0.0.0.0:11443 }}\n"));

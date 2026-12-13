@@ -7,8 +7,9 @@
 // The contract names its operations and their REST paths, not their message fields, so a message
 // gets its fields when the package that serves its operation defines the shape from the
 // contract: no field number is assigned ahead of the contract. Every RPC here is served, and so is
-// its REST route; the REST side is `contracts/openapi/host.json`, and the mapping between the two
-// is written there.
+// its REST route, but `GrantService`'s, whose handlers and routes come with the grants that
+// replace the invitations (`req1-iam-community.md`, Grants and delegation); the REST side is
+// `contracts/openapi/host.json`, and the mapping between the two is written there.
 //
 // The peer exchange (`hello`, both proofs, enrolment and every task message) is not a set of
 // unary RPCs: the contract requires one long-lived framed channel bound to one TLS connection.
@@ -87,6 +88,39 @@ service MembershipService {
   // `POST /host/v1/memberships/control/release`: this Host, as a member, ends every `control`
   // membership (iteration 05, C10).
   rpc ReleaseControl(ReleaseControlRequest) returns (ReleaseControlResponse);
+}
+
+// The grants of a coordinating space (`req1-iam-community.md`, Grants and delegation, target):
+// a grant admits, on an identifier prefix and inside a selector, the instances whose Authority
+// Plane rights let them join this space, each with its own token and no invitation. A grant with
+// no parent is made inside the selector of the caller's own `members.grant`; every grant under
+// another keeps within it on every dimension: operations, task types, selector, prefix, expiry,
+// approval, assurance, limits and depth. What a grant allows is the intersection of its whole
+// lineage, read again at every join, lease renewal and session.
+//
+// Called on the Operations API with a token toward the coordinator's space (`--space`), whose
+// identifier is the token's `aud`, under the operation each RPC names, on the space's selector.
+// They keep the contract of every management API (Management APIs): a list is paginated by
+// `page_size`, 100 when zero and at most 1 000, and `page_token`; a change takes an optional
+// `idempotency_key`, kept under the caller with the SHA-256 of the method, path, query and
+// canonical body for 24 hours (`idempotency_conflict`), and `expected_revision` when it changes a
+// grant that exists; every change answers a `ManagementAnswer`. A grant outside its lineage is
+// refused `grant_outside_lineage`.
+service GrantService {
+  // `host members grants create`, under `members.grant`.
+  rpc CreateGrant(CreateGrantRequest) returns (GrantResponse);
+  // `host members grants list`, under `membership.read`.
+  rpc ListGrants(ListGrantsRequest) returns (ListGrantsResponse);
+  // `host members grants get`, under `membership.read`.
+  rpc GetGrant(GetGrantRequest) returns (GetGrantResponse);
+  // `host members grants suspend`, under `members.revoke`: the grant, every grant under it and
+  // every membership made under them serve nothing until resumed; leases are not renewed beyond it.
+  rpc SuspendGrant(GrantChangeRequest) returns (GrantResponse);
+  // `host members grants resume`, under `members.revoke`.
+  rpc ResumeGrant(GrantChangeRequest) returns (GrantResponse);
+  // `host members grants revoke`, under `members.revoke`: for good, with every grant and
+  // membership under it, their leases withdrawn and sessions closed.
+  rpc RevokeGrant(GrantChangeRequest) returns (GrantResponse);
 }
 
 // REST group: keys and secrets.
@@ -1607,4 +1641,119 @@ message ApprovePlanRequest {
 message ApprovePlanResponse {
   Receipt receipt = 1;
   OperationPlan plan = 2;
+}
+
+// One grant of a coordinating space (Grants and delegation).
+message Grant {
+  string grant_id = 1;
+  // The grant it was made under; absent for a grant with no parent, made inside the selector of
+  // its maker's `members.grant`.
+  optional string parent = 2;
+  // Whom it admits: an identifier prefix, whole segments ending with `/`, or one identifier, in
+  // canonical form; inside the parent's.
+  string prefix = 3;
+  // What its members may reach: a selector in the native form below the tenant, as
+  // `plane/control/tenant/<tenant>/profile/native/zone/<zone id>/*`; inside the parent's.
+  string selector = 4;
+  // The tasks its memberships run, each an operation the member's token must hold on its
+  // selector; none the parent lacks.
+  repeated MembershipTask tasks = 5;
+  // `automatic`, a join inside the grant approved at once, or `manual`; never weaker than the
+  // parent's.
+  string approval = 6;
+  // With `automatic`: the joins approved at once, shared by every grant under it; a join beyond
+  // waits for a manual approval and is audited.
+  optional uint64 auto_approve_limit = 7;
+  // When set, a join beyond it is refused outright; never above the parent's.
+  optional uint64 max_instances = 8;
+  // How many levels of grants may lie under it: 1 by default, no grant of a grant.
+  uint64 max_depth = 9;
+  // RFC 3339; required with `automatic`, never after the parent's.
+  optional string expires = 10;
+  // The least assurance a member's Host holds, read again at every lease renewal; never lower
+  // than the parent's.
+  optional string min_assurance = 11;
+  // `active`, `suspended`, `revoked` or `expired`.
+  string status = 12;
+  // What `expected_revision` names.
+  uint64 revision = 13;
+  // RFC 3339.
+  string created_at = 14;
+}
+
+// `host members grants create`.
+message CreateGrantRequest {
+  optional string parent = 1;
+  string prefix = 2;
+  string selector = 3;
+  repeated MembershipTask tasks = 4;
+  string approval = 5;
+  optional uint64 auto_approve_limit = 6;
+  optional uint64 max_instances = 7;
+  // 1 when absent.
+  optional uint64 max_depth = 8;
+  optional string expires = 9;
+  optional string min_assurance = 10;
+  string idempotency_key = 11;
+}
+
+// `host members grants list`: the space's grants, each once.
+message ListGrantsRequest {
+  // `active`, `suspended`, `revoked` or `expired`; every status when empty.
+  string status = 1;
+  uint32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListGrantsResponse {
+  repeated Grant grants = 1;
+  // Where the next page starts; empty on the last.
+  string next_page_token = 2;
+}
+
+// `host members grants get`.
+message GetGrantRequest {
+  string grant_id = 1;
+}
+
+message GetGrantResponse {
+  Grant grant = 1;
+}
+
+// `host members grants suspend`, `resume` or `revoke`.
+message GrantChangeRequest {
+  string grant_id = 1;
+  // The grant's revision the caller read; the change is refused when another came first
+  // (`revision_conflict`).
+  optional uint64 expected_revision = 2;
+  string idempotency_key = 3;
+}
+
+// What a change of a grant answers.
+message GrantResponse {
+  ManagementAnswer answer = 1;
+  Grant grant = 2;
+  // The grants and memberships under it the change suspended, resumed or revoked, this one
+  // excluded; none for a create.
+  uint64 grants_affected = 3;
+  uint64 memberships_affected = 4;
+}
+
+// What every change of a management API answers (Management APIs): how far it went.
+message ManagementAnswer {
+  // A UUID that correlates the answer with the audit and the logs.
+  string operation_id = 1;
+  // `committed` once the change is durable, `dry_run` when nothing was applied.
+  string state = 2;
+  // The revision the change raised; the one held, for a dry run.
+  uint64 revision = 3;
+  // The tokens the change revoked, or would revoke for a dry run.
+  uint64 tokens_revoked = 4;
+  // What is proved of the change's reach, never inferred from time passed: `complete` at commit
+  // for a grant, which takes effect where it is committed.
+  string propagation = 5;
+  // RFC 3339, with `bounded` only.
+  optional string bounded_at = 6;
+  // Whether the Audit Plane acknowledged the change, on another Host than the space's.
+  bool witnessed = 7;
 }

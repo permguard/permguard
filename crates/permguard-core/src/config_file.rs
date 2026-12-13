@@ -22,8 +22,8 @@ use serde_norway::Value;
 
 use crate::config::experimental_setting_key;
 use crate::config::{
-    DEFAULT_TELEMETRY_ADDR, SETTING_ADMIN_ADDR, SETTING_ADMIN_ADVERTISED_URL, SETTING_ADMIN_ALLOW,
-    SETTING_ADMIN_PEER_SESSIONS, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_CLIENT_AUTH,
+    DEFAULT_TELEMETRY_ADDR, SETTING_ADMIN_ADDR, SETTING_ADMIN_ALLOW, SETTING_ADMIN_PEER_SESSIONS,
+    SETTING_ADMIN_PUBLIC_URL, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_CLIENT_AUTH,
     SETTING_ADMIN_TLS_CLIENT_CA, SETTING_ADMIN_TLS_CRL, SETTING_ADMIN_TLS_KEY,
     SETTING_ADMIN_TLS_MIN_VERSION, SETTING_ASSURANCE_ADDED_CONTROLS, SETTING_ASSURANCE_PROFILE,
     SETTING_AUDIT_CHECKPOINTS_MAX_LAG, SETTING_AUDIT_DIRECTORY, SETTING_AUDIT_PSEUDONYM_ENABLED,
@@ -63,7 +63,7 @@ use crate::config::{
     SETTING_SECRETS_ZONE_KEY_VERSION, SETTING_SHUTDOWN_DEREGISTER_DELAY,
     SETTING_SHUTDOWN_DRAIN_TIMEOUT, SETTING_SHUTDOWN_RECOVER_DRAIN, SETTING_SHUTDOWN_TIMEOUT,
     SETTING_STREAM_ACKNOWLEDGED_RETENTION, SETTING_STREAM_CURSOR_TTL, SETTING_STREAM_SHIP_LINGER,
-    SETTING_TELEMETRY_ADDR, SETTING_TELEMETRY_ADVERTISED_URL, SETTING_TELEMETRY_TLS_CERT,
+    SETTING_TELEMETRY_ADDR, SETTING_TELEMETRY_PUBLIC_URL, SETTING_TELEMETRY_TLS_CERT,
     SETTING_TELEMETRY_TLS_KEY, SETTING_TELEMETRY_TLS_MIN_VERSION, SETTING_TIME_MAX_CLOCK_SKEW,
     SETTING_TLS_RELOAD, SETTING_TLS_RELOAD_INTERVAL, SETTING_WORKING_DIR,
 };
@@ -72,7 +72,7 @@ use crate::config::{
     SETTING_AUDIT_QUARANTINE_HOST_QUOTA, SETTING_AUDIT_QUARANTINE_QUOTA,
     SETTING_AUDIT_QUARANTINE_RETENTION, SETTING_AUDIT_SHIP_INTERVAL, SETTING_DPOP_JTI_CACHE,
     SETTING_DPOP_JTI_PER_PRINCIPAL, SETTING_DPOP_NONCE_LIFETIME, SETTING_INVENTORY_HOST_DEAD_AFTER,
-    SETTING_INVENTORY_REPORT_INTERVAL, SETTING_PEER_ADDR, SETTING_PEER_ADVERTISED_URL,
+    SETTING_INVENTORY_REPORT_INTERVAL, SETTING_PEER_ADDR, SETTING_PEER_PUBLIC_URL,
     SETTING_PLATFORM_ANCHOR, SETTING_PLATFORM_IDENTIFIER, SETTING_PLATFORM_REFRESH,
     SETTING_PLATFORM_URL, SETTING_REVOCATION_MAX_STALENESS, SETTING_REVOCATION_REFRESH,
     SETTING_TENANTS_FENCE_ACK_TIMEOUT,
@@ -1015,7 +1015,7 @@ struct TelemetrySection {
     addr: Option<String>,
     /// Where the Host surface is reachable from outside, when that is not where it binds.
     #[serde(default)]
-    advertised_url: Option<String>,
+    public_url: Option<String>,
     /// The Host identity: its key's suite and its external witness (WP-2.2).
     #[serde(default)]
     identity: IdentitySection,
@@ -1091,7 +1091,7 @@ struct AdminSection {
     addr: Option<String>,
     /// Where the Host listener is reachable from outside, when that is not where it binds.
     #[serde(default)]
-    advertised_url: Option<String>,
+    public_url: Option<String>,
     #[serde(default)]
     tls: TlsSection,
     /// Who may administer this deployment. A list, because it is one.
@@ -1209,7 +1209,7 @@ struct PeerSection {
     #[serde(default)]
     addr: Option<String>,
     #[serde(default)]
-    advertised_url: Option<String>,
+    public_url: Option<String>,
 }
 
 /// The revocation bounds every Plane keeps (target).
@@ -1405,6 +1405,7 @@ impl ConfigFile {
 
     /// Parses configuration-file text.
     pub fn parse(text: &str) -> Result<Self> {
+        refuse_advertised_url(&serde_norway::from_str(text)?, "")?;
         let file: Self = serde_norway::from_str(text)?;
         file.check_shape()?;
         Ok(file)
@@ -1883,10 +1884,7 @@ impl ConfigFile {
             ),
             (SETTING_PUBLIC_PATH_PREFIX, self.public.path_prefix.as_ref()),
             (SETTING_TELEMETRY_ADDR, self.host.addr.as_ref()),
-            (
-                SETTING_TELEMETRY_ADVERTISED_URL,
-                self.host.advertised_url.as_ref(),
-            ),
+            (SETTING_TELEMETRY_PUBLIC_URL, self.host.public_url.as_ref()),
             (
                 SETTING_HOST_IDENTITY_SUITE,
                 self.host.identity.suite.as_ref(),
@@ -1900,10 +1898,7 @@ impl ConfigFile {
                 self.host.identity.witness_file.as_ref(),
             ),
             (SETTING_ADMIN_ADDR, self.admin.addr.as_ref()),
-            (
-                SETTING_ADMIN_ADVERTISED_URL,
-                self.admin.advertised_url.as_ref(),
-            ),
+            (SETTING_ADMIN_PUBLIC_URL, self.admin.public_url.as_ref()),
             (SETTING_LOG_LEVEL, self.log.level.as_ref()),
             (SETTING_PUBLIC_TLS_CERT, self.public.tls.cert.as_ref()),
             (SETTING_PUBLIC_TLS_KEY, self.public.tls.key.as_ref()),
@@ -2106,10 +2101,7 @@ impl ConfigFile {
                 (SETTING_PLATFORM_ANCHOR, self.platform.anchor.as_ref()),
                 (SETTING_PLATFORM_REFRESH, self.platform.refresh.as_ref()),
                 (SETTING_PEER_ADDR, self.peer.addr.as_ref()),
-                (
-                    SETTING_PEER_ADVERTISED_URL,
-                    self.peer.advertised_url.as_ref(),
-                ),
+                (SETTING_PEER_PUBLIC_URL, self.peer.public_url.as_ref()),
                 (SETTING_REVOCATION_REFRESH, self.revocation.refresh.as_ref()),
                 (
                     SETTING_REVOCATION_MAX_STALENESS,
@@ -2702,6 +2694,37 @@ pub(crate) fn allow_setting(key: &str, entries: Option<&[String]>) -> Result<Opt
     Ok(Some(entries.join("\n")))
 }
 
+/// Refuses `advertised_url` wherever the file writes it, by its path: a listener's address from
+/// outside is `public_url`, and the old name is no alias of it.
+fn refuse_advertised_url(value: &Value, path: &str) -> Result<()> {
+    match value {
+        Value::Mapping(members) => {
+            for (key, member) in members {
+                let key = key.as_str().unwrap_or_default();
+                let at = if path.is_empty() {
+                    key.to_owned()
+                } else {
+                    format!("{path}.{key}")
+                };
+                if key == "advertised_url" {
+                    let replaced = at.trim_end_matches("advertised_url");
+                    bail!(
+                        "`{at}` is not a setting: where a listener is reached from outside is \
+                         `{replaced}public_url`"
+                    );
+                }
+                refuse_advertised_url(member, &at)?;
+            }
+        }
+        Value::Sequence(items) => {
+            for (at, item) in items.iter().enumerate() {
+                refuse_advertised_url(item, &format!("{path}[{at}]"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -2873,22 +2896,22 @@ mod tests {
     }
 
     #[test]
-    fn test_the_admin_advertised_url_is_carried() {
+    fn test_the_admin_public_url_is_carried() {
         let settings = settings_of(
-            "admin:\n  addr: 0.0.0.0:5444\n  advertised_url: https://ops.example.com:5444\n",
+            "admin:\n  addr: 0.0.0.0:5444\n  public_url: https://ops.example.com:5444\n",
         );
         assert!(settings.contains(&(
-            SETTING_ADMIN_ADVERTISED_URL.to_owned(),
+            SETTING_ADMIN_PUBLIC_URL.to_owned(),
             "https://ops.example.com:5444".to_owned()
         )));
     }
 
     #[test]
-    fn test_the_host_advertised_url_is_carried() {
+    fn test_the_host_public_url_is_carried() {
         let settings =
-            settings_of("host:\n  addr: 0.0.0.0:5443\n  advertised_url: https://ops.example.com\n");
+            settings_of("host:\n  addr: 0.0.0.0:5443\n  public_url: https://ops.example.com\n");
         assert!(settings.contains(&(
-            SETTING_TELEMETRY_ADVERTISED_URL.to_owned(),
+            SETTING_TELEMETRY_PUBLIC_URL.to_owned(),
             "https://ops.example.com".to_owned()
         )));
     }

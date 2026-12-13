@@ -241,6 +241,17 @@ const SHAPED: &[&str] = &[
     "MemberEndpoints",
     // Where a member's task stands by its lease and offline grace (BUG-0437).
     "TaskLease",
+    // The grants (`req1-iam-community.md`, Grants and delegation): shaped from the specification
+    // ahead of their handlers, listed unmapped in `host.json` until WP-24 serves them.
+    "Grant",
+    "CreateGrantRequest",
+    "ListGrantsRequest",
+    "ListGrantsResponse",
+    "GetGrantRequest",
+    "GetGrantResponse",
+    "GrantChangeRequest",
+    "GrantResponse",
+    "ManagementAnswer",
 ];
 
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.

@@ -102,7 +102,7 @@ working_dir: /var/lib/permguard/data-plane
 # whose spaces open every connection themselves needs none.
 # peer:
 #   addr: 0.0.0.0:5445
-#   advertised_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
+#   public_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
 
 # The revocation and DPoP bounds every Plane keeps (target): the status lists and keys read every
 # `refresh`, degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed
@@ -211,6 +211,8 @@ dataPlane:
   #   expire_after: "0s"     # how old it may grow before this plane refuses to answer from the
   #                          # mirror (503). A revocation that matters makes "indefinitely" wrong;
   #                          # a flaky link makes "minutes" wrong — this is the deployment's number.
+  #                          # Required, above zero, under the `regulated` profile: the bound of a
+  #                          # tenant fence on a Data Plane cut off from its Control Plane.
   #                          # The coordinator's own bound applies besides: past the offline grace
   #                          # its lease policy signs, a task's mirrors are refused the same way.
   #   ready_without_mirrors: "false"  # with no mirror it can answer from — no coordinator answered
@@ -430,7 +432,7 @@ host:
   addr: 0.0.0.0:5443
   # What the process-level well-known and the Host jwks_uri publish, when where this surface is
   # reached is not where it binds — a Service, an Ingress, a load balancer.
-  # advertised_url: "https://ops.example.com"
+  # public_url: "https://ops.example.com"
 
 # What one surface — and one client — may spend. Every value has a bounded default; this block exists
 # to move them, not to enable them.

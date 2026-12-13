@@ -534,7 +534,7 @@ impl PlaneService {
                 published = published.as_str(),
                 "this plane publishes an address nothing can dial: it binds every interface and \
                  was told none to advertise, so every client that follows a discovery link goes \
-                 nowhere. Set `public.http.advertised_url` to where clients actually reach it"
+                 nowhere. Set `public.http.public_url` to where clients actually reach it"
             );
         }
 

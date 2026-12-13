@@ -97,7 +97,7 @@ pub const SETTING_TELEMETRY_ADDR: &str = "PERMGUARD_TELEMETRY_ADDR";
 /// A listener binds an address; a document publishes one. Behind a Kubernetes Service, an Ingress
 /// or a load balancer they are not the same string, so a deployment may say what to publish. The
 /// process-level well-known document and the Host `jwks_uri` are built from this when it is set.
-pub const SETTING_TELEMETRY_ADVERTISED_URL: &str = "PERMGUARD_TELEMETRY_ADVERTISED_URL";
+pub const SETTING_TELEMETRY_PUBLIC_URL: &str = "PERMGUARD_TELEMETRY_PUBLIC_URL";
 
 /// Runtime setting key for the Host identity key's suite, used when the identity is provisioned
 /// (WP-2.2): `pg-ed25519-sha256-v1` (the default) or `pg-p256-sha256-v1`.
@@ -151,7 +151,7 @@ pub const SETTING_OTEL_SAMPLE_RATE: &str = "PERMGUARD_OTEL_SAMPLE_RATE";
 pub const SETTING_ADMIN_ADDR: &str = "PERMGUARD_ADMIN_ADDR";
 /// Where the Host listener is reached from outside, when that is not where it binds: what the
 /// registry's `jwks_uri` and the telemetry listener's redirect name (WP-2.5).
-pub const SETTING_ADMIN_ADVERTISED_URL: &str = "PERMGUARD_ADMIN_ADVERTISED_URL";
+pub const SETTING_ADMIN_PUBLIC_URL: &str = "PERMGUARD_ADMIN_PUBLIC_URL";
 
 /// The invitation handoffs a Data Plane Host joins its coordinator with by itself, at start
 /// (iteration 02, TD-5): files mounted from a secret, comma or line separated, one per
@@ -360,7 +360,7 @@ pub const HOST_ATTESTATION: crate::attestation::AttestationKeys =
 /// themselves needs none.
 pub const SETTING_PEER_ADDR: &str = "PERMGUARD_PEER_ADDR";
 /// Where the Peer API is reached from outside, when that is not where it binds: `https`.
-pub const SETTING_PEER_ADVERTISED_URL: &str = "PERMGUARD_PEER_ADVERTISED_URL";
+pub const SETTING_PEER_PUBLIC_URL: &str = "PERMGUARD_PEER_PUBLIC_URL";
 
 /// How often a Plane reads the Authority Plane's status lists and keys: 30 seconds unless stated
 /// (target).
@@ -578,7 +578,8 @@ pub const SETTING_MIRRORS_STALE_AFTER: &str = "PERMGUARD_MIRRORS_STALE_AFTER";
 /// from it (`503`), rather than keep deciding on a state that may have revoked somebody since.
 ///
 /// The right number is a risk decision nobody can make centrally — a revocation that matters makes
-/// "indefinitely" wrong, and a flaky link makes "minutes" wrong. Unset (or `0s`) means no bound.
+/// "indefinitely" wrong, and a flaky link makes "minutes" wrong. Unset (or `0s`) means no bound,
+/// which a Data Plane under `regulated` is refused at start (`check_plane_settings`).
 pub const SETTING_MIRRORS_EXPIRE_AFTER: &str = "PERMGUARD_MIRRORS_EXPIRE_AFTER";
 
 /// Whether a plane that mirrors is ready while it holds no mirror it can answer from: none yet
@@ -1661,8 +1662,8 @@ pub struct Config {
     public_grpc_enabled: bool,
     public_grpc_addr: Option<String>,
     telemetry_addr: Option<String>,
-    telemetry_advertised_url: Option<String>,
-    admin_advertised_url: Option<String>,
+    telemetry_public_url: Option<String>,
+    admin_public_url: Option<String>,
     host_join: Option<HostJoin>,
     host_join_parts: HostJoinParts,
     host_identity_suite: Option<String>,
@@ -1697,7 +1698,7 @@ pub struct Config {
     platform_refresh: Duration,
     attestation: Option<crate::attestation::Attestation>,
     peer_addr: Option<String>,
-    peer_advertised_url: Option<String>,
+    peer_public_url: Option<String>,
     revocation_refresh: Duration,
     revocation_max_staleness: Duration,
     dpop_nonce_lifetime: Duration,
@@ -1921,8 +1922,8 @@ impl Default for Config {
             public_grpc_enabled: true,
             public_grpc_addr: None,
             telemetry_addr: None,
-            telemetry_advertised_url: None,
-            admin_advertised_url: None,
+            telemetry_public_url: None,
+            admin_public_url: None,
             host_join: None,
             host_join_parts: HostJoinParts::default(),
             host_identity_suite: None,
@@ -1956,7 +1957,7 @@ impl Default for Config {
             platform_refresh: crate::platform::DEFAULT_PLATFORM_REFRESH,
             attestation: None,
             peer_addr: None,
-            peer_advertised_url: None,
+            peer_public_url: None,
             revocation_refresh: DEFAULT_REVOCATION_REFRESH,
             revocation_max_staleness: DEFAULT_REVOCATION_MAX_STALENESS,
             dpop_nonce_lifetime: DEFAULT_DPOP_NONCE_LIFETIME,
@@ -2727,7 +2728,7 @@ produce: use `EdDSA` or `ES256`"
         self.validate_development()?;
         self.validate_shutdown()?;
         self.validate_pools()?;
-        self.validate_admin_advertised_url()?;
+        self.validate_admin_public_url()?;
         self.validate_host_identity()?;
         self.validate_admin_access()?;
         self.validate_listener_classes()?;
@@ -3063,12 +3064,12 @@ produce: use `EdDSA` or `ES256`"
     /// what the Host's documents will name once it has an identity (WP-2.2). Reached over TLS,
     /// so `https`. Not required: behind mutual TLS nothing names the listener to a stranger yet,
     /// and a bind on every interface is advertised by whatever fronts it.
-    fn validate_admin_advertised_url(&self) -> Result<()> {
-        if let Some(url) = self.admin_advertised_url()
+    fn validate_admin_public_url(&self) -> Result<()> {
+        if let Some(url) = self.admin_public_url()
             && !url.starts_with("https://")
         {
             bail!(
-                "`admin.advertised_url` is `{url}`: the Host listener is reached over TLS, so it \
+                "`admin.public_url` is `{url}`: the Host listener is reached over TLS, so it \
                  is an https URL"
             );
         }
@@ -3909,8 +3910,8 @@ produce: use `EdDSA` or `ES256`"
     ///
     /// A trailing slash is trimmed: every caller appends a path, and `…//metrics` is not the
     /// address anybody meant.
-    pub fn telemetry_advertised_url(&self) -> Option<&str> {
-        self.telemetry_advertised_url
+    pub fn telemetry_public_url(&self) -> Option<&str> {
+        self.telemetry_public_url
             .as_deref()
             .map(str::trim)
             .filter(|url| !url.is_empty())
@@ -4000,8 +4001,8 @@ produce: use `EdDSA` or `ES256`"
     }
 
     /// Where the Host listener is reached from outside, trimmed of a trailing slash, when stated.
-    pub fn admin_advertised_url(&self) -> Option<&str> {
-        self.admin_advertised_url
+    pub fn admin_public_url(&self) -> Option<&str> {
+        self.admin_public_url
             .as_deref()
             .map(str::trim)
             .filter(|url| !url.is_empty())
@@ -4233,12 +4234,12 @@ produce: use `EdDSA` or `ES256`"
         self.peer_addr.as_deref()
     }
 
-    /// Where the Peer API is reached from outside: the advertised URL, else `https://` and the
+    /// Where the Peer API is reached from outside: the public URL, else `https://` and the
     /// bound address; `None` without a Peer API.
-    pub fn peer_advertised_url(&self) -> Option<String> {
+    pub fn peer_public_url(&self) -> Option<String> {
         let addr = self.peer_addr()?;
         Some(
-            self.peer_advertised_url
+            self.peer_public_url
                 .as_deref()
                 .map(|url| url.trim_end_matches('/').to_owned())
                 .unwrap_or_else(|| format!("https://{addr}")),
@@ -5513,9 +5514,9 @@ produce: use `EdDSA` or `ES256`"
             SETTING_PUBLIC_GRPC_ENABLED => b(self.public_grpc_enabled),
             SETTING_PUBLIC_GRPC_ADDR => self.public_grpc_addr.clone(),
             SETTING_TELEMETRY_ADDR => self.telemetry_addr.clone(),
-            SETTING_TELEMETRY_ADVERTISED_URL => self.telemetry_advertised_url.clone(),
+            SETTING_TELEMETRY_PUBLIC_URL => self.telemetry_public_url.clone(),
             SETTING_ADMIN_ADDR => self.admin_addr.clone(),
-            SETTING_ADMIN_ADVERTISED_URL => self.admin_advertised_url.clone(),
+            SETTING_ADMIN_PUBLIC_URL => self.admin_public_url.clone(),
             SETTING_HOST_JOIN_INVITATION_FILE => self.host_join.as_ref().and_then(|join| {
                 lines(
                     join.invitation_files
@@ -5658,7 +5659,7 @@ produce: use `EdDSA` or `ES256`"
             | SETTING_ATTESTATION_SPIFFE_SOCKET
             | SETTING_ATTESTATION_SPIFFE_ID => self.attestation_setting(key),
             SETTING_PEER_ADDR => self.peer_addr.clone(),
-            SETTING_PEER_ADVERTISED_URL => self.peer_advertised_url.clone(),
+            SETTING_PEER_PUBLIC_URL => self.peer_public_url.clone(),
             SETTING_REVOCATION_REFRESH => d(self.revocation_refresh),
             SETTING_REVOCATION_MAX_STALENESS => d(self.revocation_max_staleness),
             SETTING_DPOP_NONCE_LIFETIME => d(self.dpop_nonce_lifetime),
@@ -5906,6 +5907,12 @@ produce: use `EdDSA` or `ES256`"
             {
                 continue;
             }
+            if let Some(listener) = name.strip_suffix("_ADVERTISED_URL") {
+                bail!(
+                    "the environment sets `{name}`, which is not a setting: where a listener is \
+                     reached from outside is `{listener}_PUBLIC_URL`, its `public_url`"
+                );
+            }
             bail!(
                 "the environment sets `{name}`, which is not a setting of this build: a misspelt or \
                  retired name would otherwise be ignored without a word"
@@ -6142,12 +6149,12 @@ produce: use `EdDSA` or `ES256`"
             self.telemetry_addr = Some(value.clone());
         }
 
-        if let Some(value) = settings.get(SETTING_TELEMETRY_ADVERTISED_URL) {
-            self.telemetry_advertised_url = Some(value.clone());
+        if let Some(value) = settings.get(SETTING_TELEMETRY_PUBLIC_URL) {
+            self.telemetry_public_url = Some(value.clone());
         }
 
-        if let Some(value) = settings.get(SETTING_ADMIN_ADVERTISED_URL) {
-            self.admin_advertised_url = Some(value.clone());
+        if let Some(value) = settings.get(SETTING_ADMIN_PUBLIC_URL) {
+            self.admin_public_url = Some(value.clone());
         }
 
         self.apply_host_join(&settings);
@@ -6509,10 +6516,10 @@ produce: use `EdDSA` or `ES256`"
             check_listen_address(value).with_context(|| format!("reading {SETTING_PEER_ADDR}"))?;
             self.peer_addr = Some(value.trim().to_owned());
         }
-        if let Some(value) = settings.get(SETTING_PEER_ADVERTISED_URL) {
+        if let Some(value) = settings.get(SETTING_PEER_PUBLIC_URL) {
             crate::authz::check_service_url(value.trim(), false)
-                .map_err(|why| anyhow!("reading {SETTING_PEER_ADVERTISED_URL}: {why}"))?;
-            self.peer_advertised_url = Some(value.trim().to_owned());
+                .map_err(|why| anyhow!("reading {SETTING_PEER_PUBLIC_URL}: {why}"))?;
+            self.peer_public_url = Some(value.trim().to_owned());
         }
 
         for (key, held) in [
@@ -7821,8 +7828,8 @@ fn parse_token_initial_expiry_policy(value: &str) -> Result<TokenInitialExpiryPo
     }
 }
 
-/// Refuses a listen address that is not a host and a port.
-fn check_listen_address(addr: &str) -> Result<()> {
+/// Refuses a listen address that is not a host and a port: the Peer API's and the Platform Plane's.
+pub(crate) fn check_listen_address(addr: &str) -> Result<()> {
     let port = addr
         .trim()
         .rsplit_once(':')
@@ -7830,7 +7837,7 @@ fn check_listen_address(addr: &str) -> Result<()> {
         .and_then(|(_, port)| port.parse::<u16>().ok())
         .filter(|port| *port != 0);
     if port.is_none() {
-        bail!("`{addr}` is not a host and a port, such as `0.0.0.0:5445`");
+        bail!("`{addr}` is not a host and a port, such as `0.0.0.0:11443`");
     }
     Ok(())
 }
@@ -7987,7 +7994,7 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_HOST_PEERS,
     SETTING_ADMIN_PEER_SESSIONS,
     SETTING_ADMIN_ADDR,
-    SETTING_ADMIN_ADVERTISED_URL,
+    SETTING_ADMIN_PUBLIC_URL,
     SETTING_ADMIN_ALLOW,
     SETTING_ADMIN_TLS_CERT,
     SETTING_ADMIN_TLS_CLIENT_AUTH,
@@ -8177,7 +8184,7 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_SHUTDOWN_RECOVER_DRAIN,
     SETTING_SHUTDOWN_TIMEOUT,
     SETTING_TELEMETRY_ADDR,
-    SETTING_TELEMETRY_ADVERTISED_URL,
+    SETTING_TELEMETRY_PUBLIC_URL,
     SETTING_TELEMETRY_TLS_CERT,
     SETTING_TELEMETRY_TLS_KEY,
     SETTING_TELEMETRY_TLS_MIN_VERSION,
@@ -8192,7 +8199,7 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_ATTESTATION_SPIFFE_SOCKET,
     SETTING_ATTESTATION_SPIFFE_ID,
     SETTING_PEER_ADDR,
-    SETTING_PEER_ADVERTISED_URL,
+    SETTING_PEER_PUBLIC_URL,
     SETTING_REVOCATION_REFRESH,
     SETTING_REVOCATION_MAX_STALENESS,
     SETTING_DPOP_NONCE_LIFETIME,
@@ -8248,9 +8255,9 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_PUBLIC_HTTP_ADDR,
     SETTING_PUBLIC_GRPC_ADDR,
     SETTING_TELEMETRY_ADDR,
-    SETTING_TELEMETRY_ADVERTISED_URL,
+    SETTING_TELEMETRY_PUBLIC_URL,
     SETTING_ADMIN_ADDR,
-    SETTING_ADMIN_ADVERTISED_URL,
+    SETTING_ADMIN_PUBLIC_URL,
     SETTING_AUDIT_DIRECTORY,
     SETTING_SECRETS_DIRECTORY,
     SETTING_EVENTS_DIRECTORY,
@@ -8287,14 +8294,14 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_ATTESTATION_SPIFFE_SOCKET,
     SETTING_ATTESTATION_SPIFFE_ID,
     SETTING_PEER_ADDR,
-    SETTING_PEER_ADVERTISED_URL,
+    SETTING_PEER_PUBLIC_URL,
 ];
 
-/// The name endings of a startup setting: binds, advertised URLs, paths, key references, TLS
+/// The name endings of a startup setting: binds, public URLs, paths, key references, TLS
 /// material.
 const STARTUP_SHAPES: &[&str] = &[
     "_ADDR",
-    "_ADVERTISED_URL",
+    "_PUBLIC_URL",
     "_DIRECTORY",
     "_KEY_REF",
     "_TLS_CERT",
@@ -8305,7 +8312,7 @@ const STARTUP_SHAPES: &[&str] = &[
 ];
 
 /// The class of `key`: a core setting by the list above; a setting a build declares by its
-/// shape (`*_ADDR`, `*_ADVERTISED_URL`, `*_DIRECTORY`, `*_KEY_REF` and TLS material are startup).
+/// shape (`*_ADDR`, `*_PUBLIC_URL`, `*_DIRECTORY`, `*_KEY_REF` and TLS material are startup).
 pub fn setting_class(key: &str) -> SettingClass {
     if STARTUP_SETTINGS.contains(&key)
         || (!CORE_SETTINGS.contains(&key)

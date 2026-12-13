@@ -56,6 +56,7 @@ fn the_checkpoint_is_the_bytes_the_independent_generator_computed() {
         component: "control-plane".to_owned(),
         action: "zone.created".to_owned(),
         principal: "catalog".to_owned(),
+        issuer: None,
         resource: "plane/control".to_owned(),
         target: None,
         outcome: "ok".to_owned(),

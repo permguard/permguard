@@ -47,6 +47,9 @@ pub struct AuditRecord {
     pub component: String,
     pub action: String,
     pub principal: String,
+    /// Who vouched for the principal: the issuer of the token that named it, beside it, since a
+    /// principal is the pair (`iss`, `sub`); absent for a subject no token named.
+    pub issuer: Option<String>,
     pub resource: String,
     pub target: Option<String>,
     pub outcome: String,
@@ -143,6 +146,9 @@ impl AuditRecord {
             (Value::Int(17), uint(self.monotonic_offset)?),
             (Value::Int(18), Value::Text(self.previous.to_string())),
         ]);
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(19), Value::Text(issuer.clone())));
+        }
         let bytes =
             cbor::encode(&Value::Map(pairs)).map_err(|e| RecordError::Cbor(e.to_string()))?;
         if bytes.len() > MAX_RECORD_BYTES {
@@ -168,7 +174,7 @@ impl AuditRecord {
 
     /// Reads a decoded record.
     pub fn from_value(value: Value) -> Result<Self> {
-        let mut map = Labelled::new(value, 18)?;
+        let mut map = Labelled::new(value, 19)?;
         let record = Self {
             trail: map.text(1)?,
             seq: map.uint(2)?,
@@ -179,6 +185,7 @@ impl AuditRecord {
             component: map.text(7)?,
             action: map.text(8)?,
             principal: map.text(9)?,
+            issuer: map.optional_text(19)?,
             resource: map.text(10)?,
             target: map.optional_text(11)?,
             outcome: map.text(12)?,

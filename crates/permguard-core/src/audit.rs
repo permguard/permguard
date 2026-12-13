@@ -205,6 +205,7 @@ impl fmt::Display for Subject<'_> {
 pub struct AuditEvent<'a> {
     action: &'a str,
     subject: Subject<'a>,
+    issuer: Option<&'a str>,
     target: Option<&'a str>,
     continuity_id: Option<&'a str>,
     continuity_position: Option<u64>,
@@ -271,6 +272,7 @@ impl<'a> AuditEvent<'a> {
         Self {
             action,
             subject,
+            issuer: None,
             target: None,
             continuity_id: None,
             continuity_position: None,
@@ -279,6 +281,20 @@ impl<'a> AuditEvent<'a> {
             facts: &[],
             operation: None,
         }
+    }
+
+    /// Names who vouched for a principal subject: the issuer of the token that names it, beside
+    /// the identifier, since a principal is the pair (`iss`, `sub`); `None` for a subject no token
+    /// named ([`crate::authz::Principal::issuer`]). Never a credential or a token.
+    pub fn issued_by(mut self, issuer: Option<&'a str>) -> Self {
+        self.issuer = issuer;
+
+        self
+    }
+
+    /// Who vouched for the principal subject, when a token did.
+    pub fn issuer(&self) -> Option<&'a str> {
+        self.issuer
     }
 
     /// Narrows the resource the event concerns below the one the Host assigns its recorder: a

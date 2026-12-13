@@ -881,11 +881,11 @@ mod document_tests {
         let without = config_with(&[(permguard_core::config::SETTING_KEYS_ENABLED, "true")]);
         assert_eq!(host_keys_location(&without), None);
 
-        // Bound on every interface, the advertised URL is what the registry names.
+        // Bound on every interface, the public URL is what the registry names.
         let advertised = config_with(&[
             (permguard_core::config::SETTING_ADMIN_ADDR, "0.0.0.0:5444"),
             (
-                permguard_core::config::SETTING_ADMIN_ADVERTISED_URL,
+                permguard_core::config::SETTING_ADMIN_PUBLIC_URL,
                 "https://ops.example.com:5444/",
             ),
             (
@@ -939,14 +939,14 @@ mod document_tests {
     }
 
     #[test]
-    fn the_host_advertised_url_wins_over_the_bound_address() {
+    fn the_host_public_url_wins_over_the_bound_address() {
         let config = config_with(&[
             (
                 permguard_core::config::SETTING_TELEMETRY_ADDR,
                 "0.0.0.0:5443",
             ),
             (
-                permguard_core::config::SETTING_TELEMETRY_ADVERTISED_URL,
+                permguard_core::config::SETTING_TELEMETRY_PUBLIC_URL,
                 "https://ops.example.com/",
             ),
         ]);
@@ -1053,8 +1053,8 @@ mod advertisement_tests {
 
     use super::*;
     use crate::plane::{
-        SETTING_CONTROL_HTTP_ADDR, SETTING_DATA_GRPC_ADDR, SETTING_DATA_GRPC_ADVERTISED_URL,
-        SETTING_DATA_HTTP_ADDR, SETTING_DATA_HTTP_ADVERTISED_URL,
+        SETTING_CONTROL_HTTP_ADDR, SETTING_DATA_GRPC_ADDR, SETTING_DATA_GRPC_PUBLIC_URL,
+        SETTING_DATA_HTTP_ADDR, SETTING_DATA_HTTP_PUBLIC_URL,
     };
 
     #[test]
@@ -1073,11 +1073,11 @@ mod advertisement_tests {
 
     /// What a plane publishes is what it was told to publish, not where it binds.
     #[test]
-    fn an_advertised_url_replaces_the_bind_address_everywhere() {
+    fn a_public_url_replaces_the_bind_address_everywhere() {
         let config = document_tests::config_with(&[
             (SETTING_CONTROL_HTTP_ADDR, "0.0.0.0:6443"),
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
-            (SETTING_DATA_HTTP_ADVERTISED_URL, "https://pdp.example.com/"),
+            (SETTING_DATA_HTTP_PUBLIC_URL, "https://pdp.example.com/"),
         ]);
 
         assert_eq!(
@@ -1097,12 +1097,12 @@ mod advertisement_tests {
     /// listener advertises; and a wildcard bind told nothing is reported.
     #[test]
     fn a_grpc_endpoint_is_advertised_as_its_http_is() {
-        // Shared with HTTP: the HTTP listener's advertised URL, the same port behind the same name.
+        // Shared with HTTP: the HTTP listener's public URL, the same port behind the same name.
         let shared = document_tests::config_with(&[
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
             (SETTING_DATA_GRPC_ADDR, "0.0.0.0:7443"),
             (
-                SETTING_DATA_HTTP_ADVERTISED_URL,
+                SETTING_DATA_HTTP_PUBLIC_URL,
                 "https://pdp.example.com:7443/",
             ),
         ]);
@@ -1114,12 +1114,9 @@ mod advertisement_tests {
         let own = document_tests::config_with(&[
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
             (SETTING_DATA_GRPC_ADDR, "0.0.0.0:7444"),
+            (SETTING_DATA_HTTP_PUBLIC_URL, "https://pdp.example.com:7443"),
             (
-                SETTING_DATA_HTTP_ADVERTISED_URL,
-                "https://pdp.example.com:7443",
-            ),
-            (
-                SETTING_DATA_GRPC_ADVERTISED_URL,
+                SETTING_DATA_GRPC_PUBLIC_URL,
                 "https://grpc.pdp.example.com:443",
             ),
         ]);
@@ -1141,11 +1138,11 @@ mod advertisement_tests {
 
     /// The one that was not told is the one an operator has to hear about.
     #[test]
-    fn a_wildcard_bind_without_an_advertised_url_is_reported() {
+    fn a_wildcard_bind_without_a_public_url_is_reported() {
         let config = document_tests::config_with(&[
             (SETTING_CONTROL_HTTP_ADDR, "0.0.0.0:6443"),
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
-            (SETTING_DATA_HTTP_ADVERTISED_URL, "https://pdp.example.com"),
+            (SETTING_DATA_HTTP_PUBLIC_URL, "https://pdp.example.com"),
         ]);
 
         assert_eq!(
@@ -1158,7 +1155,7 @@ mod advertisement_tests {
         let told = document_tests::config_with(&[
             (SETTING_CONTROL_HTTP_ADDR, "127.0.0.1:6443"),
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
-            (SETTING_DATA_HTTP_ADVERTISED_URL, "https://pdp.example.com"),
+            (SETTING_DATA_HTTP_PUBLIC_URL, "https://pdp.example.com"),
         ]);
         assert!(unroutable_planes(&told).is_empty());
     }

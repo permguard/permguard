@@ -28,7 +28,7 @@ data:
     {{- $http := dict
           "enabled" true
           "addr" (printf "0.0.0.0:%d" (int $plane.ports.http))
-          "advertised_url" (include "permguard.advertisedUrl" (dict "root" $ "component" $component))
+          "public_url" (include "permguard.publicUrl" (dict "root" $ "component" $component))
     }}
     {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $plane.ports.grpc)) }}
     {{- with (include "permguard.publicTls" $plane.tls | fromYaml) }}
@@ -42,7 +42,7 @@ data:
     {{- end }}
     {{- if $plane.authority.enabled }}
     {{- /* The Authority Plane beside the control plane, under the public listener's TLS. */ -}}
-    {{- $authority := include "permguard.authorityListener" (dict "port" $plane.ports.authority "tls" (include "permguard.publicTls" $plane.tls | fromYaml) "advertised" (include "permguard.authorityUrl" $)) | fromYaml }}
+    {{- $authority := include "permguard.authorityListener" (dict "port" $plane.ports.authority "tls" (include "permguard.publicTls" $plane.tls | fromYaml) "publicUrl" (include "permguard.authorityUrl" $)) | fromYaml }}
     {{- $_ := set $config "authorityPlane" $authority }}
     {{- $_ := set $config "authority" (dict "url" (include "permguard.authorityUrl" $)) }}
     {{- $_ := set $config "runtime" (dict "planes" (list "authority" "control")) }}
@@ -55,7 +55,7 @@ data:
     {{- $merged := mergeOverwrite $config ($plane.extraConfig | default dict) }}
     {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" $ | fromYaml) $merged }}
     {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" (include "permguard.planeAssurance" $plane | fromJson) | fromYaml) }}
-    {{- with (include "permguard.hostListenerConfig" (dict "listener" $plane.hostListener "advertised" (printf "https://%s-%s-host:%d" (include "permguard.fullname" $) $component (int $plane.hostListener.port))) | fromYaml) }}
+    {{- with (include "permguard.hostListenerConfig" (dict "listener" $plane.hostListener "publicUrl" (printf "https://%s-%s-host:%d" (include "permguard.fullname" $) $component (int $plane.hostListener.port))) | fromYaml) }}
     {{- $merged = mergeOverwrite $merged . }}
     {{- end }}
     {{- toYaml $merged | nindent 4 }}
@@ -92,12 +92,12 @@ data:
     {{- with .Values.allInOne.tls.trustedProxies }}
     {{- $_ := set $config "public" (dict "trusted_proxies" .) }}
     {{- end }}
-    {{- $_ := set $config "authorityPlane" (include "permguard.authorityListener" (dict "port" .Values.allInOne.ports.authority "tls" $tls "advertised" (include "permguard.authorityUrl" .)) | fromYaml) }}
+    {{- $_ := set $config "authorityPlane" (include "permguard.authorityListener" (dict "port" .Values.allInOne.ports.authority "tls" $tls "publicUrl" (include "permguard.authorityUrl" .)) | fromYaml) }}
     {{- $_ := set $config "authority" (dict "url" (include "permguard.authorityUrl" .)) }}
     {{- $merged := mergeOverwrite $config (.Values.allInOne.extraConfig | default dict) }}
     {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" . | fromYaml) $merged }}
     {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" (include "permguard.planeAssurance" .Values.allInOne | fromJson) | fromYaml) }}
-    {{- with (include "permguard.hostListenerConfig" (dict "listener" .Values.allInOne.hostListener "advertised" (printf "https://%s-all-in-one-host:%d" (include "permguard.fullname" .) (int .Values.allInOne.hostListener.port))) | fromYaml) }}
+    {{- with (include "permguard.hostListenerConfig" (dict "listener" .Values.allInOne.hostListener "publicUrl" (printf "https://%s-all-in-one-host:%d" (include "permguard.fullname" .) (int .Values.allInOne.hostListener.port))) | fromYaml) }}
     {{- $merged = mergeOverwrite $merged . }}
     {{- end }}
     {{- toYaml $merged | nindent 4 }}

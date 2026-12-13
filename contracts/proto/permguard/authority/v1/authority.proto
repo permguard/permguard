@@ -17,9 +17,11 @@
 // versioned document `apply` reads back. An identifier holds `://` and `/`, so it travels in the
 // query or the body of a REST route, never in its path.
 //
-// A call carries its access token as `authorization: Bearer <token>` metadata, as every Plane's
-// does; the token endpoint carries the access key and secret key in the request instead, and the
-// keys, the status lists, the metadata and the plane's info and health carry nothing.
+// A call carries its access token as `authorization` metadata, as every Plane's does: `Bearer
+// <token>` on an mTLS listener or for an access key's token, `DPoP <token>` on a TLS listener with
+// the proof of its key as `dpop` metadata (`req1-iam-community.md`, Transport; `common.json`, the
+// `DPoP` scheme); the token endpoint carries the access key and secret key in the request instead,
+// and the keys, the status lists, the metadata and the plane's info and health carry nothing.
 
 syntax = "proto3";
 

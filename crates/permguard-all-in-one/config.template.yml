@@ -157,7 +157,7 @@ log:
 # whose spaces open every connection themselves needs none.
 # peer:
 #   addr: 0.0.0.0:5445
-#   advertised_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
+#   public_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
 
 # The revocation and DPoP bounds every Plane keeps (target): the status lists and keys read every
 # `refresh`, degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed
@@ -221,7 +221,7 @@ host:
   addr: 0.0.0.0:5443
   # What the process-level well-known and the Host jwks_uri publish, when where this surface is
   # reached is not where it binds — a Service, an Ingress, a load balancer.
-  # advertised_url: "https://ops.example.com"
+  # public_url: "https://ops.example.com"
   # Who a caller is (`2-security/8`): an access token of the Authority Plane, verified on every
   # request under the keys and status lists of the `authority` section; what it may do is its
   # scopes. A certificate acts only as the Host's bootstrap principal, committed offline with
@@ -251,7 +251,7 @@ host:
 # in development may serve plain TLS; anywhere else a client CA is required.
 # admin:
 #   addr: 0.0.0.0:5444
-#   advertised_url: "https://ops.example.com:5444"   # where it is reached from outside, optional
+#   public_url: "https://ops.example.com:5444"   # where it is reached from outside, optional
 #   tls:
 #     cert: tls/server.pem
 #     key: tls/server.key
@@ -471,6 +471,8 @@ dataPlane:
   #   expire_after: "0s"     # how old it may grow before this plane refuses to answer from the
   #                          # mirror (503). A revocation that matters makes "indefinitely" wrong;
   #                          # a flaky link makes "minutes" wrong — this is the deployment's number.
+  #                          # Required, above zero, under the `regulated` profile: the bound of a
+  #                          # tenant fence on a Data Plane cut off from its Control Plane.
   #   ready_without_mirrors: "false"  # with no mirror it can answer from — no coordinator answered
   #                          # yet, or every mirror past expire_after — this plane is not ready;
   #                          # "true" keeps it ready. A coordinator answering with nothing to

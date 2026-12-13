@@ -130,8 +130,7 @@ pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
             Ok(Some(_)) => "https",
             _ => "http",
         };
-        let advertised =
-            advertised_url(config, plane).unwrap_or_else(|| format!("{scheme}://{addr}"));
+        let advertised = public_url(config, plane).unwrap_or_else(|| format!("{scheme}://{addr}"));
 
         planes.push(DiscoveredPlane {
             id: plane.id().public_name(),
@@ -165,12 +164,12 @@ pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
         // advertises, the same port behind the same name; else where it binds.
         let shared = matches!(addresses.http().resolve(config), Ok(Some(http)) if http == addr);
         let advertised = addresses
-            .grpc_advertised_setting()
+            .grpc_public_url_setting()
             .and_then(|setting| config.setting(setting))
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .map(|url| url.trim_end_matches('/').to_owned())
-            .or_else(|| shared.then(|| advertised_url(config, plane)).flatten());
+            .or_else(|| shared.then(|| public_url(config, plane)).flatten());
 
         planes.push((
             plane.id().public_name(),
@@ -185,10 +184,10 @@ pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
 ///
 /// A trailing slash is trimmed: every caller of this appends a path, and `…//catalog/v1/zones` is not the
 /// address anybody meant.
-pub fn advertised_url(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
+pub fn public_url(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
     plane
         .addresses()
-        .http_advertised_setting()
+        .http_public_url_setting()
         .and_then(|setting| config.setting(setting))
         .map(str::trim)
         .filter(|url| !url.is_empty())
@@ -247,7 +246,7 @@ pub fn unroutable_planes(config: &Config) -> Vec<&'static str> {
 /// own TLS settings imply — exactly the rule the planes follow, because a link that cannot be
 /// followed is the same mistake on any surface.
 pub fn host_http_base(config: &Config) -> Option<String> {
-    if let Some(advertised) = config.telemetry_advertised_url() {
+    if let Some(advertised) = config.telemetry_public_url() {
         return Some(advertised.to_owned());
     }
 
@@ -261,13 +260,13 @@ pub fn host_http_base(config: &Config) -> Option<String> {
 }
 
 /// The base URL of the Host listener (WP-2.5), when `admin.addr` is set: what the deployment
-/// advertises (`admin.advertised_url`) wins, the bound address is the fallback, always `https`
+/// advertises (`admin.public_url`) wins, the bound address is the fallback, always `https`
 /// since the listener is refused without TLS.
 pub fn host_api_base(config: &Config) -> Option<String> {
     let bound = config.admin_addr()?;
     Some(
         config
-            .admin_advertised_url()
+            .admin_public_url()
             .map_or_else(|| format!("https://{bound}"), str::to_owned),
     )
 }

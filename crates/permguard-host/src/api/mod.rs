@@ -505,6 +505,7 @@ impl HostApi {
             crate::audit::AUTHZ_TOKEN,
             permguard_core::Subject::Principal(&subject),
         )
+        .issued_by(principal.issuer())
         .on(&target)
         .with_facts(&facts);
         if let Err(error) = audit.append(&event, None) {

@@ -228,16 +228,16 @@ anything can dial. So the discovery documents must publish something else, and i
 something else is the Service: stable, resolvable from every namespace, and named after the
 release, which is why only a template can write it.
 
-`advertisedUrl` overrides it, for the deployment reached through an Ingress or a load balancer
+`publicUrl` overrides it, for the deployment reached through an Ingress or a load balancer
 under its own hostname. Nothing is derived from `Host` or `X-Forwarded-*`: a header a caller
 controls must not decide what this deployment publishes about itself.
 */}}
-{{- define "permguard.advertisedUrl" -}}
+{{- define "permguard.publicUrl" -}}
 {{- $component := .component -}}
 {{- $root := .root -}}
 {{- $plane := ternary $root.Values.controlPlane $root.Values.dataPlane (eq $component "control-plane") -}}
-{{- if $plane.advertisedUrl -}}
-{{ $plane.advertisedUrl | trimSuffix "/" }}
+{{- if $plane.publicUrl -}}
+{{ $plane.publicUrl | trimSuffix "/" }}
 {{- else -}}
 {{- $scheme := ternary "https" "http" (or (not (empty $plane.tls.secretName)) (eq (toString (dig "public" "http" "tls" "enabled" false $plane.extraConfig)) "true")) -}}
 {{ $scheme }}://{{ include "permguard.fullname" $root }}-{{ $component }}:{{ $plane.ports.http }}
@@ -358,11 +358,11 @@ is verified first, by its own `verify-cli` (TD-4).
 
 {{/*
 The Authority Plane's listener (`2-security/8`): REST and gRPC on one port, under `tls` when given,
-published as `advertised`, the URL every token names as its issuer, so discovery leads a client to
+published as `publicUrl`, the URL every token names as its issuer, so discovery leads a client to
 the Service rather than to the pod's `0.0.0.0`.
 */}}
 {{- define "permguard.authorityListener" -}}
-{{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int .port)) "advertised_url" .advertised }}
+{{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int .port)) "public_url" .publicUrl }}
 {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int .port)) }}
 {{- with .tls }}
 {{- $_ := set $http "tls" . }}

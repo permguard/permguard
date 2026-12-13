@@ -3545,6 +3545,18 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
             let nobody = walk_grpc(&router, &rpc, &message, None).await;
             let stranger = walk_grpc(&router, &rpc, &message, Some(STRANGER)).await;
             let admin = walk_grpc(&router, &rpc, &message, Some(ADMIN)).await;
+            // A service the contract states ahead of its handlers answers nobody: UNIMPLEMENTED,
+            // 12, to every caller, the administrator included, until its package serves it.
+            if NOT_SERVED_YET.contains(&service.as_str()) {
+                for answer in [&nobody, &stranger, &admin] {
+                    if answer.0 != 12 {
+                        offences.push(format!(
+                            "{rpc}: answered {answer:?} before its handler is served"
+                        ));
+                    }
+                }
+                continue;
+            }
             if let Some(kind) = open(&rpc) {
                 offences.extend(open_offence(
                     &rpc,
@@ -3573,6 +3585,10 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
     assert!(rpcs >= 48, "{rpcs} gRPC methods walked");
     assert!(offences.is_empty(), "{}", offences.join("\n"));
 }
+
+/// The services `host.proto` states ahead of their handlers: the grants (`req1-iam-community.md`,
+/// Grants and delegation), served by WP-24, which removes them from here.
+const NOT_SERVED_YET: [&str; 1] = ["GrantService"];
 
 /// `Bearer token:<principal>` is an access token's bearer acting as `<principal>`, its token
 /// holding `lifecycle.read` on the Host; any other bearer is [`Bearers`]'.

@@ -3391,6 +3391,7 @@ fn audit_samples() -> Vec<Sample> {
         component: "host".to_owned(),
         action: "host.grant.issued".to_owned(),
         principal: "v1:2dbdd0064034d27f36f3e44f4e8466b2".to_owned(),
+        issuer: Some("https://ap.acme.com:8443".to_owned()),
         resource: "host".to_owned(),
         target: Some("grant/0198f4cc".to_owned()),
         outcome: "ok".to_owned(),
@@ -3408,6 +3409,7 @@ fn audit_samples() -> Vec<Sample> {
     let simple = AuditRecord {
         operation_id: None,
         phase: None,
+        issuer: None,
         target: None,
         facts: std::collections::BTreeMap::new(),
         ..full.clone()
@@ -3422,6 +3424,7 @@ fn audit_samples() -> Vec<Sample> {
             &[
                 "audit_record.operation_id",
                 "audit_record.phase",
+                "audit_record.issuer",
                 "audit_record.target",
             ],
             records(),

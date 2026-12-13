@@ -1293,7 +1293,7 @@
       "get": {
         "operationId": "getKeyRing",
         "summary": "One ring's public set",
-        "description": "Public: public keys need no grant (owner decision, 2026-10-06). The telemetry listener's `/server-host/v1/keys` redirects here with `308` once a Host listener over plain TLS is configured, at `admin.advertised_url` when the deployment states one, and keeps publishing the ring behind mutual TLS; without one the legacy route stays served.",
+        "description": "Public: public keys need no grant (owner decision, 2026-10-06). The telemetry listener's `/server-host/v1/keys` redirects here with `308` once a Host listener over plain TLS is configured, at `admin.public_url` when the deployment states one, and keeps publishing the ring behind mutual TLS; without one the legacy route stays served.",
         "parameters": [
           {
             "name": "ring",
@@ -12528,12 +12528,136 @@
       "fields": [
         "names"
       ]
+    },
+    {
+      "message": "permguard.host.v1.Grant",
+      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "fields": [
+        "grant_id",
+        "parent",
+        "prefix",
+        "selector",
+        "tasks",
+        "approval",
+        "auto_approve_limit",
+        "max_instances",
+        "max_depth",
+        "expires",
+        "min_assurance",
+        "status",
+        "revision",
+        "created_at"
+      ]
+    },
+    {
+      "message": "permguard.host.v1.CreateGrantRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "fields": [
+        "parent",
+        "prefix",
+        "selector",
+        "tasks",
+        "approval",
+        "auto_approve_limit",
+        "max_instances",
+        "max_depth",
+        "expires",
+        "min_assurance",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.host.v1.ListGrantsRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "fields": [
+        "status",
+        "page_size",
+        "page_token"
+      ]
+    },
+    {
+      "message": "permguard.host.v1.ListGrantsResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "fields": [
+        "grants",
+        "next_page_token"
+      ]
+    },
+    {
+      "message": "permguard.host.v1.GetGrantRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "fields": [
+        "grant_id"
+      ]
+    },
+    {
+      "message": "permguard.host.v1.GetGrantResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "fields": [
+        "grant"
+      ]
+    },
+    {
+      "message": "permguard.host.v1.GrantChangeRequest",
+      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "fields": [
+        "grant_id",
+        "expected_revision",
+        "idempotency_key"
+      ]
+    },
+    {
+      "message": "permguard.host.v1.GrantResponse",
+      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "fields": [
+        "answer",
+        "grant",
+        "grants_affected",
+        "memberships_affected"
+      ]
+    },
+    {
+      "message": "permguard.host.v1.ManagementAnswer",
+      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "fields": [
+        "operation_id",
+        "state",
+        "revision",
+        "tokens_revoked",
+        "propagation",
+        "bounded_at",
+        "witnessed"
+      ]
     }
   ],
   "x-grpc-unmapped-rpcs": [
     {
       "rpc": "permguard.host.v1.IdentityService/PeerChannel",
       "note": "peer Host sessions (WP-2.3): one bidirectional stream bound to one TLS connection; REST refuses `sessions/hello` and `sessions/prove`, its frames are `contracts/cbor/session.json`"
+    },
+    {
+      "rpc": "permguard.host.v1.GrantService/CreateGrant",
+      "note": "`host members grants create`, under `members.grant` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.host.v1.GrantService/ListGrants",
+      "note": "`host members grants list`, under `membership.read` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.host.v1.GrantService/GetGrant",
+      "note": "`host members grants get`, under `membership.read` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.host.v1.GrantService/SuspendGrant",
+      "note": "`host members grants suspend`, under `members.revoke` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.host.v1.GrantService/ResumeGrant",
+      "note": "`host members grants resume`, under `members.revoke` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
+    },
+    {
+      "rpc": "permguard.host.v1.GrantService/RevokeGrant",
+      "note": "`host members grants revoke`, under `members.revoke` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
     }
   ]
 }

@@ -73,6 +73,8 @@ impl AuditSink for TracingAuditSink {
             audit.subject = event.subject().render(policy),
             audit.subject.kind = event.subject().kind(),
             audit.subject.sensitivity = event.subject().sensitivity().as_str(),
+            // Who vouched for a principal, its own field: a principal is (`iss`, `sub`).
+            audit.subject.issuer = event.issuer(),
             // Absent rather than empty when there is none: a field that is always present and
             // sometimes blank is a field every query has to special-case.
             audit.target = event.target(),

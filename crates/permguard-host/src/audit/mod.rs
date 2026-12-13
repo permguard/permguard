@@ -1516,6 +1516,7 @@ impl Inner {
             component: component.to_owned(),
             action: schema.action.to_owned(),
             principal,
+            issuer: event.issuer().map(ToOwned::to_owned),
             resource,
             target: event.target().map(ToOwned::to_owned),
             outcome: outcome.as_str().to_owned(),

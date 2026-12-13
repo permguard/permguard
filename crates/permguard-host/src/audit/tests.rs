@@ -524,6 +524,7 @@ fn bare(at: u64) -> record::AuditRecord {
         component: "host".to_owned(),
         action: "server.start".to_owned(),
         principal: "host".to_owned(),
+        issuer: None,
         resource: HOST.to_owned(),
         target: None,
         outcome: "ok".to_owned(),
@@ -809,6 +810,50 @@ fn a_principal_is_pseudonymised_per_resource() {
         .remove(0);
     assert_eq!(record.principal, control);
     assert!(!format!("{record:?}").contains("alice"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// CL Core: an audit subject carries the issuer beside the identifier, in a field of its own and
+/// in clear, while the identifier stays pseudonymised; a subject no token named carries none.
+#[test]
+fn a_principal_s_issuer_is_recorded_beside_it_and_survives_the_round_trip() {
+    let root = scratch("issuer");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let engine = Engine::open(
+        &volume,
+        stamp(),
+        time,
+        Some(pseudonym::ResourcePseudonyms::new(local_pseudonyms())),
+    )
+    .expect("opens");
+    engine
+        .append(
+            &AuditEvent::new("zone.created", Subject::Principal("alice"))
+                .issued_by(Some("https://ap.acme.com:8443")),
+            None,
+        )
+        .expect("appended");
+    engine
+        .append(
+            &AuditEvent::new("zone.created", Subject::Principal("bob")),
+            None,
+        )
+        .expect("appended");
+    let dir = engine.trail_dir(Class::Security, CONTROL).expect("trail");
+    let records = trail::read_day(&dir, &trail::days(&dir).expect("listed")[0]).expect("read");
+    assert_eq!(
+        records[0].issuer.as_deref(),
+        Some("https://ap.acme.com:8443")
+    );
+    assert!(
+        records[0].principal.starts_with("v1:"),
+        "still pseudonymised"
+    );
+    assert_eq!(records[1].issuer, None, "no token named bob");
+    let decoded =
+        record::AuditRecord::decode(&records[0].encode().expect("encodes")).expect("decodes");
+    assert_eq!(decoded, records[0]);
     let _ = std::fs::remove_dir_all(root);
 }
 

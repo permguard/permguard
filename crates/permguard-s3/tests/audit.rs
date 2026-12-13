@@ -42,6 +42,7 @@ fn record(at: u64, target: &str) -> AuditRecord {
         component: "host".to_owned(),
         action: "server.start".to_owned(),
         principal: "system:test".to_owned(),
+        issuer: None,
         resource: HOST.to_owned(),
         target: Some(target.to_owned()),
         outcome: "ok".to_owned(),

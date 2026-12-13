@@ -302,7 +302,7 @@
                 "schema": {
                   "type": "string"
                 },
-                "description": "`https://<admin.advertised_url or admin.addr>/host/v1/keys/host.operations`."
+                "description": "`https://<admin.public_url or admin.addr>/host/v1/keys/host.operations`."
               },
               "Deprecation": {
                 "schema": {

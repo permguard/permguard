@@ -662,6 +662,13 @@ pub mod iam {
     pub const SPACES_MISMATCH: &str = "spaces_mismatch";
     /// A DPoP proof whose `jti` this replica has seen while its nonce is valid. `401`.
     pub const DPOP_PROOF_REPLAYED: &str = "dpop_proof_replayed";
+    /// A DPoP proof without the replica's current nonce (RFC 9449, section 8): answered with
+    /// `WWW-Authenticate: DPoP error="use_dpop_nonce"` and a fresh `DPoP-Nonce`; the client signs
+    /// again with it, once. `401`.
+    pub const USE_DPOP_NONCE: &str = "use_dpop_nonce";
+    /// A DPoP proof that does not verify: its header, signature, `htm`, `htu`, `iat` or `ath`, or a
+    /// key whose thumbprint is not the token's `cnf.jkt` (RFC 9449, section 7.1). `401`.
+    pub const INVALID_DPOP_PROOF: &str = "invalid_dpop_proof";
     /// A key registration under another `boot_id` beside a live session of the registration held:
     /// two copies of one volume running at once. `409`.
     pub const REGISTRATION_CLONE: &str = "registration_clone";
@@ -1062,6 +1069,8 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         iam::DELETION_INCOMPLETE,
         iam::SPACES_MISMATCH,
         iam::DPOP_PROOF_REPLAYED,
+        iam::USE_DPOP_NONCE,
+        iam::INVALID_DPOP_PROOF,
         iam::REGISTRATION_CLONE,
         iam::REGISTRATION_STALE,
         iam::GRANT_OUTSIDE_LINEAGE,
