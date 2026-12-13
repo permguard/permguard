@@ -4,7 +4,7 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::config::{
-    SETTING_ADMIN_ADDR, SETTING_ADMIN_ALLOW, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_CLIENT_CA,
+    SETTING_ADMIN_ADDR, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_CLIENT_AUTH,
     SETTING_ADMIN_TLS_KEY, SETTING_ASSURANCE_PROFILE, SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
     SETTING_TELEMETRY_ADDR,
 };
@@ -18,6 +18,7 @@ fn config_with(pairs: &[(&str, &str)]) -> Config {
     let mut declared = vec![SETTING_RUNTIME_PLANES, SETTING_RUNTIME_OPTIONAL_PLANES];
     declared.extend(PlaneSettingKeys::CONTROL.settings());
     declared.extend(PlaneSettingKeys::DATA.settings());
+    declared.extend(PlaneSettingKeys::AUTHORITY.settings());
     Config::from_layers(
         build_settings("0.0.0-test"),
         declared,
@@ -156,8 +157,7 @@ fn the_listeners_publish_their_class_and_authentication_sorted_by_name() {
         (SETTING_ADMIN_ADDR, "127.0.0.1:5444"),
         (SETTING_ADMIN_TLS_CERT, "tls/admin.pem"),
         (SETTING_ADMIN_TLS_KEY, "tls/admin.key"),
-        (SETTING_ADMIN_TLS_CLIENT_CA, "tls/ca.pem"),
-        (SETTING_ADMIN_ALLOW, "cn:operator"),
+        (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
         (SETTING_CONTROL_HTTP_ADDR, "0.0.0.0:6443"),
         (SETTING_CONTROL_GRPC_ADDR, "0.0.0.0:6443"),
         (SETTING_CONTROL_HTTP_TLS_TERMINATED_UPSTREAM, "true"),
@@ -165,21 +165,26 @@ fn the_listeners_publish_their_class_and_authentication_sorted_by_name() {
         (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
         (SETTING_DATA_HTTP_TLS_CERT, "tls/server.pem"),
         (SETTING_DATA_HTTP_TLS_KEY, "tls/server.key"),
-        (SETTING_DATA_HTTP_TLS_CLIENT_CA, "tls/ca.pem"),
-        (SETTING_DATA_HTTP_TLS_ALLOW, "cn:pep"),
+        (SETTING_DATA_HTTP_TLS_CLIENT_AUTH, "attestation"),
         (SETTING_DATA_HTTP_TLS_MIN_VERSION, "1.2"),
         (SETTING_DATA_GRPC_ADDR, "0.0.0.0:7444"),
         (SETTING_DATA_GRPC_TLS_ENABLED, "false"),
+        (SETTING_AUTHORITY_HTTP_ADDR, "0.0.0.0:8443"),
+        (SETTING_AUTHORITY_GRPC_ADDR, "0.0.0.0:8443"),
+        (SETTING_AUTHORITY_HTTP_TLS_CERT, "tls/server.pem"),
+        (SETTING_AUTHORITY_HTTP_TLS_KEY, "tls/server.key"),
+        (SETTING_AUTHORITY_GRPC_TLS_CERT, "tls/server.pem"),
+        (SETTING_AUTHORITY_GRPC_TLS_KEY, "tls/server.key"),
+        (SETTING_RUNTIME_PLANES, "authority,control,data"),
     ]);
     let reports = listeners(&config);
-    let shape: Vec<(&str, &str, &str, bool, Option<&str>)> = reports
+    let shape: Vec<(&str, &str, &str, Option<&str>)> = reports
         .iter()
         .map(|report| {
             (
                 report.name.as_str(),
                 report.class.as_str(),
                 report.authentication.as_str(),
-                report.client_allow,
                 report.tls_min_version,
             )
         })
@@ -187,17 +192,18 @@ fn the_listeners_publish_their_class_and_authentication_sorted_by_name() {
     assert_eq!(
         shape,
         [
+            // The Authority Plane's own listener asks a certificate without requiring one.
             (
-                "control-http-grpc",
+                "authority-http-grpc",
                 "plane_public",
-                "upstream_tls",
-                false,
-                None
+                "mutual_tls_optional",
+                Some("1.3")
             ),
-            ("data-grpc", "plane_public", "none", false, None),
-            ("data-http", "plane_public", "mutual_tls", true, Some("1.2")),
-            ("host-api", "host", "mutual_tls", true, Some("1.3")),
-            ("telemetry", "telemetry", "none", false, None),
+            ("control-http-grpc", "plane_public", "upstream_tls", None),
+            ("data-grpc", "plane_public", "none", None),
+            ("data-http", "plane_public", "mutual_tls", Some("1.2")),
+            ("host-api", "host", "mutual_tls", Some("1.3")),
+            ("telemetry", "telemetry", "none", None),
         ]
     );
     assert_eq!(

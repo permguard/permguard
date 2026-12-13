@@ -70,22 +70,20 @@ controlPlane:
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
     grpc:
       enabled: true
       addr: 127.0.0.1:6443
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        # Of everybody tls/ca.pem signs, this endpoint answers exactly one: the client certificate
-        # the runtime generated beside it. Authentication is the handshake; this is authorisation.
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
 
   # Reclaiming what nothing references. A laptop cadence, so the loop is watchable; `grace` is at
   # the floor this server accepts — below it, a sweep could delete the uploads of a push in flight.

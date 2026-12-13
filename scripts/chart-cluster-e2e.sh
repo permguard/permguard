@@ -214,8 +214,8 @@ ${secret_volumes}
       # The signing ring, as values-production.yaml states it: without it no NOTP is served.
       keys: { enabled: "true", directory: "operations/keys" }
       public:
-        http: { tls: { client_ca: /etc/permguard-tls/ca.crt } }
-        grpc: { tls: { client_ca: /etc/permguard-tls/ca.crt } }
+        http: { tls: { client_auth: attestation } }
+        grpc: { tls: { client_auth: attestation } }
 dataPlane:
   enabled: ${enabled}
   repository: permguard/data-plane

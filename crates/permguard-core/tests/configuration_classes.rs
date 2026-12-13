@@ -87,12 +87,9 @@ fn every_core_setting_renders_under_the_defaults() {
         absent,
         vec![
             SETTING_ADMIN_ADDR,
-            SETTING_ADMIN_ALLOW,
             SETTING_ADMIN_PUBLIC_URL,
             SETTING_ADMIN_TLS_CERT,
             SETTING_ADMIN_TLS_CLIENT_AUTH,
-            SETTING_ADMIN_TLS_CLIENT_CA,
-            SETTING_ADMIN_TLS_CRL,
             SETTING_ADMIN_TLS_KEY,
             SETTING_ADMIN_TLS_MIN_VERSION,
             SETTING_ASSURANCE_ADDED_CONTROLS,
@@ -145,11 +142,8 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_PLATFORM_URL,
             SETTING_PUBLIC_GRPC_ADDR,
             SETTING_PUBLIC_HTTP_ADDR,
-            SETTING_PUBLIC_TLS_ALLOW,
             SETTING_PUBLIC_TLS_CERT,
             SETTING_PUBLIC_TLS_CLIENT_AUTH,
-            SETTING_PUBLIC_TLS_CLIENT_CA,
-            SETTING_PUBLIC_TLS_CRL,
             SETTING_PUBLIC_TLS_KEY,
             SETTING_PUBLIC_TLS_MIN_VERSION,
             // Empty is the default: no proxy names a client (Iteration 06, D12).
@@ -224,6 +218,32 @@ fn an_unknown_permguard_variable_fails_startup_by_name_and_build_variables_pass(
         format!("{refused}").contains("PERMGUARD_SHUTDOWN_TIMOUT"),
         "{refused}"
     );
+}
+
+/// `req1-iam-community.md` Configure a listener, What goes away: a listener's client authority,
+/// list of peers and revocation list are refused from the environment too, each naming what
+/// replaces it, never read and never answered as a misspelt name.
+#[test]
+fn a_retired_listener_variable_fails_startup_naming_what_replaces_it() {
+    let config = config(&[], &[]);
+    for (variable, replaced) in [
+        ("PERMGUARD_PUBLIC_TLS_CLIENT_CA", "client_auth: attestation"),
+        (
+            "PERMGUARD_ADMIN_TLS_CRL",
+            "permguard authority attestations",
+        ),
+        ("PERMGUARD_DATA_GRPC_TLS_ALLOW", "authorization_details"),
+        ("PERMGUARD_ADMIN_ALLOW", "authorization_details"),
+    ] {
+        let refused = config
+            .check_environment([variable])
+            .expect_err(variable)
+            .to_string();
+        assert!(
+            refused.contains(variable) && refused.contains(replaced),
+            "{refused}"
+        );
+    }
 }
 
 /// BUG-0069: the variables Permguard's own clients read — the CLI, the SDKs, the bench — do not

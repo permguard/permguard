@@ -16,9 +16,7 @@ use crate::config_section::{AnyConfigSection, ConfigSection};
 use crate::keys::KEY_SET_MAX_AGE;
 use crate::limits::{Limits, PeerBlock};
 use crate::logging::{LogFormat, LogLevel};
-use crate::peer::{
-    AllowedPeer, CoordinatorEndpoints, PeerSessions, PeerSessionsReport, PinnedPeer,
-};
+use crate::peer::{CoordinatorEndpoints, PeerSessions, PeerSessionsReport, PinnedPeer};
 use crate::realm::{
     EXCHANGE_ON_UNMATCHED_SCOPE_REJECT, EXCHANGE_SOURCE_FORMAT_JWT,
     EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN, ExchangeProfileConfig, RealmConfig, RealmInput,
@@ -175,22 +173,11 @@ pub const HOST_JOIN_MAX_GROUPS: usize = 16;
 pub const SETTING_PUBLIC_TLS_CERT: &str = "PERMGUARD_PUBLIC_TLS_CERT";
 /// Private key of [`SETTING_PUBLIC_TLS_CERT`].
 pub const SETTING_PUBLIC_TLS_KEY: &str = "PERMGUARD_PUBLIC_TLS_KEY";
-/// Authority client certificates on the public surface must be signed by.
-pub const SETTING_PUBLIC_TLS_CLIENT_CA: &str = "PERMGUARD_PUBLIC_TLS_CLIENT_CA";
-/// `required` (the default) or `optional`: whether the public surface admits a connection without
-/// a client certificate, its requests then authenticated by a bearer token (WP-8.1).
+/// `none` (TLS, the default) or `attestation` (mTLS): whether the public surface demands a client
+/// certificate, its key proved with no authority (`req1-iam-community.md` Configure a listener).
 pub const SETTING_PUBLIC_TLS_CLIENT_AUTH: &str = "PERMGUARD_PUBLIC_TLS_CLIENT_AUTH";
-/// Revocation list client certificates on the public surface are checked against.
-pub const SETTING_PUBLIC_TLS_CRL: &str = "PERMGUARD_PUBLIC_TLS_CRL";
 /// Lowest protocol version the public surface accepts.
 pub const SETTING_PUBLIC_TLS_MIN_VERSION: &str = "PERMGUARD_PUBLIC_TLS_MIN_VERSION";
-/// Which peers the public surface answers, of everybody the client authority signed.
-///
-/// Entries as `cn:name`, `dn:subject` or `sha256:<hex>`, one per line — a `dn:` contains commas,
-/// so a comma cannot separate entries. Setting it
-/// requires [`SETTING_PUBLIC_TLS_CLIENT_CA`]: without a demanded certificate there is no identity to
-/// check, and a list nothing can satisfy is a misconfiguration, not a policy.
-pub const SETTING_PUBLIC_TLS_ALLOW: &str = "PERMGUARD_PUBLIC_TLS_ALLOW";
 /// Whether an ingress or a mesh sidecar terminates TLS in front of the public surface, which then
 /// serves in the clear (WP-2.11, owner decision of 2026-10-10). Without it, from `production` up a
 /// Plane public listener in the clear on a bind that is not loopback is refused at Bootstrap. It
@@ -219,21 +206,10 @@ pub const SETTING_PUBLIC_ERROR_DETAIL: &str = "PERMGUARD_PUBLIC_ERROR_DETAIL";
 pub const SETTING_ADMIN_TLS_CERT: &str = "PERMGUARD_ADMIN_TLS_CERT";
 /// Private key of [`SETTING_ADMIN_TLS_CERT`].
 pub const SETTING_ADMIN_TLS_KEY: &str = "PERMGUARD_ADMIN_TLS_KEY";
-/// Authority client certificates on the administrative surface must be signed by.
-pub const SETTING_ADMIN_TLS_CLIENT_CA: &str = "PERMGUARD_ADMIN_TLS_CLIENT_CA";
-/// `required` (the default) or `optional`, for the Host listener (WP-8.1).
+/// `none` (TLS, the default) or `attestation` (mTLS), for the Host listener.
 pub const SETTING_ADMIN_TLS_CLIENT_AUTH: &str = "PERMGUARD_ADMIN_TLS_CLIENT_AUTH";
-/// Revocation list client certificates on the administrative surface are checked against.
-pub const SETTING_ADMIN_TLS_CRL: &str = "PERMGUARD_ADMIN_TLS_CRL";
 /// Lowest protocol version the administrative surface accepts.
 pub const SETTING_ADMIN_TLS_MIN_VERSION: &str = "PERMGUARD_ADMIN_TLS_MIN_VERSION";
-
-/// Runtime setting key for the peers the administrative surface answers.
-///
-/// One entry per line — see [`AllowedPeer`] for the forms. A newline
-/// rather than a comma because a distinguished name contains commas, and a separator that appears
-/// inside the values it separates is a parser waiting to split somebody's identity in half.
-pub const SETTING_ADMIN_ALLOW: &str = "PERMGUARD_ADMIN_ALLOW";
 
 /// Runtime setting key for whether the Host listener serves peer Host sessions (WP-2.3):
 /// `end_to_end`, the default on a mutual-TLS listener, or `disabled`, the default otherwise and
@@ -1675,7 +1651,6 @@ pub struct Config {
     /// Relaxations the Host's own state imposes, added at start (WP-2.2).
     host_relaxations: Vec<crate::assurance::Relaxation>,
     admin_addr: Option<String>,
-    admin_allow: Vec<AllowedPeer>,
     disclose_build: bool,
     public_tls_terminated_upstream: bool,
     public_trusted_proxies: crate::proxies::TrustedProxies,
@@ -1934,7 +1909,6 @@ impl Default for Config {
             admin_peer_sessions: None,
             host_relaxations: Vec::new(),
             admin_addr: None,
-            admin_allow: Vec::new(),
             disclose_build: true,
             public_tls_terminated_upstream: false,
             public_trusted_proxies: crate::proxies::TrustedProxies::default(),
@@ -2650,21 +2624,8 @@ produce: use `EdDSA` or `ES256`"
         // under a profile that promises it is drawn (BUG-0488).
         self.validate_development_profile()?;
 
-        // Before anything that touches the filesystem: this is a mistake in the configuration's
-        // shape, and the message should name it rather than whichever file check fires first.
-        if let Some(tls) = self.public_tls.as_ref()
-            && !tls.allow().is_empty()
-            && tls.client_ca().is_none()
-        {
-            bail!(
-                "the public surface names peers it answers but demands no client certificate: an \
-                 allow list with no identity to check is a list nothing can satisfy — set \
-                 `public.tls.client_ca`, or remove `public.tls.allow`"
-            );
-        }
-
-        // The same kind of mistake: two statements about the public surface that contradict each
-        // other (WP-2.11).
+        // Before anything that touches the filesystem: two statements about the public surface
+        // that contradict each other (WP-2.11).
         if self.public_tls_terminated_upstream && self.public_tls.is_some() {
             bail!(
                 "`public.tls.terminated_upstream` says an ingress or a sidecar terminates TLS in \
@@ -2950,7 +2911,6 @@ produce: use `EdDSA` or `ES256`"
                 ListenerClass::Host,
                 self.admin_tls.as_ref(),
                 false,
-                !self.admin_allow.is_empty(),
             ));
         }
         if self.telemetry_addr().is_some() {
@@ -2958,7 +2918,6 @@ produce: use `EdDSA` or `ES256`"
                 TELEMETRY_LISTENER,
                 ListenerClass::Telemetry,
                 self.telemetry_tls.as_ref(),
-                false,
                 false,
             ));
         }
@@ -2973,8 +2932,9 @@ produce: use `EdDSA` or `ES256`"
     /// also issues ordinary service certificates, is usually all of them.
     ///
     /// The surface is the Host listener (WP-2.5, owner decision of 2026-10-06): TLS is required,
-    /// and a client CA with it, unless the deployment is in development *and* the bind is a
-    /// loopback address — both, because either alone is a laptop convention that a cluster copies.
+    /// and mutual TLS with it, `client_auth: attestation`, unless the deployment is in development
+    /// *and* the bind is a loopback address — both, because either alone is a laptop convention
+    /// that a cluster copies.
     fn validate_admin_access(&self) -> Result<()> {
         let Some(address) = self.admin_addr() else {
             return Ok(());
@@ -2995,8 +2955,8 @@ produce: use `EdDSA` or `ES256`"
 
             bail!(
                 "the Host listener is bound to {address} and demands no client certificate: set \
-                 `admin.tls.client_ca`; only a loopback bind under `development_mode: true` may \
-                 serve it over plain TLS"
+                 `admin.tls.client_auth: attestation`; only a loopback bind under \
+                 `development_mode: true` may serve it over plain TLS"
             );
         }
 
@@ -3053,7 +3013,7 @@ produce: use `EdDSA` or `ES256`"
         {
             bail!(
                 "`admin.peer_sessions` is `end_to_end` and the Host listener demands no client \
-                 certificate: peer sessions need `admin.tls.client_ca`"
+                 certificate: peer sessions need `admin.tls.client_auth: attestation`"
             );
         }
         Ok(())
@@ -3808,15 +3768,6 @@ produce: use `EdDSA` or `ES256`"
         self.development_mode
     }
 
-    /// Returns the peers the administrative surface answers, in the order they were listed.
-    ///
-    /// Empty is a real answer and not a missing one: it means nobody is on the list, which
-    /// [`Config::validate`] refuses outside development because mutual TLS on its own authorises
-    /// every client the authority ever signed.
-    pub fn admin_allow(&self) -> &[AllowedPeer] {
-        &self.admin_allow
-    }
-
     /// Returns whether the public surface says which build it is.
     pub fn disclose_build(&self) -> bool {
         self.disclose_build
@@ -4009,7 +3960,8 @@ produce: use `EdDSA` or `ES256`"
             .map(|url| url.trim_end_matches('/'))
     }
 
-    /// Whether the Host listener may serve plain TLS, without a client CA: only a loopback bind
+    /// Whether the Host listener may serve plain TLS, demanding no client certificate: only a
+    /// loopback bind
     /// under `development_mode` (owner decision, 2026-10-06). The listener re-checks this where
     /// it binds, so a composition that skipped validation decides the same.
     pub fn admin_plain_tls_allowed(&self) -> bool {
@@ -5546,7 +5498,6 @@ produce: use `EdDSA` or `ES256`"
                     .map(ToString::to_string),
             ),
             SETTING_ADMIN_PEER_SESSIONS => Some(self.admin_peer_sessions().as_str().to_owned()),
-            SETTING_ADMIN_ALLOW => lines(self.admin_allow.iter().map(ToString::to_string)),
             SETTING_PUBLIC_DISCLOSE_BUILD => b(self.disclose_build),
             SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM => b(self.public_tls_terminated_upstream),
             SETTING_PUBLIC_TRUSTED_PROXIES => (!self.public_trusted_proxies.is_empty())
@@ -5562,27 +5513,15 @@ produce: use `EdDSA` or `ES256`"
                 .public_tls
                 .as_ref()
                 .map(|tls| tls.key().display().to_string()),
-            SETTING_PUBLIC_TLS_CLIENT_CA => self
-                .public_tls
-                .as_ref()
-                .and_then(|tls| tls.client_ca().map(|p| p.display().to_string())),
             SETTING_PUBLIC_TLS_CLIENT_AUTH => self
                 .public_tls
                 .as_ref()
                 .filter(|tls| tls.is_mutual())
                 .map(|tls| tls.client_auth().as_str().to_owned()),
-            SETTING_PUBLIC_TLS_CRL => self
-                .public_tls
-                .as_ref()
-                .and_then(|tls| tls.crl().map(|p| p.display().to_string())),
             SETTING_PUBLIC_TLS_MIN_VERSION => self
                 .public_tls
                 .as_ref()
                 .map(|tls| tls.min_version().as_str().to_owned()),
-            SETTING_PUBLIC_TLS_ALLOW => self
-                .public_tls
-                .as_ref()
-                .and_then(|tls| lines(tls.allow().iter().map(ToString::to_string))),
             SETTING_ADMIN_TLS_CERT => self
                 .admin_tls
                 .as_ref()
@@ -5591,19 +5530,11 @@ produce: use `EdDSA` or `ES256`"
                 .admin_tls
                 .as_ref()
                 .map(|tls| tls.key().display().to_string()),
-            SETTING_ADMIN_TLS_CLIENT_CA => self
-                .admin_tls
-                .as_ref()
-                .and_then(|tls| tls.client_ca().map(|p| p.display().to_string())),
             SETTING_ADMIN_TLS_CLIENT_AUTH => self
                 .admin_tls
                 .as_ref()
                 .filter(|tls| tls.is_mutual())
                 .map(|tls| tls.client_auth().as_str().to_owned()),
-            SETTING_ADMIN_TLS_CRL => self
-                .admin_tls
-                .as_ref()
-                .and_then(|tls| tls.crl().map(|p| p.display().to_string())),
             SETTING_ADMIN_TLS_MIN_VERSION => self
                 .admin_tls
                 .as_ref()
@@ -5906,6 +5837,22 @@ produce: use `EdDSA` or `ES256`"
                 || CLIENT_VARIABLES.contains(&name)
             {
                 continue;
+            }
+            // A listener's client authority, list of peers and revocation list are gone
+            // (`req1-iam-community.md` Configure a listener): each is refused naming what
+            // replaces it.
+            let retired = [
+                ("_TLS_CLIENT_CA", "client_ca"),
+                ("_TLS_ALLOW", "allow"),
+                ("_TLS_CRL", "crl"),
+            ]
+            .into_iter()
+            .find(|(suffix, _)| name.ends_with(suffix))
+            .map(|(_, member)| member)
+            .or((name == "PERMGUARD_ADMIN_ALLOW").then_some("allow"))
+            .and_then(crate::tls::retired_listener_setting);
+            if let Some(replaced) = retired {
+                bail!("the environment sets `{name}`, which is not a setting: {replaced}");
             }
             if let Some(listener) = name.strip_suffix("_ADVERTISED_URL") {
                 bail!(
@@ -6223,11 +6170,6 @@ produce: use `EdDSA` or `ES256`"
             self.error_detail = Some(value.parse().map_err(|error: String| anyhow!(error))?);
         }
 
-        if let Some(value) = settings.get(SETTING_ADMIN_ALLOW) {
-            self.admin_allow =
-                parse_allowed(value).with_context(|| format!("reading {SETTING_ADMIN_ALLOW}"))?;
-        }
-
         if let Some(value) = settings.get(SETTING_LOG_LEVEL) {
             self.log_level = value
                 .parse()
@@ -6245,10 +6187,7 @@ produce: use `EdDSA` or `ES256`"
             SETTING_PUBLIC_TLS_CERT,
             SETTING_PUBLIC_TLS_KEY,
             TlsKeys {
-                client_ca: Some(SETTING_PUBLIC_TLS_CLIENT_CA),
                 client_auth: Some(SETTING_PUBLIC_TLS_CLIENT_AUTH),
-                crl: Some(SETTING_PUBLIC_TLS_CRL),
-                allow: Some(SETTING_PUBLIC_TLS_ALLOW),
                 min_version: SETTING_PUBLIC_TLS_MIN_VERSION,
             },
         )?;
@@ -6258,12 +6197,7 @@ produce: use `EdDSA` or `ES256`"
             SETTING_ADMIN_TLS_CERT,
             SETTING_ADMIN_TLS_KEY,
             TlsKeys {
-                client_ca: Some(SETTING_ADMIN_TLS_CLIENT_CA),
                 client_auth: Some(SETTING_ADMIN_TLS_CLIENT_AUTH),
-                crl: Some(SETTING_ADMIN_TLS_CRL),
-                // The administrative surface's peers are `admin.allow`, kept beside its address
-                // rather than inside its TLS block.
-                allow: None,
                 min_version: SETTING_ADMIN_TLS_MIN_VERSION,
             },
         )?;
@@ -6273,12 +6207,8 @@ produce: use `EdDSA` or `ES256`"
             SETTING_TELEMETRY_TLS_CERT,
             SETTING_TELEMETRY_TLS_KEY,
             TlsKeys {
-                // Telemetry never demands a certificate, so there is neither an authority to name
-                // nor a list to check against.
-                client_ca: None,
+                // Telemetry never demands a certificate: a scrape and a probe have none.
                 client_auth: None,
-                crl: None,
-                allow: None,
                 min_version: SETTING_TELEMETRY_TLS_MIN_VERSION,
             },
         )?;
@@ -7634,10 +7564,7 @@ produce: use `EdDSA` or `ES256`"
 
 /// The setting names one surface's TLS block reads, beyond the certificate and key every one has.
 struct TlsKeys<'a> {
-    client_ca: Option<&'a str>,
     client_auth: Option<&'a str>,
-    crl: Option<&'a str>,
-    allow: Option<&'a str>,
     min_version: &'a str,
 }
 
@@ -7655,40 +7582,28 @@ fn tls_of(
     keys: TlsKeys<'_>,
 ) -> Result<Option<TlsSettings>> {
     let TlsKeys {
-        client_ca: client_ca_key,
         client_auth: client_auth_key,
-        crl: crl_key,
-        allow: allow_key,
         min_version: min_version_key,
     } = keys;
 
     let certificate = settings.get(cert_key);
     let key = settings.get(key_key);
+    let client_auth =
+        client_auth_key.and_then(|name| settings.get(name).map(|value| (name, value)));
 
     let mut tls = match (certificate, key) {
         (Some(certificate), Some(key)) => TlsSettings::new(certificate, key),
-        (None, None) => return Ok(None),
+        // A client authentication with no TLS to carry it is half a configuration: refused, never
+        // served in the clear as though it were not written.
+        (None, None) => match client_auth {
+            Some((name, _)) => {
+                bail!("{name} is set but {cert_key} and {key_key} are not: mTLS is TLS first")
+            }
+            None => return Ok(None),
+        },
         (Some(_), None) => bail!("{cert_key} is set but {key_key} is not"),
         (None, Some(_)) => bail!("{key_key} is set but {cert_key} is not"),
     };
-
-    if let Some(client_ca_key) = client_ca_key
-        && let Some(client_ca) = settings.get(client_ca_key)
-    {
-        tls = tls.with_client_ca(client_ca);
-    }
-
-    if let Some(crl_key) = crl_key
-        && let Some(crl) = settings.get(crl_key)
-    {
-        tls = tls.with_crl(crl);
-    }
-
-    if let Some(allow_key) = allow_key
-        && let Some(value) = settings.get(allow_key)
-    {
-        tls = tls.with_allow(parse_allowed(value).with_context(|| format!("reading {allow_key}"))?);
-    }
 
     if let Some(value) = settings.get(min_version_key) {
         tls = tls.with_min_version(
@@ -7698,37 +7613,11 @@ fn tls_of(
         );
     }
 
-    if let Some(client_auth_key) = client_auth_key
-        && let Some(value) = settings.get(client_auth_key)
-    {
-        tls = tls.with_client_auth(
-            value
-                .parse()
-                .with_context(|| format!("reading {client_auth_key}"))?,
-        );
+    if let Some((name, value)) = client_auth {
+        tls = tls.with_client_auth(value.parse().with_context(|| format!("reading {name}"))?);
     }
-    check_client_auth(&tls, client_auth_key.unwrap_or("client_auth"))?;
 
     Ok(Some(tls))
-}
-
-/// `optional` admits a connection without a certificate, so it needs an authority to verify the
-/// ones presented, and contradicts an allow list, which names a certificate every request shows.
-pub fn check_client_auth(tls: &TlsSettings, key: &str) -> Result<()> {
-    if tls.client_auth() != crate::ClientAuth::Optional {
-        return Ok(());
-    }
-    if !tls.is_mutual() {
-        bail!(
-            "{key} is optional and no client_ca names the authority a presented certificate is verified against"
-        );
-    }
-    if !tls.allow().is_empty() {
-        bail!(
-            "{key} is optional beside an allow list: the list names a certificate every request must show"
-        );
-    }
-    Ok(())
 }
 
 /// Reads a setting written as a duration: a plain number of seconds, or one suffixed `ms`, `s`,
@@ -7893,28 +7782,6 @@ pub(crate) fn parse_bytes(value: &str) -> Result<u64> {
         .ok_or_else(|| anyhow!("`{value}` is larger than any machine has"))
 }
 
-/// Reads the list of peers a surface answers, one entry per line.
-///
-/// Blank lines are skipped, because a YAML list rendered into a block of text ends with one and
-/// refusing it would make a correct configuration file an error.
-/// Reads an allow list, one entry per line. A blank line between entries is no entry, but a list
-/// that names no peer at all is refused (BUG-0418): read as no list, it would answer every
-/// certificate the client CA signed.
-pub(crate) fn parse_allowed(value: &str) -> Result<Vec<AllowedPeer>> {
-    let allow: Vec<AllowedPeer> = value
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::parse)
-        .collect::<Result<_>>()?;
-    if allow.is_empty() {
-        bail!(
-            "the list names no peer: an empty allow list would answer every certificate the client CA signed"
-        );
-    }
-    Ok(allow)
-}
-
 /// Reports whether an address can only be reached from this host: `localhost`, or a loopback IP
 /// address written literally (`127.0.0.0/8`, `::1`), a port or brackets aside.
 ///
@@ -7995,11 +7862,8 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_ADMIN_PEER_SESSIONS,
     SETTING_ADMIN_ADDR,
     SETTING_ADMIN_PUBLIC_URL,
-    SETTING_ADMIN_ALLOW,
     SETTING_ADMIN_TLS_CERT,
     SETTING_ADMIN_TLS_CLIENT_AUTH,
-    SETTING_ADMIN_TLS_CLIENT_CA,
-    SETTING_ADMIN_TLS_CRL,
     SETTING_ADMIN_TLS_KEY,
     SETTING_ADMIN_TLS_MIN_VERSION,
     SETTING_ASSURANCE_ADDED_CONTROLS,
@@ -8165,11 +8029,8 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_PUBLIC_HTTP_ADDR,
     SETTING_PUBLIC_HTTP_ENABLED,
     SETTING_PUBLIC_PATH_PREFIX,
-    SETTING_PUBLIC_TLS_ALLOW,
     SETTING_PUBLIC_TLS_CERT,
     SETTING_PUBLIC_TLS_CLIENT_AUTH,
-    SETTING_PUBLIC_TLS_CLIENT_CA,
-    SETTING_PUBLIC_TLS_CRL,
     SETTING_PUBLIC_TLS_KEY,
     SETTING_PUBLIC_TLS_MIN_VERSION,
     SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
@@ -8277,14 +8138,10 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_KEYS_PKCS11_PIN_REF,
     SETTING_PUBLIC_TLS_CERT,
     SETTING_PUBLIC_TLS_KEY,
-    SETTING_PUBLIC_TLS_CLIENT_CA,
     SETTING_PUBLIC_TLS_CLIENT_AUTH,
-    SETTING_PUBLIC_TLS_CRL,
     SETTING_ADMIN_TLS_CERT,
     SETTING_ADMIN_TLS_KEY,
-    SETTING_ADMIN_TLS_CLIENT_CA,
     SETTING_ADMIN_TLS_CLIENT_AUTH,
-    SETTING_ADMIN_TLS_CRL,
     SETTING_TELEMETRY_TLS_CERT,
     SETTING_TELEMETRY_TLS_KEY,
     SETTING_PLATFORM_ANCHOR,
@@ -8306,9 +8163,7 @@ const STARTUP_SHAPES: &[&str] = &[
     "_KEY_REF",
     "_TLS_CERT",
     "_TLS_KEY",
-    "_TLS_CLIENT_CA",
     "_TLS_CLIENT_AUTH",
-    "_TLS_CRL",
 ];
 
 /// The class of `key`: a core setting by the list above; a setting a build declares by its
@@ -8454,26 +8309,44 @@ mod tests {
         }
     }
 
-    /// WP-8.1: `client_auth: optional` needs an authority for the certificates presented, and
-    /// cannot stand beside an allow list; `required` and a plain TLS listener pass unchecked.
+    /// `req1-iam-community.md` Configure a listener: `client_auth` with no TLS to carry it is
+    /// half a configuration, refused naming both; with TLS it is read, `none` by default.
     #[test]
-    fn an_optional_client_certificate_needs_an_authority_and_no_allow_list() {
-        let optional = TlsSettings::new("c", "k").with_client_auth(crate::ClientAuth::Optional);
-        assert!(check_client_auth(&optional, "x").is_err(), "no authority");
-        assert!(check_client_auth(&optional.clone().with_client_ca("ca"), "x").is_ok());
-        let listed = optional
-            .with_client_ca("ca")
-            .with_allow(vec!["cn:ops".parse().expect("an entry")]);
+    fn client_auth_needs_the_tls_it_is_carried_by() {
+        let keys = TlsKeys {
+            client_auth: Some("A"),
+            min_version: "M",
+        };
+        let only: BTreeMap<String, String> = [("A".to_owned(), "attestation".to_owned())].into();
+        let refused = tls_of(&only, "C", "K", keys)
+            .expect_err("no TLS")
+            .to_string();
+        assert!(refused.contains('A') && refused.contains('C'), "{refused}");
+        let mut with: BTreeMap<String, String> = only.clone();
+        with.insert("C".to_owned(), "c".to_owned());
+        with.insert("K".to_owned(), "k".to_owned());
+        let keys = TlsKeys {
+            client_auth: Some("A"),
+            min_version: "M",
+        };
         assert!(
-            check_client_auth(&listed, "x").is_err(),
-            "beside an allow list"
+            tls_of(&with, "C", "K", keys)
+                .expect("read")
+                .expect("TLS")
+                .is_mutual()
         );
-        assert!(check_client_auth(&TlsSettings::new("c", "k"), "x").is_ok());
+        with.remove("A");
+        let keys = TlsKeys {
+            client_auth: Some("A"),
+            min_version: "M",
+        };
         assert_eq!(
-            "optional".parse::<crate::ClientAuth>().expect("a word"),
-            crate::ClientAuth::Optional
+            tls_of(&with, "C", "K", keys)
+                .expect("read")
+                .expect("TLS")
+                .client_auth(),
+            crate::ClientAuth::None
         );
-        assert!("sometimes".parse::<crate::ClientAuth>().is_err());
     }
 
     /// The startup list is the registry's, and a core setting shaped like a bind, a path, a

@@ -144,13 +144,6 @@ spec:
             runbook_url: "https://docs.permguard.com/how-it-works/evidence"
     - name: permguard.tls
       rules:
-        - alert: PermguardRevocationListExpiringSoon
-          expr: (permguard_tls_crl_expiry_timestamp_seconds - time()) / 86400 < {{ int $rules.tls.crlExpiryDays }}
-          labels:
-            severity: critical
-          annotations:
-            summary: "{{`{{ $labels.surface }}`}} CRL expires soon"
-            runbook_url: "https://docs.permguard.com/command-line/operations"
         - alert: PermguardCertificateExpiringSoon
           expr: (permguard_tls_certificate_expiry_timestamp_seconds - time()) / 86400 < {{ int $rules.tls.certificateExpiryDays }}
           labels:

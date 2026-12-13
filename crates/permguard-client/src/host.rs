@@ -1330,7 +1330,6 @@ fn status_of(answer: proto::GetStatusResponse) -> StatusView {
                 name: listener.name,
                 class: listener.class,
                 authentication: listener.authentication,
-                client_allow: listener.client_allow,
                 tls_min_version: listener.tls_min_version,
             })
             .collect(),

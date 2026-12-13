@@ -160,8 +160,8 @@ impl PlaneModule for AuthorityPlaneModule {
     }
 
     /// The token endpoint on both transports: the caller authenticates in the request itself, or
-    /// with the attestation its connection presents, so a listener that refuses anonymous callers
-    /// (optional mutual TLS) still lets it ask.
+    /// with the attestation its connection presents, so the listener, which refuses anonymous
+    /// callers elsewhere, still lets it ask.
     fn client_authentication_paths(&self) -> Vec<String> {
         vec![
             crate::http::TOKEN_PATH.to_owned(),
@@ -170,7 +170,9 @@ impl PlaneModule for AuthorityPlaneModule {
     }
 
     /// The key set and the status lists a Host verifying tokens in another process fetches with
-    /// no credential (BUG-0487).
+    /// no credential (BUG-0487), and the plane's own documents over gRPC, as the discovery
+    /// documents and probes are over HTTP: the listener asks for a certificate without requiring
+    /// one, and refuses a caller with neither a certificate nor a token everywhere else.
     fn open_paths(&self) -> Vec<String> {
         vec![
             crate::http::KEYS_PATH.to_owned(),
@@ -179,7 +181,23 @@ impl PlaneModule for AuthorityPlaneModule {
             crate::grpc::GET_KEYS_PATH.to_owned(),
             crate::grpc::LIST_STATUS_LISTS_PATH.to_owned(),
             crate::grpc::GET_STATUS_LIST_PATH.to_owned(),
+            // The plane's own documents, its information, health and discovery document, every
+            // method of its service: they answer nobody in particular, as `/`, `/health` and
+            // `/.well-known/` do over HTTP.
+            format!("/{}/", crate::v1::authority_plane_server::SERVICE_NAME),
+            crate::grpc::GET_METADATA_PATH.to_owned(),
         ]
+    }
+
+    /// The token endpoint asks for a client certificate signed by any `x509` authority the
+    /// Authority Plane holds, followed on each change (`req1-iam-community.md` The listener
+    /// follows): `/token` then verifies it against the one authority of its prefix.
+    fn client_trust(
+        &self,
+        context: &PlaneContext<'_>,
+    ) -> Option<Arc<dyn permguard_core::tls::ClientTrust>> {
+        let (authority, _) = self.authority(context)?;
+        Some(authority.listener_trust() as Arc<dyn permguard_core::tls::ClientTrust>)
     }
 
     fn startup_check(&self, config: &permguard_core::Config) -> anyhow::Result<()> {

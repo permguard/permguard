@@ -16,7 +16,9 @@ use std::time::Duration;
 use rustls::pki_types::ServerName;
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::{Disclosure, Health, PeerSessionsReport, PinnedPeer, TlsSettings, codes};
+use permguard_core::{
+    ClientAuth, Disclosure, Health, PeerSessionsReport, PinnedPeer, TlsSettings, codes,
+};
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{Assurance, Composition, Effective, HostApi};
 use permguard_host::authz::Authorization;
@@ -101,44 +103,6 @@ impl Pki {
         let certificate = params.signed_by(&key, &issuer).expect("signed");
         self.write(&format!("{stem}.pem"), &certificate.pem());
         self.write(&format!("{stem}.key"), &key.serialize_pem());
-    }
-
-    /// A revocation list taking `serials` back, written as `stem`.
-    fn revoke(&self, stem: &str, serials: &[u64]) -> PathBuf {
-        let params = rcgen::CertificateRevocationListParams {
-            this_update: rcgen::date_time_ymd(2020, 1, 1),
-            next_update: rcgen::date_time_ymd(2099, 1, 1),
-            crl_number: rcgen::SerialNumber::from(1_u64),
-            issuing_distribution_point: None,
-            revoked_certs: serials
-                .iter()
-                .map(|serial| rcgen::RevokedCertParams {
-                    serial_number: rcgen::SerialNumber::from(*serial),
-                    revocation_time: rcgen::date_time_ymd(2020, 6, 1),
-                    reason_code: Some(rcgen::RevocationReason::KeyCompromise),
-                    invalidity_date: None,
-                })
-                .collect(),
-            key_identifier_method: rcgen::KeyIdMethod::Sha256,
-        };
-        let issuer = rcgen::Issuer::from_params(&self.authority_params, &self.authority_key);
-        let list = params.signed_by(&issuer).expect("the list is signed");
-        self.write(stem, &list.pem().expect("PEM"))
-    }
-
-    /// A revocation list whose `nextUpdate` has passed, written as `stem`.
-    fn revoke_expired(&self, stem: &str) -> PathBuf {
-        let params = rcgen::CertificateRevocationListParams {
-            this_update: rcgen::date_time_ymd(2020, 1, 1),
-            next_update: rcgen::date_time_ymd(2021, 1, 1),
-            crl_number: rcgen::SerialNumber::from(2_u64),
-            issuing_distribution_point: None,
-            revoked_certs: Vec::new(),
-            key_identifier_method: rcgen::KeyIdMethod::Sha256,
-        };
-        let issuer = rcgen::Issuer::from_params(&self.authority_params, &self.authority_key);
-        let list = params.signed_by(&issuer).expect("the list is signed");
-        self.write(stem, &list.pem().expect("PEM"))
     }
 
     /// A client configuration presenting `stem`'s certificate.
@@ -273,7 +237,7 @@ impl Host {
             pki.directory.join("server.pem"),
             pki.directory.join("server.key"),
         )
-        .with_client_ca(pki.authority());
+        .with_client_auth(ClientAuth::Attestation);
         Surface::listener(
             "host-api",
             "127.0.0.1:0",
@@ -654,17 +618,7 @@ async fn side(
     ring: &'static str,
     capabilities: permguard_host::membership::Capabilities,
 ) -> Side {
-    side_with(
-        root,
-        pki,
-        stem,
-        ring,
-        capabilities,
-        None,
-        false,
-        "127.0.0.1:0",
-    )
-    .await
+    side_with(root, pki, stem, ring, capabilities, false, "127.0.0.1:0").await
 }
 
 /// A side running the Host's stream engine as the server composes it: the decision log's
@@ -677,17 +631,7 @@ async fn streaming_side(
     ring: &'static str,
     capabilities: permguard_host::membership::Capabilities,
 ) -> Side {
-    side_with(
-        root,
-        pki,
-        stem,
-        ring,
-        capabilities,
-        None,
-        true,
-        "127.0.0.1:0",
-    )
-    .await
+    side_with(root, pki, stem, ring, capabilities, true, "127.0.0.1:0").await
 }
 
 /// A streaming side whose listener binds `address`: restarted there, it serves where its members
@@ -700,18 +644,16 @@ async fn streaming_side_at(
     capabilities: permguard_host::membership::Capabilities,
     address: &str,
 ) -> Side {
-    side_with(root, pki, stem, ring, capabilities, None, true, address).await
+    side_with(root, pki, stem, ring, capabilities, true, address).await
 }
 
-/// A side whose listener, and peer client, check `crl` (WP-2.11), its listener bound to `address`.
-#[allow(clippy::too_many_arguments)]
+/// A side, its listener bound to `address`.
 async fn side_with(
     root: &Path,
     pki: &Pki,
     stem: &str,
     ring: &'static str,
     capabilities: permguard_host::membership::Capabilities,
-    crl: Option<PathBuf>,
     streaming: bool,
     address: &str,
 ) -> Side {
@@ -896,13 +838,10 @@ async fn side_with(
             },
         )),
     };
-    // The listener's own certificate is the member's client identity, its client CA the
-    // anchors a coordinator is verified against.
+    // The listener's own certificate is the member's client identity, proving its key on the
+    // coordinator's `attestation` listener as the coordinator's proves its own.
     let (certificate, key) = pki.issue(stem, "127.0.0.1");
-    let mut settings = TlsSettings::new(&certificate, &key).with_client_ca(pki.authority());
-    if let Some(crl) = crl {
-        settings = settings.with_crl(crl);
-    }
+    let settings = TlsSettings::new(&certificate, &key).with_client_auth(ClientAuth::Attestation);
     let connector = permguard_server::host_api::peer::member_client(Some(&settings))
         .expect("the peer client")
         .map(|tls| {
@@ -911,7 +850,10 @@ async fn side_with(
                 tls,
             )) as Arc<dyn permguard_host::membership::member::Connector>
         });
-    assert!(connector.is_some(), "a client CA makes a peer client");
+    assert!(
+        connector.is_some(),
+        "an `attestation` listener makes a peer client"
+    );
     let authorization = Arc::new(Authorization::closed());
     let api = HostApi::new(Composition {
         authorization: Arc::clone(&authorization),
@@ -2380,27 +2322,26 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
     let _ = (&coordinator.listener, &member.listener);
 }
 
-/// WP-2.11: the member's peer client checks the coordinator against the listener's revocation
-/// list, read again for every connection: a list naming the coordinator's certificate refuses
-/// the next connection of the same client, with no restart.
+/// `req1-iam-community.md` Configure a listener: the member's peer client proves the
+/// coordinator's key and checks its certificate's dates, with no authority, read again for every
+/// connection: a coordinator certificate past its dates refuses the next connection of the same
+/// client, with no restart; who answers is proved by the pinned session itself.
 #[tokio::test]
-async fn a_member_refuses_a_coordinator_whose_certificate_its_list_revokes() {
-    let root = scratch("revoked-coordinator");
+async fn a_member_refuses_a_coordinator_whose_certificate_has_expired() {
+    let root = scratch("expired-coordinator");
     let pki = Pki::new(&root);
     let coordinator = host(&root.join("coordinator"));
     let member = host(&root.join("member"));
     let listener = coordinator.listen(&pki, &[&member.identity], SERVED).await;
     pki.issue_serial("member", "member", 8001, false);
-    let crl = pki.revoke("member.crl", &[]);
     let settings = TlsSettings::new(
         pki.directory.join("member.pem"),
         pki.directory.join("member.key"),
     )
-    .with_client_ca(pki.authority())
-    .with_crl(&crl);
+    .with_client_auth(ClientAuth::Attestation);
     let client = permguard_server::host_api::peer::member_client(Some(&settings))
         .expect("the peer client builds")
-        .expect("a client CA makes one");
+        .expect("an `attestation` listener makes one");
     let config = client.config().expect("the material reads");
     // The pinned algorithm policy, as every listener's.
     let suites: Vec<String> = config
@@ -2417,54 +2358,42 @@ async fn a_member_refuses_a_coordinator_whose_certificate_its_list_revokes() {
     Connection::open(listener.address(), localhost(), &config)
         .await
         .map(drop)
-        .unwrap_or_else(|error| panic!("nothing is revoked yet: {error:?}"));
+        .unwrap_or_else(|error| panic!("a current certificate: {error:?}"));
 
-    pki.revoke("member.crl", &[SERVER_SERIAL]);
+    // The coordinator's listener renews to a certificate past its dates.
+    pki.issue_serial("server", "localhost", SERVER_SERIAL, true);
+    permguard_transport::reload_all();
     let config = client.config().expect("the material reads again");
     match Connection::open(listener.address(), localhost(), &config).await {
         Err(PeerError::Transport(detail)) => {
-            assert!(detail.contains("Revoked"), "{detail}");
+            assert!(detail.contains("Expired"), "{detail}");
         }
         Err(other) => panic!("refused for another reason: {other:?}"),
-        Ok(_) => panic!("a coordinator its list revokes was trusted"),
-    }
-    // A list past its `nextUpdate` refuses rather than vouches, as the listener's does.
-    pki.revoke_expired("member.crl");
-    let config = client.config().expect("the material reads again");
-    match Connection::open(listener.address(), localhost(), &config).await {
-        Err(PeerError::Transport(detail)) => {
-            assert!(detail.contains("revocation list expired"), "{detail}");
-        }
-        Err(other) => panic!("refused for another reason: {other:?}"),
-        Ok(_) => panic!("an expired list vouched for the coordinator"),
+        Ok(_) => panic!("a coordinator certificate past its dates was trusted"),
     }
     let _ = &listener;
 }
 
-/// WP-2.11 Part 2 step 3: an enrolled member whose certificate is then revoked, or expired,
-/// cannot establish a task session; its certificate valid again, it can. The coordinator's
-/// listener refuses at the handshake, and the member's client takes the certificate on disk at
-/// every connection.
+/// WP-2.11 Part 2 step 3: an enrolled member whose certificate then expires cannot establish a
+/// task session; its certificate valid again, it can. The coordinator's `attestation` listener
+/// refuses at the handshake, and the member's client takes the certificate on disk at every
+/// connection. A revocation is the Authority Plane's, by the authority's CRL at `/token`: no
+/// listener holds a list (`req1-iam-community.md` Configure a listener).
 #[tokio::test]
-async fn an_expired_or_revoked_member_cannot_open_a_task_session() {
+async fn an_expired_member_cannot_open_a_task_session() {
     use permguard_host::api::members::{ApproveMember, CreateInvite, SyncMembership};
     use permguard_host::membership::member::Member;
     use permguard_host::membership::record::{Role, TaskType};
     use permguard_host::membership::{Capabilities, MembershipError};
 
-    const REVOKED: u64 = 9001;
-    let root = scratch("revoked-member");
+    let root = scratch("expired-member");
     let pki = Pki::new(&root);
-    let crl = pki.revoke("coordinator.crl", &[REVOKED]);
-    let coordinator = side_with(
+    let coordinator = side(
         &root.join("coordinator"),
         &pki,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
-        Some(crl),
-        false,
-        "127.0.0.1:0",
     )
     .await;
     let member = side(
@@ -2568,7 +2497,7 @@ async fn an_expired_or_revoked_member_cannot_open_a_task_session() {
     };
     wait_closed().await;
 
-    for (case, serial, expired) in [("revoked", REVOKED, false), ("expired", 9002, true)] {
+    for (case, serial, expired) in [("expired", 9002, true)] {
         pki.issue_serial("member", "127.0.0.1", serial, expired);
         match open().await {
             Err(MembershipError::Remote { code, reason }) => {
@@ -2600,24 +2529,6 @@ async fn an_expired_or_revoked_member_cannot_open_a_task_session() {
     drop(open().await.expect("valid again, a lease"));
     wait_closed().await;
 
-    // BUG-0101: a session already open when its certificate is revoked ends at the reload that
-    // reads the list, over the gRPC peer channel and with no connection lifetime set.
-    let mut held = open().await.expect("a session held across the revocation");
-    assert!(
-        !coordinator.tasks.live.of(&membership_id).is_empty(),
-        "the coordinator holds the session"
-    );
-    pki.revoke("coordinator.crl", &[REVOKED, 9003]);
-    let reloaded = permguard_transport::reload_all();
-    assert!(
-        reloaded.revoked >= 1,
-        "the reload ended the revoked connection: {reloaded:?}"
-    );
-    wait_closed().await;
-    assert!(
-        held.send("after", b"after".to_vec()).await.is_err(),
-        "nothing is served on the revoked connection"
-    );
     let _ = (&coordinator.listener, &member.listener);
 }
 
@@ -4635,18 +4546,17 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         .await
         .expect_err("a join with nothing to dial out with");
     assert!(
-        format!("{refused:#}").contains("`admin.tls.client_ca`"),
+        format!("{refused:#}").contains("`admin.tls.client_auth: attestation`"),
         "{refused:#}"
     );
 
     // With it, and still no listener, the Host dials out and joins.
     let file = configuration(&format!(
         // Its rings are on, as on any Host that is a member: a membership pins `data.attest`.
-        "admin:\n  tls:\n    cert: {}\n    key: {}\n    client_ca: {}\noperations:\n  keys:\n    \
-         enabled: true\n    publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n",
+        "admin:\n  tls:\n    cert: {}\n    key: {}\n    client_auth: attestation\noperations:\n  \
+         keys:\n    enabled: true\n    publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n",
         certificate.display(),
         key.display(),
-        pki.authority().display(),
     ));
     let (probe, probed) = tokio::sync::oneshot::channel();
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -4800,7 +4710,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
              join:\n    invitation_file: {invitation}\n    pin_fingerprint: {pin}\n  authz:\n    \
              public:\n      - operations: [decision.evaluate]\n        selector: \
              \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\nadmin:\n  tls:\n    cert: {cert}\n    \
-             key: {key}\n    client_ca: {ca}\noperations:\n  keys:\n    enabled: true\n    \
+             key: {key}\n    client_auth: attestation\noperations:\n  keys:\n    enabled: true\n    \
              publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n  secrets:\n    \
              provider: directory\n    coordinator_root_ref: coordinator-root\n  audit:\n    \
              pseudonym:\n      enabled: true\n      key_ref: audit-pseudonym\n      \
@@ -4811,7 +4721,6 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
             pin = coordinator.host.identity.first_fingerprint(),
             cert = certificate.display(),
             key = key.display(),
-            ca = pki.authority().display(),
         ),
     )
     .expect("the configuration file");

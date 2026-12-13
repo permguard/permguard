@@ -1448,44 +1448,6 @@ impl Composition {
             ))
             .map_err(anyhow::Error::msg)
             .context("recovering the bootstrap commitment a crash left open")?;
-        // A development volume this server provisions: the operator certificate `autogenerate`
-        // wrote, `tls/client.pem`, is the bootstrap principal when the volume commits none, so the
-        // client it hands out acts (BUG-0066). Never above `development`: there the bootstrap is
-        // committed offline, by an operator, with `permguard host grants bootstrap`.
-        let operator = config.working_dir().join("tls").join("client.pem");
-        if config.autogenerate()
-            && config.assurance().profile()
-                == permguard_core::assurance::AssuranceProfile::Development
-            && bootstrap
-                .bootstrap()
-                .context("reading the bootstrap commitment")?
-                .is_none()
-            && operator.is_file()
-        {
-            let pem = std::fs::read(&operator)
-                .with_context(|| format!("reading {}", operator.display()))?;
-            if let Some(held) = permguard_host::operations::grants::bootstrap_development_operator(
-                mutations.as_ref(),
-                bootstrap.as_ref(),
-                &pem,
-                time.now_secs(),
-            )
-            .map_err(|error| anyhow::anyhow!("{error}"))
-            .with_context(|| {
-                format!(
-                    "committing {} as the development volume's bootstrap principal",
-                    operator.display()
-                )
-            })? {
-                tracing::warn!(
-                    event.name = "authz.bootstrap_development",
-                    component = "server",
-                    fingerprint = %held.fingerprint,
-                    "the operator certificate autogenerate wrote is the bootstrap principal of this \
-                     development volume"
-                );
-            }
-        }
         let held = bootstrap
             .bootstrap()
             .context("reading the bootstrap commitment")?;
@@ -2880,7 +2842,8 @@ impl Composition {
                 service: Some(coordinating as Arc<dyn permguard_host::session::Service>),
             };
             // How this Host, as a member, reaches its coordinators: over the Host listener's own
-            // certificate, verifying them against its client CA; without one, a join is refused.
+            // certificate, proving its key on theirs; without `client_auth: attestation`, a join
+            // is refused.
             // The connection itself is an adapter's: without one composed, as without a
             // certificate, this Host reaches no coordinator.
             let connector = match &self.peer_connector {
@@ -3224,8 +3187,8 @@ impl Composition {
             )?),
             (Some(_), None) if config.is_embedded() => bail!(
                 "host.join needs the client identity this Host dials out with: set \
-                 `admin.tls.cert`, `admin.tls.key` and `admin.tls.client_ca`; an embedded Host \
-                 binds no listener and joins through its membership side"
+                 `admin.tls.cert`, `admin.tls.key` and `admin.tls.client_auth: attestation`; an \
+                 embedded Host binds no listener and joins through its membership side"
             ),
             (Some(_), None) => bail!(
                 "host.join needs this Host's listener (`admin.addr` and its TLS): the join is \

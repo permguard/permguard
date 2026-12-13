@@ -196,13 +196,7 @@ struct Endpoint {
     fingerprint: String,
 }
 
-fn launch_host(
-    root: PathBuf,
-    certificate: PathBuf,
-    key: PathBuf,
-    authority: PathBuf,
-    role: Role,
-) -> Endpoint {
+fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) -> Endpoint {
     let (ready, started) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -316,7 +310,8 @@ fn launch_host(
                     },
                 )),
             };
-            let settings = TlsSettings::new(&certificate, &key).with_client_ca(&authority);
+            let settings = TlsSettings::new(&certificate, &key)
+                .with_client_auth(permguard_core::ClientAuth::Attestation);
             let connector = permguard_server::host_api::peer::member_client(Some(&settings))
                 .expect("the peer client builds")
                 .map(|tls| {
@@ -518,14 +513,12 @@ fn lifecycle(scheme: &str) {
         root.join("coordinator"),
         coordinator_certificate,
         coordinator_key,
-        authority.clone(),
         Role::Coordinator,
     );
     let member = launch_host(
         root.join("member"),
         member_certificate,
         member_key,
-        authority,
         Role::Member,
     );
     let coordinator_endpoint = format!("{scheme}://127.0.0.1:{}", coordinator.address.port());
@@ -1126,13 +1119,7 @@ fn the_stream_commands_answer_the_same_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
     let resource = "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003";
     let mut answers: Vec<Vec<Value>> = Vec::new();
     for scheme in ["https", "grpcs"] {
@@ -1231,13 +1218,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
     let mut configs = Vec::new();
     let mut refusals = Vec::new();
     let mut first_records = Vec::new();
@@ -1585,13 +1566,7 @@ fn the_backup_commands_drive_a_snapshot_over_both_transports() {
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
     let host_root = root.join("host");
-    let host = launch_host(
-        host_root.clone(),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_host(host_root.clone(), certificate, key, Role::Coordinator);
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
         let call = |args: &[&str]| call(&root, &endpoint, &tls, &words(args));
@@ -1811,13 +1786,7 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
     let mut runs = Vec::new();
     let mut plans: Vec<Value> = Vec::new();
     for scheme in ["https", "grpcs"] {
@@ -2051,13 +2020,7 @@ fn the_evidence_anchors_answer_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
     let mut answers = Vec::new();
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
@@ -2164,13 +2127,7 @@ fn the_identity_and_bootstrap_commands_answer_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
         let call = |args: &[&str]| call(&root, &endpoint, &tls, &words(args));

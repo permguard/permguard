@@ -230,7 +230,8 @@ listener_env() {
     for listener in "${listeners[@]}"; do
         export "PERMGUARD_${listener}_TLS_CERT=${pki}/${host}.crt"
         export "PERMGUARD_${listener}_TLS_KEY=${pki}/${host}.key"
-        export "PERMGUARD_${listener}_TLS_CLIENT_CA=${pki}/ca.crt"
+        # mTLS: every caller proves its certificate's key, with no authority named here.
+        export "PERMGUARD_${listener}_TLS_CLIENT_AUTH=attestation"
     done
 }
 

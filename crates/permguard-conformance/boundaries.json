@@ -1493,11 +1493,6 @@
       "reason": "a configuration value the operator sets"
     },
     {
-      "source": "crates/permguard-core/src/peer.rs",
-      "item": "AllowedPeer::from_str",
-      "reason": "a configuration value the operator sets"
-    },
-    {
       "source": "crates/permguard-core/src/network.rs",
       "item": "Network::from_str",
       "reason": "a configuration value the operator sets"

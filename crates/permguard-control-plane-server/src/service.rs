@@ -997,27 +997,26 @@ mod tests {
                         permguard_core::ListenerClass::PlanePublic,
                         None,
                         true,
-                        false,
                     ),
                     permguard_core::ListenerReport::of(
                         "data-http",
                         permguard_core::ListenerClass::PlanePublic,
                         Some(&permguard_core::TlsSettings::new("c", "k")),
                         false,
-                        false,
                     ),
                     permguard_core::ListenerReport::of(
                         "host-api",
                         permguard_core::ListenerClass::Host,
-                        Some(&permguard_core::TlsSettings::new("c", "k").with_client_ca("ca")),
+                        Some(
+                            &permguard_core::TlsSettings::new("c", "k")
+                                .with_client_auth(permguard_core::ClientAuth::Attestation),
+                        ),
                         false,
-                        true,
                     ),
                     permguard_core::ListenerReport::of(
                         "telemetry",
                         permguard_core::ListenerClass::Telemetry,
                         None,
-                        false,
                         false,
                     ),
                 ],

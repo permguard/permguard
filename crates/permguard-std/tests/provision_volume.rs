@@ -192,14 +192,83 @@ fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
     ))
     .expect("the volume is prepared");
 
-    for file in [
-        "tls/ca.pem",
-        "tls/server.pem",
-        "tls/server.key",
-        "tls/client.pem",
-    ] {
+    for file in ["tls/ca.pem", "tls/server.pem", "tls/server.key"] {
         assert!(with.join(file).is_file(), "{file} was not generated");
     }
+    // `req1-iam-community.md` What goes away: no operator's client certificate, no bootstrap
+    // principal: the people of a development volume are attested by the local authority.
+    for file in ["tls/client.pem", "tls/client.key"] {
+        assert!(!with.join(file).exists(), "{file} was generated");
+    }
+}
+
+/// The issuer of the certificate at `path`, and whether its extended key usage allows client and
+/// server authentication.
+fn attested(path: &Path) -> (String, (bool, bool)) {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let pem = fs::read(path).expect("the certificate reads");
+    let (_, pem) = x509_parser::pem::parse_x509_pem(&pem).expect("a PEM");
+    let (_, certificate) = X509Certificate::from_der(&pem.contents).expect("a certificate");
+    let usage = certificate
+        .extended_key_usage()
+        .expect("its extended key usage reads")
+        .expect("an extended key usage")
+        .value;
+    (
+        certificate.issuer().to_string(),
+        (usage.client_auth, usage.server_auth),
+    )
+}
+
+/// `req1-iam-community.md` What goes away: beside a development Authority Plane, the local
+/// authority attests two people, the administrator of `administration` and the developer of
+/// `application`, each by the one URI SAN of a certificate it signed, for client authentication
+/// only, where a space's attestation serves too; their keys are their owner's alone, and a
+/// certificate the volume holds is kept.
+#[test]
+fn test_the_local_authority_attests_the_administrator_and_the_developer() {
+    let root = volume("identities");
+    prepare(&generating(&root, &[])).expect("the volume is prepared");
+    let (authority, usage) = attested(&root.join("tls/authority-plane.pem"));
+    assert_eq!(usage, (true, true), "a space's: client and server");
+    let expected = [
+        "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator",
+        "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer",
+    ];
+    for (person, expected) in permguard_host::attestation::DEVELOPMENT_PEOPLE
+        .iter()
+        .zip(expected)
+    {
+        assert_eq!(person.identifier, expected);
+        let (certificate, key) = person.development;
+        assert_eq!(
+            permguard_host::attestation::identifier_of(&root.join(certificate))
+                .expect("one identifier")
+                .to_string(),
+            expected
+        );
+        let (issuer, usage) = attested(&root.join(certificate));
+        assert_eq!(issuer, authority, "signed by the local authority");
+        assert_eq!(usage, (true, false), "a person's: client only");
+        assert!(root.join(key).is_file(), "{key}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(root.join(key))
+                .expect("the key is there")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{key} is {mode:o}");
+        }
+    }
+    let made = fs::read(root.join("tls/developer.pem")).expect("the developer reads");
+    prepare(&generating(&root, &[])).expect("prepared again");
+    assert_eq!(
+        fs::read(root.join("tls/developer.pem")).expect("the developer reads"),
+        made,
+        "a certificate the volume holds is kept"
+    );
 }
 
 #[test]
@@ -335,7 +404,6 @@ fn test_generated_material_is_readable_by_nobody_else() {
         "tls/ca.key",
         "tls/server.pem",
         "tls/ca.pem",
-        "tls/client.pem",
         "tls/ca.crl",
     ] {
         let mode = fs::metadata(root.join(private))

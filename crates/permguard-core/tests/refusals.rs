@@ -72,7 +72,7 @@ fn test_generating_material_is_refused_to_a_deployment_that_has_not_said_it_is_a
 
 /// The Host listener's TLS material, as real files: validation checks the material before it
 /// checks the policy, and these tests are about the policy.
-fn host_listener_tls(tag: &str, client_ca: bool) -> Vec<(&'static str, String)> {
+fn host_listener_tls(tag: &str, attestation: bool) -> Vec<(&'static str, String)> {
     let volume = std::env::temp_dir().join(format!(
         "permguard-refusals-admin-{tag}-{}-{:?}",
         std::process::id(),
@@ -87,8 +87,8 @@ fn host_listener_tls(tag: &str, client_ca: bool) -> Vec<(&'static str, String)> 
         (SETTING_ADMIN_TLS_CERT, "tls/server.pem".to_owned()),
         (SETTING_ADMIN_TLS_KEY, "tls/server.key".to_owned()),
     ];
-    if client_ca {
-        settings.push((SETTING_ADMIN_TLS_CLIENT_CA, "tls/ca.pem".to_owned()));
+    if attestation {
+        settings.push((SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation".to_owned()));
     }
     settings
 }
@@ -119,7 +119,7 @@ fn test_a_host_listener_the_world_can_reach_must_demand_a_certificate() {
     let why = refusal(&serving(&settings));
 
     assert!(why.contains("0.0.0.0:5444"), "{why}");
-    assert!(why.contains("client_ca"), "{why}");
+    assert!(why.contains("client_auth: attestation"), "{why}");
 }
 
 #[test]
@@ -130,7 +130,6 @@ fn test_the_host_listener_public_url_is_optional_and_https() {
         .map(|(key, value)| (*key, value.as_str()))
         .collect();
     settings.push((SETTING_ADMIN_ADDR, "0.0.0.0:5444"));
-    settings.push((SETTING_ADMIN_ALLOW, "cn:operator"));
     serving(&settings)
         .validate()
         .expect("a mutual listener on every interface needs no public URL");
@@ -261,7 +260,7 @@ fn test_plain_tls_on_loopback_is_allowed_in_development_only() {
             .collect();
         settings.push((SETTING_ADMIN_ADDR, address));
         let why = refusal(&serving(&settings));
-        assert!(why.contains("client_ca"), "{address}: {why}");
+        assert!(why.contains("client_auth: attestation"), "{address}: {why}");
         settings.push((SETTING_DEVELOPMENT_MODE, "true"));
         serving(&settings)
             .validate()
@@ -291,60 +290,43 @@ fn test_mutual_tls_needs_no_list_of_peers_now_that_a_certificate_grants_nothing(
         (SETTING_ADMIN_ADDR, "0.0.0.0:6443"),
         (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
         (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
-        (SETTING_ADMIN_TLS_CLIENT_CA, "tls/ca.pem"),
+        (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
     ];
 
-    // A certificate answers "who is this" and grants nothing by itself: administration is decided
-    // by an access token's scopes, and only the bootstrap principal's own certificate acts. So a
-    // deployment outside development needs no list of peers, required or optional.
+    // A certificate proves a key and grants nothing by itself: administration is decided by an
+    // access token's `authorization_details` (`req1-iam-community.md` Transport). So a deployment
+    // outside development names no list of peers: there is none to name.
     serving(&mutual)
         .validate()
         .expect("a certificate alone administers nothing");
-    let mut optional = mutual.to_vec();
-    optional.push((SETTING_ADMIN_TLS_CLIENT_AUTH, "optional"));
-    serving(&optional)
-        .validate()
-        .expect("operators with tokens and no certificate reach the listener");
 
-    // A list of peers still gates the connection when a deployment names one.
-    let mut listed = mutual.to_vec();
-    listed.push((SETTING_ADMIN_ALLOW, "cn:local-operator"));
-    serving(&listed)
-        .validate()
-        .expect("naming a peer stays a deployment's choice");
-}
-
-#[test]
-fn test_a_list_of_peers_is_read_one_entry_per_line() {
-    let listed = serving(&[(
-        SETTING_ADMIN_ALLOW,
-        // A distinguished name contains commas, which is why lines separate the entries.
-        "cn:first\ndn:CN=second,O=Permguard\n\n",
-    )]);
-
-    assert_eq!(listed.admin_allow().len(), 2);
-    assert_eq!(listed.admin_allow()[0].to_string(), "cn:first");
-    assert_eq!(
-        listed.admin_allow()[1].to_string(),
-        "dn:CN=second,O=Permguard"
+    // Today's `optional` is no alias of the target's words: refused, naming them.
+    let refused = format!(
+        "{:#}",
+        Config::from_layers(
+            BuildSettings::new("1.2.3", "2026", "Build Holder"),
+            NO_DECLARED,
+            Layers::new().with_file(vec![
+                (
+                    SETTING_ADMIN_TLS_CERT.to_owned(),
+                    "tls/server.pem".to_owned()
+                ),
+                (
+                    SETTING_ADMIN_TLS_KEY.to_owned(),
+                    "tls/server.key".to_owned()
+                ),
+                (
+                    SETTING_ADMIN_TLS_CLIENT_AUTH.to_owned(),
+                    "optional".to_owned()
+                ),
+            ]),
+        )
+        .expect_err("a retired word")
     );
-}
-
-#[test]
-fn test_a_peer_that_cannot_be_read_stops_the_start_rather_than_being_skipped() {
-    // Silently dropping an unreadable entry would produce a shorter allowlist than the one written,
-    // which is a configuration that denies people for reasons nobody can see.
-    let error = Config::from_layers(
-        BuildSettings::new("1.2.3", "2026", "Build Holder"),
-        NO_DECLARED,
-        Layers::new().with_file(vec![(
-            SETTING_ADMIN_ALLOW.to_owned(),
-            "sha256:nonsense".to_owned(),
-        )]),
-    )
-    .expect_err("an unreadable entry is refused");
-
-    assert!(format!("{error:#}").contains("64 hexadecimal"));
+    assert!(
+        refused.contains("`none`") && refused.contains("`attestation`"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -467,19 +449,6 @@ fn test_a_sound_key_lifecycle_is_accepted() {
     ])
     .validate()
     .expect("the defaults a deployment would write are accepted");
-}
-
-#[test]
-fn test_a_revocation_list_with_nothing_to_revoke_against_is_refused() {
-    // Naming a list without a client authority reads as stricter than it is: the file is configured,
-    // nobody is checked against it, and the deployment believes otherwise.
-    let pointless = serving(&[
-        (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
-        (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
-        (SETTING_PUBLIC_TLS_CRL, "tls/ca.crl"),
-    ]);
-
-    assert!(refusal(&pointless).contains("no client authority"));
 }
 
 #[test]
@@ -721,7 +690,7 @@ fn test_the_host_listener_takes_no_upstream_termination() {
         permguard_core::ConfigFile::parse("admin:\n  tls:\n    allow: [\"cn:operator\"]\n")
             .expect_err("read nowhere");
     assert!(
-        format!("{refused:#}").contains("admin.allow"),
+        format!("{refused:#}").contains("authorization_details"),
         "{refused:#}"
     );
     let file =

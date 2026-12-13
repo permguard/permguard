@@ -4,12 +4,16 @@
 //! Certificate-bound tokens on a running all-in-one (`req1-iam-community.md` Token profiles,
 //! RFC 8705).
 //!
-//! The Authority Plane and the Control Plane ask for a client certificate and admit a connection
-//! without one. A workload attested by its certificate obtains a token for the Control Plane that
+//! The Authority Plane's own listener asks for a client certificate without requiring one, verified
+//! against the authorities it registered; the Control Plane's listener is `client_auth:
+//! attestation`. A workload attested by its certificate obtains a token for the Control Plane that
 //! carries the certificate's `x5t#S256`, and the Control Plane admits it only on a connection
-//! presenting the same certificate: another certificate, or none, is refused `401`, over REST and
-//! over gRPC alike. An access key's token is a bearer, never bound, whatever the connection
-//! presents, and admitted under `development`.
+//! presenting the same certificate: another certificate is refused `401`, and a connection with
+//! none never completes its handshake, over REST and over gRPC alike. An access key's token is a
+//! bearer, never bound, whatever the connection presents: its holder never reaches the
+//! `attestation` listener (`req1-iam-community.md` Who can use mTLS), and on a connection whose
+//! certificate proves a key it is refused (SEC-004). The Control and Data Planes answer as the
+//! identifiers of their attestations, issued by the test's own authority.
 
 #![allow(clippy::expect_used)]
 
@@ -160,10 +164,12 @@ fn configure(dir: &Path) -> Ports {
         data: free_port(),
         host: free_port(),
     };
-    // Both transports on one port, each asking for a client certificate and admitting none.
-    let public = |port: u16| {
-        let tls = "tls: { cert: tls/server.pem, key: tls/server.key, client_ca: tls/ca.pem, \
-                   client_auth: optional }";
+    // Both transports on one port: the Authority Plane asks for a client certificate by itself,
+    // the other Planes require one.
+    let public = |port: u16, client_auth: &str| {
+        let tls = format!(
+            "tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: {client_auth} }}"
+        );
         format!(
             "http: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}\n    \
              grpc: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}"
@@ -189,9 +195,9 @@ fn configure(dir: &Path) -> Ports {
              \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
             ports.host,
             ports.authority,
-            public(ports.authority),
-            public(ports.control),
-            public(ports.data),
+            public(ports.authority, "none"),
+            public(ports.control, "attestation"),
+            public(ports.data, "attestation"),
         ),
     )
     .expect("the config writes");
@@ -337,22 +343,28 @@ fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
         assert_eq!(claims["aud"].as_str(), Some(CONTROL_PLANE), "{secure}");
         zones(&control, &one, &bound)
             .unwrap_or_else(|refused| panic!("{secure}: its own certificate: {refused}"));
-        for (with, presented) in [("another certificate", &other), ("no certificate", &none)] {
-            let refused = zones(&control, presented, &bound)
-                .expect_err("a bound token replayed elsewhere is refused");
-            assert!(
-                refused.contains("unauthenticated"),
-                "{secure}, {with}: {refused}"
-            );
-        }
+        let refused = zones(&control, &other, &bound)
+            .expect_err("a bound token replayed with another certificate is refused");
+        assert!(refused.contains("unauthenticated"), "{secure}: {refused}");
+        let refused = zones(&control, &none, &bound)
+            .expect_err("no certificate, no handshake on an `attestation` listener");
+        assert!(
+            refused.contains("tls_client_certificate_required"),
+            "{secure}: {refused}"
+        );
 
-        // An access key's token is a bearer, though the connection presented a certificate.
+        // An access key's token is a bearer, though the connection presented a certificate, and
+        // its holder, with no certificate, never reaches the `attestation` listener.
         let unbound = token(&authority, &one, &key.0, Some(&key.1));
         let claims =
             permguard_host::authz::access_tokens::claims_of(&unbound).expect("the claims read");
         assert!(claims.get("cnf").is_none(), "{secure}: {claims}");
-        zones(&control, &none, &unbound)
-            .unwrap_or_else(|refused| panic!("{secure}: unbound, under development: {refused}"));
+        let refused = zones(&control, &none, &unbound)
+            .expect_err("an access key reaches no `attestation` listener");
+        assert!(
+            refused.contains("tls_client_certificate_required"),
+            "{secure}: {refused}"
+        );
         // SEC-004: on a connection whose certificate proves a key, a token bound to none is
         // refused.
         let refused = zones(&control, &one, &unbound)

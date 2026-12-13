@@ -54,11 +54,11 @@ impl ActorLayer {
     }
 
     /// Refuses a request that presents neither a certificate nor a bearer token, `401` with the
-    /// `Mutual-TLS` and `Bearer` challenges, on every path but `open`: what a listener with
-    /// `client_auth: optional` promises, a connection admitted without a certificate whose
-    /// requests a token authenticates or are refused, never served under the public grants
-    /// (BUG-0263). `open` names what answers nobody in particular: the probes and the discovery
-    /// documents.
+    /// `Mutual-TLS` and `Bearer` challenges, on every path but `open`: what a listener that asks
+    /// for a certificate without requiring one promises, the Authority Plane's own, a connection
+    /// admitted without a certificate whose requests a token authenticates or are refused, never
+    /// served under the public grants (BUG-0263). `open` names what answers nobody in particular:
+    /// the probes and the discovery documents.
     pub fn refusing_anonymous(mut self, open: impl IntoIterator<Item = String>) -> Self {
         self.anonymous_refused = Some(open.into_iter().collect::<Vec<_>>().into());
         self
@@ -66,8 +66,9 @@ impl ActorLayer {
 
     /// Paths where `Authorization: Basic` is a client's credential the route reads itself, an
     /// OAuth token endpoint's `client_secret_basic` (RFC 6749 §2.3.1), not a claim to be somebody
-    /// this boundary decides: there the header passes unread, and the request acts as its peer
-    /// certificate maps, or as nobody. Every other path still refuses the scheme.
+    /// this boundary decides: there the header passes unread, and the route reads the credential,
+    /// a secret or the certificate the connection proved. Every other path still refuses the
+    /// scheme.
     pub fn client_authentication(mut self, paths: impl IntoIterator<Item = String>) -> Self {
         self.client_authentication = paths.into_iter().collect::<Vec<_>>().into();
         self

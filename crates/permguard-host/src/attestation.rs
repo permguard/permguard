@@ -14,6 +14,15 @@
 //!
 //! The development attestation is written by provisioning (`permguard-std` `provision.rs`), signed
 //! by the volume's local authority, only under `autogenerate` and only when none is configured.
+//!
+//! Beside the development Authority Plane, the same authority attests two people
+//! (`req1-iam-community.md` What goes away), [`DEVELOPMENT_PEOPLE`]: identities, never spaces, so
+//! their certificates authenticate a client only.
+//!
+//! | Person        | In development                                                                                  |
+//! | ------------- | ----------------------------------------------------------------------------------------------- |
+//! | Administrator | `tls/administrator.pem`, `…/local/authority-plane/tenants/administration/identity/administrator` |
+//! | Developer     | `tls/developer.pem`, `…/local/authority-plane/tenants/application/identity/developer`            |
 
 use std::path::{Path, PathBuf};
 
@@ -86,6 +95,30 @@ pub const DATA_PLANE: Space = Space {
     development_identifier: Some("permguard://localhost/global/local/data-plane/local"),
 };
 
+/// A person the local authority attests beside the development Authority Plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Person {
+    /// Where provisioning writes its attestation, below the working directory: the certificate and
+    /// the key.
+    pub development: (&'static str, &'static str),
+    /// Its identifier: an identity of a tenant of the development Authority Plane.
+    pub identifier: &'static str,
+}
+
+/// The two people of development: the administrator of `administration`, given at the Authority
+/// Plane's first start what `authority rights bootstrap` gives, then the developer of
+/// `application`, given every zone role of its tenant.
+pub const DEVELOPMENT_PEOPLE: [Person; 2] = [
+    Person {
+        development: ("tls/administrator.pem", "tls/administrator.key"),
+        identifier: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator",
+    },
+    Person {
+        development: ("tls/developer.pem", "tls/developer.key"),
+        identifier: "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer",
+    },
+];
+
 impl Space {
     /// The space of the Plane `plane` (`authority`, `control`, `data`); `None` for another, which
     /// this release gives no identifier.
@@ -143,8 +176,10 @@ pub fn attested_identifier(config: &Config, space: &Space) -> Result<Option<Iden
     let configured = Attestation::stated(space.keys, |key| config.setting(key))
         .map_err(|error| format!("{error:#}"))?
         .is_some();
-    let provisioned =
-        config.autogenerate() && development_files(config.working_dir(), space).0.exists();
+    let provisioned = config.autogenerate()
+        && development_files(config.working_dir(), space.development)
+            .0
+            .exists();
     if configured || provisioned {
         own_identifier(config, space).map(Some)
     } else {
@@ -152,12 +187,13 @@ pub fn attested_identifier(config: &Config, space: &Space) -> Result<Option<Iden
     }
 }
 
-/// Where `space`'s development attestation is, below `working_dir`: the certificate and the key.
-pub fn development_files(working_dir: &Path, space: &Space) -> (PathBuf, PathBuf) {
-    (
-        working_dir.join(space.development.0),
-        working_dir.join(space.development.1),
-    )
+/// Where a development attestation is, below `working_dir`: the certificate and the key a
+/// space's or a person's `development` names.
+pub fn development_files(
+    working_dir: &Path,
+    (certificate, key): (&str, &str),
+) -> (PathBuf, PathBuf) {
+    (working_dir.join(certificate), working_dir.join(key))
 }
 
 /// The identifier the certificate at `path` names: its one URI SAN, in canonical form.
@@ -279,6 +315,37 @@ mod tests {
         let foreign = scratch("foreign");
         let path = certificate(&foreign, &["spiffe://acme.com/ns/billing"]);
         assert!(identifier_of(&path).is_err(), "a SPIFFE ID");
+    }
+
+    /// Each person of development is an identity of its tenant under the development Authority
+    /// Plane, in canonical form: the administrator's tenant `administration`, the developer's
+    /// `application`.
+    #[test]
+    fn the_development_people_are_identities_of_the_development_authority_plane() {
+        let authority_plane = AUTHORITY_PLANE
+            .development_identifier
+            .expect("the Authority Plane's development identifier");
+        let tenants: Vec<String> = DEVELOPMENT_PEOPLE
+            .iter()
+            .map(|person| {
+                let identifier = Identifier::parse(person.identifier).expect("canonical");
+                assert_eq!(identifier.to_string(), person.identifier);
+                assert_eq!(identifier.kind(), Kind::AuthorityPlane, "{identifier}");
+                assert_eq!(
+                    identifier.principal(),
+                    Some(permguard_core::identifier::Principal::Identity),
+                    "{identifier}"
+                );
+                assert!(
+                    person
+                        .identifier
+                        .starts_with(&format!("{authority_plane}/tenants/")),
+                    "{identifier}"
+                );
+                identifier.tenant().expect("a person's tenant").to_string()
+            })
+            .collect();
+        assert_eq!(tenants, ["administration", "application"]);
     }
 
     #[test]

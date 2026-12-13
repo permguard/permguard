@@ -16,10 +16,19 @@
 //!
 //! # What a missing identity means
 //!
-//! No extension at all, which is different from an empty one. A surface without mutual TLS never
-//! sees this type, and a surface with it can treat absence as "unauthenticated" without wondering
-//! whether it merely failed to parse — because a client whose certificate does not parse never
-//! completes the handshake in the first place.
+//! No extension at all, which is different from an empty one. A surface that asks no client
+//! certificate never sees this type, and a surface that asks one can treat absence as "no key
+//! proved" without wondering whether it merely failed to parse — because a client whose
+//! certificate does not parse never completes the handshake in the first place.
+//!
+//! # Which proof of a key the connection carries
+//!
+//! Every request also carries the connection's [`ListenerProfile`] (`req1-iam-community.md` Token
+//! profiles, Accept or refuse): `Attestation` when the handshake proved the key of a client
+//! certificate, `Tls` otherwise. The listener decides it, never the token: an `attestation`
+//! listener proves a key on every connection, a TLS listener on none, and the Authority Plane's own
+//! listener, which asks for a certificate without requiring one, on the connections that present
+//! one.
 
 use std::future::Future;
 use std::io;
@@ -34,6 +43,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::server::TlsStream;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
+use permguard_core::authz::ListenerProfile;
 use permguard_core::{ChannelBinding, PeerIdentity};
 
 /// The address of the client a request came from, on every request: what a per-source bound keys on
@@ -68,6 +78,7 @@ where
                 address,
                 identity: None,
                 binding: None,
+                profile: ListenerProfile::Tls,
             },
         )))
     }
@@ -77,15 +88,12 @@ where
 #[derive(Clone)]
 pub struct PeerAcceptor {
     inner: RustlsAcceptor,
-    /// The surface's record of the connections a client certificate authenticated, which a
-    /// reload verifies again (BUG-0101).
-    held: Arc<crate::held::Held>,
 }
 
 impl PeerAcceptor {
     /// Wraps the acceptor that does the handshake.
-    pub(crate) fn new(inner: RustlsAcceptor, held: Arc<crate::held::Held>) -> Self {
-        Self { inner, held }
+    pub(crate) fn new(inner: RustlsAcceptor) -> Self {
+        Self { inner }
     }
 }
 
@@ -100,7 +108,7 @@ where
     I: AsyncRead + AsyncWrite + crate::guard::PeerIp + Unpin + Send + 'static,
     S: Send + 'static,
 {
-    type Stream = crate::held::Revocable<TlsStream<I>>;
+    type Stream = TlsStream<I>;
     // The handshake's own acceptor wraps the service to hand every request what the TLS layer
     // knows of the connection (`axum-server` 0.9): the peer's identity is added around that.
     type Service = WithPeer<axum_server::tls::TlsService<S>>;
@@ -111,23 +119,12 @@ where
             .peer_ip()
             .map(|ip| Arc::new(PeerAddress(ip.to_canonical())));
         let handshake = self.inner.accept(stream, service);
-        let held = Arc::clone(&self.held);
 
         Box::pin(async move {
             let (stream, service) = handshake.await?;
-            // A connection a client certificate authenticated is held, so a revocation the next
-            // reload reads ends it (BUG-0101).
-            let holding = stream.get_ref().1.peer_certificates().map(|chain| {
-                held.hold(
-                    chain
-                        .iter()
-                        .map(|certificate| certificate.clone().into_owned())
-                        .collect(),
-                )
-            });
 
-            // `peer_certificates` is populated only when the verifier demanded one, so a surface
-            // without mutual TLS produces no identity and pays for no parsing.
+            // `peer_certificates` is populated only when the verifier asked for one and one was
+            // presented, so a surface that asks none produces no identity and pays for no parsing.
             let identity = stream.get_ref().1.peer_certificates().and_then(|chain| {
                 let first = <[CertificateDer<'_>]>::first(chain)?;
                 identity_of(first).map(|identity| {
@@ -144,14 +141,21 @@ where
             // Computed once, here, where the connection is: a request handler never sees the TLS
             // state, so the binding a peer session signs cannot come from anywhere else (WP-2.3).
             let binding = channel_binding(stream.get_ref().1).map(Arc::new);
+            // The handshake proved a client certificate's key, or proved none.
+            let profile = if identity.is_some() {
+                ListenerProfile::Attestation
+            } else {
+                ListenerProfile::Tls
+            };
 
             Ok((
-                crate::held::Revocable::new(stream, holding),
+                stream,
                 WithPeer {
                     inner: service,
                     address,
                     identity,
                     binding,
+                    profile,
                 },
             ))
         })
@@ -165,6 +169,7 @@ pub struct WithPeer<S> {
     address: Option<Arc<PeerAddress>>,
     identity: Option<Arc<PeerIdentity>>,
     binding: Option<Arc<ChannelBinding>>,
+    profile: ListenerProfile,
 }
 
 impl<S, B> tower_service::Service<http::Request<B>> for WithPeer<S>
@@ -189,6 +194,7 @@ where
         if let Some(binding) = &self.binding {
             request.extensions_mut().insert(Arc::clone(binding));
         }
+        request.extensions_mut().insert(self.profile);
 
         self.inner.call(request)
     }
@@ -214,9 +220,9 @@ pub fn identity_of(certificate: &CertificateDer<'_>) -> Option<PeerIdentity> {
         _ => None,
     };
 
-    // The URI names, in certificate order: what a mapper rule reads a principal from (WP-2.4).
-    // A SAN extension that does not parse yields no names, and the certificate still has its
-    // fingerprint and key: it is then a certificate no URI rule can match, which is the truth.
+    // The URI names, in certificate order: what an attestation names its workload by. A SAN
+    // extension that does not parse yields no names, and the certificate still has its
+    // fingerprint and key.
     let san_uris: Vec<String> = parsed
         .subject_alternative_name()
         .ok()
@@ -248,9 +254,9 @@ pub fn identity_of(certificate: &CertificateDer<'_>) -> Option<PeerIdentity> {
 
 /// Returns the SHA-256 of a certificate, lowercase hex — the value every other tool prints.
 ///
-/// One line, because the digest itself lives in [`crate::digest`]: an allowlist entry, a reload
-/// record and an audit chain all have to agree on what "the fingerprint of these bytes" is, and two
-/// implementations of it eventually do not.
+/// One line, because the digest itself lives in [`crate::digest`]: a reload record, a token's
+/// binding and an audit chain all have to agree on what "the fingerprint of these bytes" is, and
+/// two implementations of it eventually do not.
 pub fn fingerprint(certificate: &CertificateDer<'_>) -> String {
     crate::digest::digest(certificate.as_ref())
 }

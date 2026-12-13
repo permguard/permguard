@@ -772,9 +772,9 @@ mod document_tests {
         assert_eq!(
             document["listeners"],
             serde_json::json!([
-                {"name": "control-http-grpc", "class": "plane_public", "authentication": "none", "client_allow": false},
-                {"name": "data-http", "class": "plane_public", "authentication": "upstream_tls", "client_allow": false},
-                {"name": "telemetry", "class": "telemetry", "authentication": "none", "client_allow": false},
+                {"name": "control-http-grpc", "class": "plane_public", "authentication": "none"},
+                {"name": "data-http", "class": "plane_public", "authentication": "upstream_tls"},
+                {"name": "telemetry", "class": "telemetry", "authentication": "none"},
             ])
         );
         // Beside `custody.plaintext`, which `development` keeps its keys under.
@@ -787,7 +787,8 @@ mod document_tests {
     #[test]
     fn the_registry_says_whether_peer_sessions_are_served_and_why_not() {
         // WP-2.3: without a Host listener none are; a deployment behind a TLS-terminating proxy
-        // says `disabled`; a listener without a client CA cannot; a TLS 1.2 floor is a limit.
+        // says `disabled`; a listener that demands no certificate cannot; a TLS 1.2 floor is a
+        // limit.
         let peer_sessions = |pairs: &[(&str, &str)]| {
             let document: serde_json::Value =
                 serde_json::from_str(&document_of(&config_with(pairs))).expect("JSON");
@@ -795,7 +796,7 @@ mod document_tests {
         };
         use permguard_core::config::{
             SETTING_ADMIN_ADDR, SETTING_ADMIN_PEER_SESSIONS, SETTING_ADMIN_TLS_CERT,
-            SETTING_ADMIN_TLS_CLIENT_CA, SETTING_ADMIN_TLS_KEY, SETTING_ADMIN_TLS_MIN_VERSION,
+            SETTING_ADMIN_TLS_CLIENT_AUTH, SETTING_ADMIN_TLS_KEY, SETTING_ADMIN_TLS_MIN_VERSION,
         };
         let listener = [
             (SETTING_ADMIN_ADDR, "127.0.0.1:5444"),
@@ -804,7 +805,7 @@ mod document_tests {
         ];
         let mutual = [
             listener.as_slice(),
-            &[(SETTING_ADMIN_TLS_CLIENT_CA, "tls/ca.pem")],
+            &[(SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation")],
         ]
         .concat();
         assert_eq!(
@@ -814,7 +815,7 @@ mod document_tests {
         assert_eq!(
             peer_sessions(&listener),
             serde_json::json!({"served": false, "reason": "disabled"}),
-            "without a client CA the default is `disabled`"
+            "without `client_auth: attestation` the default is `disabled`"
         );
         assert_eq!(
             peer_sessions(
@@ -925,8 +926,8 @@ mod document_tests {
                 "tls/server.key",
             ),
             (
-                permguard_core::config::SETTING_ADMIN_TLS_CLIENT_CA,
-                "tls/ca.pem",
+                permguard_core::config::SETTING_ADMIN_TLS_CLIENT_AUTH,
+                "attestation",
             ),
             (permguard_core::config::SETTING_KEYS_ENABLED, "true"),
         ]);

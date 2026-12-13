@@ -153,9 +153,9 @@ controlPlane:
   # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the
-  # listener presents and whose `ca.crt` a presented client certificate is verified against. A
-  # client certificate is optional (`client_auth: optional`): operators and the drain controller
-  # present the Authority Plane's tokens, peer Hosts their membership's certificates.
+  # listener presents. Every caller proves its certificate's key (`client_auth: attestation`), with
+  # no authority named: operators and the drain controller act by the Authority Plane's tokens, peer
+  # Hosts by their membership's session.
   hostListener:
     enabled: false
     port: 5444
@@ -402,10 +402,9 @@ dataPlane:
   # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
   # Off by default, and shared by every group; a Host without it holds no membership, ships no
   # evidence and issues no drain receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose
-  # `tls.crt` and `tls.key` the listener presents and whose `ca.crt` a presented client certificate
-  # is verified against. A client certificate is optional (`client_auth: optional`): operators and
-  # the drain controller present the Authority Plane's tokens, peer Hosts their membership's
-  # certificates.
+  # `tls.crt` and `tls.key` the listener presents. Every caller proves its certificate's key
+  # (`client_auth: attestation`), with no authority named: operators and the drain controller act
+  # by the Authority Plane's tokens, peer Hosts by their membership's session.
   hostListener:
     enabled: false
     port: 5444
@@ -542,9 +541,9 @@ allInOne:
   # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the
-  # listener presents and whose `ca.crt` a presented client certificate is verified against. A
-  # client certificate is optional (`client_auth: optional`): operators and the drain controller
-  # present the Authority Plane's tokens, peer Hosts their membership's certificates.
+  # listener presents. Every caller proves its certificate's key (`client_auth: attestation`), with
+  # no authority named: operators and the drain controller act by the Authority Plane's tokens, peer
+  # Hosts by their membership's session.
   hostListener:
     enabled: false
     port: 5444
@@ -672,7 +671,6 @@ metrics:
       freshnessFor: 10m
     tls:
       certificateExpiryDays: 30
-      crlExpiryDays: 7
 
 logging:
   level: info

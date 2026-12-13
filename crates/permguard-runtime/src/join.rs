@@ -186,27 +186,27 @@ async fn join_one(
     }
 }
 
-/// What to change when the join failed on the two Hosts' trust of each other (BUG-0337): this
-/// Host checks the coordinator's certificate under its own `admin.tls.client_ca`, and the
-/// coordinator checks this Host's under its own; `None` for any other failure.
+/// What to change when the join failed on the two Hosts' certificates (BUG-0337): each proves its
+/// key with a certificate within its dates that allows its end of the connection, and neither names
+/// an authority (`req1-iam-community.md` Configure a listener); `None` for any other failure.
 fn trust_hint(detail: &str) -> Option<&'static str> {
     if detail.contains("invalid peer certificate") {
         return Some(
-            "this Host does not trust the authority that issued the coordinator's certificate: add \
-             it to this Host's admin.tls.client_ca, or its name is not the one the certificate \
-             names",
+            "the coordinator's certificate is past its dates or does not allow server \
+             authentication: it is renewed on the coordinator's Host",
         );
     }
     let refused_ours = [
         "received fatal alert: DecryptError",
         "received fatal alert: BadCertificate",
-        "received fatal alert: UnknownCA",
+        "received fatal alert: CertificateExpired",
+        "received fatal alert: UnsupportedCertificate",
         "received fatal alert: CertificateUnknown",
     ];
     if refused_ours.iter().any(|alert| detail.contains(alert)) {
         return Some(
-            "the coordinator does not trust the authority that issued this Host's certificate: \
-             add it to the coordinator's admin.tls.client_ca",
+            "the coordinator refused this Host's certificate: renew this Host's admin.tls.cert, \
+             within its dates and allowing client authentication",
         );
     }
     // The coordinator closed the session's connection under it, which is how a refused client
@@ -221,9 +221,10 @@ fn trust_hint(detail: &str) -> Option<&'static str> {
     ];
     if closed_under.iter().any(|closed| detail.contains(closed)) {
         return Some(
-            "the coordinator closed the connection during the join, as it does when it does not \
-             trust the authority that issued this Host's certificate: check the coordinator's \
-             admin.tls.client_ca",
+            "the coordinator closed the connection during the join, as it does when it refuses \
+             this Host's certificate: check that admin.tls.cert is within its dates and allows \
+             client authentication, and that the coordinator's listener is `client_auth: \
+             attestation`",
         );
     }
     None
@@ -233,21 +234,21 @@ fn trust_hint(detail: &str) -> Option<&'static str> {
 mod trust {
     use super::trust_hint;
 
-    /// BUG-0337: a join refused on the Hosts' trust of each other says which side and which
-    /// setting; any other failure says nothing more.
+    /// BUG-0337: a join refused on the Hosts' certificates says which side and what to renew; any
+    /// other failure says nothing more.
     #[test]
     fn a_trust_failure_names_the_side_and_the_setting() {
         assert!(
-            trust_hint("unavailable: invalid peer certificate: BadSignature")
-                .is_some_and(|hint| hint.contains("this Host's admin.tls.client_ca"))
+            trust_hint("unavailable: invalid peer certificate: Expired")
+                .is_some_and(|hint| hint.contains("the coordinator's certificate"))
         );
         assert!(
-            trust_hint("received fatal alert: DecryptError")
-                .is_some_and(|hint| hint.contains("the coordinator's admin.tls.client_ca"))
+            trust_hint("received fatal alert: CertificateExpired")
+                .is_some_and(|hint| hint.contains("this Host's admin.tls.cert"))
         );
         assert!(
             trust_hint("the peer channel never reconnects")
-                .is_some_and(|hint| hint.contains("the coordinator's admin.tls.client_ca"))
+                .is_some_and(|hint| hint.contains("client_auth: attestation"))
         );
         // The detail the I-49 retest logged with no hint.
         assert!(
@@ -256,7 +257,7 @@ mod trust {
                  canceled\", source: tonic::transport::Error(Transport, hyper::Error(Canceled, \
                  \"connection closed\"))"
             )
-            .is_some_and(|hint| hint.contains("the coordinator's admin.tls.client_ca"))
+            .is_some_and(|hint| hint.contains("admin.tls.cert"))
         );
         assert_eq!(trust_hint("connection refused"), None);
     }

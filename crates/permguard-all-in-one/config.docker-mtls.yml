@@ -65,9 +65,9 @@ host:
 
 # The Host listener (WP-2.5): `/host/v1` and `permguard.host.v1` on one port, over TLS, where the
 # key rings, the memberships and the lifecycle are administered. Every route decides by the
-# caller's access token; peer Hosts and the bootstrap principal present a certificate the client
-# CA verifies, and `client_auth: optional` lets an operator in with a token alone. A loopback bind
-# in development may serve plain TLS; anywhere else a client CA is required.
+# caller's access token; peer Hosts and the recovery principal prove a certificate's key on a
+# listener with `client_auth: attestation`, which checks no authority. A loopback bind in
+# development may serve plain TLS; anywhere else `client_auth: attestation` is required.
 admin:
   addr: 0.0.0.0:5444
   # Where the listener is reached from outside the container, when something names it to a
@@ -77,9 +77,7 @@ admin:
   tls:
     cert: tls/server.pem
     key: tls/server.key
-    client_ca: tls/ca.pem
-    client_auth: optional
-    crl: tls/ca.crl
+    client_auth: attestation
 
 runtime:
   planes:
@@ -123,22 +121,20 @@ controlPlane:
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
     grpc:
       enabled: true
       addr: 0.0.0.0:6443
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        # Of everybody tls/ca.pem signs, this endpoint answers exactly one: the client certificate
-        # the runtime generated beside it. Authentication is the handshake; this is authorisation.
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
 
   # Reclaiming what nothing references, on a cadence a demo can watch.
   storage:
@@ -181,22 +177,20 @@ dataPlane:
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
     grpc:
       enabled: true
       addr: 0.0.0.0:7443
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        # Of everybody tls/ca.pem signs, this endpoint answers exactly one: the client certificate
-        # the runtime generated beside it. Authentication is the handshake; this is authorisation.
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
 
   # Mirroring, in one process and over TLS. The control plane in this very binary is where the
   # ledgers are; this data plane keeps its own verified copy of them, reaching it the way any client

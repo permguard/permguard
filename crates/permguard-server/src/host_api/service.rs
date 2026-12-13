@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host listener as a [`Service`]: binds `admin.addr` over `admin.tls`, gated by
-//! `admin.allow`, and serves both transports of the Host API on it. It starts and stops with
+//! The Host listener as a [`Service`]: binds `admin.addr` over `admin.tls` and serves both
+//! transports of the Host API on it. It starts and stops with
 //! the Host's other services and is listed by the lifecycle like them.
 
 use std::sync::Mutex;
@@ -70,17 +70,15 @@ impl Service for HostApiService {
                      administrative travels in the clear"
                 );
             };
-            // Peer Hosts and the bootstrap principal are verified against the client CA; an
-            // operator acting by an access token needs no certificate (`client_auth: optional`).
+            // Peer Hosts and the recovery principal prove their certificate's key on every
+            // connection (`client_auth: attestation`); only a loopback bind in development serves
+            // plain TLS.
             if !tls.is_mutual() && !context.config().admin_plain_tls_allowed() {
                 bail!(
-                    "the Host listener at {configured} names no client CA and is not a loopback \
-                     bind in development: set `admin.tls.client_ca`"
+                    "the Host listener at {configured} demands no client certificate and is not a \
+                     loopback bind in development: set `admin.tls.client_auth: attestation`"
                 );
             }
-            let tls = tls.with_allow(context.config().admin_allow().to_vec());
-            // `admin.allow` names a certificate every request shows: an optional one contradicts it.
-            permguard_core::config::check_client_auth(&tls, "admin.tls.client_auth")?;
             // Every closed route, as the contract states it, is asked only by a caller with
             // standing under it, before the route reads anything.
             let admission = api.authorization();
@@ -117,7 +115,6 @@ impl Service for HostApiService {
                 component = COMPONENT,
                 address = %bound,
                 mutual_tls = tls.is_mutual(),
-                allow = tls.allow().len(),
                 "listening"
             );
 

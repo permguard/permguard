@@ -32,7 +32,7 @@ use permguard_client::v1::control_plane_server::{ControlPlane, ControlPlaneServe
 use permguard_client::v1::decision_log_server::{DecisionLog, DecisionLogServer};
 use permguard_client::v1::event_log_server::{EventLog, EventLogServer};
 use permguard_client::v1::zone_catalog_server::{ZoneCatalog, ZoneCatalogServer};
-use permguard_core::TlsSettings;
+use permguard_core::{ClientAuth, TlsSettings};
 use serde_json::Value;
 use tonic::{Request, Response, Status};
 
@@ -60,12 +60,9 @@ struct Pki {
     /// An operator's client certificate the same authority signed, and its key's PEM.
     client_certificate: PathBuf,
     client_key_pem: String,
-    /// A revocation list naming the operator's certificate.
-    revoking_client: PathBuf,
+    /// The operator's certificate past its dates, for the same key.
+    expired_client: PathBuf,
 }
-
-/// The serial of the operator's certificate, which `revoking_client` names.
-const CLIENT_SERIAL: u64 = 4242;
 
 fn pki(dir: &Path) -> Pki {
     let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
@@ -81,34 +78,23 @@ fn pki(dir: &Path) -> Pki {
         std::fs::write(&path, text).expect("written");
         path
     };
-    let mut client =
-        rcgen::CertificateParams::new(vec!["operator".to_owned()]).expect("parameters");
-    client.serial_number = Some(rcgen::SerialNumber::from(CLIENT_SERIAL));
+    let client = rcgen::CertificateParams::new(vec!["operator".to_owned()]).expect("parameters");
     let client_key = rcgen::KeyPair::generate().expect("a key");
     let client_signed = client.signed_by(&client_key, &issuer).expect("signed");
-    // The authority's list, revoking the operator's certificate (BUG-0050).
-    let revoked = rcgen::CertificateRevocationListParams {
-        this_update: rcgen::date_time_ymd(2020, 1, 1),
-        next_update: rcgen::date_time_ymd(2099, 1, 1),
-        crl_number: rcgen::SerialNumber::from(1_u64),
-        issuing_distribution_point: None,
-        revoked_certs: vec![rcgen::RevokedCertParams {
-            serial_number: rcgen::SerialNumber::from(CLIENT_SERIAL),
-            revocation_time: rcgen::date_time_ymd(2020, 6, 1),
-            reason_code: Some(rcgen::RevocationReason::KeyCompromise),
-            invalidity_date: None,
-        }],
-        key_identifier_method: rcgen::KeyIdMethod::Sha256,
-    }
-    .signed_by(&issuer)
-    .expect("the authority signs the list");
+    // The same operator's certificate, past its dates: what an `attestation` listener refuses at
+    // the handshake (BUG-0050).
+    let mut expired =
+        rcgen::CertificateParams::new(vec!["operator".to_owned()]).expect("parameters");
+    expired.not_before = rcgen::date_time_ymd(2020, 1, 1);
+    expired.not_after = rcgen::date_time_ymd(2021, 1, 1);
+    let expired = expired.signed_by(&client_key, &issuer).expect("signed");
     Pki {
         authority: write("ca.pem", &authority.pem()),
         certificate: write("server.pem", &signed.pem()),
         key: write("server.key", &server_key.serialize_pem()),
         client_certificate: write("client.pem", &client_signed.pem()),
         client_key_pem: client_key.serialize_pem(),
-        revoking_client: write("revoked.crl", &revoked.pem().expect("the list as PEM")),
+        expired_client: write("expired.pem", &expired.pem()),
     }
 }
 
@@ -1642,7 +1628,6 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
             permguard_core::ListenerClass::Host,
             Some(&TlsSettings::new("c", "k")),
             false,
-            false,
         )],
         audit: None,
         memberships: None,
@@ -2067,7 +2052,7 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
     let seen = Seen::default();
     let address = serve_with(
         rest().merge(grpc()),
-        TlsSettings::new(&pki.certificate, &pki.key).with_client_ca(&pki.authority),
+        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Attestation),
         Arc::clone(&seen),
         Arc::new(Bearers),
     );
@@ -2349,15 +2334,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
     .unwrap();
     let mutual = serve_with(
         rest().merge(grpc()),
-        TlsSettings::new(&pki.certificate, &pki.key).with_client_ca(&pki.authority),
-        Seen::default(),
-        Arc::new(Bearers),
-    );
-    let revoking = serve_with(
-        rest().merge(grpc()),
-        TlsSettings::new(&pki.certificate, &pki.key)
-            .with_client_ca(&pki.authority)
-            .with_crl(&pki.revoking_client),
+        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Attestation),
         Seen::default(),
         Arc::new(Bearers),
     );
@@ -2391,6 +2368,15 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         "--tls-key-file",
         key,
     ];
+    let expired = pki.expired_client.to_str().unwrap();
+    let expired = [
+        "--tls-ca-file",
+        ca,
+        "--tls-cert-file",
+        expired,
+        "--tls-key-file",
+        key,
+    ];
     let workspace = dir.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let init = cli(&dir, &["-w", workspace.to_str().unwrap(), "init"]);
@@ -2411,14 +2397,14 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
             64,
         ),
         (
-            format!("https://localhost:{}", revoking.port()),
-            &identity,
+            format!("https://localhost:{}", mutual.port()),
+            &expired,
             "tls_handshake_failed",
             64,
         ),
         (
-            format!("grpcs://localhost:{}", revoking.port()),
-            &identity,
+            format!("grpcs://localhost:{}", mutual.port()),
+            &expired,
             "tls_handshake_failed",
             64,
         ),

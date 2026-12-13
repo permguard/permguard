@@ -23,7 +23,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use permguard_core::{TlsSettings, TlsVersion};
+use permguard_core::authz::ListenerProfile;
+use permguard_core::tls::ClientTrust;
+use permguard_core::{ClientAuth, TlsSettings, TlsVersion};
 use permguard_transport::{Surface, load_certificates, load_key, server_config};
 
 /// A little certificate authority, and the certificates it signed.
@@ -166,7 +168,7 @@ fn test_material_that_is_not_a_certificate_is_reported_as_such() {
     let certificate = pki.write("garbage.pem", "not a certificate at all\n");
     let key = pki.write("garbage.key", "not a key either\n");
 
-    let error = server_config(&TlsSettings::new(&certificate, &key))
+    let error = server_config(&TlsSettings::new(&certificate, &key), None)
         .expect_err("neither file is what it claims");
 
     assert!(format!("{error:#}").contains("garbage.pem"));
@@ -178,11 +180,13 @@ fn test_the_protocol_floor_is_what_the_settings_asked_for() {
     let (certificate, key) = self_signed(&pki, "server");
 
     // Both build; what differs is what a 1.2 client will be allowed to negotiate.
-    let modern =
-        server_config(&TlsSettings::new(&certificate, &key)).expect("the modern floor builds");
-    let permissive =
-        server_config(&TlsSettings::new(&certificate, &key).with_min_version(TlsVersion::V1_2))
-            .expect("the permissive floor builds");
+    let modern = server_config(&TlsSettings::new(&certificate, &key), None)
+        .expect("the modern floor builds");
+    let permissive = server_config(
+        &TlsSettings::new(&certificate, &key).with_min_version(TlsVersion::V1_2),
+        None,
+    )
+    .expect("the permissive floor builds");
 
     assert!(
         !modern.alpn_protocols.is_empty(),
@@ -197,7 +201,6 @@ fn test_the_listener_serves_with_the_pinned_policy() {
     // names, never what the provider would offer by default.
     let pki = Pki::new("policy");
     let (certificate, key) = self_signed(&pki, "server");
-    let authority = pki.write("ca.pem", &pki.authority.pem());
     let pinned: Vec<String> = permguard_transport::CIPHER_SUITES
         .iter()
         .map(|suite| format!("{:?}", suite.suite()))
@@ -205,9 +208,9 @@ fn test_the_listener_serves_with_the_pinned_policy() {
     for settings in [
         TlsSettings::new(&certificate, &key),
         TlsSettings::new(&certificate, &key).with_min_version(TlsVersion::V1_2),
-        TlsSettings::new(&certificate, &key).with_client_ca(&authority),
+        TlsSettings::new(&certificate, &key).with_client_auth(ClientAuth::Attestation),
     ] {
-        let config = server_config(&settings).expect("it builds");
+        let config = server_config(&settings, None).expect("it builds");
         let served: Vec<String> = config
             .crypto_provider()
             .cipher_suites
@@ -263,14 +266,73 @@ fn roots_of(certificate: &Path) -> RootCertStore {
     roots
 }
 
+/// The router that answers the proof of a key its request carries: the listener profile, and the
+/// fingerprint of the certificate whose key the handshake proved, or `none`.
+fn profile_router() -> Router {
+    Router::new().route(
+        "/",
+        get(
+            |axum::Extension(profile): axum::Extension<ListenerProfile>,
+             peer: Option<axum::Extension<Arc<permguard_core::PeerIdentity>>>| async move {
+                format!(
+                    "profile={profile:?} peer={}",
+                    peer.map_or_else(|| "none".to_owned(), |peer| peer.fingerprint().to_owned())
+                )
+            },
+        ),
+    )
+}
+
+/// The authentication boundary of a listener, recording what each request presented to it: the
+/// profile the transport attached and the identifiers the listener answers as.
+#[derive(Default)]
+struct Recording(std::sync::Mutex<Vec<(ListenerProfile, Vec<String>)>>);
+
+impl permguard_core::authz::Authenticator for Recording {
+    fn authenticate(
+        &self,
+        presented: &permguard_core::authz::Presented<'_>,
+    ) -> Result<permguard_core::authz::Actor, permguard_core::api::AccessDenial> {
+        self.0.lock().expect("the record").push((
+            presented.profile,
+            presented
+                .audiences
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        ));
+        Ok(permguard_core::authz::Actor::Anonymous)
+    }
+}
+
+/// A client that trusts `roots` and presents `identity`, its certificate and key, when given.
+fn client(roots: RootCertStore, identity: Option<(&Path, &Path)>) -> rustls::ClientConfig {
+    let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
+    match identity {
+        Some((certificate, key)) => builder
+            .with_client_auth_cert(
+                load_certificates(certificate).expect("the client certificate reads"),
+                load_key(key).expect("the client key reads"),
+            )
+            .expect("the client identity builds"),
+        None => builder.with_no_client_auth(),
+    }
+}
+
+/// `req1-iam-community.md` Configure a listener, Where the checks run: an `attestation` listener
+/// requires a client certificate and proves its key with no authority, so a certificate nobody
+/// registered is served and one no client presents never reaches the application; a certificate
+/// past its dates is refused at the handshake.
 #[tokio::test]
-async fn test_mutual_tls_turns_away_a_client_with_no_certificate() {
-    let pki = Pki::new("mtls");
+async fn test_an_attestation_listener_requires_a_certificate_and_names_no_authority() {
+    let pki = Pki::new("attestation");
     let authority = pki.authority_pem();
     let (server_cert, server_key) = pki.issue("server", "localhost");
-    let (client_cert, client_key) = pki.issue("client", "a-client");
+    // A certificate no authority of this listener knows: self-signed.
+    let (client_cert, client_key) = self_signed(&pki, "client");
 
-    let settings = TlsSettings::new(&server_cert, &server_key).with_client_ca(&authority);
+    let settings =
+        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Attestation);
     assert!(settings.is_mutual());
 
     let surface = Surface::listener("test", "127.0.0.1:0", router())
@@ -281,33 +343,194 @@ async fn test_mutual_tls_turns_away_a_client_with_no_certificate() {
     let address = surface.address();
 
     // Without a certificate the connection never becomes a request: the server ends the
-    // handshake, and the application is never reached at all.
-    let anonymous = rustls::ClientConfig::builder()
-        .with_root_certificates(roots_of(&authority))
-        .with_no_client_auth();
-    let refused = speak_tls(address, anonymous).await;
+    // handshake, and the application is never reached at all. An access key's holder has none.
+    let refused = speak_tls(address, client(roots_of(&authority), None)).await;
     assert!(
         refused.is_err(),
         "a client with no certificate was served: {refused:?}"
     );
 
-    // With one the authority signed, the same request is answered.
-    let identified = rustls::ClientConfig::builder()
-        .with_root_certificates(roots_of(&authority))
-        .with_client_auth_cert(
-            load_certificates(&client_cert).expect("the client certificate reads"),
-            load_key(&client_key).expect("the client key reads"),
-        )
-        .expect("the client identity builds");
-    let said = speak_tls(address, identified)
-        .await
-        .expect("an identified client is served");
+    // Any certificate whose key the client proves is served: no authority is consulted here.
+    let said = speak_tls(
+        address,
+        client(roots_of(&authority), Some((&client_cert, &client_key))),
+    )
+    .await
+    .expect("a client proving its key is served");
     assert!(said.contains("served"), "{said}");
+
+    // A certificate past its dates proves nothing current.
+    let mut params =
+        rcgen::CertificateParams::new(vec!["expired".to_owned()]).expect("parameters build");
+    params.not_before = rcgen::date_time_ymd(2001, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2002, 1, 1);
+    let expired_key = rcgen::KeyPair::generate().expect("a key");
+    let expired = params.self_signed(&expired_key).expect("signed");
+    let expired = (
+        pki.write("expired.pem", &expired.pem()),
+        pki.write("expired.key", &expired_key.serialize_pem()),
+    );
+    let refused = speak_tls(
+        address,
+        client(roots_of(&authority), Some((&expired.0, &expired.1))),
+    )
+    .await;
+    assert!(refused.is_err(), "an expired certificate was served");
 
     surface
         .stop(Duration::from_secs(5))
         .await
         .expect("the listener stops");
+}
+
+/// SEC-017 (the transport's part, `req1-iam-community.md` Token profiles, Accept or refuse): every
+/// request carries the profile of its connection, decided by the listener and never by a token:
+/// `Attestation` on an `attestation` listener, whose connections all prove a certificate's key, and
+/// `Tls` on a TLS listener, which asks for none, whatever certificate a client holds. A token's
+/// `cnf` is checked against it: the authentication boundary, inside the connection's layer, is
+/// handed that profile with the identifiers the listener answers as.
+#[tokio::test]
+async fn sec_017_every_request_carries_the_profile_of_the_listener_it_arrived_on() {
+    const SERVING: &str = "permguard://localhost/global/local/control-plane/local";
+    let pki = Pki::new("profiles");
+    let authority = pki.authority_pem();
+    let (server_cert, server_key) = pki.issue("server", "localhost");
+    let (client_cert, client_key) = pki.issue("client", "a-client");
+    let fingerprint = permguard_transport::fingerprint(
+        &load_certificates(&client_cert).expect("the client certificate reads")[0],
+    );
+
+    for (client_auth, expected) in [
+        (ClientAuth::None, "profile=Tls peer=none".to_owned()),
+        (
+            ClientAuth::Attestation,
+            format!("profile=Attestation peer={fingerprint}"),
+        ),
+    ] {
+        let settings = TlsSettings::new(&server_cert, &server_key).with_client_auth(client_auth);
+        let recording = Arc::new(Recording::default());
+        let surface = Surface::listener("test", "127.0.0.1:0", profile_router())
+            .tls(Some(&settings))
+            .authenticator(Some(Arc::clone(&recording) as _))
+            .serving(vec![
+                permguard_core::identifier::Identifier::parse(SERVING).expect("an identifier"),
+            ])
+            .start()
+            .await
+            .expect("the listener binds");
+        // The same client, holding a certificate, on both listeners.
+        let said = speak_tls(
+            surface.address(),
+            client(roots_of(&authority), Some((&client_cert, &client_key))),
+        )
+        .await
+        .expect("served");
+        assert!(said.ends_with(&expected), "{client_auth:?}: {said}");
+        let profile = match client_auth {
+            ClientAuth::None => ListenerProfile::Tls,
+            ClientAuth::Attestation => ListenerProfile::Attestation,
+        };
+        assert_eq!(
+            *recording.0.lock().expect("the record"),
+            vec![(profile, vec![SERVING.to_owned()])],
+            "{client_auth:?}: what the authentication boundary was handed"
+        );
+        surface
+            .stop(Duration::from_secs(5))
+            .await
+            .expect("the listener stops");
+    }
+
+    // The clear carries the TLS profile: no key was proved.
+    let surface = Surface::listener("test", "127.0.0.1:0", profile_router())
+        .start()
+        .await
+        .expect("the listener binds");
+    let mut stream = TcpStream::connect(surface.address())
+        .await
+        .expect("connects");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("written");
+    let mut said = Vec::new();
+    stream.read_to_end(&mut said).await.expect("read");
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.ends_with("profile=Tls peer=none"), "{said}");
+    surface
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the listener stops");
+}
+
+/// Completes a handshake and one request with `config`, answering how the handshake went.
+async fn handshake_kind(
+    address: SocketAddr,
+    config: Arc<rustls::ClientConfig>,
+) -> rustls::HandshakeKind {
+    let connector = TlsConnector::from(config);
+    let stream = TcpStream::connect(address).await.expect("connects");
+    let name = ServerName::try_from("localhost").expect("a name");
+    let mut stream = connector.connect(name, stream).await.expect("handshake");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("written");
+    // Read to the end, so the session tickets a server sends after the handshake are taken.
+    let mut said = Vec::new();
+    stream.read_to_end(&mut said).await.expect("read");
+    stream
+        .get_ref()
+        .1
+        .handshake_kind()
+        .expect("the handshake completed")
+}
+
+/// `req1-iam-community.md` Configure a listener: an `attestation` listener resumes no TLS session
+/// and takes no early data, so every connection proves the key in a full handshake; the same client
+/// resumes on a TLS listener, which shows it would have here.
+#[tokio::test]
+async fn test_an_attestation_listener_resumes_no_session_and_takes_no_early_data() {
+    let pki = Pki::new("resumption");
+    let authority = pki.authority_pem();
+    let (server_cert, server_key) = pki.issue("server", "localhost");
+    let (client_cert, client_key) = pki.issue("client", "a-client");
+
+    let attestation =
+        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Attestation);
+    let built = server_config(&attestation, None).expect("it builds");
+    assert_eq!(built.max_early_data_size, 0, "no early data");
+    assert_eq!(built.send_tls13_tickets, 0, "no ticket");
+
+    for (settings, resumes) in [
+        (TlsSettings::new(&server_cert, &server_key), true),
+        (attestation, false),
+    ] {
+        let surface = Surface::listener("test", "127.0.0.1:0", router())
+            .tls(Some(&settings))
+            .start()
+            .await
+            .expect("the listener binds");
+        let config = Arc::new(client(
+            roots_of(&authority),
+            Some((&client_cert, &client_key)),
+        ));
+        assert_eq!(
+            handshake_kind(surface.address(), Arc::clone(&config)).await,
+            rustls::HandshakeKind::Full
+        );
+        let second = handshake_kind(surface.address(), config).await;
+        assert_eq!(
+            second == rustls::HandshakeKind::Resumed,
+            resumes,
+            "{:?}: {second:?}",
+            settings.client_auth()
+        );
+        surface
+            .stop(Duration::from_secs(5))
+            .await
+            .expect("the listener stops");
+    }
 }
 
 #[tokio::test]
@@ -462,65 +685,90 @@ async fn test_a_tls_request_carries_the_address_it_came_from() {
         .expect("the listener stops");
 }
 
-/// WP-8.1: with `client_auth: optional`, a client without a certificate is served, and its
-/// requests carry no peer identity; one that presents a certificate the authority signed carries
-/// it, as under mutual TLS.
+/// A trust that holds one certificate, and can be told to hold another: what the Authority Plane
+/// swaps on each change of its authorities.
+#[derive(Default)]
+struct Swapped(std::sync::Mutex<Vec<Vec<u8>>>);
+
+impl ClientTrust for Swapped {
+    fn verify(&self, chain: &[Vec<u8>], _now: u64) -> Result<(), String> {
+        let held = self.0.lock().map_err(|_| "poisoned".to_owned())?;
+        if chain.first().is_some_and(|leaf| held.contains(leaf)) {
+            Ok(())
+        } else {
+            Err("no authority holds it".to_owned())
+        }
+    }
+}
+
+/// `req1-iam-community.md` Who can use mTLS, The listener follows: the Authority Plane's own
+/// listener asks for a client certificate without requiring it, so a client without one is
+/// admitted at the handshake and, holding no token, refused at the boundary; one presented is
+/// verified against the trust as it stands at each handshake, and a change of that trust reaches
+/// the next connection without dropping the one open.
 #[tokio::test]
-async fn test_an_optional_client_certificate_is_verified_when_presented_and_not_demanded() {
-    let pki = Pki::new("optional");
+async fn test_the_authority_listener_asks_a_certificate_and_follows_its_trust() {
+    let pki = Pki::new("trusted");
     let authority = pki.authority_pem();
     let (server_cert, server_key) = pki.issue("server", "localhost");
     let (client_cert, client_key) = pki.issue("client", "a-client");
-    let settings = TlsSettings::new(&server_cert, &server_key)
-        .with_client_ca(&authority)
-        .with_client_auth(permguard_core::ClientAuth::Optional);
-    let router = Router::new().route(
-        "/",
-        get(
-            |peer: Option<axum::Extension<Arc<permguard_core::PeerIdentity>>>| async move {
-                peer.map_or_else(
-                    || "peer=none".to_owned(),
-                    |peer| format!("peer={}", peer.label()),
-                )
-            },
-        ),
-    );
-    let surface = Surface::listener("test", "127.0.0.1:0", router)
+    let client_der = load_certificates(&client_cert).expect("the client certificate reads")[0]
+        .as_ref()
+        .to_vec();
+    let settings = TlsSettings::new(&server_cert, &server_key);
+    let trust = Arc::new(Swapped::default());
+    let surface = Surface::listener("test", "127.0.0.1:0", profile_router())
         .tls(Some(&settings))
+        .client_trust(Some(Arc::clone(&trust) as Arc<dyn ClientTrust>))
         .start()
         .await
         .expect("the listener binds");
     let address = surface.address();
 
-    let anonymous = rustls::ClientConfig::builder()
-        .with_root_certificates(roots_of(&authority))
-        .with_no_client_auth();
     // Admitted at the handshake, and refused at the boundary: a connection without a
     // certificate is there for a bearer token to authenticate it, and nobody is served as
     // anonymous (BUG-0263).
-    let said = speak_tls(address, anonymous)
+    let said = speak_tls(address, client(roots_of(&authority), None))
         .await
         .expect("a client without a certificate is admitted at the handshake");
     assert!(said.starts_with("HTTP/1.1 401"), "{said}");
-    assert!(
-        said.contains("www-authenticate: Mutual-TLS")
-            && said.contains("www-authenticate: Bearer realm=\"permguard\"\r\n"),
-        "{said}"
-    );
 
-    let identified = rustls::ClientConfig::builder()
-        .with_root_certificates(roots_of(&authority))
-        .with_client_auth_cert(
-            load_certificates(&client_cert).expect("the client certificate reads"),
-            load_key(&client_key).expect("the client key reads"),
+    // A certificate the trust does not hold ends the handshake.
+    let refused = speak_tls(
+        address,
+        client(roots_of(&authority), Some((&client_cert, &client_key))),
+    )
+    .await;
+    assert!(refused.is_err(), "an untrusted certificate was served");
+
+    // A connection open across the change keeps serving; the next one is verified against the
+    // trust now in force and carries the proved key.
+    let open = TlsConnector::from(Arc::new(client(roots_of(&authority), None)))
+        .connect(
+            ServerName::try_from("localhost").expect("a name"),
+            TcpStream::connect(address).await.expect("connects"),
         )
-        .expect("the client identity builds");
-    let said = speak_tls(address, identified)
         .await
-        .expect("an identified client is served");
+        .expect("the open connection's handshake");
+    trust.0.lock().expect("held").push(client_der);
+    let said = speak_tls(
+        address,
+        client(roots_of(&authority), Some((&client_cert, &client_key))),
+    )
+    .await
+    .expect("a trusted certificate is served");
+    assert!(said.contains("profile=Attestation peer="), "{said}");
+    let mut open = open;
+    open.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("the open connection still writes");
+    let mut said = Vec::new();
+    open.read_to_end(&mut said)
+        .await
+        .expect("the open connection still reads");
     assert!(
-        said.contains("peer=") && !said.contains("peer=none"),
-        "the presented certificate's identity reaches the request: {said}"
+        String::from_utf8_lossy(&said).starts_with("HTTP/1.1 401"),
+        "answered on the connection opened before the change"
     );
 
     surface

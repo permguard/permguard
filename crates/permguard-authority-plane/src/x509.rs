@@ -552,6 +552,38 @@ pub(crate) mod testing {
             self.certificate.der().to_vec()
         }
 
+        /// A CRL of this CA revoking `revoked`, each a certificate it signed, as DER, in PEM.
+        pub fn crl_pem(&self, revoked: &[&[u8]]) -> String {
+            use x509_parser::prelude::FromDer as _;
+            let revoked_certs = revoked
+                .iter()
+                .map(|der| {
+                    let (_, certificate) = x509_parser::certificate::X509Certificate::from_der(der)
+                        .expect("a certificate");
+                    rcgen::RevokedCertParams {
+                        serial_number: rcgen::SerialNumber::from_slice(certificate.raw_serial()),
+                        revocation_time: rcgen::date_time_ymd(2020, 1, 1),
+                        reason_code: None,
+                        invalidity_date: None,
+                    }
+                })
+                .collect();
+            let params = rcgen::CertificateRevocationListParams {
+                this_update: rcgen::date_time_ymd(2020, 1, 1),
+                next_update: rcgen::date_time_ymd(9999, 1, 1),
+                crl_number: rcgen::SerialNumber::from(1_u64),
+                issuing_distribution_point: None,
+                revoked_certs,
+                key_identifier_method: rcgen::KeyIdMethod::Sha256,
+            };
+            let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
+            params
+                .signed_by(&issuer)
+                .expect("signed")
+                .pem()
+                .expect("PEM")
+        }
+
         /// An attestation for `uri`, signed by this CA, valid from `not_before` for `days`.
         pub fn attest(&self, uri: &str) -> (Vec<u8>, rcgen::KeyPair) {
             let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");

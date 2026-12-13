@@ -345,12 +345,14 @@ async fn handshake(
 }
 
 /// The client a member reaches its coordinators with (WP-4.1, owner decision of 2026-10-09): the
-/// Host listener's own certificate and key as its client identity, the listener's `client_ca` as
-/// the anchors a coordinator's certificate is verified against, and TLS 1.3 only, since the
-/// session signs the connection's exporter. With the listener's `crl`, a coordinator whose
-/// certificate the list names is refused, the list's own expiry enforced as the listener does
-/// (WP-2.11, owner decision of 2026-10-10). The configuration is built again for every
-/// connection, so a renewed certificate or a new list reaches the next session without a restart.
+/// Host listener's own certificate and key as its client identity, proving its key on the
+/// coordinator's `attestation` listener, and TLS 1.3 only, since the session signs the
+/// connection's exporter. The coordinator's certificate proves its key and is within its dates,
+/// with no authority (`req1-iam-community.md` Configure a listener): who answers is proved by the
+/// peer session itself, which pins the coordinator's Host identity and signs this connection's
+/// exporter (RFC 9266), so no relay and no other Host completes it. The configuration is built
+/// again for every connection, so a renewed certificate reaches the next session without a
+/// restart.
 #[derive(Debug, Clone)]
 pub struct PeerClient {
     settings: permguard_core::TlsSettings,
@@ -360,42 +362,11 @@ impl PeerClient {
     /// The configuration of the next connection, read from the material as it is now.
     pub fn config(&self) -> anyhow::Result<Arc<rustls::ClientConfig>> {
         let settings = &self.settings;
-        let client_ca = settings
-            .client_ca()
-            .ok_or_else(|| anyhow::anyhow!("the peer client has no client CA"))?;
-        let mut roots = rustls::RootCertStore::empty();
-        let authorities = permguard_tls::load_certificates(client_ca)?;
-        for certificate in authorities.iter().cloned() {
-            roots.add(certificate).map_err(|error| {
-                anyhow::anyhow!(
-                    "adding {} to the peer anchors: {error}",
-                    client_ca.display()
-                )
-            })?;
-        }
-        let mut verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-            Arc::new(roots),
-            permguard_tls::provider(),
-        );
-        if let Some(crl) = settings.crl() {
-            // The coordinator's own certificate, as the listener checks its clients: the
-            // authority above it is trusted by configuration, and a list past its `nextUpdate`
-            // refuses rather than vouches.
-            verifier = verifier
-                .with_crls(permguard_tls::load_revocations_signed_by(
-                    crl,
-                    &authorities,
-                )?)
-                .only_check_end_entity_revocation()
-                .enforce_revocation_expiration();
-        }
-        let verifier = verifier
-            .build()
-            .map_err(|error| anyhow::anyhow!("the peer client's verifier: {error}"))?;
         let config = rustls::ClientConfig::builder_with_provider(permguard_tls::provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|error| anyhow::anyhow!("the TLS versions of the peer client: {error}"))?
-            .with_webpki_verifier(verifier)
+            .dangerous()
+            .with_custom_certificate_verifier(permguard_tls::AttestationServer::new())
             .with_client_auth_cert(
                 permguard_tls::load_certificates(settings.certificate())?,
                 permguard_tls::load_key(settings.key())?,
@@ -424,14 +395,15 @@ impl PeerClient {
 }
 
 /// The peer client of the Host listener's `settings`, its material read once here so a mistake
-/// stops the start. `None` without a client CA: a join is then `peer_client_unconfigured`.
+/// stops the start. `None` on a listener that demands no client certificate, `client_auth:
+/// attestation`: a join is then `peer_client_unconfigured`.
 pub fn member_client(
     settings: Option<&permguard_core::TlsSettings>,
 ) -> anyhow::Result<Option<PeerClient>> {
     let Some(settings) = settings else {
         return Ok(None);
     };
-    if settings.client_ca().is_none() {
+    if !settings.is_mutual() {
         return Ok(None);
     }
     let client = PeerClient {
@@ -903,9 +875,9 @@ async fn endpoint(address: &str) -> Result<(Vec<SocketAddr>, ServerName<'static>
 
 /// How a Host reaches its coordinators under `settings`, the Host listener's TLS block,
 /// initiating with `context`, at the endpoints `coordinators` names besides their memberships'
-/// address (WP-28.7): what a composition hands the membership side. `None` without a
-/// client CA, and a join is then `peer_client_unconfigured`; material that cannot be read stops
-/// the start.
+/// address (WP-28.7): what a composition hands the membership side. `None` on a listener that
+/// demands no client certificate, and a join is then `peer_client_unconfigured`; material that
+/// cannot be read stops the start.
 pub fn connector(
     settings: Option<&permguard_core::TlsSettings>,
     context: &Context,

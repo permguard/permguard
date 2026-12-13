@@ -254,6 +254,12 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     let time = Arc::new(permguard_host::time::TimeGuard::system(
         config.time_max_clock_skew(),
     ));
+    // A development Authority Plane, attested by the local CA provisioning made, registers that CA
+    // as `local` at its first start and gives the two people it attests their rights.
+    if let Err(error) = seed_development(config, &own, &rights_table, &*trusted, time.now_secs()) {
+        fail("its development identities are not seeded", &error);
+        return None;
+    }
     // What a change of an account left to do of its tokens is done before anything is served.
     let now = time.now_secs();
     let completing = || crate::completion::complete_tokens(&*accounts, &*registry, now);
@@ -386,6 +392,8 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         }
     };
     authority.feed_trust();
+    // Its token listener asks a client certificate of the authorities it holds from the start.
+    authority.follow_authorities();
     // What the start changed of the tokens is in the trail, beside the log line.
     if let (Some(completed), Some(audit)) = (completed, audit.clone()) {
         tokio::spawn(async move {
@@ -453,6 +461,56 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     Some(authority)
 }
 
+/// Seeds the local authority and the two development identities (`req1-iam-community.md` What
+/// goes away), when this Authority Plane is development's: `autogenerate` under the `development`
+/// profile, its attestation the one provisioning made, naming the development identifier the two
+/// people are under, the local CA on the volume. Any other Authority Plane seeds nothing: its
+/// authorities and rights come from its API and `authority rights bootstrap`.
+fn seed_development(
+    config: &permguard_core::Config,
+    own: &Identifier,
+    rights: &Arc<dyn Table<Entry>>,
+    authorities: &dyn Table<Trusted>,
+    now: u64,
+) -> Result<(), String> {
+    use permguard_core::planes::settings::{PlaneSettingKeys, plane_attestation};
+
+    let development = config.autogenerate()
+        && config.assurance().profile() == permguard_core::assurance::AssuranceProfile::Development
+        && plane_attestation(config, PlaneSettingKeys::AUTHORITY)
+            .map_err(|error| format!("{error:#}"))?
+            .is_none()
+        && permguard_host::attestation::AUTHORITY_PLANE.development_identifier
+            == Some(own.to_string().as_str());
+    let (anchor, crl) = (
+        config.working_dir().join(crate::development::LOCAL_CA.0),
+        config.working_dir().join(crate::development::LOCAL_CA.1),
+    );
+    if !development || !anchor.is_file() {
+        return Ok(());
+    }
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .map_err(|error| format!("reading {}: {error}", path.display()))
+    };
+    let seeded =
+        crate::development::seed(own, rights, authorities, &read(&anchor)?, &read(&crl)?, now)
+            .map_err(|error| error.to_string())?;
+    if seeded == crate::development::Seeded::Now {
+        let [administrator, developer] = crate::development::identities();
+        tracing::warn!(
+            event.name = "authority.development_seeded",
+            component = crate::COMPONENT,
+            authority = crate::development::LOCAL,
+            administrator = %administrator,
+            developer = %developer,
+            "the local CA is the authority `local`, attesting the development administrator and \
+             developer: a development volume only"
+        );
+    }
+    Ok(())
+}
+
 /// What the Authority Plane declares to the Host: the two artifacts it signs, its audit schema,
 /// the two domains it mutates, and the token trust it feeds.
 pub fn declaration(_config: &permguard_core::Config) -> Declaration {
@@ -512,15 +570,15 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
             profile.as_str()
         );
     }
-    readable_by_verifiers(config)
+    asks_without_requiring(config)
 }
 
-/// A Host verifying this Authority Plane's tokens in another process fetches its key set and
-/// status lists with no certificate: a listener that requires one closes them to it, and that
-/// Host then refuses every token, or keeps honouring a revoked one until its list expires
-/// (BUG-0487). `client_auth: optional` keeps them open, and every other route still asks for a
-/// certificate or a token.
-fn readable_by_verifiers(config: &permguard_core::Config) -> anyhow::Result<()> {
+/// The Authority Plane's own listener asks for a client certificate without requiring one
+/// (`req1-iam-community.md` Who can use mTLS): certificates and SVIDs come with one, access keys
+/// without, and a Host verifying its tokens in another process fetches its key set and status
+/// lists with none (BUG-0487). `client_auth: attestation` would close all three to them, so it is
+/// refused before anything binds, naming the setting.
+fn asks_without_requiring(config: &permguard_core::Config) -> anyhow::Result<()> {
     use permguard_core::planes::settings::{PlaneEndpointKeys, PlaneSettingKeys, tls_for};
 
     let endpoints: [(&str, PlaneEndpointKeys); 2] = [
@@ -541,14 +599,13 @@ fn readable_by_verifiers(config: &permguard_core::Config) -> anyhow::Result<()> 
         };
         if let Some(tls) = tls_for(config, keys.tls)?
             && tls.is_mutual()
-            && tls.client_auth() == permguard_core::ClientAuth::Required
         {
             anyhow::bail!(
-                "the Authority Plane listener {section} ({address}) requires a client \
-                 certificate, so a Host verifying its tokens elsewhere cannot fetch its key set \
-                 and status lists: set its client_auth to `optional` ({}, or \
-                 public.tls.client_auth for a listener that takes public.tls), which keeps them \
-                 open and asks every other route for a certificate or a token",
+                "the Authority Plane listener {section} ({address}) is `client_auth: \
+                 attestation`: its own listener asks for a client certificate without requiring \
+                 one, so access keys reach the token endpoint and a Host verifying its tokens \
+                 elsewhere fetches its key set and status lists; remove {} (or \
+                 public.tls.client_auth for a listener that takes public.tls)",
                 keys.tls.client_auth
             );
         }
@@ -621,6 +678,8 @@ impl PlaneTask for ListsService {
                             });
                         }
                         feeding.feed_trust();
+                        // A change another replica made reaches this one's token listener too.
+                        feeding.follow_authorities();
                     })
                     .await;
                 }
@@ -717,9 +776,9 @@ mod verifier_tests {
 
     use permguard_core::planes::settings::{
         SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_GRPC_TLS_CERT,
-        SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA,
-        SETTING_AUTHORITY_GRPC_TLS_KEY, SETTING_AUTHORITY_HTTP_ADDR,
-        SETTING_AUTHORITY_HTTP_TLS_CERT, SETTING_AUTHORITY_HTTP_TLS_KEY,
+        SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, SETTING_AUTHORITY_GRPC_TLS_KEY,
+        SETTING_AUTHORITY_HTTP_ADDR, SETTING_AUTHORITY_HTTP_TLS_CERT,
+        SETTING_AUTHORITY_HTTP_TLS_KEY,
     };
 
     use super::dormancy_tests::config_with;
@@ -792,6 +851,9 @@ mod verifier_tests {
         (SETTING_AUTHORITY_GRPC_TLS_KEY, "tls/server.key"),
     ];
 
+    /// `req1-iam-community.md` Who can use mTLS: the Authority Plane's own listener asks for a
+    /// certificate without requiring one, so `client_auth: attestation` on it is refused naming
+    /// the setting; `none` or nothing starts.
     #[test]
     fn a_listener_requiring_a_client_certificate_is_refused_naming_its_setting() {
         let own = attestation(
@@ -801,8 +863,8 @@ mod verifier_tests {
         let mut listeners = LISTENERS.to_vec();
         listeners.extend(own.iter().map(|(key, value)| (*key, value.as_str())));
         let mut pairs = listeners.clone();
-        pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA, "tls/ca.pem"));
-        let refused = startup_check(&config_with(&pairs)).expect_err("required by default");
+        pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, "attestation"));
+        let refused = startup_check(&config_with(&pairs)).expect_err("attestation refused");
         let message = format!("{refused:#}");
         assert!(message.contains("authorityPlane.public.grpc"), "{message}");
         assert!(
@@ -810,8 +872,9 @@ mod verifier_tests {
             "{message}"
         );
 
-        pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, "optional"));
-        startup_check(&config_with(&pairs)).expect("optional keeps the key set open");
-        startup_check(&config_with(&listeners)).expect("no client CA, nothing required");
+        let mut none = listeners.clone();
+        none.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, "none"));
+        startup_check(&config_with(&none)).expect("TLS: the listener asks by itself");
+        startup_check(&config_with(&listeners)).expect("nothing stated, nothing required");
     }
 }

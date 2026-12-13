@@ -666,6 +666,8 @@ pub struct Authority {
     registry: Arc<dyn TokenStore>,
     rights: Rights,
     authorities: Arc<dyn Table<Trusted>>,
+    /// What its own listener verifies a client certificate against: the authorities, followed.
+    listener: Arc<crate::listener::ListenerTrust>,
     issuing: Issuing,
     tokens: Option<Signer<AccessTokenV1>>,
     lists: Option<Signer<StatusListTokenV1>>,
@@ -722,6 +724,7 @@ impl Authority {
     /// this process signed it is dated past whatever an earlier process signed.
     pub fn new(parts: Parts) -> Result<Self, TokenError> {
         let inherited = parts.registry.list_ids()?.into_iter().collect();
+        let listener = Arc::new(crate::listener::ListenerTrust::default());
         let marks = parts
             .marks
             .as_ref()
@@ -736,6 +739,7 @@ impl Authority {
             accounts: parts.accounts,
             registry: parts.registry,
             authorities: parts.authorities,
+            listener,
             issuing: parts.issuing,
             tokens: parts.tokens,
             lists: parts.lists,
@@ -765,6 +769,33 @@ impl Authority {
     pub fn with_outage(mut self, outage: permguard_host::backend::Outage) -> Self {
         self.outage = Some(outage);
         self
+    }
+
+    /// What the Authority Plane's own listener verifies a presented client certificate against
+    /// (`req1-iam-community.md` The listener follows).
+    pub fn listener_trust(&self) -> Arc<crate::listener::ListenerTrust> {
+        Arc::clone(&self.listener)
+    }
+
+    /// Rebuilds the listener's trust when the authorities' revision moved, here or on another
+    /// replica, and swaps it without dropping a connection. A store that does not answer leaves
+    /// the trust it had, and says so.
+    pub fn follow_authorities(&self) {
+        match self.listener.follow(&*self.authorities) {
+            Ok(true) => tracing::info!(
+                event.name = "authority.listener_trust_rebuilt",
+                component = crate::COMPONENT,
+                revision = self.listener.revision().unwrap_or_default(),
+                "the token listener's trust follows the authorities"
+            ),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                event.name = "authority.listener_trust_unread",
+                component = crate::COMPONENT,
+                error = %error,
+                "the authorities did not read: the token listener keeps the trust it had"
+            ),
+        }
     }
 
     /// The issuer every token names.

@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The all-in-one runtime with mutual TLS. Each plane keeps its role port; HTTP and gRPC share one
-# listener and one client-authentication policy on that port.
+# listener and one client-authentication policy on that port. At its first start the Authority
+# Plane registers the local CA provisioning made as the authority `local`, which attests the
+# development administrator and developer, tls/administrator.pem and tls/developer.pem: either
+# certificate gets a token at /token and proves its key on these listeners.
 development_mode: true
 autogenerate: true
 
@@ -65,9 +68,9 @@ host:
 
 # The Host listener (WP-2.5): `/host/v1` and `permguard.host.v1` on one port, over TLS, where the
 # key rings, the memberships and the lifecycle are administered. Every route decides by the
-# caller's access token; peer Hosts and the bootstrap principal present a certificate the client
-# CA verifies, and `client_auth: optional` lets an operator in with a token alone. A loopback bind
-# in development may serve plain TLS; anywhere else a client CA is required.
+# caller's access token; peer Hosts and the recovery principal prove a certificate's key on a
+# listener with `client_auth: attestation`, which checks no authority. A loopback bind in
+# development may serve plain TLS; anywhere else `client_auth: attestation` is required.
 admin:
   addr: 127.0.0.1:5444
   tls:
@@ -116,22 +119,20 @@ controlPlane:
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
     grpc:
       enabled: true
       addr: 127.0.0.1:6443
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        # Of everybody tls/ca.pem signs, this endpoint answers exactly one: the client certificate
-        # the runtime generated beside it. Authentication is the handshake; this is authorisation.
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
 
   # Reclaiming what nothing references. A laptop cadence, so the loop is watchable; `grace` is at
   # the floor this server accepts — below it, a sweep could delete the uploads of a push in flight.
@@ -175,22 +176,20 @@ dataPlane:
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
     grpc:
       enabled: true
       addr: 127.0.0.1:7443
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        # Of everybody tls/ca.pem signs, this endpoint answers exactly one: the client certificate
-        # the runtime generated beside it. Authentication is the handshake; this is authorisation.
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
 
   # Mirroring, in one process and over TLS. The control plane in this very binary is where the
   # ledgers are; this data plane keeps its own verified copy of them, reaching it the way any client

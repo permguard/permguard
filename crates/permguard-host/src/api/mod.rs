@@ -1176,9 +1176,11 @@ pub(crate) mod testing {
             listeners: vec![permguard_core::ListenerReport::of(
                 permguard_core::listener::HOST_LISTENER,
                 permguard_core::ListenerClass::Host,
-                Some(&permguard_core::TlsSettings::new("c", "k").with_client_ca("ca")),
+                Some(
+                    &permguard_core::TlsSettings::new("c", "k")
+                        .with_client_auth(permguard_core::ClientAuth::Attestation),
+                ),
                 false,
-                true,
             )],
             audit: None,
             memberships: Some(Arc::new(members::MembershipService {

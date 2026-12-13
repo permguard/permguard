@@ -5,9 +5,9 @@
 //! gets a [`Responder`] here, or the reason this listener serves none.
 //!
 //! A peer Host is not an operator: no grant is asked. The channel is admitted by the listener's
-//! mutual TLS and `admin.allow`, and the session by the proof and the peer's pin (owner decision
-//! of 2026-10-08). The REST `sessions/hello` and `sessions/prove` routes are refused: peer
-//! sessions are never independent stateless POSTs.
+//! mutual TLS, `client_auth: attestation`, and the session by the proof and the peer's pin (owner
+//! decision of 2026-10-08). The REST `sessions/hello` and `sessions/prove` routes are refused:
+//! peer sessions are never independent stateless POSTs.
 
 use serde::{Deserialize, Serialize};
 

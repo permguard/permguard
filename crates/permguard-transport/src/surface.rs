@@ -28,7 +28,6 @@ use tower_http::timeout::{RequestBodyTimeoutLayer, TimeoutLayer};
 use permguard_core::{Limits, Metrics, TlsSettings};
 
 use crate::drain;
-use crate::gate::PeerGateLayer;
 use crate::guard::LimitedAcceptor;
 use crate::identity::{ClearPeerAcceptor, PeerAcceptor};
 use crate::material::server_config;
@@ -87,6 +86,9 @@ pub struct Listener<'a> {
     trusted_proxies: permguard_core::proxies::TrustedProxies,
     /// The identifiers this listener answers as: a token's `aud` must be one of them.
     serving: Vec<permguard_core::identifier::Identifier>,
+    /// What a client certificate is verified against on a TLS listener that asks for one without
+    /// requiring it: the Authority Plane's own.
+    client_trust: Option<Arc<dyn permguard_core::tls::ClientTrust>>,
 }
 
 impl<'a> Listener<'a> {
@@ -121,6 +123,19 @@ impl<'a> Listener<'a> {
     /// `/`.
     pub fn readable_by_anyone(mut self, paths: impl IntoIterator<Item = String>) -> Self {
         self.readable_by_anyone = paths.into_iter().collect();
+
+        self
+    }
+
+    /// Asks a client certificate on this TLS listener without requiring one, and verifies one
+    /// presented against `trust`, as it stands at each handshake (`req1-iam-community.md` Who can
+    /// use mTLS): the Authority Plane's own listener. A listener with `client_auth: attestation`
+    /// requires a certificate and checks no authority, whatever is given here.
+    pub fn client_trust(
+        mut self,
+        trust: Option<Arc<dyn permguard_core::tls::ClientTrust>>,
+    ) -> Self {
+        self.client_trust = trust;
 
         self
     }
@@ -193,6 +208,7 @@ impl<'a> Listener<'a> {
             upstream_tls,
             trusted_proxies,
             serving: audiences,
+            client_trust,
         } = self;
 
         let parsed: SocketAddr = address
@@ -209,37 +225,31 @@ impl<'a> Listener<'a> {
             .local_addr()
             .with_context(|| format!("reading back the address of {parsed}"))?;
 
+        // A listener that asks a certificate without requiring one is a TLS listener: one that
+        // demands one checks no authority, so a trust given beside it is never read.
+        let client_trust =
+            client_trust.filter(|_| tls.is_some_and(|settings| !settings.is_mutual()));
         let secured = match tls {
             Some(settings) => Some((
                 settings,
-                RustlsConfig::from_config(server_config(settings)?),
+                RustlsConfig::from_config(server_config(settings, client_trust.as_ref())?),
             )),
             None => None,
         };
 
-        // Who, of everybody the client authority signed, this surface answers. Carried out of the
-        // settings here because the router layers are built inside the serving task.
-        let allow = tls
-            .map(|settings| settings.allow().to_vec())
-            .unwrap_or_default();
         // A bearer token travels only over TLS (WP-8.1): on a cleartext listener that is neither
         // on a loopback address nor behind a declared TLS terminator, one is refused unread.
         let clear_bearer_refused = tls.is_none() && !parsed.ip().is_loopback() && !upstream_tls;
-        // A client certificate the listener verifies authenticates its caller.
+        // A client certificate proves its caller's key on every connection.
         let listener_authenticates = tls.is_some_and(permguard_core::TlsSettings::is_mutual);
-        // A listener that verifies certificates and admits a connection without one does so for
+        // A listener that asks for a certificate and admits a connection without one does so for
         // a bearer token to authenticate it: nobody is served there as anonymous (BUG-0263).
-        let anonymous_refused = tls.is_some_and(|settings| {
-            settings.is_mutual() && settings.client_auth() == permguard_core::ClientAuth::Optional
-        });
+        let anonymous_refused = client_trust.is_some();
 
         let handle = Handle::new();
         let serving = handle.clone();
         let (draining, drained) = tokio::sync::watch::channel(false);
         let accepting = secured.as_ref().map(|(_, config)| config.clone());
-        // The connections a client certificate authenticated, which a reload verifies again.
-        let held = Arc::new(crate::held::Held::default());
-        let holding = Arc::clone(&held);
 
         let measuring = metrics.clone();
         let task = tokio::spawn(async move {
@@ -267,8 +277,7 @@ impl<'a> Listener<'a> {
             // handlers read the actor and never build one (WP-2.4). Always installed: a surface
             // given no mapper decides with `NoRules`, which maps no credential, so a composition
             // that forgot its mapper is closed to credentials rather than open. Applied before
-            // the gate below, which is therefore the outer layer: a peer the allow list refuses is
-            // refused before any token of its is read.
+            // the proxy resolution below, which is therefore the outer layer.
             let authenticator = authenticator
                 .unwrap_or_else(|| std::sync::Arc::new(permguard_core::authz::NoRules));
             // Whether a caller can be authenticated here at all (BUG-0183): read by discovery
@@ -299,34 +308,6 @@ impl<'a> Listener<'a> {
                 layer
             };
             let router = router.layer(layer);
-            // How this listener proves a caller's key, attached outside the actor layer, which
-            // reads it (Accept or refuse): a connection that presented a certificate the listener
-            // verified proves its key by it, mTLS; any other request is on TLS.
-            let router = router.layer(axum::middleware::map_request(
-                move |mut request: axum::extract::Request| async move {
-                    let profile = if listener_authenticates
-                        && request
-                            .extensions()
-                            .get::<Arc<permguard_core::PeerIdentity>>()
-                            .is_some()
-                    {
-                        permguard_core::authz::ListenerProfile::Attestation
-                    } else {
-                        permguard_core::authz::ListenerProfile::Tls
-                    };
-                    request.extensions_mut().insert(profile);
-                    request
-                },
-            ));
-            // Between the handlers and everything else: nothing below this line runs for a peer the
-            // list does not name. Applied conditionally because an empty list means the handshake is
-            // the whole decision — configurations where that is dangerous are refused by validation,
-            // not silently gated here.
-            let router = if allow.is_empty() {
-                router
-            } else {
-                router.layer(PeerGateLayer::new(allow))
-            };
             // The client a trusted proxy names, in place of the proxy, before anything reads it:
             // a handler sees one address and never a forwarding header (Iteration 06, D12).
             let router = if trusted_proxies.is_empty() {
@@ -433,7 +414,6 @@ impl<'a> Listener<'a> {
                                     PeerAcceptor::new(
                                         RustlsAcceptor::new(config)
                                             .handshake_timeout(limits.handshake_timeout()),
-                                        holding,
                                     ),
                                     limits.clone(),
                                 )
@@ -481,7 +461,7 @@ impl<'a> Listener<'a> {
                 let material = Arc::new(
                     reload::Reloadable::new(bound, settings.clone(), config)
                         .measured(surface, metrics.clone())
-                        .holding(held),
+                        .trusting(client_trust),
                 );
                 reload::register(&material);
 
@@ -526,6 +506,7 @@ impl Surface {
             upstream_tls: false,
             trusted_proxies: permguard_core::proxies::TrustedProxies::default(),
             serving: Vec::new(),
+            client_trust: None,
         }
     }
 

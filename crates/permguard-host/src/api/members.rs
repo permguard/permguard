@@ -2925,7 +2925,7 @@ impl HostApi {
                 ErrorClass::Unavailable,
                 codes::host::PEER_CLIENT_UNCONFIGURED,
                 "this Host cannot reach a coordinator: its Host listener has no TLS certificate \
-                 or no client CA",
+                 or demands no client certificate (`client_auth: attestation`)",
             )
         })?;
         Ok((memberships, connector))
@@ -4116,7 +4116,8 @@ impl HostApi {
                 Refusal::new(
                     ErrorClass::Unavailable,
                     codes::host::PEER_CLIENT_UNCONFIGURED,
-                    "this Host cannot reach a coordinator: its Host listener has no TLS certificate or no client CA",
+                    "this Host cannot reach a coordinator: its Host listener has no TLS certificate \
+                     or demands no client certificate (`client_auth: attestation`)",
                 )
             })?;
             let held = self

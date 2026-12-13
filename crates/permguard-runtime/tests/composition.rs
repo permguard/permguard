@@ -404,34 +404,34 @@ fn the_yaml_key_of_a_setting_is_found_by_its_value_and_words() {
     );
 }
 
-/// BUG-0422: a list is found by its entries, one per line as an allow list is carried, and the
-/// listener the setting names wins over another listener holding the same list.
+/// BUG-0422: a list is found by its entries, one per line or comma-separated as the file layer
+/// carries a list, and the section the setting names wins over another holding the same list.
 #[test]
 fn the_yaml_key_of_a_list_setting_is_found_by_its_entries() {
-    let text = "controlPlane:\n  public:\n    http:\n      tls:\n        allow:\n          - sha256:abc\n          - cn:ops\n    grpc:\n      tls:\n        allow:\n          - sha256:abc\n          - cn:ops\n";
+    let text = "public:\n  trusted_proxies:\n    - 10.0.0.0/8\n    - 192.168.0.0/16\nlimits:\n  peer_exempt:\n    - 10.0.0.0/8\n    - 192.168.0.0/16\n";
     assert_eq!(
         permguard_core::config_file::yaml_key_of(
             text,
-            "PERMGUARD_CONTROL_HTTP_TLS_ALLOW",
-            "sha256:abc\ncn:ops"
+            "PERMGUARD_PUBLIC_TRUSTED_PROXIES",
+            "10.0.0.0/8,192.168.0.0/16"
         )
         .as_deref(),
-        Some("controlPlane.public.http.tls.allow")
+        Some("public.trusted_proxies")
     );
     assert_eq!(
         permguard_core::config_file::yaml_key_of(
             text,
-            "PERMGUARD_CONTROL_GRPC_TLS_ALLOW",
-            "sha256:abc,cn:ops"
+            "PERMGUARD_LIMITS_PEER_EXEMPT",
+            "10.0.0.0/8\n192.168.0.0/16"
         )
         .as_deref(),
-        Some("controlPlane.public.grpc.tls.allow")
+        Some("limits.peer_exempt")
     );
     assert_eq!(
         permguard_core::config_file::yaml_key_of(
             text,
-            "PERMGUARD_CONTROL_HTTP_TLS_ALLOW",
-            "sha256:abc"
+            "PERMGUARD_PUBLIC_TRUSTED_PROXIES",
+            "10.0.0.0/8"
         ),
         None
     );

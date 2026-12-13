@@ -65,22 +65,20 @@ dataPlane:
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
     grpc:
       enabled: true
       addr: 0.0.0.0:7443
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        client_ca: tls/ca.pem
-        crl: tls/ca.crl
-        # Of everybody tls/ca.pem signs, this endpoint answers exactly one: the client certificate
-        # the runtime generated beside it. Authentication is the handshake; this is authorisation.
-        allow:
-          - cn:local-operator
+        # mTLS: every caller proves its certificate's key in the handshake, with no authority
+        # named here; who it is and what it may do is in its token, which it gets at the
+        # Authority Plane's /token for the same certificate.
+        client_auth: attestation
 
   # Mirroring over mutual TLS, in a container. Off until both the authority and our own certificate
   # are here: each plane has its own Docker volume, so the control plane's tls/ca.pem and the

@@ -43,11 +43,8 @@ pub const SETTING_CONTROL_HTTP_ADDR: &str = "PERMGUARD_CONTROL_HTTP_ADDR";
 pub const SETTING_CONTROL_HTTP_TLS_ENABLED: &str = "PERMGUARD_CONTROL_HTTP_TLS_ENABLED";
 pub const SETTING_CONTROL_HTTP_TLS_CERT: &str = "PERMGUARD_CONTROL_HTTP_TLS_CERT";
 pub const SETTING_CONTROL_HTTP_TLS_KEY: &str = "PERMGUARD_CONTROL_HTTP_TLS_KEY";
-pub const SETTING_CONTROL_HTTP_TLS_CLIENT_CA: &str = "PERMGUARD_CONTROL_HTTP_TLS_CLIENT_CA";
 pub const SETTING_CONTROL_HTTP_TLS_CLIENT_AUTH: &str = "PERMGUARD_CONTROL_HTTP_TLS_CLIENT_AUTH";
-pub const SETTING_CONTROL_HTTP_TLS_CRL: &str = "PERMGUARD_CONTROL_HTTP_TLS_CRL";
 pub const SETTING_CONTROL_HTTP_TLS_MIN_VERSION: &str = "PERMGUARD_CONTROL_HTTP_TLS_MIN_VERSION";
-pub const SETTING_CONTROL_HTTP_TLS_ALLOW: &str = "PERMGUARD_CONTROL_HTTP_TLS_ALLOW";
 pub const SETTING_CONTROL_HTTP_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_CONTROL_HTTP_TLS_TERMINATED_UPSTREAM";
 pub const SETTING_CONTROL_GRPC_ENABLED: &str = "PERMGUARD_CONTROL_GRPC_ENABLED";
@@ -55,11 +52,8 @@ pub const SETTING_CONTROL_GRPC_ADDR: &str = "PERMGUARD_CONTROL_GRPC_ADDR";
 pub const SETTING_CONTROL_GRPC_TLS_ENABLED: &str = "PERMGUARD_CONTROL_GRPC_TLS_ENABLED";
 pub const SETTING_CONTROL_GRPC_TLS_CERT: &str = "PERMGUARD_CONTROL_GRPC_TLS_CERT";
 pub const SETTING_CONTROL_GRPC_TLS_KEY: &str = "PERMGUARD_CONTROL_GRPC_TLS_KEY";
-pub const SETTING_CONTROL_GRPC_TLS_CLIENT_CA: &str = "PERMGUARD_CONTROL_GRPC_TLS_CLIENT_CA";
 pub const SETTING_CONTROL_GRPC_TLS_CLIENT_AUTH: &str = "PERMGUARD_CONTROL_GRPC_TLS_CLIENT_AUTH";
-pub const SETTING_CONTROL_GRPC_TLS_CRL: &str = "PERMGUARD_CONTROL_GRPC_TLS_CRL";
 pub const SETTING_CONTROL_GRPC_TLS_MIN_VERSION: &str = "PERMGUARD_CONTROL_GRPC_TLS_MIN_VERSION";
-pub const SETTING_CONTROL_GRPC_TLS_ALLOW: &str = "PERMGUARD_CONTROL_GRPC_TLS_ALLOW";
 pub const SETTING_CONTROL_GRPC_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_CONTROL_GRPC_TLS_TERMINATED_UPSTREAM";
 
@@ -79,22 +73,16 @@ pub const SETTING_DATA_HTTP_ADDR: &str = "PERMGUARD_DATA_HTTP_ADDR";
 pub const SETTING_DATA_HTTP_TLS_ENABLED: &str = "PERMGUARD_DATA_HTTP_TLS_ENABLED";
 pub const SETTING_DATA_HTTP_TLS_CERT: &str = "PERMGUARD_DATA_HTTP_TLS_CERT";
 pub const SETTING_DATA_HTTP_TLS_KEY: &str = "PERMGUARD_DATA_HTTP_TLS_KEY";
-pub const SETTING_DATA_HTTP_TLS_CLIENT_CA: &str = "PERMGUARD_DATA_HTTP_TLS_CLIENT_CA";
 pub const SETTING_DATA_HTTP_TLS_CLIENT_AUTH: &str = "PERMGUARD_DATA_HTTP_TLS_CLIENT_AUTH";
-pub const SETTING_DATA_HTTP_TLS_CRL: &str = "PERMGUARD_DATA_HTTP_TLS_CRL";
 pub const SETTING_DATA_HTTP_TLS_MIN_VERSION: &str = "PERMGUARD_DATA_HTTP_TLS_MIN_VERSION";
-pub const SETTING_DATA_HTTP_TLS_ALLOW: &str = "PERMGUARD_DATA_HTTP_TLS_ALLOW";
 pub const SETTING_DATA_HTTP_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_DATA_HTTP_TLS_TERMINATED_UPSTREAM";
 pub use crate::config::{SETTING_DATA_GRPC_ADDR, SETTING_DATA_GRPC_ENABLED};
 pub const SETTING_DATA_GRPC_TLS_ENABLED: &str = "PERMGUARD_DATA_GRPC_TLS_ENABLED";
 pub const SETTING_DATA_GRPC_TLS_CERT: &str = "PERMGUARD_DATA_GRPC_TLS_CERT";
 pub const SETTING_DATA_GRPC_TLS_KEY: &str = "PERMGUARD_DATA_GRPC_TLS_KEY";
-pub const SETTING_DATA_GRPC_TLS_CLIENT_CA: &str = "PERMGUARD_DATA_GRPC_TLS_CLIENT_CA";
 pub const SETTING_DATA_GRPC_TLS_CLIENT_AUTH: &str = "PERMGUARD_DATA_GRPC_TLS_CLIENT_AUTH";
-pub const SETTING_DATA_GRPC_TLS_CRL: &str = "PERMGUARD_DATA_GRPC_TLS_CRL";
 pub const SETTING_DATA_GRPC_TLS_MIN_VERSION: &str = "PERMGUARD_DATA_GRPC_TLS_MIN_VERSION";
-pub const SETTING_DATA_GRPC_TLS_ALLOW: &str = "PERMGUARD_DATA_GRPC_TLS_ALLOW";
 pub const SETTING_DATA_GRPC_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_DATA_GRPC_TLS_TERMINATED_UPSTREAM";
 
@@ -109,11 +97,8 @@ pub const SETTING_AUTHORITY_HTTP_ADDR: &str = "PERMGUARD_AUTHORITY_HTTP_ADDR";
 pub const SETTING_AUTHORITY_HTTP_TLS_ENABLED: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_ENABLED";
 pub const SETTING_AUTHORITY_HTTP_TLS_CERT: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_CERT";
 pub const SETTING_AUTHORITY_HTTP_TLS_KEY: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_KEY";
-pub const SETTING_AUTHORITY_HTTP_TLS_CLIENT_CA: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_CLIENT_CA";
 pub const SETTING_AUTHORITY_HTTP_TLS_CLIENT_AUTH: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_CLIENT_AUTH";
-pub const SETTING_AUTHORITY_HTTP_TLS_CRL: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_CRL";
 pub const SETTING_AUTHORITY_HTTP_TLS_MIN_VERSION: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_MIN_VERSION";
-pub const SETTING_AUTHORITY_HTTP_TLS_ALLOW: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_ALLOW";
 pub const SETTING_AUTHORITY_HTTP_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_AUTHORITY_HTTP_TLS_TERMINATED_UPSTREAM";
 pub const SETTING_AUTHORITY_GRPC_ENABLED: &str = "PERMGUARD_AUTHORITY_GRPC_ENABLED";
@@ -121,11 +106,8 @@ pub const SETTING_AUTHORITY_GRPC_ADDR: &str = "PERMGUARD_AUTHORITY_GRPC_ADDR";
 pub const SETTING_AUTHORITY_GRPC_TLS_ENABLED: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_ENABLED";
 pub const SETTING_AUTHORITY_GRPC_TLS_CERT: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_CERT";
 pub const SETTING_AUTHORITY_GRPC_TLS_KEY: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_KEY";
-pub const SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_CLIENT_CA";
 pub const SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_CLIENT_AUTH";
-pub const SETTING_AUTHORITY_GRPC_TLS_CRL: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_CRL";
 pub const SETTING_AUTHORITY_GRPC_TLS_MIN_VERSION: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_MIN_VERSION";
-pub const SETTING_AUTHORITY_GRPC_TLS_ALLOW: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_ALLOW";
 pub const SETTING_AUTHORITY_GRPC_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_AUTHORITY_GRPC_TLS_TERMINATED_UPSTREAM";
 
@@ -261,11 +243,8 @@ pub struct PlaneTlsKeys {
     pub enabled: &'static str,
     pub cert: &'static str,
     pub key: &'static str,
-    pub client_ca: &'static str,
-    /// `required` or `optional` (WP-8.1).
+    /// `none` or `attestation` (`req1-iam-community.md` Configure a listener).
     pub client_auth: &'static str,
-    pub crl: &'static str,
-    pub allow: &'static str,
     pub min_version: &'static str,
     /// An ingress or a sidecar terminates TLS in front of the endpoint (WP-2.11).
     pub terminated_upstream: &'static str,
@@ -326,10 +305,7 @@ impl PlaneSettingKeys {
                 enabled: SETTING_CONTROL_HTTP_TLS_ENABLED,
                 cert: SETTING_CONTROL_HTTP_TLS_CERT,
                 key: SETTING_CONTROL_HTTP_TLS_KEY,
-                client_ca: SETTING_CONTROL_HTTP_TLS_CLIENT_CA,
                 client_auth: SETTING_CONTROL_HTTP_TLS_CLIENT_AUTH,
-                crl: SETTING_CONTROL_HTTP_TLS_CRL,
-                allow: SETTING_CONTROL_HTTP_TLS_ALLOW,
                 min_version: SETTING_CONTROL_HTTP_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_CONTROL_HTTP_TLS_TERMINATED_UPSTREAM,
             },
@@ -342,10 +318,7 @@ impl PlaneSettingKeys {
                 enabled: SETTING_CONTROL_GRPC_TLS_ENABLED,
                 cert: SETTING_CONTROL_GRPC_TLS_CERT,
                 key: SETTING_CONTROL_GRPC_TLS_KEY,
-                client_ca: SETTING_CONTROL_GRPC_TLS_CLIENT_CA,
                 client_auth: SETTING_CONTROL_GRPC_TLS_CLIENT_AUTH,
-                crl: SETTING_CONTROL_GRPC_TLS_CRL,
-                allow: SETTING_CONTROL_GRPC_TLS_ALLOW,
                 min_version: SETTING_CONTROL_GRPC_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_CONTROL_GRPC_TLS_TERMINATED_UPSTREAM,
             },
@@ -367,10 +340,7 @@ impl PlaneSettingKeys {
                 enabled: SETTING_DATA_HTTP_TLS_ENABLED,
                 cert: SETTING_DATA_HTTP_TLS_CERT,
                 key: SETTING_DATA_HTTP_TLS_KEY,
-                client_ca: SETTING_DATA_HTTP_TLS_CLIENT_CA,
                 client_auth: SETTING_DATA_HTTP_TLS_CLIENT_AUTH,
-                crl: SETTING_DATA_HTTP_TLS_CRL,
-                allow: SETTING_DATA_HTTP_TLS_ALLOW,
                 min_version: SETTING_DATA_HTTP_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_DATA_HTTP_TLS_TERMINATED_UPSTREAM,
             },
@@ -383,10 +353,7 @@ impl PlaneSettingKeys {
                 enabled: SETTING_DATA_GRPC_TLS_ENABLED,
                 cert: SETTING_DATA_GRPC_TLS_CERT,
                 key: SETTING_DATA_GRPC_TLS_KEY,
-                client_ca: SETTING_DATA_GRPC_TLS_CLIENT_CA,
                 client_auth: SETTING_DATA_GRPC_TLS_CLIENT_AUTH,
-                crl: SETTING_DATA_GRPC_TLS_CRL,
-                allow: SETTING_DATA_GRPC_TLS_ALLOW,
                 min_version: SETTING_DATA_GRPC_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_DATA_GRPC_TLS_TERMINATED_UPSTREAM,
             },
@@ -408,10 +375,7 @@ impl PlaneSettingKeys {
                 enabled: SETTING_AUTHORITY_HTTP_TLS_ENABLED,
                 cert: SETTING_AUTHORITY_HTTP_TLS_CERT,
                 key: SETTING_AUTHORITY_HTTP_TLS_KEY,
-                client_ca: SETTING_AUTHORITY_HTTP_TLS_CLIENT_CA,
                 client_auth: SETTING_AUTHORITY_HTTP_TLS_CLIENT_AUTH,
-                crl: SETTING_AUTHORITY_HTTP_TLS_CRL,
-                allow: SETTING_AUTHORITY_HTTP_TLS_ALLOW,
                 min_version: SETTING_AUTHORITY_HTTP_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_AUTHORITY_HTTP_TLS_TERMINATED_UPSTREAM,
             },
@@ -424,10 +388,7 @@ impl PlaneSettingKeys {
                 enabled: SETTING_AUTHORITY_GRPC_TLS_ENABLED,
                 cert: SETTING_AUTHORITY_GRPC_TLS_CERT,
                 key: SETTING_AUTHORITY_GRPC_TLS_KEY,
-                client_ca: SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA,
                 client_auth: SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH,
-                crl: SETTING_AUTHORITY_GRPC_TLS_CRL,
-                allow: SETTING_AUTHORITY_GRPC_TLS_ALLOW,
                 min_version: SETTING_AUTHORITY_GRPC_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_AUTHORITY_GRPC_TLS_TERMINATED_UPSTREAM,
             },
@@ -464,17 +425,14 @@ impl PlaneSettingKeys {
 }
 
 impl PlaneEndpointKeys {
-    pub const fn settings(self) -> [&'static str; 11] {
+    pub const fn settings(self) -> [&'static str; 8] {
         [
             self.enabled,
             self.addr,
             self.tls.enabled,
             self.tls.cert,
             self.tls.key,
-            self.tls.client_ca,
             self.tls.client_auth,
-            self.tls.crl,
-            self.tls.allow,
             self.tls.min_version,
             self.tls.terminated_upstream,
         ]
@@ -523,10 +481,7 @@ macro_rules! plane_setting_keys {
                 enabled: concat!($prefix, "_", $protocol, "_TLS_ENABLED"),
                 cert: concat!($prefix, "_", $protocol, "_TLS_CERT"),
                 key: concat!($prefix, "_", $protocol, "_TLS_KEY"),
-                client_ca: concat!($prefix, "_", $protocol, "_TLS_CLIENT_CA"),
                 client_auth: concat!($prefix, "_", $protocol, "_TLS_CLIENT_AUTH"),
-                crl: concat!($prefix, "_", $protocol, "_TLS_CRL"),
-                allow: concat!($prefix, "_", $protocol, "_TLS_ALLOW"),
                 min_version: concat!($prefix, "_", $protocol, "_TLS_MIN_VERSION"),
                 terminated_upstream: concat!($prefix, "_", $protocol, "_TLS_TERMINATED_UPSTREAM"),
             },
@@ -616,19 +571,8 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
     let mut settings = Vec::new();
 
     if let Some(public) = section.public {
-        let plane = format!("{}Plane.public", keys.id);
-        push_endpoint_settings(
-            &mut settings,
-            keys.http,
-            public.http.as_ref(),
-            &format!("{plane}.http"),
-        )?;
-        push_endpoint_settings(
-            &mut settings,
-            keys.grpc,
-            public.grpc.as_ref(),
-            &format!("{plane}.grpc"),
-        )?;
+        push_endpoint_settings(&mut settings, keys.http, public.http.as_ref());
+        push_endpoint_settings(&mut settings, keys.grpc, public.grpc.as_ref());
 
         if matches!(public.http, Some(EndpointSection::Addr(_)))
             && public.grpc.is_none()
@@ -776,15 +720,14 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
     Ok(settings)
 }
 
-/// The settings an endpoint section states; `path` is where the file states it, for a refusal.
+/// The settings an endpoint section states.
 fn push_endpoint_settings(
     settings: &mut Vec<(String, String)>,
     keys: PlaneEndpointKeys,
     endpoint: Option<&EndpointSection>,
-    path: &str,
-) -> Result<()> {
+) {
     let Some(endpoint) = endpoint else {
-        return Ok(());
+        return;
     };
 
     if let Some(enabled) = endpoint.enabled() {
@@ -800,17 +743,11 @@ fn push_endpoint_settings(
     }
 
     if let Some(tls) = endpoint.tls() {
-        push_tls_settings(settings, keys.tls, tls, &format!("{path}.tls"))?;
+        push_tls_settings(settings, keys.tls, tls);
     }
-    Ok(())
 }
 
-fn push_tls_settings(
-    settings: &mut Vec<(String, String)>,
-    keys: PlaneTlsKeys,
-    tls: &TlsSection,
-    path: &str,
-) -> Result<()> {
+fn push_tls_settings(settings: &mut Vec<(String, String)>, keys: PlaneTlsKeys, tls: &TlsSection) {
     if let Some(enabled) = &tls.enabled {
         settings.push((keys.enabled.to_owned(), enabled.as_setting_value()));
     }
@@ -821,24 +758,16 @@ fn push_tls_settings(
         ));
     }
 
-    // A list is one setting whose value has lines in it: `dn:` entries contain commas, so the
-    // newline is the only safe separator.
-    let allow = crate::config_file::allow_setting(&format!("{path}.allow"), tls.allow.as_deref())?;
-
     for (key, value) in [
         (keys.cert, tls.cert.as_ref()),
         (keys.key, tls.key.as_ref()),
-        (keys.client_ca, tls.client_ca.as_ref()),
         (keys.client_auth, tls.client_auth.as_ref()),
-        (keys.crl, tls.crl.as_ref()),
-        (keys.allow, allow.as_ref()),
         (keys.min_version, tls.min_version.as_ref()),
     ] {
         if let Some(value) = value {
             settings.push((key.to_owned(), value.clone()));
         }
     }
-    Ok(())
 }
 
 /// A plane section read whole. A retired key is a field only so it is refused by name, so an
@@ -1047,10 +976,7 @@ fn states_tls(config: &Config, keys: PlaneTlsKeys) -> bool {
         keys.enabled,
         keys.cert,
         keys.key,
-        keys.client_ca,
         keys.client_auth,
-        keys.crl,
-        keys.allow,
         keys.min_version,
     ]
     .into_iter()
@@ -1094,6 +1020,28 @@ pub fn tls_for(config: &Config, keys: PlaneTlsKeys) -> Result<Option<TlsSettings
         return Ok(None);
     }
 
+    let client_auth = config
+        .setting(keys.client_auth)
+        .map(|client_auth| {
+            client_auth
+                .parse::<crate::ClientAuth>()
+                .with_context(|| format!("reading {}", keys.client_auth))
+        })
+        .transpose()?;
+    // A proxy that ends TLS in front of the listener drops the client certificate: no key could be
+    // proved (`req1-iam-community.md` Configure a listener).
+    if client_auth == Some(crate::ClientAuth::Attestation)
+        && own_termination(config, keys)? == Some(true)
+    {
+        anyhow::bail!(
+            "{} is `attestation` beside {}: a proxy that ends TLS in front of the listener drops \
+             the client certificate, so no key is proved; an `attestation` listener does its own \
+             TLS",
+            keys.client_auth,
+            keys.terminated_upstream
+        );
+    }
+
     let cert = config.setting(keys.cert);
     let key = config.setting(keys.key);
 
@@ -1109,30 +1057,6 @@ pub fn tls_for(config: &Config, keys: PlaneTlsKeys) -> Result<Option<TlsSettings
         (None, Some(_)) => anyhow::bail!("{} is set but {} is not", keys.key, keys.cert),
     };
 
-    if let Some(client_ca) = config.setting(keys.client_ca) {
-        tls = tls.with_client_ca(client_ca);
-    }
-
-    if let Some(crl) = config.setting(keys.crl) {
-        tls = tls.with_crl(crl);
-    }
-
-    if let Some(value) = config.setting(keys.allow) {
-        let allow = crate::config::parse_allowed(value)
-            .with_context(|| format!("reading {}", keys.allow))?;
-
-        if !allow.is_empty() && tls.client_ca().is_none() {
-            anyhow::bail!(
-                "{} names peers this endpoint answers but {} demands no client certificate: an \
-                 allow list with no identity to check is a list nothing can satisfy",
-                keys.allow,
-                keys.client_ca
-            );
-        }
-
-        tls = tls.with_allow(allow);
-    }
-
     if let Some(min_version) = config.setting(keys.min_version) {
         tls = tls.with_min_version(
             min_version
@@ -1141,14 +1065,9 @@ pub fn tls_for(config: &Config, keys: PlaneTlsKeys) -> Result<Option<TlsSettings
         );
     }
 
-    if let Some(client_auth) = config.setting(keys.client_auth) {
-        tls = tls.with_client_auth(
-            client_auth
-                .parse()
-                .with_context(|| format!("reading {}", keys.client_auth))?,
-        );
+    if let Some(client_auth) = client_auth {
+        tls = tls.with_client_auth(client_auth);
     }
-    crate::config::check_client_auth(&tls, keys.client_auth)?;
 
     let tls = tls.resolved_in(config.working_dir());
     let tls = if config.tls_reload() {
@@ -1356,18 +1275,9 @@ struct TlsSection {
     cert: Option<String>,
     #[serde(default)]
     key: Option<String>,
-    #[serde(default)]
-    client_ca: Option<String>,
-    /// `required` (the default) or `optional`: a connection without a client certificate admitted,
-    /// its requests authenticated by a bearer token (WP-8.1).
+    /// `none` (TLS, the default) or `attestation` (mTLS).
     #[serde(default)]
     client_auth: Option<String>,
-    #[serde(default)]
-    crl: Option<String>,
-    /// Who, of everybody `client_ca` signed, this endpoint answers: `cn:`, `dn:` or `sha256:`
-    /// entries. Empty means the handshake is the whole decision.
-    #[serde(default)]
-    allow: Option<Vec<String>>,
     #[serde(default, deserialize_with = "tls_version")]
     min_version: Option<String>,
     /// An ingress or a sidecar terminates TLS in front of the endpoint, which serves in the clear
@@ -1814,7 +1724,11 @@ mod tests {
                 "{key} = {expected} in {settings:?}"
             );
         }
-        assert!(EDGE.settings().contains(&"PERMGUARD_EDGE_HTTP_TLS_CRL"));
+        assert!(
+            EDGE.settings()
+                .contains(&"PERMGUARD_EDGE_HTTP_TLS_CLIENT_AUTH")
+        );
+        assert!(!EDGE.settings().contains(&"PERMGUARD_EDGE_HTTP_TLS_CRL"));
     }
 
     /// The blocks that belong to the Control and the Data Plane are refused by name on any other,
@@ -1881,38 +1795,33 @@ mod tests {
         }
     }
 
-    /// BUG-0418: a plane listener's `tls.allow` written with no entry, or with an empty or blank
-    /// one, is refused naming its key, never read as no list; a written list reaches the settings.
+    /// `req1-iam-community.md` Configure a listener: `terminated_upstream` is refused with
+    /// `client_auth: attestation`, naming both, since a proxy that ends TLS drops the client
+    /// certificate; `attestation` with TLS of its own reads.
     #[test]
-    fn an_empty_allow_list_or_entry_is_refused_naming_its_key() {
-        for (allow, says) in [
-            ("[\"\"]", "`dataPlane.public.http.tls.allow[0]` is empty"),
-            ("[\"  \"]", "`dataPlane.public.http.tls.allow[0]` is empty"),
-            (
-                "[\"cn:a\", \"\"]",
-                "`dataPlane.public.http.tls.allow[1]` is empty",
-            ),
-            ("[]", "`dataPlane.public.http.tls.allow` lists no peer"),
-        ] {
-            let block = format!(
-                "public:\n  http:\n    addr: 127.0.0.1:9094\n    tls:\n      allow: {allow}\n"
-            );
-            let refused = format!(
-                "{:#}",
-                plane_settings(&value(&block), PlaneSettingKeys::DATA).expect_err(allow)
-            );
-            assert!(refused.contains(says), "{allow}: {refused}");
-        }
-        let block = "public:\n  http:\n    addr: 127.0.0.1:9094\n    tls:\n      allow: [\"cn:a\", \"cn:b\"]\n";
-        let settings =
-            plane_settings(&value(block), PlaneSettingKeys::DATA).expect("a written list reads");
-        assert!(
-            settings.contains(&(
-                PlaneSettingKeys::DATA.http.tls.allow.to_owned(),
-                "cn:a\ncn:b".to_owned()
-            )),
-            "{settings:?}"
+    fn attestation_is_refused_behind_an_upstream_termination() {
+        let keys = PlaneSettingKeys::DATA.grpc.tls;
+        let behind = config_of(
+            &[PlaneSettingKeys::DATA],
+            &[
+                (keys.client_auth, "attestation"),
+                (keys.terminated_upstream, "true"),
+            ],
         );
+        let refused = format!("{:#}", tls_for(&behind, keys).expect_err("refused"));
+        assert!(
+            refused.contains(keys.client_auth) && refused.contains(keys.terminated_upstream),
+            "{refused}"
+        );
+        let own = config_of(
+            &[PlaneSettingKeys::DATA],
+            &[
+                (keys.client_auth, "attestation"),
+                (keys.cert, "tls/server.pem"),
+                (keys.key, "tls/server.key"),
+            ],
+        );
+        assert!(tls_for(&own, keys).expect("read").expect("TLS").is_mutual());
     }
 
     /// `controlPlane.decisions.accept`: absent is `None`, declared is its three lists, a member the
@@ -2209,7 +2118,7 @@ mod tests {
         assert_eq!(
             plane_settings(
                 &value(
-                    "public:\n  grpc:\n    addr: 127.0.0.1:6443\n    tls:\n      enabled: true\n      cert: tls/grpc.pem\n      key: tls/grpc.key\n      client_ca: tls/clients.pem\n      crl: tls/clients.crl\n      min_version: '1.3'\n"
+                    "public:\n  grpc:\n    addr: 127.0.0.1:6443\n    tls:\n      enabled: true\n      cert: tls/grpc.pem\n      key: tls/grpc.key\n      client_auth: attestation\n      min_version: '1.3'\n"
                 ),
                 PlaneSettingKeys::CONTROL,
             )
@@ -2229,12 +2138,8 @@ mod tests {
                     "tls/grpc.key".to_owned()
                 ),
                 (
-                    SETTING_CONTROL_GRPC_TLS_CLIENT_CA.to_owned(),
-                    "tls/clients.pem".to_owned()
-                ),
-                (
-                    SETTING_CONTROL_GRPC_TLS_CRL.to_owned(),
-                    "tls/clients.crl".to_owned()
+                    SETTING_CONTROL_GRPC_TLS_CLIENT_AUTH.to_owned(),
+                    "attestation".to_owned()
                 ),
                 (
                     SETTING_CONTROL_GRPC_TLS_MIN_VERSION.to_owned(),

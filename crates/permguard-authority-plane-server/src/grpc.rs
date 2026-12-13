@@ -27,6 +27,8 @@ pub(crate) const GET_KEYS_PATH: &str = "/permguard.authority.v1.TokenService/Get
 pub(crate) const LIST_STATUS_LISTS_PATH: &str =
     "/permguard.authority.v1.TokenService/ListStatusLists";
 pub(crate) const GET_STATUS_LIST_PATH: &str = "/permguard.authority.v1.TokenService/GetStatusList";
+/// The gRPC path of the authorization server metadata, `/.well-known/oauth-authorization-server`.
+pub(crate) const GET_METADATA_PATH: &str = "/permguard.authority.v1.TokenService/GetMetadata";
 
 type Answer<T> = Result<Response<T>, Status>;
 

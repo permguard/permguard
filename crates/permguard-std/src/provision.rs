@@ -30,14 +30,23 @@
 //! │   ├── secrets/audit-pseudonym           32 random bytes
 //! │   ├── secrets/coordinator-root          32 random bytes, when the Host coordinates zones
 //! │   └── secrets/<recovery key>            32 random bytes, when `operations.backup` names one
-//! ├── tls/ca.{pem,key}                      a local authority
+//! ├── tls/ca.{pem,key}                      a local authority: the Authority Plane's `local` one
 //! ├── tls/ca.crl                            its revocation list, revoking nothing yet
 //! ├── tls/server.{pem,key}                  for localhost, signed by it
-//! ├── tls/client.{pem,key}                  what an operator presents to the administrative surface
-//! └── tls/<space>.{pem,key}                 the attestation of the Host and of each Plane it runs, when
-//!                                           none is configured: its one URI SAN its development
-//!                                           identifier (`permguard_host::attestation`)
+//! ├── tls/<space>.{pem,key}                 the attestation of the Host and of each Plane it runs, when
+//! │                                         none is configured: its one URI SAN its development
+//! │                                         identifier (`permguard_host::attestation`)
+//! ├── tls/administrator.{pem,key}           beside the Authority Plane's, the person who administers
+//! │                                         it: an identity of `administration`
+//! └── tls/developer.{pem,key}               and the person who develops on it: an identity of
+//!                                           `application` (`attestation::DEVELOPMENT_PEOPLE`)
 //! ```
+//!
+//! The local authority attests the two people (`req1-iam-community.md` What goes away): the
+//! Authority Plane registers it as `local` at its first start, with this CRL, and gives the
+//! administrator the rights `authority rights bootstrap` gives and the developer every zone role of
+//! `application`. A person exchanges the certificate for a token at `/token`; no certificate is
+//! anybody's principal anywhere else.
 //!
 //! A realm hosts the same `operations/` subsystem under `realms/<name>/operations/`, and — when it
 //! issues tokens — its own signing keys at `realms/<name>/keys`.
@@ -185,11 +194,27 @@ pub fn prepare(config: &Config) -> Result<()> {
         Vec::new()
     };
     prepare_certificates(config, &volume, !attestations.is_empty())?;
-    for space in attestations {
+    for space in &attestations {
         let identifier = space
             .development_identifier
             .context("a Plane's development identifier")?;
-        prepare_attestation(&volume, &space, identifier)?;
+        prepare_attestation(&volume, space, identifier)?;
+    }
+    // Beside the development Authority Plane, the two people its local authority attests.
+    if attestations.contains(&attestation::AUTHORITY_PLANE) {
+        for person in attestation::DEVELOPMENT_PEOPLE {
+            attest(
+                &volume,
+                person.development,
+                person
+                    .identifier
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(person.identifier),
+                person.identifier,
+                &[rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+            )?;
+        }
     }
 
     Ok(())
@@ -363,15 +388,14 @@ fn prepare_certificates(config: &Config, volume: &Volume, attestation: bool) -> 
     let tls = volume.tls();
     let authority = (tls.join("ca.pem"), tls.join("ca.key"));
     let server = (tls.join("server.pem"), tls.join("server.key"));
-    let client = (tls.join("client.pem"), tls.join("client.key"));
     let revocations = tls.join("ca.crl");
 
-    let present = [&authority, &server, &client]
+    let present = [&authority, &server]
         .iter()
         .filter(|(certificate, key)| certificate.exists() && key.exists())
         .count();
 
-    if present == 3 {
+    if present == 2 {
         return Ok(());
     }
 
@@ -384,15 +408,14 @@ fn prepare_certificates(config: &Config, volume: &Volume, attestation: bool) -> 
         );
     }
 
-    issue(&authority, &server, &client, &revocations)?;
+    issue(&authority, &server, &revocations)?;
 
     info!(
         event.name = "provision.certificates",
         component = COMPONENT,
         path = %tls.display(),
         days = CERTIFICATE_DAYS,
-            "generated a local authority, its revocation list, a server certificate for localhost, and \
-         a client certificate"
+        "generated a local authority, its revocation list and a server certificate for localhost"
     );
 
     Ok(())
@@ -416,19 +439,40 @@ fn authority_params() -> Result<rcgen::CertificateParams> {
 fn signs_its_own(volume: &Volume) -> bool {
     let tls = volume.tls();
     tls.join("ca.key").exists()
-        || !["ca.pem", "server.pem", "client.pem"]
+        || !["ca.pem", "server.pem"]
             .iter()
             .any(|file| tls.join(file).exists())
 }
 
-/// Writes `space`'s attestation for `identifier`, signed by the local authority, when the volume
-/// holds none: its one URI SAN the identifier, for client and server use.
+/// Writes `space`'s attestation for `identifier`, for client and server use: a space serves with
+/// it as well as it calls with it.
 fn prepare_attestation(
     volume: &Volume,
     space: &attestation::Space,
     identifier: &str,
 ) -> Result<()> {
-    let (certificate_path, key_path) = attestation::development_files(volume.root(), space);
+    attest(
+        volume,
+        space.development,
+        space.kind.as_str(),
+        identifier,
+        &[
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+        ],
+    )
+}
+
+/// Writes an attestation of `identifier`, its one URI SAN, signed by the local authority, to
+/// `files` below the volume, for the extended key `usages`, unless both files are there.
+fn attest(
+    volume: &Volume,
+    files: (&str, &str),
+    common_name: &str,
+    identifier: &str,
+    usages: &[rcgen::ExtendedKeyUsagePurpose],
+) -> Result<()> {
+    let (certificate_path, key_path) = attestation::development_files(volume.root(), files);
     if certificate_path.exists() && key_path.exists() {
         return Ok(());
     }
@@ -444,14 +488,11 @@ fn prepare_attestation(
         rcgen::CertificateParams::new(Vec::new()).context("describing the attestation")?;
     params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, space.kind.as_str());
+        .push(rcgen::DnType::CommonName, common_name);
     params.subject_alt_names = vec![rcgen::SanType::URI(
         rcgen::string::Ia5String::try_from(identifier).context("the development identifier")?,
     )];
-    params.extended_key_usages = vec![
-        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
-        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
-    ];
+    params.extended_key_usages = usages.to_vec();
     let key = rcgen::KeyPair::generate().context("generating the attestation key")?;
     let certificate = params
         .signed_by(&key, &issuer)
@@ -468,11 +509,10 @@ fn prepare_attestation(
     Ok(())
 }
 
-/// Issues the authority and the two certificates it signs.
+/// Issues the authority, its revocation list and the server certificate it signs.
 fn issue(
     authority: &(PathBuf, PathBuf),
     server: &(PathBuf, PathBuf),
-    client: &(PathBuf, PathBuf),
     revocations: &Path,
 ) -> Result<()> {
     let authority_params = authority_params()?;
@@ -506,19 +546,6 @@ fn issue(
     write_public(&server.0, server_certificate.pem().as_bytes())?;
     write_private(&server.1, server_key.serialize_pem().as_bytes())?;
 
-    let mut client_params =
-        rcgen::CertificateParams::new(Vec::new()).context("describing the client certificate")?;
-    client_params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "local-operator");
-    let client_key = rcgen::KeyPair::generate().context("generating the client key")?;
-    let client_certificate = client_params
-        .signed_by(&client_key, &issuer)
-        .context("signing the client certificate")?;
-
-    write_public(&client.0, client_certificate.pem().as_bytes())?;
-    write_private(&client.1, client_key.serialize_pem().as_bytes())?;
-
     write_public(revocations, &empty_revocation_list(&issuer)?)?;
 
     Ok(())
@@ -526,14 +553,14 @@ fn issue(
 
 /// Issues a revocation list that revokes nothing.
 ///
-/// It exists so that the revocation path can be configured, and therefore exercised, without an
-/// operator first having to learn how to produce a list by hand. A list that revokes nothing and no
-/// list at all are opposite things to a listener — one means "checked, and this client is fine", the
-/// other means "not checked" — and only the first is worth being able to try locally.
+/// The local authority's CRL, which the Authority Plane keeps beside it and reads at `/token`
+/// (`req1-iam-community.md` What goes away): so revoking a development certificate can be tried
+/// without an operator first having to learn how to produce a list by hand. A list that revokes
+/// nothing and no list at all are opposite things — one means "checked, and this certificate is
+/// fine", the other "not checked" — and only the first is worth being able to try locally.
 ///
 /// The validity window is deliberately wide and is not a security property here: this material is
-/// development material, replaced whenever the authority beside it is, and `rustls` does not enforce
-/// a list's validity period in any case.
+/// development material, replaced whenever the authority beside it is.
 fn empty_revocation_list(issuer: &rcgen::Issuer<'_, &rcgen::KeyPair>) -> Result<Vec<u8>> {
     let params = rcgen::CertificateRevocationListParams {
         this_update: rcgen::date_time_ymd(2000, 1, 1),

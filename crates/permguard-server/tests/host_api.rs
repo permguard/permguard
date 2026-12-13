@@ -327,18 +327,16 @@ fn facade(tag: &str) -> Arc<HostApi> {
                     permguard_core::ListenerClass::PlanePublic,
                     None,
                     true,
-                    false,
                 ),
                 permguard_core::ListenerReport::of(
                     "host-api",
                     permguard_core::ListenerClass::Host,
                     Some(
                         &permguard_core::TlsSettings::new("c", "k")
-                            .with_client_ca("ca")
+                            .with_client_auth(permguard_core::ClientAuth::Attestation)
                             .with_min_version(permguard_core::TlsVersion::V1_2),
                     ),
                     false,
-                    true,
                 ),
             ],
             audit: Some(audit),
@@ -3088,7 +3086,10 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
         .start(&context)
         .await
         .expect_err("plain TLS is for loopback development only");
-    assert!(format!("{refused:#}").contains("client_ca"), "{refused:#}");
+    assert!(
+        format!("{refused:#}").contains("client_auth: attestation"),
+        "{refused:#}"
+    );
 }
 
 /// Whether `text` reads as an RFC 3339 UTC second, as every Host API time is written.

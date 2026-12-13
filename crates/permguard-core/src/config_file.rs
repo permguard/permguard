@@ -22,45 +22,43 @@ use serde_norway::Value;
 
 use crate::config::experimental_setting_key;
 use crate::config::{
-    DEFAULT_TELEMETRY_ADDR, SETTING_ADMIN_ADDR, SETTING_ADMIN_ALLOW, SETTING_ADMIN_PEER_SESSIONS,
+    DEFAULT_TELEMETRY_ADDR, SETTING_ADMIN_ADDR, SETTING_ADMIN_PEER_SESSIONS,
     SETTING_ADMIN_PUBLIC_URL, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_CLIENT_AUTH,
-    SETTING_ADMIN_TLS_CLIENT_CA, SETTING_ADMIN_TLS_CRL, SETTING_ADMIN_TLS_KEY,
-    SETTING_ADMIN_TLS_MIN_VERSION, SETTING_ASSURANCE_ADDED_CONTROLS, SETTING_ASSURANCE_PROFILE,
-    SETTING_AUDIT_CHECKPOINTS_MAX_LAG, SETTING_AUDIT_DIRECTORY, SETTING_AUDIT_PSEUDONYM_ENABLED,
-    SETTING_AUDIT_PSEUDONYM_KEY_REF, SETTING_AUDIT_PSEUDONYM_KEY_VERSION, SETTING_AUDIT_REFUSALS,
-    SETTING_AUDIT_RETENTION, SETTING_AUDIT_RETENTION_SECURITY, SETTING_AUDIT_SINK,
-    SETTING_AUTOGENERATE, SETTING_BACKUP_DESTRUCTION, SETTING_BACKUP_ENCRYPTION_PROFILE,
-    SETTING_BACKUP_RECOVERY_KEY, SETTING_BACKUP_RECOVERY_KEY_ID, SETTING_BACKUP_RETENTION,
-    SETTING_DEVELOPMENT_MODE, SETTING_DUAL_CONTROL_APPROVAL_TTL,
-    SETTING_HOST_COORDINATOR_ENDPOINTS, SETTING_HOST_IDENTITY_SUITE, SETTING_HOST_IDENTITY_WITNESS,
-    SETTING_HOST_IDENTITY_WITNESS_FILE, SETTING_HOST_JOIN_GROUPS,
-    SETTING_HOST_JOIN_INVITATION_FILE, SETTING_HOST_JOIN_NAME, SETTING_HOST_JOIN_PIN_FINGERPRINT,
-    SETTING_HOST_PEERS, SETTING_ISSUER, SETTING_KEYS_CUSTODY, SETTING_KEYS_DIRECTORY,
-    SETTING_KEYS_ENABLED, SETTING_KEYS_IDENTITY_CUSTODY, SETTING_KEYS_KEK_PROVIDER,
-    SETTING_KEYS_KEK_REF, SETTING_KEYS_KEK_VERSION, SETTING_KEYS_KMS_ADDRESS, SETTING_KEYS_KMS_CA,
-    SETTING_KEYS_KMS_MOUNT, SETTING_KEYS_KMS_TOKEN_REF, SETTING_KEYS_MAINTENANCE_INTERVAL,
-    SETTING_KEYS_OPERATIONS_CUSTODY, SETTING_KEYS_PKCS11_MODULE, SETTING_KEYS_PKCS11_PIN_REF,
-    SETTING_KEYS_PKCS11_TOKEN_LABEL, SETTING_KEYS_PREVIOUS_KEK_REF,
-    SETTING_KEYS_PREVIOUS_KEK_VERSION, SETTING_KEYS_PUBLISH_AHEAD, SETTING_KEYS_RETAIN,
-    SETTING_KEYS_ROTATE_EVERY, SETTING_KEYS_TOKENS_CUSTODY, SETTING_LIMITS_BODY_BYTES,
-    SETTING_LIMITS_CONCURRENT_REQUESTS, SETTING_LIMITS_CONNECTION_LIFETIME,
-    SETTING_LIMITS_CONNECTIONS, SETTING_LIMITS_CONNECTIONS_PER_PEER,
-    SETTING_LIMITS_HANDSHAKE_TIMEOUT, SETTING_LIMITS_HEADER_BYTES, SETTING_LIMITS_HEADER_FIELDS,
-    SETTING_LIMITS_HEADER_TIMEOUT, SETTING_LIMITS_INFLIGHT_BODY_BYTES, SETTING_LIMITS_PEER_EXEMPT,
-    SETTING_LIMITS_REQUEST_TIMEOUT, SETTING_LIMITS_WRITE_STALL_TIMEOUT, SETTING_LOG_FORMAT,
-    SETTING_LOG_LEVEL, SETTING_MEMBERSHIP_APPRAISAL_CONTROLS,
-    SETTING_MEMBERSHIP_APPRAISAL_MAX_BINDING, SETTING_NOTP_COMPRESSION,
-    SETTING_NOTP_LEDGER_QUOTA_BYTES, SETTING_NOTP_MAX_BATCH_BYTES, SETTING_NOTP_MAX_BATCH_OBJECTS,
-    SETTING_NOTP_MAX_PUSH_BYTES, SETTING_NOTP_MAX_PUSH_OBJECTS, SETTING_NOTP_TRANSFER_TTL,
-    SETTING_OTEL_ENABLED, SETTING_OTEL_ENDPOINT, SETTING_OTEL_SAMPLE_RATE,
-    SETTING_PUBLIC_DISCLOSE_BUILD, SETTING_PUBLIC_ERROR_DETAIL, SETTING_PUBLIC_GRPC_ADDR,
-    SETTING_PUBLIC_GRPC_ENABLED, SETTING_PUBLIC_HTTP_ADDR, SETTING_PUBLIC_HTTP_ENABLED,
-    SETTING_PUBLIC_PATH_PREFIX, SETTING_PUBLIC_TLS_ALLOW, SETTING_PUBLIC_TLS_CERT,
-    SETTING_PUBLIC_TLS_CLIENT_AUTH, SETTING_PUBLIC_TLS_CLIENT_CA, SETTING_PUBLIC_TLS_CRL,
-    SETTING_PUBLIC_TLS_KEY, SETTING_PUBLIC_TLS_MIN_VERSION, SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
-    SETTING_PUBLIC_TRUSTED_PROXIES, SETTING_SECRETS_COORDINATOR_ROOT_REF,
-    SETTING_SECRETS_DIRECTORY, SETTING_SECRETS_ENV_PREFIX, SETTING_SECRETS_PROVIDER,
-    SETTING_SECRETS_ZONE_KEY_VERSION, SETTING_SHUTDOWN_DEREGISTER_DELAY,
+    SETTING_ADMIN_TLS_KEY, SETTING_ADMIN_TLS_MIN_VERSION, SETTING_ASSURANCE_ADDED_CONTROLS,
+    SETTING_ASSURANCE_PROFILE, SETTING_AUDIT_CHECKPOINTS_MAX_LAG, SETTING_AUDIT_DIRECTORY,
+    SETTING_AUDIT_PSEUDONYM_ENABLED, SETTING_AUDIT_PSEUDONYM_KEY_REF,
+    SETTING_AUDIT_PSEUDONYM_KEY_VERSION, SETTING_AUDIT_REFUSALS, SETTING_AUDIT_RETENTION,
+    SETTING_AUDIT_RETENTION_SECURITY, SETTING_AUDIT_SINK, SETTING_AUTOGENERATE,
+    SETTING_BACKUP_DESTRUCTION, SETTING_BACKUP_ENCRYPTION_PROFILE, SETTING_BACKUP_RECOVERY_KEY,
+    SETTING_BACKUP_RECOVERY_KEY_ID, SETTING_BACKUP_RETENTION, SETTING_DEVELOPMENT_MODE,
+    SETTING_DUAL_CONTROL_APPROVAL_TTL, SETTING_HOST_COORDINATOR_ENDPOINTS,
+    SETTING_HOST_IDENTITY_SUITE, SETTING_HOST_IDENTITY_WITNESS, SETTING_HOST_IDENTITY_WITNESS_FILE,
+    SETTING_HOST_JOIN_GROUPS, SETTING_HOST_JOIN_INVITATION_FILE, SETTING_HOST_JOIN_NAME,
+    SETTING_HOST_JOIN_PIN_FINGERPRINT, SETTING_HOST_PEERS, SETTING_ISSUER, SETTING_KEYS_CUSTODY,
+    SETTING_KEYS_DIRECTORY, SETTING_KEYS_ENABLED, SETTING_KEYS_IDENTITY_CUSTODY,
+    SETTING_KEYS_KEK_PROVIDER, SETTING_KEYS_KEK_REF, SETTING_KEYS_KEK_VERSION,
+    SETTING_KEYS_KMS_ADDRESS, SETTING_KEYS_KMS_CA, SETTING_KEYS_KMS_MOUNT,
+    SETTING_KEYS_KMS_TOKEN_REF, SETTING_KEYS_MAINTENANCE_INTERVAL, SETTING_KEYS_OPERATIONS_CUSTODY,
+    SETTING_KEYS_PKCS11_MODULE, SETTING_KEYS_PKCS11_PIN_REF, SETTING_KEYS_PKCS11_TOKEN_LABEL,
+    SETTING_KEYS_PREVIOUS_KEK_REF, SETTING_KEYS_PREVIOUS_KEK_VERSION, SETTING_KEYS_PUBLISH_AHEAD,
+    SETTING_KEYS_RETAIN, SETTING_KEYS_ROTATE_EVERY, SETTING_KEYS_TOKENS_CUSTODY,
+    SETTING_LIMITS_BODY_BYTES, SETTING_LIMITS_CONCURRENT_REQUESTS,
+    SETTING_LIMITS_CONNECTION_LIFETIME, SETTING_LIMITS_CONNECTIONS,
+    SETTING_LIMITS_CONNECTIONS_PER_PEER, SETTING_LIMITS_HANDSHAKE_TIMEOUT,
+    SETTING_LIMITS_HEADER_BYTES, SETTING_LIMITS_HEADER_FIELDS, SETTING_LIMITS_HEADER_TIMEOUT,
+    SETTING_LIMITS_INFLIGHT_BODY_BYTES, SETTING_LIMITS_PEER_EXEMPT, SETTING_LIMITS_REQUEST_TIMEOUT,
+    SETTING_LIMITS_WRITE_STALL_TIMEOUT, SETTING_LOG_FORMAT, SETTING_LOG_LEVEL,
+    SETTING_MEMBERSHIP_APPRAISAL_CONTROLS, SETTING_MEMBERSHIP_APPRAISAL_MAX_BINDING,
+    SETTING_NOTP_COMPRESSION, SETTING_NOTP_LEDGER_QUOTA_BYTES, SETTING_NOTP_MAX_BATCH_BYTES,
+    SETTING_NOTP_MAX_BATCH_OBJECTS, SETTING_NOTP_MAX_PUSH_BYTES, SETTING_NOTP_MAX_PUSH_OBJECTS,
+    SETTING_NOTP_TRANSFER_TTL, SETTING_OTEL_ENABLED, SETTING_OTEL_ENDPOINT,
+    SETTING_OTEL_SAMPLE_RATE, SETTING_PUBLIC_DISCLOSE_BUILD, SETTING_PUBLIC_ERROR_DETAIL,
+    SETTING_PUBLIC_GRPC_ADDR, SETTING_PUBLIC_GRPC_ENABLED, SETTING_PUBLIC_HTTP_ADDR,
+    SETTING_PUBLIC_HTTP_ENABLED, SETTING_PUBLIC_PATH_PREFIX, SETTING_PUBLIC_TLS_CERT,
+    SETTING_PUBLIC_TLS_CLIENT_AUTH, SETTING_PUBLIC_TLS_KEY, SETTING_PUBLIC_TLS_MIN_VERSION,
+    SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM, SETTING_PUBLIC_TRUSTED_PROXIES,
+    SETTING_SECRETS_COORDINATOR_ROOT_REF, SETTING_SECRETS_DIRECTORY, SETTING_SECRETS_ENV_PREFIX,
+    SETTING_SECRETS_PROVIDER, SETTING_SECRETS_ZONE_KEY_VERSION, SETTING_SHUTDOWN_DEREGISTER_DELAY,
     SETTING_SHUTDOWN_DRAIN_TIMEOUT, SETTING_SHUTDOWN_RECOVER_DRAIN, SETTING_SHUTDOWN_TIMEOUT,
     SETTING_STREAM_ACKNOWLEDGED_RETENTION, SETTING_STREAM_CURSOR_TTL, SETTING_STREAM_SHIP_LINGER,
     SETTING_TELEMETRY_ADDR, SETTING_TELEMETRY_PUBLIC_URL, SETTING_TELEMETRY_TLS_CERT,
@@ -726,30 +724,19 @@ impl EndpointValue {
 
 /// The certificate a surface presents, and whether it demands one back.
 ///
-/// `client_ca` is the line that turns TLS into mTLS. It is offered on the surfaces where a client has
-/// an identity to present, and left out of the telemetry section entirely: a scrape and a kubelet
-/// probe have none.
+/// `client_auth: attestation` is the line that turns TLS into mTLS (`req1-iam-community.md`
+/// Configure a listener). It is offered on the surfaces where a client has a key to prove, and left
+/// out of the telemetry section entirely: a scrape and a kubelet probe have none.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TlsSection {
     #[serde(default)]
     cert: Option<String>,
-    /// Who, of everybody `client_ca` signed, this surface answers. One entry per line-item:
-    /// `cn:name`, `dn:subject`, or `sha256:<hex>`. Read on the public surface; the administrative
-    /// one has `admin.allow`, and telemetry cannot demand certificates at all.
-    #[serde(default)]
-    allow: Option<Vec<String>>,
     #[serde(default)]
     key: Option<String>,
-    #[serde(default)]
-    client_ca: Option<String>,
-    /// `required` (the default) or `optional`: a connection without a client certificate admitted,
-    /// its requests authenticated by a bearer token (WP-8.1).
+    /// `none` (TLS, the default) or `attestation` (mTLS).
     #[serde(default)]
     client_auth: Option<String>,
-    /// The list the authority publishes of certificates it has taken back.
-    #[serde(default)]
-    crl: Option<String>,
     #[serde(default)]
     min_version: Option<String>,
     /// An ingress or a mesh sidecar terminates TLS in front of the surface (WP-2.11): read on the
@@ -1094,12 +1081,6 @@ struct AdminSection {
     public_url: Option<String>,
     #[serde(default)]
     tls: TlsSection,
-    /// Who may administer this deployment. A list, because it is one.
-    ///
-    /// Kept as written and joined for the settings layer, so the same list can arrive from a file as
-    /// YAML and from the environment as lines without either form being the special case.
-    #[serde(default)]
-    allow: Option<Vec<String>>,
     /// Whether the listener serves peer Host sessions: `end_to_end` or `disabled` (WP-2.3).
     #[serde(default)]
     peer_sessions: Option<String>,
@@ -1405,7 +1386,9 @@ impl ConfigFile {
 
     /// Parses configuration-file text.
     pub fn parse(text: &str) -> Result<Self> {
-        refuse_advertised_url(&serde_norway::from_str(text)?, "")?;
+        let value: Value = serde_norway::from_str(text)?;
+        refuse_advertised_url(&value, "")?;
+        refuse_retired_listener_settings(&value, "")?;
         let file: Self = serde_norway::from_str(text)?;
         file.check_shape()?;
         Ok(file)
@@ -1433,18 +1416,6 @@ impl ConfigFile {
                 );
             }
         }
-        if self
-            .admin
-            .tls
-            .allow
-            .as_ref()
-            .is_some_and(|list| !list.is_empty())
-        {
-            anyhow::bail!(
-                "`admin.tls.allow` is not read: the administrative surface's peers are listed under \
-                 `admin.allow`"
-            );
-        }
         if self.admin.tls.terminated_upstream.is_some() {
             anyhow::bail!(
                 "`admin.tls.terminated_upstream` is refused: a peer session signs the exporter of \
@@ -1452,8 +1423,6 @@ impl ConfigFile {
                  proxy or sidecar that terminates TLS"
             );
         }
-        allow_setting("admin.allow", self.admin.allow.as_deref())?;
-        allow_setting("public.tls.allow", self.public.tls.allow.as_deref())?;
         // Each of these travels as one word of a line of words (BUG-0357): a value holding a space
         // or a line break would be read as more endpoints, coordinators or pins than the file has.
         for (at, peer) in self.host.peers.iter().enumerate() {
@@ -1574,7 +1543,6 @@ impl ConfigFile {
     pub fn settings(&self) -> Vec<(String, String)> {
         // A list is one setting whose value happens to have lines in it, so it travels through the
         // same precedence layers as everything else instead of needing a mechanism of its own.
-        let allow = self.admin.allow.as_ref().map(|entries| entries.join("\n"));
         let peers = (!self.host.peers.is_empty()).then(|| {
             self.host
                 .peers
@@ -1608,12 +1576,6 @@ impl ConfigFile {
                 .collect::<Vec<_>>()
                 .join(",")
         });
-        let public_allow = self
-            .public
-            .tls
-            .allow
-            .as_ref()
-            .map(|entries| entries.join("\n"));
         let trusted_proxies = self
             .public
             .trusted_proxies
@@ -1650,7 +1612,6 @@ impl ConfigFile {
             (SETTING_AUTOGENERATE, self.autogenerate.as_ref()),
             (SETTING_DEVELOPMENT_MODE, self.development_mode.as_ref()),
             (SETTING_ISSUER, self.public.url.as_ref()),
-            (SETTING_ADMIN_ALLOW, allow.as_ref()),
             (SETTING_HOST_PEERS, peers.as_ref()),
             (
                 SETTING_HOST_COORDINATOR_ENDPOINTS,
@@ -1708,12 +1669,10 @@ impl ConfigFile {
                 SETTING_LIMITS_INFLIGHT_BODY_BYTES,
                 self.limits.inflight_body_bytes.as_ref(),
             ),
-            (SETTING_PUBLIC_TLS_CRL, self.public.tls.crl.as_ref()),
             (
                 SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
                 self.public.tls.terminated_upstream.as_ref(),
             ),
-            (SETTING_PUBLIC_TLS_ALLOW, public_allow.as_ref()),
             (SETTING_PUBLIC_TRUSTED_PROXIES, trusted_proxies.as_ref()),
             (
                 SETTING_PUBLIC_DISCLOSE_BUILD,
@@ -1723,7 +1682,6 @@ impl ConfigFile {
                 SETTING_PUBLIC_ERROR_DETAIL,
                 self.public.error_detail.as_ref(),
             ),
-            (SETTING_ADMIN_TLS_CRL, self.admin.tls.crl.as_ref()),
             (
                 SETTING_NOTP_MAX_BATCH_BYTES,
                 self.notp.max_batch_bytes.as_ref(),
@@ -1903,10 +1861,6 @@ impl ConfigFile {
             (SETTING_PUBLIC_TLS_CERT, self.public.tls.cert.as_ref()),
             (SETTING_PUBLIC_TLS_KEY, self.public.tls.key.as_ref()),
             (
-                SETTING_PUBLIC_TLS_CLIENT_CA,
-                self.public.tls.client_ca.as_ref(),
-            ),
-            (
                 SETTING_PUBLIC_TLS_CLIENT_AUTH,
                 self.public.tls.client_auth.as_ref(),
             ),
@@ -1916,10 +1870,6 @@ impl ConfigFile {
             ),
             (SETTING_ADMIN_TLS_CERT, self.admin.tls.cert.as_ref()),
             (SETTING_ADMIN_TLS_KEY, self.admin.tls.key.as_ref()),
-            (
-                SETTING_ADMIN_TLS_CLIENT_CA,
-                self.admin.tls.client_ca.as_ref(),
-            ),
             (
                 SETTING_ADMIN_TLS_CLIENT_AUTH,
                 self.admin.tls.client_auth.as_ref(),
@@ -2669,31 +2619,6 @@ fn one_word(key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// An allow list as the settings layer carries it, one entry per line, or `None` when the file
-/// does not state it.
-///
-/// A list written with no entry, or with an entry that is empty or only whitespace, is refused
-/// naming its key (BUG-0418): it would reach the listener as no list at all, and no list answers
-/// every certificate the client CA signed, the opposite of what writing one asks.
-pub(crate) fn allow_setting(key: &str, entries: Option<&[String]>) -> Result<Option<String>> {
-    let Some(entries) = entries else {
-        return Ok(None);
-    };
-    if entries.is_empty() {
-        anyhow::bail!(
-            "`{key}` lists no peer: remove it to answer every certificate the client CA signed, \
-             or list the peers (`cn:`, `dn:` or `sha256:`)"
-        );
-    }
-    if let Some(at) = entries.iter().position(|entry| entry.trim().is_empty()) {
-        anyhow::bail!(
-            "`{key}[{at}]` is empty: an entry names one peer (`cn:`, `dn:` or `sha256:`), and an \
-             empty one would leave the list answering every certificate the client CA signed"
-        );
-    }
-    Ok(Some(entries.join("\n")))
-}
-
 /// Refuses `advertised_url` wherever the file writes it, by its path: a listener's address from
 /// outside is `public_url`, and the old name is no alias of it.
 fn refuse_advertised_url(value: &Value, path: &str) -> Result<()> {
@@ -2725,6 +2650,41 @@ fn refuse_advertised_url(value: &Value, path: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Refuses a listener's `client_ca`, `allow` and `crl` wherever the file writes them, and
+/// `admin.allow`, by their path, naming what replaces each (`req1-iam-community.md` Configure a
+/// listener, What goes away): no alias, and never ignored.
+fn refuse_retired_listener_settings(value: &Value, path: &str) -> Result<()> {
+    match value {
+        Value::Mapping(members) => {
+            for (key, member) in members {
+                let key = key.as_str().unwrap_or_default();
+                let at = if path.is_empty() {
+                    key.to_owned()
+                } else {
+                    format!("{path}.{key}")
+                };
+                let listener_member = path.ends_with("tls") || path == "admin";
+                let retired = if path == "admin" && key != "allow" {
+                    None
+                } else {
+                    crate::tls::retired_listener_setting(key).filter(|_| listener_member)
+                };
+                if let Some(replaced) = retired {
+                    bail!("`{at}` is not a setting: {replaced}");
+                }
+                refuse_retired_listener_settings(member, &at)?;
+            }
+        }
+        Value::Sequence(items) => {
+            for (at, item) in items.iter().enumerate() {
+                refuse_retired_listener_settings(item, &format!("{path}[{at}]"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -3110,7 +3070,7 @@ mod tests {
     fn test_tls_material_is_read_from_the_section_of_the_surface_it_belongs_to() {
         let settings = settings_of(
             "public:\n  http: 0.0.0.0:5556\n  tls:\n    cert: /tls/public.pem\n    key: /tls/public.key\n\
-             admin:\n  addr: 127.0.0.1:5557\n  tls:\n    cert: /tls/admin.pem\n    key: /tls/admin.key\n    client_ca: /tls/clients.pem\n",
+             admin:\n  addr: 127.0.0.1:5557\n  tls:\n    cert: /tls/admin.pem\n    key: /tls/admin.key\n    client_auth: attestation\n",
         );
 
         assert!(settings.contains(&(
@@ -3118,8 +3078,8 @@ mod tests {
             "/tls/public.pem".to_owned()
         )));
         assert!(settings.contains(&(
-            SETTING_ADMIN_TLS_CLIENT_CA.to_owned(),
-            "/tls/clients.pem".to_owned()
+            SETTING_ADMIN_TLS_CLIENT_AUTH.to_owned(),
+            "attestation".to_owned()
         )));
     }
 
@@ -3134,6 +3094,54 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// `req1-iam-community.md` Configure a listener, What goes away: a listener's `client_ca`,
+    /// `allow` and `crl`, and `admin.allow`, are refused at start by their path, each naming what
+    /// replaces it; `authorityPlane.egress.allow` is no listener's and stays.
+    #[test]
+    fn test_a_listener_client_authority_allow_list_or_crl_is_refused_naming_what_replaces_it() {
+        for (file, at, replaced) in [
+            (
+                "public:\n  tls:\n    cert: c\n    key: k\n    client_ca: ca.pem\n",
+                "public.tls.client_ca",
+                "client_auth: attestation",
+            ),
+            (
+                "admin:\n  tls:\n    crl: ca.crl\n",
+                "admin.tls.crl",
+                "permguard authority attestations",
+            ),
+            (
+                "admin:\n  allow: [\"cn:ops\"]\n",
+                "admin.allow",
+                "authorization_details",
+            ),
+            (
+                "dataPlane:\n  public:\n    grpc:\n      tls:\n        allow: [\"cn:ops\"]\n",
+                "dataPlane.public.grpc.tls.allow",
+                "authorization_details",
+            ),
+        ] {
+            let refused = ConfigFile::parse(file)
+                .expect_err("a retired listener setting")
+                .to_string();
+            assert!(
+                refused.contains(&format!("`{at}`")) && refused.contains(replaced),
+                "{refused}"
+            );
+        }
+        ConfigFile::parse("authorityPlane:\n  egress:\n    allow: [10.0.0.0/8]\n")
+            .expect("the trust fetcher's egress is no listener's");
+        let retired = ConfigFile::parse(
+            "public:\n  tls:\n    cert: c\n    key: k\n    client_auth: optional\n",
+        )
+        .expect("read as text")
+        .settings();
+        assert!(retired.contains(&(
+            SETTING_PUBLIC_TLS_CLIENT_AUTH.to_owned(),
+            "optional".to_owned()
+        )));
     }
 
     #[test]

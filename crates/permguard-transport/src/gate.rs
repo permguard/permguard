@@ -1,134 +1,23 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Deciding whether an authenticated peer is one this surface answers.
-//!
-//! The handshake settles *authenticity*: the certificate is genuine, signed by the configured
-//! authority, not revoked. It cannot settle *authorisation*, because an authority signs every client
-//! it was ever asked to — the SDK in another team's service, a batch job from last year, the
-//! monitoring probe. Which of them this surface is for is a separate list, and this is the layer
-//! that reads it.
-//!
-//! # Where it sits
-//!
-//! On the transport, outside the handlers, applied by [`Surface`](crate::Surface) whenever the
-//! listener's settings carry an allow list — so it covers HTTP and gRPC alike, and no route can be
-//! added that forgets to check. A refused request never reaches an application handler at all.
+//! How a refusal decided on the transport is answered, in the caller's own protocol: a denial, a
+//! surface that cannot serve, a head or a body past its bound.
 //!
 //! # What a refusal says
 //!
-//! Two refusals, never interchangeable. A peer that authenticated and is not on the list is told
-//! `403` with the `forbidden` body, and the log names it by label and fingerprint: what it lacks is
-//! standing, and telling it so precisely lets the operator on the other end fix the list instead of
-//! debugging a certificate. A request that arrived with no peer identity at all is told `401` with
-//! the `unauthenticated` body: it never authenticated, so there is nobody to name and nothing to
-//! grant. Neither answer says anything about what lives behind the gate.
-
-use std::sync::Arc;
-use std::task::{Context, Poll};
+//! Two denials, never interchangeable. A caller that authenticated and lacks standing is told
+//! `403` with the `forbidden` body. A request that never authenticated is told `401` with the
+//! `unauthenticated` body: there is nobody to name and nothing to grant. Neither answer says
+//! anything about what lives behind the surface.
 
 use axum::body::Body;
 use http::{Request, Response, StatusCode};
-use tower_service::Service;
 
-use permguard_core::{AccessDenial, AllowedPeer, PeerIdentity};
-
-/// The `component` every record of a refusal carries.
-const COMPONENT: &str = "transport";
-
-/// Admits only the peers an allow list names.
-#[derive(Clone)]
-pub struct PeerGateLayer {
-    allow: Arc<Vec<AllowedPeer>>,
-}
-
-impl PeerGateLayer {
-    /// Builds a gate over `allow`.
-    ///
-    /// An empty list refuses everybody, which is never what a configuration means — the caller
-    /// applies this layer only when the list has entries, and validation refuses the configurations
-    /// where an empty list would be dangerous rather than redundant.
-    pub fn new(allow: Vec<AllowedPeer>) -> Self {
-        Self {
-            allow: Arc::new(allow),
-        }
-    }
-}
-
-impl<S> tower_layer::Layer<S> for PeerGateLayer {
-    type Service = PeerGated<S>;
-
-    fn layer(&self, inner: S) -> Self::Service {
-        PeerGated {
-            inner,
-            allow: Arc::clone(&self.allow),
-        }
-    }
-}
-
-/// A service that answers only the peers on the list.
-#[derive(Clone)]
-pub struct PeerGated<S> {
-    inner: S,
-    allow: Arc<Vec<AllowedPeer>>,
-}
-
-impl<S> Service<Request<Body>> for PeerGated<S>
-where
-    S: Service<Request<Body>, Response = Response<Body>> + Send + 'static,
-    S::Future: Send + 'static,
-{
-    type Response = S::Response;
-    type Error = S::Error;
-    type Future = std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
-    >;
-
-    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.inner.poll_ready(context)
-    }
-
-    fn call(&mut self, request: Request<Body>) -> Self::Future {
-        // The identity the acceptor attached when the handshake demanded a certificate. Its absence
-        // here means the request arrived over a connection that never authenticated — which, on a
-        // surface carrying an allow list, is a refusal and not an oversight: a gate that waves
-        // through whoever forgot to show identification is a decoration.
-        let identity = request
-            .extensions()
-            .get::<Arc<PeerIdentity>>()
-            .map(Arc::clone);
-        let grpc = speaks_grpc(&request);
-
-        let denial = match identity {
-            Some(peer) if peer.is_allowed_by(&self.allow) => {
-                return Box::pin(self.inner.call(request));
-            }
-            Some(peer) => {
-                tracing::warn!(
-                    event.name = "transport.peer_refused",
-                    component = COMPONENT,
-                    peer.label = %peer.label(),
-                    peer.fingerprint = %peer.fingerprint(),
-                    "refused an authenticated peer the allow list does not name"
-                );
-                AccessDenial::forbidden("this surface does not answer this peer")
-            }
-            None => {
-                tracing::warn!(
-                    event.name = "transport.peer_refused",
-                    component = COMPONENT,
-                    "refused a request that arrived with no peer identity on a surface with an allow list"
-                );
-                AccessDenial::unauthenticated("this surface answers only authenticated peers")
-            }
-        };
-        let body = request.into_body();
-        Box::pin(async move { Ok(drained(body, refused(denial, grpc)).await) })
-    }
-}
+use permguard_core::AccessDenial;
 
 /// `response`, once the request's `body` is read and dropped. A refusal decided before the body
-/// is read is the point of every gate here; answering while the body still sits unread in the
+/// is read is the point of every refusal here; answering while the body still sits unread in the
 /// socket closes the connection with a reset, and a proxy in front, a port published by Docker
 /// or a load balancer, may hand the client that reset in place of the answer. The body was
 /// bounded by the surface's limits before it reached any gate, so reading it costs what a
@@ -373,14 +262,7 @@ mod tests {
 
     use super::*;
     use http_body_util::BodyExt as _;
-    use tower_layer::Layer as _;
-
-    type Served = std::future::Ready<Result<Response<Body>, std::convert::Infallible>>;
-    type Inner = tower::util::ServiceFn<fn(Request<Body>) -> Served>;
-
-    fn served(_request: Request<Body>) -> Served {
-        std::future::ready(Ok(Response::new(Body::from("served"))))
-    }
+    use std::sync::Arc;
 
     /// A refusal is answered once the body is read to its end: nothing is left unread in the
     /// socket to turn the answer into a reset at a proxy.
@@ -418,25 +300,13 @@ mod tests {
         );
     }
 
-    fn gate() -> PeerGated<Inner> {
-        PeerGateLayer::new(vec!["cn:named".parse().expect("a valid allow entry")])
-            .layer(tower::service_fn(served as fn(Request<Body>) -> Served))
-    }
-
-    async fn ask(content_type: &str, peer: Option<PeerIdentity>) -> Response<Body> {
-        let mut request = Request::builder()
+    fn ask(content_type: &str, denial: AccessDenial) -> Response<Body> {
+        let request = Request::builder()
             .header(http::header::CONTENT_TYPE, content_type)
             .body(Body::empty())
             .expect("the request builds");
-        if let Some(peer) = peer {
-            request.extensions_mut().insert(Arc::new(peer));
-        }
 
-        gate().call(request).await.expect("the gate answers")
-    }
-
-    fn stranger() -> PeerIdentity {
-        PeerIdentity::new("CN=stranger", Some("stranger".to_owned()), "ab12", "07")
+        refused(denial, speaks_grpc(&request))
     }
 
     async fn json(response: Response<Body>) -> serde_json::Value {
@@ -452,7 +322,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_no_identity_is_401_with_the_mutual_tls_challenge_and_the_closed_body() {
-        let answer = ask("application/json", None).await;
+        let answer = ask(
+            "application/json",
+            AccessDenial::unauthenticated("nobody authenticated"),
+        );
 
         assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
@@ -473,8 +346,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_an_unlisted_peer_is_403_without_a_challenge() {
-        let answer = ask("application/json", Some(stranger())).await;
+    async fn test_a_caller_without_standing_is_403_without_a_challenge() {
+        let answer = ask(
+            "application/json",
+            AccessDenial::forbidden("no standing here"),
+        );
 
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
         assert!(
@@ -491,11 +367,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_a_grpc_caller_is_refused_in_grpc_with_the_same_code() {
-        for (peer, status, code) in [
-            (None, "16", "unauthenticated"),
-            (Some(stranger()), "7", "forbidden"),
+        for (denial, status, code) in [
+            (
+                AccessDenial::unauthenticated("nobody"),
+                "16",
+                "unauthenticated",
+            ),
+            (AccessDenial::forbidden("no standing"), "7", "forbidden"),
         ] {
-            let answer = ask("application/grpc", peer).await;
+            let answer = ask("application/grpc", denial);
             let header = |name: &str| {
                 answer
                     .headers()

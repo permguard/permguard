@@ -58,9 +58,9 @@ host:
 
 # The Host listener (WP-2.5): `/host/v1` and `permguard.host.v1` on one port, over TLS, where the
 # key rings, the memberships and the lifecycle are administered. Every route decides by the
-# caller's access token; peer Hosts and the bootstrap principal present a certificate the client
-# CA verifies, and `client_auth: optional` lets an operator in with a token alone. A loopback bind
-# in development may serve plain TLS; anywhere else a client CA is required.
+# caller's access token; peer Hosts and the recovery principal prove a certificate's key on a
+# listener with `client_auth: attestation`, which checks no authority. A loopback bind in
+# development may serve plain TLS; anywhere else `client_auth: attestation` is required.
 admin:
   addr: 127.0.0.1:5444
   tls:

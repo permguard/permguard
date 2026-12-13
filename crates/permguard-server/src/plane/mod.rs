@@ -162,10 +162,23 @@ pub trait PlaneModule: Send + Sync + 'static {
     }
 
     /// Paths whose documents anybody may read: served to a caller with neither a certificate nor
-    /// a token on a listener with `client_auth: optional`, which refuses such a caller elsewhere
-    /// (BUG-0487). A path, or a prefix ending in `/`. None by default.
+    /// a token on a listener that asks for a certificate without requiring one, which refuses
+    /// such a caller elsewhere (BUG-0487). A path, or a prefix ending in `/`. None by default.
     fn open_paths(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// What this plane's TLS listeners verify a presented client certificate against, asking for
+    /// one without requiring it (`req1-iam-community.md` Who can use mTLS): the Authority Plane's
+    /// registered authorities, which it rebuilds and swaps on each change. `None`, the default,
+    /// asks for no certificate beyond what `client_auth` says.
+    fn client_trust(
+        &self,
+        context: &PlaneContext<'_>,
+    ) -> Option<Arc<dyn permguard_core::tls::ClientTrust>> {
+        let _ = context;
+
+        None
     }
 
     /// Whether this plane, though selected, has nothing to serve under `config`: it is then not
@@ -474,6 +487,11 @@ impl PlaneService {
         secured: Option<TlsSettings>,
         terminated_upstream: bool,
     ) -> Result<Surface> {
+        // What a presented client certificate is verified against, on a listener that asks for one
+        // without requiring it: the Authority Plane's own.
+        let client_trust = self
+            .module
+            .client_trust(&PlaneContext::new(context, self.module.id()));
         if let Some(settings) = &secured {
             settings
                 .validate()
@@ -495,6 +513,7 @@ impl PlaneService {
             )
             .client_authentication(self.module.client_authentication_paths())
             .readable_by_anyone(self.module.open_paths())
+            .client_trust(client_trust)
             // A TLS terminator declared for this listener, in its own block, or for every one
             // (BUG-0322): the bearer rule reads the declaration the start check accepted.
             .upstream_tls(terminated_upstream || context.config().public_tls_terminated_upstream())

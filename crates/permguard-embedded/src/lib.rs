@@ -234,7 +234,8 @@ impl Embedded {
 
     /// Composes the membership side's connector: this Host joins the coordinator its configured
     /// invitation names and opens every session itself, over the client identity of `admin.tls`,
-    /// verifying the coordinator against its `client_ca` and, when set, its `crl`, on TLS 1.3.
+    /// proving the coordinator's key and checking its certificate's dates, on TLS 1.3, its
+    /// identity proved by the pinned session.
     /// Its policies are then mirrored, and its decisions and events shipped, over the tasks of
     /// that membership, and what it still owes is shipped when it stops, or the stop is reported
     /// incomplete. No listener is bound, and nobody enrolls with this Host.

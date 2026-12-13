@@ -623,6 +623,7 @@ impl Authority {
                 ))
             },
         )?;
+        self.follow_authorities();
         self.record_authority(&principal, &owner_name, id).ok();
         Ok(answer)
     }
@@ -817,6 +818,7 @@ impl Authority {
                 ))
             },
         )?;
+        self.follow_authorities();
         for change in &answer.changes {
             self.record_authority(&principal, &owner_name, &change.id)
                 .ok();

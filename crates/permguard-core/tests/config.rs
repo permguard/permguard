@@ -622,7 +622,7 @@ fn test_tls_material_is_read_per_surface_and_defaults_to_the_modern_floor() {
             (SETTING_PUBLIC_TLS_KEY, "/tls/public.key"),
             (SETTING_ADMIN_TLS_CERT, "/tls/admin.pem"),
             (SETTING_ADMIN_TLS_KEY, "/tls/admin.key"),
-            (SETTING_ADMIN_TLS_CLIENT_CA, "/tls/clients.pem"),
+            (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
         ],
         &[],
         &[],
@@ -639,7 +639,7 @@ fn test_tls_material_is_read_per_surface_and_defaults_to_the_modern_floor() {
     assert!(!public.is_mutual());
 
     let admin = config.admin_tls().expect("the admin surface has material");
-    assert!(admin.is_mutual(), "a client CA is what makes it mutual");
+    assert!(admin.is_mutual(), "`attestation` is what makes it mutual");
 }
 
 #[test]
@@ -1391,98 +1391,6 @@ fn test_a_header_bound_below_8k_is_refused() {
     assert_eq!(floor.limits().header_bytes(), 8192);
 }
 
-/// A list with no identity to check it against is a list nothing can satisfy — a misconfiguration,
-/// refused at startup rather than discovered as every client getting 403.
-#[test]
-fn test_an_allow_list_without_a_client_authority_is_refused() {
-    let config = config(
-        &[
-            (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
-            (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
-            (SETTING_PUBLIC_TLS_ALLOW, "cn:the-billing-service"),
-            (SETTING_PUBLIC_HTTP_ADDR, "127.0.0.1:6443"),
-        ],
-        &[],
-        &[],
-    );
-
-    let refused = config.validate();
-
-    assert!(
-        refused.is_err(),
-        "an allow list with no client_ca was accepted"
-    );
-    assert!(
-        format!("{:#}", refused.expect_err("refused")).contains("client certificate"),
-        "the refusal does not say what is missing"
-    );
-}
-
-#[test]
-fn test_the_allow_list_reads_every_entry_form() {
-    let config = config(
-        &[
-            (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
-            (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
-            (SETTING_PUBLIC_TLS_CLIENT_CA, "tls/clients.pem"),
-            (
-                SETTING_PUBLIC_TLS_ALLOW,
-                "cn:the-billing-service\ndn:CN=batch,O=Example\nsha256:0000000000000000000000000000000000000000000000000000000000000000",
-            ),
-        ],
-        &[],
-        &[],
-    );
-    let tls = config.public_tls().expect("the public surface has TLS");
-
-    assert_eq!(tls.allow().len(), 3);
-}
-
-/// BUG-0418: an allow list written with no entry, or with an empty or blank one, is refused naming
-/// its key, in the file and in the environment, never read as no list: no list answers every
-/// certificate the client CA signed.
-#[test]
-fn test_an_allow_list_that_names_no_peer_is_refused() {
-    for (text, says) in [
-        ("admin:\n  allow: [\"\"]\n", "`admin.allow[0]` is empty"),
-        (
-            "admin:\n  allow: [\"cn:a\", \"  \"]\n",
-            "`admin.allow[1]` is empty",
-        ),
-        ("admin:\n  allow: []\n", "`admin.allow` lists no peer"),
-        (
-            "public:\n  tls:\n    allow: [\" \"]\n",
-            "`public.tls.allow[0]` is empty",
-        ),
-        (
-            "public:\n  tls:\n    allow: []\n",
-            "`public.tls.allow` lists no peer",
-        ),
-    ] {
-        let refused = format!(
-            "{:#}",
-            permguard_core::ConfigFile::parse(text).expect_err(text)
-        );
-        assert!(refused.contains(says), "{text}: {refused}");
-    }
-    for setting in [SETTING_ADMIN_ALLOW, SETTING_PUBLIC_TLS_ALLOW] {
-        let refused = Config::from_layers(
-            build_settings(),
-            NO_DECLARED,
-            Layers::new().with_file(pairs(&[
-                (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
-                (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
-                (setting, "  \n "),
-            ])),
-        )
-        .expect_err("a list of blank lines");
-        assert!(
-            format!("{refused:#}").contains("names no peer"),
-            "{setting}: {refused:#}"
-        );
-    }
-}
-
 /// BUG-0357: a Host id, a fingerprint or an endpoint holding a space or a line break would be read
 /// as more coordinators, endpoints or pins than the file has, so it is refused naming the key.
 #[test]
@@ -1536,8 +1444,8 @@ fn test_a_host_list_value_that_is_not_one_word_is_refused() {
 }
 
 /// BUG-0416: a listener's TLS block split across layers is one block, merged key by key: the
-/// environment's client CA, CRL, client authentication and minimum version stand beside the file's
-/// certificate, and the other way round; the origins report names the layer of each key.
+/// environment's client authentication and minimum version stand beside the file's certificate,
+/// and the other way round; the origins report names the layer of each key.
 #[test]
 fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
     let split = config(
@@ -1546,23 +1454,13 @@ fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
             (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
         ],
         &[
-            (SETTING_PUBLIC_TLS_CLIENT_CA, "tls/clients.pem"),
-            (SETTING_PUBLIC_TLS_CRL, "tls/clients.crl"),
-            (SETTING_PUBLIC_TLS_CLIENT_AUTH, "optional"),
+            (SETTING_PUBLIC_TLS_CLIENT_AUTH, "attestation"),
             (SETTING_PUBLIC_TLS_MIN_VERSION, "1.2"),
         ],
         &[],
     );
     let tls = split.public_tls().expect("TLS");
-    assert!(
-        tls.client_ca()
-            .is_some_and(|path| path.ends_with("tls/clients.pem"))
-    );
-    assert!(
-        tls.crl()
-            .is_some_and(|path| path.ends_with("tls/clients.crl"))
-    );
-    assert_eq!(tls.client_auth().as_str(), "optional");
+    assert_eq!(tls.client_auth().as_str(), "attestation");
     assert_eq!(tls.min_version(), permguard_core::TlsVersion::V1_2);
     let origin = |key: &str| {
         split
@@ -1572,16 +1470,16 @@ fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
     };
     assert_eq!(origin(SETTING_PUBLIC_TLS_CERT), Some(SettingOrigin::File));
     assert_eq!(
-        origin(SETTING_PUBLIC_TLS_CLIENT_CA),
+        origin(SETTING_PUBLIC_TLS_CLIENT_AUTH),
         Some(SettingOrigin::Environment)
     );
 
-    // A certificate the environment rotates keeps the file's client CA.
+    // A certificate the environment rotates keeps the file's client authentication.
     let rotated = config(
         &[
             (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
             (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
-            (SETTING_ADMIN_TLS_CLIENT_CA, "tls/clients.pem"),
+            (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
         ],
         &[
             (SETTING_ADMIN_TLS_CERT, "tls/next.pem"),
@@ -1591,10 +1489,7 @@ fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
     );
     let tls = rotated.admin_tls().expect("TLS");
     assert!(tls.certificate().ends_with("tls/next.pem"));
-    assert!(
-        tls.client_ca()
-            .is_some_and(|path| path.ends_with("tls/clients.pem"))
-    );
+    assert!(tls.is_mutual());
 }
 
 /// BUG-0351: a file value the environment overrides is never read, so it cannot refuse the start;
@@ -2361,7 +2256,7 @@ fn test_coordinator_endpoints_are_read_checked_and_named_once() {
 }
 
 /// WP-2.3: peer sessions default to `end_to_end` only on a mutual-TLS listener, and stating
-/// `end_to_end` for one without a client CA is refused.
+/// `end_to_end` for one that demands no client certificate is refused.
 #[test]
 fn test_peer_sessions_default_by_the_listener_and_end_to_end_needs_mutual_tls() {
     use permguard_core::PeerSessions;
@@ -2393,7 +2288,9 @@ fn test_peer_sessions_default_by_the_listener_and_end_to_end_needs_mutual_tls() 
     );
     let error = format!(
         "{:#}",
-        stated.validate().expect_err("end to end needs a client CA")
+        stated
+            .validate()
+            .expect_err("end to end needs `client_auth: attestation`")
     );
     assert!(error.contains("admin.peer_sessions"), "{error}");
 

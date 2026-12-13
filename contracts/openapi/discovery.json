@@ -638,11 +638,7 @@
               "mutual_tls_optional",
               "upstream_tls"
             ],
-            "description": "What the listener demands of a client before a route: `none` (the clear), `tls` (TLS the process serves), `mutual_tls` (a client certificate demanded), `mutual_tls_optional` (a client certificate verified when presented, a bearer token otherwise: `tls.client_auth: optional`) or `upstream_tls` (the clear behind an ingress or a sidecar the deployment declares terminates TLS: the relaxation `tls.terminated_upstream`)."
-          },
-          "client_allow": {
-            "type": "boolean",
-            "description": "Whether an allow list names which authenticated clients it answers."
+            "description": "What the listener demands of a client before a route: `none` (the clear), `tls` (TLS the process serves), `mutual_tls` (a client certificate demanded and its key proved, with no authority: `tls.client_auth: attestation`), `mutual_tls_optional` (a client certificate asked without being required, verified against every authority the Authority Plane registered: the Authority Plane's own listener) or `upstream_tls` (the clear behind an ingress or a sidecar the deployment declares terminates TLS: the relaxation `tls.terminated_upstream`)."
           },
           "tls_min_version": {
             "type": "string",
@@ -656,8 +652,7 @@
         "required": [
           "name",
           "class",
-          "authentication",
-          "client_allow"
+          "authentication"
         ],
         "additionalProperties": false,
         "description": "One listener of the process and what it demands of its clients (WP-2.11): never its address, certificate or peers.",

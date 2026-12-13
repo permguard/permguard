@@ -125,7 +125,7 @@ impl HostApi {
                     ErrorClass::Unavailable,
                     codes::host::PEER_CLIENT_UNCONFIGURED,
                     "this Host cannot open a proven peer channel: its Host listener has no TLS \
-                     certificate or no client CA",
+                     certificate or demands no client certificate (`client_auth: attestation`)",
                 )
             })?;
         let proved = connector

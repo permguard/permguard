@@ -6,10 +6,10 @@
 //! actor the boundary decided to the facade, and map its answer onto the wire; nothing is
 //! decided in this module.
 //!
-//! The listener is the `admin` section of the configuration: `admin.addr`, `admin.tls` and
-//! `admin.allow` (owner decision, 2026-10-06). TLS is required and mutual TLS with it, except on
-//! a loopback bind under `development_mode`; `admin.allow` is a peer gate before the credential
-//! mapper; every route authorizes with the caller's access token, or the bootstrap principal.
+//! The listener is the `admin` section of the configuration: `admin.addr` and `admin.tls` (owner
+//! decision, 2026-10-06). TLS is required and mutual TLS with it, `client_auth: attestation`,
+//! except on a loopback bind under `development_mode`; every route authorizes with the caller's
+//! access token, or the recovery principal.
 
 pub mod grpc;
 pub mod http;

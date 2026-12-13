@@ -2444,8 +2444,7 @@ fn the_host_listener_serves_tls_from_its_secret_and_admits_tokens() {
             json!({
                 "cert": "/etc/permguard-host-tls/tls.crt",
                 "key": "/etc/permguard-host-tls/tls.key",
-                "client_ca": "/etc/permguard-host-tls/ca.crt",
-                "client_auth": "optional"
+                "client_auth": "attestation"
             })
         );
         assert!(admin.get("allow").is_none());

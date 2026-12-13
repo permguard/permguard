@@ -124,9 +124,8 @@ pub struct ListenerView {
     pub name: String,
     /// `host`, `plane_public` or `telemetry`.
     pub class: String,
-    /// `none`, `tls`, `mutual_tls` or `upstream_tls`.
+    /// `none`, `tls`, `mutual_tls`, `mutual_tls_optional` or `upstream_tls`.
     pub authentication: String,
-    pub client_allow: bool,
     /// `1.2` or `1.3` when the process serves TLS on it; present even when null, as every member
     /// of the status document is.
     #[serde(default)]
@@ -139,7 +138,6 @@ impl From<&permguard_core::ListenerReport> for ListenerView {
             name: report.name.clone(),
             class: report.class.as_str().to_owned(),
             authentication: report.authentication.as_str().to_owned(),
-            client_allow: report.client_allow,
             tls_min_version: report.tls_min_version.map(ToOwned::to_owned),
         }
     }
@@ -257,7 +255,6 @@ mod tests {
                 name: "host-api".to_owned(),
                 class: "host".to_owned(),
                 authentication: "mutual_tls".to_owned(),
-                client_allow: true,
                 tls_min_version: Some("1.3".to_owned()),
             }]
         );

@@ -93,8 +93,8 @@ impl App {
         Self {
             composition: Composition::new(identity, build_settings, server, storage, audit)
                 // How this Host, as a member, reaches its coordinators: over the Host listener's
-                // own certificate, verifying them against its client CA; without one, a join is
-                // refused.
+                // own certificate, proving its key on theirs; without `client_auth: attestation`,
+                // a join is refused.
                 .with_peer_connector(|config, session| {
                     permguard_client::peer::connector(
                         config.admin_tls().as_ref(),

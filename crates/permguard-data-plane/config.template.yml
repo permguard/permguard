@@ -167,11 +167,8 @@ dataPlane:
       tls:
         cert: tls/server.pem
         key: tls/server.key
-        # client_ca: tls/clients.pem
-        # crl: tls/clients.crl
-        # allow:                          # who, of everybody client_ca signed, this endpoint answers
-        #   - cn:the-billing-service      # empty/absent: the handshake is the whole decision
-        #   - sha256:<fingerprint>
+        # client_auth: attestation        # mTLS: a certificate required, its key proved, no authority;
+        #                                  # `none`, TLS, when absent: what a caller may do is in its token
         # min_version: "1.3"
         # Behind an ingress or a sidecar that terminates TLS, replace cert and key with this line,
         # in this block and in the gRPC one below alike: published as `upstream_tls`, it is the
@@ -425,7 +422,7 @@ experimental:
 
 # Server Host operations surface: process discovery, health, readiness, version, metrics — and
 # the operations ring published as a JWKS at /server-host/v1/keys (a redirect to a Host listener
-# that serves plain TLS; behind a client CA the ring stays here). This surface is what every
+# that serves plain TLS; behind `client_auth: attestation` the ring stays here). This surface is what every
 # Permguard deployment exposes identically, so it defaults to 0.0.0.0:5443 even when this
 # section is absent; `addr: off` is the explicit opt-out for a process that must expose nothing.
 host:
@@ -448,7 +445,7 @@ host:
 #   header_bytes: "64k"             # bytes one request head may carry, on HTTP/1.1 and HTTP/2; at least 8k
 #   header_fields: 100              # fields one request head may carry, on HTTP/1.1 and HTTP/2: past it, 431
 #   body_bytes: "1M"                # bytes one request body may carry
-#   connection_lifetime: "0s"       # how long one connection may exist; "0s" leaves it unbounded (a reload whose crl revokes a client ends its connections either way)
+#   connection_lifetime: "0s"       # how long one connection may exist; "0s" leaves it unbounded
 #   write_stall_timeout: "30s"      # a response making no progress: the client stopped reading
 
 operations:
@@ -486,7 +483,7 @@ operations:
     #                        # Leave it off on an unauthenticated surface: the refusal rate is the
     #                        # attacker's to choose, and each refusal is a synchronous write into
     #                        # the evidentiary record. Turn it on only behind authenticated callers
-    #                        # (tls.allow) or an ingress that limits the rate. Anonymous refusals
+    #                        # (`client_auth: attestation`) or an ingress that limits the rate. Anonymous refusals
     #                        # belong in the metrics, which cannot be inflated into gigabytes.
     pseudonym:
       enabled: true

@@ -1910,7 +1910,7 @@ sections:
       - crates/permguard-server/src/host_api/mod.rs
     tests:
       - crates/permguard-transport/src/gate.rs::test_no_identity_is_401_with_the_mutual_tls_challenge_and_the_closed_body
-      - crates/permguard-transport/src/gate.rs::test_an_unlisted_peer_is_403_without_a_challenge
+      - crates/permguard-transport/src/gate.rs::test_a_caller_without_standing_is_403_without_a_challenge
       - crates/permguard-data-plane-server/tests/proto_unknown_fields.rs::test_an_unknown_or_retired_protobuf_field_never_changes_the_canonical_question
       - crates/permguard-conformance/tests/cbor_registries.rs::test_manifest_refuses_unknown_labels
       - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
@@ -4623,7 +4623,7 @@ sections:
       - crates/permguard-control-plane-server/src/catalog/http.rs
     tests:
       - crates/permguard-transport/src/gate.rs::test_no_identity_is_401_with_the_mutual_tls_challenge_and_the_closed_body
-      - crates/permguard-transport/src/gate.rs::test_an_unlisted_peer_is_403_without_a_challenge
+      - crates/permguard-transport/src/gate.rs::test_a_caller_without_standing_is_403_without_a_challenge
       - crates/permguard-core/src/api.rs::test_a_denial_tells_missing_credentials_from_missing_standing
       - crates/permguard-control-plane-server/src/catalog/http.rs::test_every_refusal_is_the_shared_shape_with_the_promised_status
       - crates/permguard-control-plane-server/src/catalog/parity.rs::test_every_refusal_answers_the_status_its_class_maps_to_on_both_transports
@@ -4822,8 +4822,9 @@ sections:
     tests:
       - crates/permguard-transport/src/actor.rs::a_bearer_on_a_clear_listener_is_refused_unread_and_certificates_still_pass
       - crates/permguard-transport/src/actor.rs::a_refused_bearer_is_challenged_with_the_bearer_scheme
-      - crates/permguard-transport/tests/tls.rs::test_an_optional_client_certificate_is_verified_when_presented_and_not_demanded
-      - crates/permguard-core/src/config.rs::an_optional_client_certificate_needs_an_authority_and_no_allow_list
+      - crates/permguard-transport/tests/tls.rs::test_the_authority_listener_asks_a_certificate_and_follows_its_trust
+      - crates/permguard-transport/tests/tls.rs::test_an_attestation_listener_requires_a_certificate_and_names_no_authority
+      - crates/permguard-core/src/config.rs::client_auth_needs_the_tls_it_is_carried_by
       - crates/permguard-host/src/authz/mapper.rs::the_bootstrap_fingerprint_maps_and_nothing_presented_is_anonymous
   "2-security/6-security-api-protection.md#surfaces":
     paths:

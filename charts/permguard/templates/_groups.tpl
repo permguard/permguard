@@ -383,8 +383,8 @@ Every Host this release configures, for the checks a configuration answers whate
 
 {{/*
 The `admin` section of a Host whose `hostListener` is on (TD-2): every interface, the mounted
-Secret's certificate and key, and its `ca.crt` as the authority a presented client certificate is
-verified against, the certificate optional since callers present the Authority Plane's tokens.
+Secret's certificate and key, and `client_auth: attestation`: every caller proves its certificate's
+key, with no authority named, and acts by the Authority Plane's token.
 Takes `(dict "listener" $hostListener "publicUrl" url)`; answers YAML, empty when the listener is
 off.
 */}}
@@ -393,7 +393,7 @@ off.
 {{- if $l.enabled -}}
 {{- $admin := dict
       "addr" (printf "0.0.0.0:%d" (int $l.port))
-      "tls" (dict "cert" "/etc/permguard-host-tls/tls.crt" "key" "/etc/permguard-host-tls/tls.key" "client_ca" "/etc/permguard-host-tls/ca.crt" "client_auth" "optional")
+      "tls" (dict "cert" "/etc/permguard-host-tls/tls.crt" "key" "/etc/permguard-host-tls/tls.key" "client_auth" "attestation")
 -}}
 {{- with .publicUrl }}{{ $_ := set $admin "public_url" . }}{{ end -}}
 {{- toYaml (dict "admin" $admin) -}}

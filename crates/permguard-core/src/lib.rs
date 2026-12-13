@@ -93,9 +93,7 @@ pub use limits::{Limits, PeerBlock};
 pub use listener::{ListenerAuthentication, ListenerClass, ListenerReport};
 pub use logging::{LogFormat, LogLevel};
 pub use metrics::{Aggregate, Kind, Label, Metric, Metrics, Reading, Recorder, Sample};
-pub use peer::{
-    AllowedPeer, ChannelBinding, PeerIdentity, PeerSessions, PeerSessionsReport, PinnedPeer,
-};
+pub use peer::{ChannelBinding, PeerIdentity, PeerSessions, PeerSessionsReport, PinnedPeer};
 pub use plane::{PlaneContext, PlaneHealth, PlaneTask};
 pub use pseudonym::Pseudonymizer;
 pub use realm::{
@@ -113,7 +111,7 @@ pub use server::{
 };
 pub use storage::Storage;
 pub use time::Date;
-pub use tls::{ClientAuth, TlsSettings, TlsVersion};
+pub use tls::{ClientAuth, TlsSettings, TlsVersion, retired_listener_setting};
 
 /// The parsed form of a configuration-file section this crate does not itself understand.
 ///
