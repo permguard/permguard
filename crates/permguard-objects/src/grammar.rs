@@ -48,34 +48,14 @@ pub fn windows_device_name(name: &str) -> bool {
 
 /// Validate a ref name: `/`-separated segments, charset `a-z 0-9 - _`,
 /// each segment starts with a letter and ends alphanumeric (1–63 bytes),
-/// total length ≤ 255 bytes, no empty segments.
+/// total length ≤ 255 bytes, no empty segments: the grammar of
+/// `permguard_core::names::is_ref_name`, which a reference's `@{ref}` reads too.
 pub fn validate_ref_name(name: &str) -> Result<(), GrammarError> {
-    if name.is_empty() || name.len() > 255 {
-        return Err(GrammarError::RefName);
+    if permguard_core::names::is_ref_name(name) {
+        Ok(())
+    } else {
+        Err(GrammarError::RefName)
     }
-    if name.starts_with('/') || name.ends_with('/') {
-        return Err(GrammarError::RefName);
-    }
-    for segment in name.split('/') {
-        let bytes = segment.as_bytes();
-        if bytes.is_empty() || bytes.len() > 63 {
-            return Err(GrammarError::RefName);
-        }
-        if !bytes
-            .iter()
-            .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
-        {
-            return Err(GrammarError::RefName);
-        }
-        if !bytes[0].is_ascii_lowercase() {
-            return Err(GrammarError::RefName);
-        }
-        let last = bytes[bytes.len() - 1];
-        if !(last.is_ascii_lowercase() || last.is_ascii_digit()) {
-            return Err(GrammarError::RefName);
-        }
-    }
-    Ok(())
 }
 
 /// Validate an annotation key: ≤ 128 bytes, charset `a-z 0-9 . - _`,

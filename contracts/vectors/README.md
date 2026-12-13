@@ -64,6 +64,14 @@ Beside them: the audience, the clock, the advertised validity and skew, and the 
 `status_list.py` checks each with the standard library: its `lst` decodes to exactly the statuses listed, every other entry 0, and ZLIB at level 9 encodes those bytes back to the same `lst`.
 `crates/permguard-objects/tests/status_list_vectors.rs` decodes them with the token status list codec and round-trips its own encoding; its bytes differ from the draft's, since its DEFLATE backend is not zlib, and the draft asks only that a list decode to its entries.
 
+`identifiers.json` freezes the canonical form of workload identifiers, their prefixes and the references below a Plane (iteration 1, WP-01).
+Each accepted text carries the parts it reads as, and a prefix the identifiers it covers and does not cover.
+Each refused text carries its code, `invalid_argument`, and the reason in prose, never a reason a parser must name.
+Beside them: every kind with its naming, `always`, `never` or `successor`, and the port it owns for resolution, and the bound of 2048 bytes.
+`identifiers.py` reads every input with a parser of its own, written from the specification with Python's standard library alone, and stops when it disagrees with the outcome written by hand beside the input.
+It also checks that a text accepted as one form is refused as the other two.
+`crates/permguard-conformance/tests/identifier_vectors.rs` reads them with `permguard_core::identifier` and writes every accepted text back unchanged; the SDKs read the same file.
+
 ## How the values were computed
 
 `generate.py` computes every value with Python's standard library and the `cryptography` package, from the published rules, without calling the Rust codecs.

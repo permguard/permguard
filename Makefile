@@ -257,6 +257,7 @@ check-vectors: ## Check that the golden vectors are what their independent gener
 	python3 contracts/vectors/notp.py | diff - contracts/vectors/notp.json
 	python3 contracts/vectors/ring_statement.py | diff - contracts/vectors/ring-statement.json
 	python3 contracts/vectors/signed_response.py | diff - contracts/vectors/signed-response.json
+	python3 contracts/vectors/identifiers.py | diff - contracts/vectors/identifiers.json
 
 notices: ## Regenerate THIRD_PARTY_NOTICES.md from the resolved dependency graph.
 	./scripts/third-party-notices.sh

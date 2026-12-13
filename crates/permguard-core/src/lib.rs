@@ -37,6 +37,7 @@ pub mod error;
 pub mod fault;
 pub mod frontier;
 pub mod future;
+pub mod identifier;
 pub mod identity;
 pub mod keys;
 pub mod lifecycle;
