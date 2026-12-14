@@ -771,16 +771,22 @@ fn token_form(ask: &TokenAsk) -> (String, Option<String>) {
 }
 
 #[cfg(feature = "http")]
-/// RFC 6749's refusal as a failure: the error and its description, never anything sent.
+/// RFC 6749's refusal as a failure: the error and its description, never anything sent. A
+/// refusal before the endpoint answers, in Permguard's envelope, keeps its code and message: an
+/// Authority Plane not ready says why (`plane_not_ready`, `restore_not_reconciled`).
 fn token_failure(status: u16, body: &[u8], ask: &TokenAsk) -> Failure {
     let parsed: Option<serde_json::Value> = serde_json::from_slice(body).ok();
     let error = parsed
         .as_ref()
-        .and_then(|value| value["error"].as_str())
+        .and_then(|value| value["error"].as_str().or_else(|| value["code"].as_str()))
         .map_or_else(|| format!("http_{status}"), printable);
     let description = parsed
         .as_ref()
-        .and_then(|value| value["error_description"].as_str())
+        .and_then(|value| {
+            value["error_description"]
+                .as_str()
+                .or_else(|| value["message"].as_str())
+        })
         .map(printable)
         .unwrap_or_default();
     Failure {
@@ -2455,6 +2461,18 @@ mod tests {
         assert_eq!(
             failure.detail,
             "the Authority Plane issued no token: not a destination"
+        );
+        // An Authority Plane restored and not yet reconciled refuses before its endpoint answers.
+        let failure = token_failure(
+            503,
+            br#"{"class":"unavailable","code":"restore_not_reconciled","message":"restored"}"#,
+            &keyed,
+        );
+        assert_eq!(failure.reason, "restore_not_reconciled");
+        assert_eq!(failure.class, "unavailable");
+        assert_eq!(
+            failure.detail,
+            "the Authority Plane issued no token: restored"
         );
     }
 }

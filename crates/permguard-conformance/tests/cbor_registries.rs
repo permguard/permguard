@@ -950,8 +950,27 @@ fn drain_receipt_samples() -> Vec<Sample> {
 }
 
 fn restore_samples() -> Vec<Sample> {
-    use permguard_host::restore::{Marker, Mode};
+    use permguard_core::security::SecuritySeq;
+    use permguard_host::restore::{Awaiting, Marker, Mode};
+    use permguard_host::spaces::PlaneId;
 
+    // A `dr` marker names the spaces awaiting reconcile, one after a number and one after none.
+    let awaiting = |mode: Mode| {
+        if mode == Mode::Dr {
+            vec![
+                Awaiting {
+                    plane_id: PlaneId::from_bytes(ZONE_ID),
+                    last: SecuritySeq::new(0, 7),
+                },
+                Awaiting {
+                    plane_id: PlaneId::from_bytes(SCOPE_ID),
+                    last: None,
+                },
+            ]
+        } else {
+            Vec::new()
+        }
+    };
     [Mode::Dr, Mode::Forensic, Mode::Clone]
         .into_iter()
         .map(|mode| {
@@ -963,6 +982,7 @@ fn restore_samples() -> Vec<Sample> {
                     generation: 3,
                     previous_boot_id: ZONE_ID,
                     plan_id: SCOPE_ID,
+                    awaiting: awaiting(mode),
                 }
                 .encode()
                 .expect("encodes"),

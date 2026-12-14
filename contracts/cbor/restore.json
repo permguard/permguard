@@ -1,6 +1,6 @@
 {
   "artifact": "the restore marker host/RESTORE, a storage-library view written last by `permguard restore run`",
-  "authority": "1-architecture/8-architecture-storage-operations.md#restore-modes, WP-7.9 decisions of 2026-10-24 (labels, types, cardinalities); crates/permguard-host/src/restore.rs",
+  "authority": "1-architecture/8-architecture-storage-operations.md#restore-modes, WP-7.9 decisions of 2026-10-24 (labels, types, cardinalities); req1-iam-community.md Restore and clone (label 7, WP-18); crates/permguard-host/src/restore.rs",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
     "restore_marker": {
@@ -11,7 +11,16 @@
         { "label": 3, "name": "at", "type": "uint", "occurs": "required", "note": "seconds since the epoch, UTC" },
         { "label": 4, "name": "generation", "type": "uint", "occurs": "required", "note": "the claim generation the restore ran under" },
         { "label": 5, "name": "previous_boot_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the boot id of the snapshot's last start" },
-        { "label": 6, "name": "plan_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the plan the run consumed" }
+        { "label": 6, "name": "plan_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the plan the run consumed" },
+        { "label": 7, "name": "awaiting", "type": "array<map:awaiting_space>", "occurs": "optional", "note": "a dr restore only, non-empty: the spaces of the Authority and Control Planes awaiting restore reconcile, each once, in plane id order" }
+      ]
+    },
+    "awaiting_space": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "plane_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the space" },
+        { "label": 2, "name": "epoch", "type": "uint", "occurs": "required", "note": "the epoch of the last security_seq the snapshot holds of the space; 0 with number 0" },
+        { "label": 3, "name": "number", "type": "uint", "occurs": "required", "note": "the last number the snapshot holds; 0 when the space took none" }
       ]
     }
   },

@@ -335,6 +335,36 @@ impl FileTokens {
 }
 
 impl FileTokens {
+    /// Retires every list, open or not, and forgets the tokens they hold: what a `dr` restore does
+    /// before the restored Authority Plane issues again (`req1-iam-community.md` Restore and clone:
+    /// a `dr` of the Authority Plane opens new status lists, and no list entry is drawn twice). The
+    /// Host lost may have drawn entries of the snapshot's open lists after it, so none of them is
+    /// drawn from again, and the next token opens a new list; their tokens no longer verify, the
+    /// restore having retired the `tokens` key set that signed them. Answers how many it retired:
+    /// none when run again.
+    pub fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError> {
+        let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let transitions: Vec<TokenTransition> = state
+            .lists
+            .keys()
+            .map(|id| {
+                let mut transition = TokenTransition::new(kinds::LIST_RETIRE);
+                transition.at = now;
+                transition.by = by.to_owned();
+                transition.list_id = Some(*id);
+                transition
+            })
+            .collect();
+        let retired = transitions.len();
+        if retired > 0 {
+            self.write(&mut journals, &mut state, transitions)?;
+        }
+        Ok(retired)
+    }
+}
+
+impl FileTokens {
     /// Everything held, as the journals leave it: what an import carries to another backend
     /// (iteration 03, WP-27.6).
     pub fn export(&self) -> super::Exported {
@@ -815,6 +845,39 @@ mod tests {
             expires_at: NOW + 3_600,
             ..TokenDraft::default()
         }
+    }
+
+    /// WP-18 (Restore and clone: a `dr` of the Authority Plane opens new status lists, and no list
+    /// entry is drawn twice): every list is retired, the open ones too, with the tokens they hold;
+    /// the next token opens a new list at its first entry, which a reopen keeps; a run again
+    /// retires nothing.
+    #[test]
+    fn a_dr_retires_every_list_so_no_entry_is_drawn_twice() {
+        let dir = scratch("dr");
+        let (registry, _) = FileTokens::open(&dir, Options::default()).expect("opens");
+        let before = registry.issue(draft("billing"), NOW).expect("issued");
+        registry.issue(draft("payroll"), NOW).expect("issued");
+        let open = registry.list_ids().expect("read").len();
+        assert!(open >= 1, "open lists");
+        assert_eq!(
+            registry.retire_every_list("restore", NOW).expect("retired"),
+            open
+        );
+        assert!(registry.list_ids().expect("read").is_empty());
+        assert_eq!(registry.token(&before.jti).expect("read"), None);
+        assert_eq!(
+            registry.retire_every_list("restore", NOW).expect("again"),
+            0
+        );
+
+        let after = registry.issue(draft("billing"), NOW).expect("issued");
+        assert_ne!(after.list_id, before.list_id, "a new list");
+        assert_eq!(after.index, 0);
+        drop(registry);
+        let (reopened, _) = FileTokens::open(&dir, Options::default()).expect("reopens");
+        assert_eq!(reopened.list_ids().expect("read"), vec![after.list_id]);
+        assert_eq!(reopened.token(&before.jti).expect("read"), None);
+        assert!(reopened.token(&after.jti).expect("read").is_some());
     }
 
     #[test]

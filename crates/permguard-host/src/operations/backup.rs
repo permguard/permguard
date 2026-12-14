@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! prepare   authorize ─▶ barrier: new mutations refused, those in flight end
-//!           ─▶ intent (`host.backup.prepared`) ─▶ inventory of host/, data/, operations/, spaces/
+//!           ─▶ intent (`host.backup.prepared`) ─▶ inventory of host/, operations/, spaces/
 //!           ─▶ MANIFEST.cose signed under `host.operations` ─▶ roots flushed ─▶ token, once
 //! (the storage driver snapshots the volume, bound to the token)
 //! finalize  token + snapshot id ─▶ `host.backup.finalized` ─▶ barrier lowered
@@ -45,7 +45,7 @@
 //! | 3     | `volume_id`          | 16 bytes, `host/VOLUME_ID`                                     |
 //! | 4     | `host_id`            | 16 bytes, the Host                                             |
 //! | 5     | `revisions`          | `{text: uint}`: `mutations`, the transaction's next intent     |
-//! | 6     | `roots`              | `[{1 name, 2 files, 3 bytes, 4 digest}]`, `host`, `data`, `operations`, `spaces` |
+//! | 6     | `roots`              | `[{1 name, 2 files, 3 bytes, 4 digest}]`, `host`, `operations`, `spaces` |
 //! | 7     | `at`                 | seconds                                                        |
 //! | 8     | `inventory_digest`   | 32 bytes, the whole inventory                                  |
 //! | 9     | `recovery_key_id`    | optional, the recovery key's fingerprint or provider key id    |
@@ -90,10 +90,12 @@ pub const INVENTORY: &str = "INVENTORY.cborseq";
 pub const MANIFEST: &str = "MANIFEST.cose";
 /// The backup's state view.
 pub const STATE: &str = "STATE";
-/// The roots the inventory covers, below the volume: `spaces` holds each Plane's own state, the
-/// Authority Plane's accounts, keys and tokens among it (BUG-0335; `req1-iam-community.md` Files on
-/// the volume). A manifest names the roots it bound, and is verified on those.
-pub const ROOTS: [&str; 4] = ["host", "data", "operations", "spaces"];
+/// The roots the inventory covers, below the volume (`req1-iam-community.md` Files on the volume:
+/// backup roots become `host`, `spaces` and `operations`): `host` the Host's own space, `spaces`
+/// every Plane's space, each tenant's directories with it, and `operations` the Host's operational
+/// state. A manifest names the roots it bound, and is verified on those; one that names another,
+/// `data` of an earlier layout among them, is refused.
+pub const ROOTS: [&str; 3] = ["host", "operations", "spaces"];
 
 /// The stores the barrier holds: their journals never grow outside the mutation transaction, so a
 /// snapshot must hold them exactly as inventoried, never a prefix with frames past it (BUG-0184).
@@ -1839,8 +1841,14 @@ mod tests {
         for (path, bytes) in [
             ("host/LOCK", ""),
             ("host/VOLUME_ID", "id"),
-            ("data/events/LOCK", ""),
-            ("data/events/journal", "records"),
+            (
+                "spaces/0198f2aa-0000-7000-8000-000000000001/events/LOCK",
+                "",
+            ),
+            (
+                "spaces/0198f2aa-0000-7000-8000-000000000001/events/journal",
+                "records",
+            ),
         ] {
             let file = root.join(path);
             std::fs::create_dir_all(file.parent().expect("a parent")).expect("a folder");
@@ -1851,7 +1859,13 @@ mod tests {
             .into_iter()
             .map(|(path, _, _)| path)
             .collect();
-        assert_eq!(bound, ["data/events/journal", "host/VOLUME_ID"]);
+        assert_eq!(
+            bound,
+            [
+                "host/VOLUME_ID",
+                "spaces/0198f2aa-0000-7000-8000-000000000001/events/journal"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1972,12 +1986,7 @@ mod tests {
                 .iter()
                 .map(|root| (root.name.as_str(), root.files, root.bytes))
                 .collect::<Vec<_>>(),
-            vec![
-                ("host", 1, 2),
-                ("data", 0, 0),
-                ("operations", 2, 26),
-                ("spaces", 1, 1)
-            ]
+            vec![("host", 1, 2), ("operations", 2, 26), ("spaces", 1, 1)]
         );
         let mut expected = Sha256::new();
         expected.update(b"permguard.snapshot.inventory.v1\n");
@@ -2098,12 +2107,13 @@ mod tests {
             Entry::read(cbor::decode_canonical(&entry.encode().expect("encodes")).expect("cbor"))
         };
         assert_eq!(
-            read(&item("data/a/b")).expect("below a root"),
-            item("data/a/b")
+            read(&item("spaces/a/b")).expect("below a root"),
+            item("spaces/a/b")
         );
         for path in [
             "host",
             "other/x",
+            "data/x",
             "host/../x",
             "host//x",
             "host/./x",

@@ -1,23 +1,29 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard restore plan|run` (WP-7.9, `1-architecture/8-architecture-storage-operations.md`
-//! restore modes, P9): a snapshot restored offline, the server stopped.
+//! `permguard restore plan|run` (WP-7.9; `req1-iam-community.md` Restore and clone): a snapshot
+//! restored offline, the server stopped, every space of the Host with it.
 //!
 //! | Step   | Does                                                                                      |
 //! | ------ | ----------------------------------------------------------------------------------------- |
 //! | `plan` | holds the volume, proves the fence, scans it, opens its identity and rings, signs a plan   |
 //! | `run`  | checks the plan against the volume and its claim, scans again, consumes it, transitions    |
 //!
-//! The fence is proven before anything opens the identity, whose open records a new `BOOT`: the
-//! plan binds the snapshot's boot id and the claim generation it proved, and the run requires
-//! that same generation. `dr` first rolls every producer run of the snapshot over (WP-7.7), so the
-//! restored Host never appends to a run a coordinator may hold further, then records the marker;
-//! `forensic` records the marker only; both before the plan is spent;
-//! `clone` spends the plan, runs the offline emergency reset, then records the marker, through
-//! the mutation transaction. Before either step writes anything, the recovery key the configuration
-//! resolves must be the one the snapshot's manifest binds (TS-5). A forensic volume is terminal: no later restore but a forensic one,
-//! and no offline command that writes, works on it.
+//! The scan is the storage library's over every journal and object tree, and the layout's over
+//! `spaces/` and each space's `tenants/` directories. The fence is proven before anything opens
+//! the identity, whose open records a new `BOOT`: the plan binds the snapshot's boot id and the
+//! claim generation it proved, and the run requires that same generation.
+//!
+//! | Mode       | The run, in order                                                                     |
+//! | ---------- | ------------------------------------------------------------------------------------- |
+//! | `dr`       | every space's producer runs rolled over (WP-7.7), the `authority.tokens` keys revoked, the Authority Plane's status lists retired, the marker naming the Authority and Control Planes' spaces awaiting reconcile, the plan spent |
+//! | `forensic` | the marker, the plan spent                                                            |
+//! | `clone`    | the plan spent, the offline emergency reset, the snapshot's spaces retired, the marker |
+//!
+//! Every step is done again by a run a crash interrupted before the marker, which refuses a second
+//! run. Before either step writes anything, the recovery key the configuration resolves must be the
+//! one the snapshot's manifest binds (TS-5). A forensic volume is terminal: no later restore but a
+//! forensic one, and no offline command that writes, works on it.
 
 use permguard_core::encoding::hex;
 use std::path::Path;
@@ -28,7 +34,8 @@ use serde::Serialize;
 
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::Mutations;
-use permguard_host::restore::{self, Marker, Mode};
+use permguard_host::restore::{self, Marker, Mode, VolumeRestore};
+use permguard_host::spaces::SpaceStore as _;
 use permguard_host::storage::volume::Volume;
 
 use super::host::{
@@ -56,6 +63,9 @@ struct RestorePlan {
     /// The boot id of the snapshot's last start.
     previous_boot_id: String,
     files_checked: u64,
+    /// The spaces the registry holds, `<plane_id> <identifier>`: what a `dr` keeps, a `clone`
+    /// retires and a `forensic` restore never serves.
+    spaces: Vec<String>,
     reason: String,
     plan_id: String,
     plan_digest: String,
@@ -71,6 +81,9 @@ impl Report for RestorePlan {
         writeln!(out, "generation        {}", self.generation)?;
         writeln!(out, "previous boot id  {}", self.previous_boot_id)?;
         writeln!(out, "files checked     {}", self.files_checked)?;
+        for space in &self.spaces {
+            writeln!(out, "space             {space}")?;
+        }
         writeln!(out, "reason            {}", self.reason)?;
         writeln!(out, "plan_id           {}", self.plan_id)?;
         writeln!(out, "digest            {}", self.plan_digest)?;
@@ -101,6 +114,16 @@ struct RestoreReport {
     /// The `authority.tokens` keys a `dr` restore revoked (BUG-0400).
     #[serde(skip_serializing_if = "Option::is_none")]
     token_keys_revoked: Option<Vec<String>>,
+    /// The Authority Plane's status lists a `dr` restore retired, so no entry is drawn twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status_lists_retired: Option<u64>,
+    /// The spaces a `dr` restore leaves awaiting `restore reconcile`, `<plane_id> <identifier>
+    /// after <security_seq>`: their Planes start not ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    awaiting_reconcile: Option<Vec<String>>,
+    /// The snapshot's spaces a `clone` restore retired, `<plane_id> <identifier>`: none starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spaces_retired: Option<Vec<String>>,
 }
 
 /// The producer runs a `dr` restore rolled over, and the forked streams it left to their operator.
@@ -145,6 +168,15 @@ impl Report for RestoreReport {
             )?;
             writeln!(out)?;
         }
+        if let Some(retired) = self.status_lists_retired {
+            writeln!(out, "status lists      {retired} retired")?;
+        }
+        for space in self.awaiting_reconcile.iter().flatten() {
+            writeln!(out, "awaits reconcile  {space}")?;
+        }
+        for space in self.spaces_retired.iter().flatten() {
+            writeln!(out, "space retired     {space}")?;
+        }
         writeln!(
             out,
             "{}",
@@ -153,14 +185,15 @@ impl Report for RestoreReport {
                     "The server refuses to start on this volume: read it with the offline tools."
                 }
                 "clone" => {
-                    "This volume is a new Host: no membership, lease or producer run of the \
-                     snapshot's Host starts on it."
+                    "This volume is a new Host: no membership, lease, producer run or space of \
+                     the snapshot's Host starts on it; its Planes start in new spaces."
                 }
                 _ => {
                     "The next start is a new incarnation of the same Host: a new boot id, and \
                      every remote task opens its session for a fresh lease. Before it, fence \
                      this Host's memberships on each coordinator (`host members fence`): the \
-                     Host lost may still hold sessions there."
+                     Host lost may still hold sessions there. An Authority or Control Plane \
+                     serves only once `restore reconcile` has run."
                 }
             }
         )
@@ -256,12 +289,13 @@ fn not_restored(held: &Volume, mode: Mode) -> Result<(), Failure> {
 }
 
 /// The full integrity scan of `held` against its claim: every journal of the storage library and
-/// every object tree the server verifies. Any finding refuses the restore before it writes.
+/// every object tree the server verifies, and the layout of every space and of each space's
+/// tenants. Any finding refuses the restore before it writes.
 fn scan(held: &Volume, trace: &Trace) -> Result<u64, Failure> {
     use permguard_host::storage::verify::{self, Budget, Mode as ScanMode};
     // The trees the composed planes declare: the Control Plane's objects are the only ones.
     let trees = permguard_control_plane::plane::verified_trees();
-    let report = verify::volume(
+    let mut report = verify::volume(
         held.root(),
         Some(held.generation()),
         &trees,
@@ -269,6 +303,9 @@ fn scan(held: &Volume, trace: &Trace) -> Result<u64, Failure> {
         &mut Budget::unbounded(),
     )
     .map_err(|error| Failure::unavailable(format!("scanning the volume: {error}")))?;
+    report
+        .findings
+        .extend(restore::layout_findings(held.root()));
     if !report.findings.is_empty() {
         let named: Vec<String> = report
             .findings
@@ -287,6 +324,18 @@ fn scan(held: &Volume, trace: &Trace) -> Result<u64, Failure> {
         report.files_checked, report.bytes_read
     ));
     Ok(report.files_checked)
+}
+
+/// The spaces the registry of `held` holds, `<plane_id> <identifier>`, in plane id order.
+fn registered(held: &Volume) -> Result<permguard_host::spaces::Spaces, Failure> {
+    permguard_host::spaces::VolumeSpaces::new(held)
+        .load()
+        .map(Option::unwrap_or_default)
+        .map_err(|error| Failure::unavailable(format!("reading the space registry: {error}")))
+}
+
+fn named(space: &permguard_host::spaces::Space) -> String {
+    format!("{} {}", space.plane_id(), space.identifier())
 }
 
 /// The recovery key the configuration resolves, checked against the one the restored snapshot's
@@ -349,6 +398,7 @@ fn plan(
     // The fence first: the identity's open below records a new `BOOT`.
     let boot = restore::fence(&held).map_err(Failure::usage)?;
     let files_checked = scan(&held, trace)?;
+    let spaces = registered(&held)?.iter().map(named).collect();
     let config = config_of(server_config)?;
     recovery_key_checked(&held, &config, trace)?;
 
@@ -362,7 +412,7 @@ fn plan(
         )?;
     mutations
         .recover(&permguard_host::identity::Identities(&opened))
-        .and_then(|_| mutations.recover(&restore::Restores(&held)))
+        .and_then(|_| mutations.recover(&restore::Restores(&VolumeRestore(&held))))
         .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
     let time = Arc::new(permguard_host::time::TimeGuard::system(
         config.time_max_clock_skew(),
@@ -441,6 +491,7 @@ fn plan(
             generation: held.generation(),
             previous_boot_id,
             files_checked,
+            spaces,
             reason,
             plan_id: issued.plan.plan_id.clone(),
             plan_digest: issued.plan_digest,
@@ -510,7 +561,7 @@ fn run(
     mutations
         .recover(&permguard_host::identity::Identities(&opened))
         .and_then(|_| mutations.recover(&permguard_host::membership::Memberships(&store)))
-        .and_then(|_| mutations.recover(&restore::Restores(&held)))
+        .and_then(|_| mutations.recover(&restore::Restores(&VolumeRestore(&held))))
         .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
 
     // The receipt the plan step wrote, held in the plans store, neither run nor expired; the
@@ -595,19 +646,42 @@ fn run(
 
     let plan_id =
         unhex16(&plan.plan_id).ok_or_else(|| Failure::internal("the plan's id is not 16 bytes"))?;
+    let spaces = registered(&held)?;
+    // A `dr` keeps every space and its identifier; its Authority and Control Planes start not
+    // ready, awaiting `restore reconcile` from the last `security_seq` the snapshot holds of each.
+    let awaiting = match mode {
+        Mode::Dr => restore::awaiting(&spaces, &mutations),
+        Mode::Forensic | Mode::Clone => Vec::new(),
+    };
+    let awaiting_reconcile = (mode == Mode::Dr).then(|| {
+        awaiting
+            .iter()
+            .filter_map(|space| {
+                let held = spaces.get(space.plane_id)?;
+                Some(format!(
+                    "{} after {}",
+                    named(held),
+                    space
+                        .last
+                        .map_or_else(|| "none".to_owned(), |last| last.to_string())
+                ))
+            })
+            .collect()
+    });
     let marker = Marker {
         mode,
         at: now,
         generation: held.generation(),
         previous_boot_id,
         plan_id,
+        awaiting,
     };
     // For `clone` the audit engine is the snapshot identity's: the marker's record names the Host
     // the volume was restored from.
     let record = || {
         restore::record(
             &mutations,
-            &held,
+            &VolumeRestore(&held),
             &marker,
             Initiator::System(INITIATOR.to_owned()),
         )
@@ -630,6 +704,12 @@ fn run(
         Mode::Dr => Some(revoke_token_keys(&mutations, &rings)?),
         Mode::Forensic | Mode::Clone => None,
     };
+    // The status lists too, before the marker: a run again finds them retired and retires none.
+    let status_lists_retired = match mode {
+        Mode::Dr => Some(retire_status_lists(&held, now)?),
+        Mode::Forensic | Mode::Clone => None,
+    };
+    let mut spaces_retired = None;
     let reset = match mode {
         // The marker is the rest of the transition, so it comes next: a crash before the plan is
         // spent leaves the marker, which refuses a second run and, for `forensic`, every start.
@@ -642,6 +722,12 @@ fn run(
         Mode::Clone => {
             consume()?;
             let done = emergency(&store, &mutations, &opened, &rings, &audit, now, trace)?;
+            // No space of the snapshot starts on the new Host: each is retired before the marker,
+            // which a run a crash interrupted reaches again.
+            let retired = restore::retire_copied_spaces(&held).map_err(|error| {
+                Failure::unavailable(format!("retiring the snapshot's spaces: {error}"))
+            })?;
+            spaces_retired = Some(retired.iter().map(named).collect());
             record()?;
             Some(done)
         }
@@ -659,12 +745,42 @@ fn run(
             reset: reset.as_ref().map(|done| reset_report(done, &rings)),
             streams,
             token_keys_revoked,
+            status_lists_retired,
+            awaiting_reconcile,
+            spaces_retired,
         },
         globals.output,
         trace,
     )?;
     std::mem::forget(held);
     Ok(())
+}
+
+/// Retires every status list of the Authority Plane the registry of `held` holds, in a `dr` restore
+/// (`req1-iam-community.md` Restore and clone: a `dr` of the Authority Plane opens new status lists,
+/// and no list entry is drawn twice). Answers how many: none on a Host that runs no Authority Plane,
+/// or whose lists a run before this one retired.
+fn retire_status_lists(held: &Volume, now: u64) -> Result<u64, Failure> {
+    use permguard_authority_plane::tokens::files::FileTokens;
+    use permguard_host::storage::journal::Options;
+
+    let state = permguard_host::spaces::state_at(
+        held.root(),
+        permguard_core::identifier::Kind::AuthorityPlane,
+    )
+    .map_err(|error| Failure::unavailable(format!("reading the space registry: {error}")))?;
+    let Some(state) = state.filter(|state| state.is_dir()) else {
+        return Ok(0);
+    };
+    let unavailable =
+        |error: &dyn std::fmt::Display| Failure::unavailable(format!("the status lists: {error}"));
+    let dir = permguard_host::storage::Dir::open(&state).map_err(|error| unavailable(&error))?;
+    let (tokens, _) = FileTokens::open(&dir, held.journal_options(Options::default()))
+        .map_err(|error| unavailable(&error))?;
+    tokens
+        .retire_every_list(INITIATOR, now)
+        .map(|retired| retired as u64)
+        .map_err(|error| unavailable(&error))
 }
 
 /// The producer streams a `dr` restore rolls over: the Data Plane's, the descriptors the server

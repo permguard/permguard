@@ -2853,13 +2853,23 @@ impl Composition {
         }
         context =
             context.with_extension(Arc::clone(&platform) as Arc<dyn std::any::Any + Send + Sync>);
-        // A restored volume: its Authority Plane issues no token toward an Audit or Inventory Plane
-        // until it has read the Platform Plane's document again (Changing the Audit Plane).
-        if let Some(volume) = &volume
-            && let Some(restored) = permguard_host::restore::marked(volume).with_context(|| {
-                format!("reading the restore of {}", config.working_dir().display())
-            })?
-        {
+        // A restored Host: its Authority Plane issues no token toward an Audit or Inventory Plane
+        // until it has read the Platform Plane's document again (Changing the Audit Plane), and
+        // the Planes a `dr` restore left awaiting `restore reconcile` start not ready (Restore and
+        // clone). On `postgresql-s3` the marker is a row of the shared state (WP-17).
+        let restored = match &volume {
+            Some(volume) => {
+                use permguard_host::restore::RestoreStore as _;
+                permguard_host::restore::VolumeRestore(volume)
+                    .load()
+                    .map_err(|error| anyhow::anyhow!("{error}"))
+                    .with_context(|| {
+                        format!("reading the restore of {}", config.working_dir().display())
+                    })?
+            }
+            None => None,
+        };
+        if let Some(restored) = &restored {
             context = context.with_extension(Arc::new(permguard_host::restore::Restored(
                 restored.generation,
             )));
@@ -3782,6 +3792,26 @@ impl Composition {
                     required,
                     permguard_core::lifecycle::Phase::Bootstrap,
                 );
+                // A Plane whose space a `dr` restore left awaiting `restore reconcile` stays in
+                // Load, its domain routes answering `restore_not_reconciled`, until reconcile has
+                // run.
+                if let (Some(restored), Some(space)) = (
+                    &restored,
+                    spaces.as_ref().and_then(|spaces| spaces.get(key)),
+                ) && restored.awaits(space.plane_id())
+                {
+                    context.health().lifecycle().wait(
+                        key,
+                        permguard_host::restore::RESTORE_NOT_RECONCILED,
+                        format!(
+                            "restored from a snapshot ({}): the space {} serves only once \
+                             `restore reconcile` has run",
+                            restored.mode.as_str(),
+                            space.plane_id()
+                        ),
+                        std::time::SystemTime::now(),
+                    );
+                }
                 let registration = host
                     .register_in(key, declaration)
                     .with_context(|| format!("registering the {key} plane with the Host"))?;

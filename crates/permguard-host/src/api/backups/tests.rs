@@ -186,7 +186,7 @@ async fn a_prepared_backup_holds_mutations_until_it_is_finalized() {
             .iter()
             .map(|root| root.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["host", "data", "operations", "spaces"]
+        vec!["host", "operations", "spaces"]
     );
     assert!(manifest.roots[0].files > 0, "the Host's files are bound");
     assert!(manifest.revisions.contains_key("mutations"));
@@ -829,9 +829,9 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     // A file the snapshot holds beyond the manifest is state past the barrier.
     let extra = scratch("backup-verify-extra");
     copy(&inside, &extra);
-    std::fs::write(extra.join("data").join("late"), b"after").unwrap_or_else(|_| {
-        std::fs::create_dir_all(extra.join("data")).expect("data");
-        std::fs::write(extra.join("data").join("late"), b"after").expect("written");
+    std::fs::write(extra.join("spaces").join("late"), b"after").unwrap_or_else(|_| {
+        std::fs::create_dir_all(extra.join("spaces")).expect("spaces");
+        std::fs::write(extra.join("spaces").join("late"), b"after").expect("written");
     });
     let Consistency::CrashConsistent(differences) =
         backup::verify(&extra, &manifest, &bundle_manifest, &items, &pin)
@@ -842,7 +842,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     };
     assert_eq!(
         differences,
-        vec!["data/late: not in the manifest".to_owned()]
+        vec!["spaces/late: not in the manifest".to_owned()]
     );
 
     // An inventory changed in the snapshot is refused, never read.
@@ -1140,7 +1140,7 @@ fn manifest_for(host_id: [u8; 16]) -> SnapshotManifest {
 #[tokio::test]
 async fn a_root_that_cannot_be_flushed_refuses_the_prepare() {
     let (api, root, _) = backed("backup-unflushed", None);
-    let deep = root.join("data").join("deep").join("deeper");
+    let deep = root.join("spaces").join("deep").join("deeper");
     std::fs::create_dir_all(&deep).expect("created");
     {
         let _failing =

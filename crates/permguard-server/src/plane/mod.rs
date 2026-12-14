@@ -1068,10 +1068,21 @@ fn gated(
             let phase = lifecycle
                 .phase(plane)
                 .unwrap_or(permguard_core::lifecycle::Phase::Bootstrap);
+            let lifecycle = lifecycle.clone();
             async move {
                 let grpc = is_grpc(request.headers());
                 if !phase.accepts_work() && !always_open(request.uri().path(), grpc) {
-                    not_ready(plane, phase, grpc)
+                    // A Plane a `dr` restore left awaiting `restore reconcile` says so.
+                    let code = if lifecycle
+                        .awaiting(plane)
+                        .iter()
+                        .any(|requirement| requirement == RESTORE_NOT_RECONCILED)
+                    {
+                        RESTORE_NOT_RECONCILED
+                    } else {
+                        permguard_core::codes::common::PLANE_NOT_READY
+                    };
+                    not_ready(plane, phase, code, grpc)
                 } else {
                     next.run(request).await
                 }
@@ -1157,16 +1168,33 @@ fn always_open(path: &str, grpc: bool) -> bool {
         || OPEN.iter().any(|template| matches(template))
 }
 
-/// The refusal for a domain route asked before the plane is ready: class `unavailable`, code
-/// `plane_not_ready`, the phase in the message and beside it — the `Permguard-Phase` header on
-/// HTTP, `permguard-phase` metadata on gRPC — so the closed envelope stays closed.
-fn not_ready(plane: &'static str, phase: permguard_core::lifecycle::Phase, grpc: bool) -> Response {
-    use permguard_core::{ErrorClass, codes::common::PLANE_NOT_READY};
+/// What a Plane restored for disaster recovery waits for, and the code its domain routes answer
+/// until `restore reconcile` has run (`req1-iam-community.md` Restore and clone).
+const RESTORE_NOT_RECONCILED: &str = permguard_core::codes::iam::RESTORE_NOT_RECONCILED;
 
-    let message = format!(
-        "the {plane} plane is in {}, not ready: retry once its health reports it ready",
-        phase.as_str()
-    );
+/// The refusal for a domain route asked before the plane is ready: class `unavailable`, `code`
+/// (`plane_not_ready`, or `restore_not_reconciled` for a Plane awaiting `restore reconcile`), the
+/// phase in the message and beside it — the `Permguard-Phase` header on HTTP, `permguard-phase`
+/// metadata on gRPC — so the closed envelope stays closed.
+fn not_ready(
+    plane: &'static str,
+    phase: permguard_core::lifecycle::Phase,
+    code: &'static str,
+    grpc: bool,
+) -> Response {
+    use permguard_core::ErrorClass;
+
+    let message = if code == RESTORE_NOT_RECONCILED {
+        format!(
+            "the {plane} plane was restored from a snapshot: it serves once `restore reconcile` \
+             has run"
+        )
+    } else {
+        format!(
+            "the {plane} plane is in {}, not ready: retry once its health reports it ready",
+            phase.as_str()
+        )
+    };
     let phase_value = header::HeaderValue::from_static(phase.as_str());
     let class = ErrorClass::Unavailable;
 
@@ -1189,7 +1217,7 @@ fn not_ready(plane: &'static str, phase: permguard_core::lifecycle::Phase, grpc:
         );
         headers.insert(
             permguard_core::GRPC_ERROR_CODE,
-            header::HeaderValue::from_static(PLANE_NOT_READY),
+            header::HeaderValue::from_static(code),
         );
         headers.insert(PHASE_HEADER, phase_value);
 
@@ -1198,7 +1226,7 @@ fn not_ready(plane: &'static str, phase: permguard_core::lifecycle::Phase, grpc:
 
     let body = serde_json::json!({
         "class": class.as_str(),
-        "code": PLANE_NOT_READY,
+        "code": code,
         "message": message,
     });
     let mut response = (
@@ -1357,6 +1385,64 @@ mod tests {
             .await
             .expect("the body reads");
         String::from_utf8(bytes.to_vec()).expect("UTF-8")
+    }
+
+    /// `req1-iam-community.md` Restore and clone: a Plane a `dr` restore left awaiting `restore
+    /// reconcile` serves nothing until it has run, and says so with `restore_not_reconciled`, over
+    /// HTTP and gRPC; its health stays open.
+    #[tokio::test]
+    async fn a_plane_awaiting_reconcile_answers_restore_not_reconciled() {
+        let lifecycle = plane_in(Phase::Bootstrap);
+        lifecycle.wait(
+            "data",
+            RESTORE_NOT_RECONCILED,
+            "restored",
+            std::time::SystemTime::now(),
+        );
+        let router = routes(&lifecycle);
+
+        let refused = router
+            .clone()
+            .oneshot(
+                Request::post("/v1/decide")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value =
+            serde_json::from_str(&text(refused).await).expect("the envelope is JSON");
+        assert_eq!(body["code"], "restore_not_reconciled");
+        assert_eq!(body["class"], "unavailable");
+
+        let refused = router
+            .clone()
+            .oneshot(
+                Request::post("/permguard.data.v1.PolicyDecisionPoint/Evaluate")
+                    .header(header::CONTENT_TYPE, "application/grpc")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(
+            refused
+                .headers()
+                .get(permguard_core::GRPC_ERROR_CODE)
+                .and_then(|value| value.to_str().ok()),
+            Some("restore_not_reconciled")
+        );
+
+        let open = router
+            .oneshot(
+                Request::get("/health")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(open.status(), StatusCode::OK);
     }
 
     #[tokio::test]

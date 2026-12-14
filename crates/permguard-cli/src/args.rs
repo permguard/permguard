@@ -3152,15 +3152,16 @@ pub enum ResetAction {
 pub enum RestoreAction {
     /// Plan the restore and write the plan to `--out` for the run to confirm.
     #[command(
-        after_help = "It proves the fence, scans the volume and opens its keys.
+        after_help = "It proves the fence, scans the volume, every space and each space's tenants, and opens its keys.
 
 Examples:
   permguard restore plan --volume /var/lib/permguard --mode dr --reason \"region lost\" --out restore.plan
   permguard restore plan --volume ./volume --mode forensic --reason audit --out restore.plan -o json"
     )]
     Plan {
-        /// `dr` keeps the Host and starts a new incarnation; `forensic` is never served; `clone`
-        /// makes a new Host of the snapshot's data.
+        /// `dr` keeps the Host and its spaces and starts a new incarnation, its Authority and
+        /// Control Planes serving once `restore reconcile` has run; `forensic` is never served;
+        /// `clone` makes a new Host, which starts none of the snapshot's spaces.
         #[arg(long, value_parser = ["dr", "forensic", "clone"])]
         mode: String,
         /// Why, printable: kept in the plan.

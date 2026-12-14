@@ -2093,7 +2093,7 @@ async fn test_a_forensic_volume_is_never_served() {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::Mutations;
-    use permguard_host::restore::{Marker, Mode, record};
+    use permguard_host::restore::{Marker, Mode, VolumeRestore, record};
     use permguard_host::storage::volume::Volume;
 
     let path = config_file("forensic", SERVABLE);
@@ -2110,13 +2110,14 @@ async fn test_a_forensic_volume_is_never_served() {
         let mutations = Mutations::open_offline(&volume, "test").expect("the journal");
         record(
             &mutations,
-            &volume,
+            &VolumeRestore(&volume),
             &Marker {
                 mode,
                 at: 1_800_000_000,
                 generation: volume.generation(),
                 previous_boot_id: [7; 16],
                 plan_id: [8; 16],
+                awaiting: Vec::new(),
             },
             Initiator::System("test".to_owned()),
         )

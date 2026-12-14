@@ -814,6 +814,192 @@ fn a_receipt_of_another_volume_or_operation_is_refused() {
     assert_eq!(second.marker(), None);
 }
 
+/// The spaces of `identifiers` on `volume`, recorded in the Host's registry as a first start
+/// records them, each with its data laid out: the registry they make.
+fn spaces_of(volume: &Path, identifiers: &[&str]) -> permguard_host::spaces::Spaces {
+    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let configured: Vec<permguard_core::identifier::Identifier> = identifiers
+        .iter()
+        .map(|text| permguard_core::identifier::Identifier::parse(text).expect("an identifier"))
+        .collect();
+    let opened = permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&held),
+        &configured,
+        1_797_096_425_000,
+    )
+    .expect("the spaces open");
+    for space in opened.spaces.iter() {
+        permguard_host::spaces::state_dir(volume, space).expect("its data");
+    }
+    opened.spaces
+}
+
+/// The registry the volume holds now.
+fn registry_of(volume: &Path) -> permguard_host::spaces::Spaces {
+    use permguard_host::spaces::SpaceStore as _;
+    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    permguard_host::spaces::VolumeSpaces::new(&held)
+        .load()
+        .expect("reads")
+        .unwrap_or_default()
+}
+
+const AUTHORITY: &str = "permguard://localhost/global/local/authority-plane";
+const CONTROL: &str = "permguard://localhost/global/local/control-plane/test";
+const DATA: &str = "permguard://localhost/global/local/data-plane/test";
+
+/// SEC-007 and WP-18 (Restore and clone): a `dr` keeps every space and its identifier; the
+/// Authority Plane's status lists are retired, so the restored Plane draws no entry the Host lost
+/// may have drawn; and the marker leaves the Authority and Control Planes awaiting `restore
+/// reconcile`, never the Data Plane. A copied volume whose claim was not raised is never restored.
+#[test]
+fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_awaiting_reconcile() {
+    use permguard_authority_plane::tokens::TokenStore as _;
+
+    let snapshot = Snapshot::new("dr-spaces", "");
+    let spaces = spaces_of(&snapshot.volume, &[AUTHORITY, CONTROL, DATA]);
+    let at = |identifier: &str| {
+        spaces
+            .of(&permguard_core::identifier::Identifier::parse(identifier).expect("parses"))
+            .expect("held")
+            .plane_id()
+    };
+    {
+        let held = snapshot.held();
+        let state = permguard_host::spaces::state_dir(
+            &snapshot.volume,
+            spaces
+                .get(at(AUTHORITY))
+                .expect("the Authority Plane's space"),
+        )
+        .expect("its data");
+        let (tokens, _) = permguard_authority_plane::tokens::files::FileTokens::open(
+            &state,
+            held.journal_options(permguard_host::storage::journal::Options::default()),
+        )
+        .expect("the tokens open");
+        tokens
+            .issue(
+                permguard_authority_plane::tokens::TokenDraft {
+                    subject: DATA.to_owned(),
+                    audience: CONTROL.to_owned(),
+                    details: vec![permguard_core::authz::AuthorizationDetail {
+                        actions: std::iter::once("policy.mirror".to_owned()).collect(),
+                        selector: permguard_core::authz::Selector::parse("plane/control/*")
+                            .expect("a selector"),
+                    }],
+                    expires_at: 4_000_000_000,
+                    ..Default::default()
+                },
+                1_800_000_000,
+            )
+            .expect("a token");
+    }
+    let plan = snapshot.dir.join("restore.plan");
+    // A copy of the volume, its claim not raised: never restored.
+    let refused = snapshot.plan("dr", &plan);
+    assert!(!refused.status.success());
+    assert!(!plan.exists());
+
+    snapshot.claim(snapshot.boot().generation + 1);
+    let planned = json(&snapshot.plan("dr", &plan));
+    assert_eq!(
+        planned["spaces"].as_array().map(Vec::len),
+        Some(3),
+        "{planned}"
+    );
+    let restored = json(&snapshot.restore("dr", &plan));
+    assert_eq!(restored["status_lists_retired"], 1, "{restored}");
+    assert_eq!(registry_of(&snapshot.volume), spaces, "every space kept");
+    let marker = snapshot.marker().expect("recorded");
+    let mut awaiting: Vec<_> = marker.awaiting.iter().map(|space| space.plane_id).collect();
+    awaiting.sort();
+    let mut expected = vec![at(AUTHORITY), at(CONTROL)];
+    expected.sort();
+    assert_eq!(awaiting, expected);
+    assert!(!marker.awaits(at(DATA)), "a Data Plane awaits nothing");
+    assert_eq!(
+        restored["awaiting_reconcile"].as_array().map(Vec::len),
+        Some(2),
+        "{restored}"
+    );
+    let state = permguard_host::spaces::state_dir(
+        &snapshot.volume,
+        spaces.get(at(AUTHORITY)).expect("held"),
+    )
+    .expect("its data");
+    let held = snapshot.held();
+    let (tokens, _) = permguard_authority_plane::tokens::files::FileTokens::open(
+        &state,
+        held.journal_options(permguard_host::storage::journal::Options::default()),
+    )
+    .expect("the tokens open");
+    assert!(
+        tokens.list_ids().expect("read").is_empty(),
+        "no list of the snapshot is drawn from again"
+    );
+}
+
+/// SEC-007 (Restore and clone: `clone` starts no copied space): a clone retires every space of the
+/// snapshot, from the registry and the volume, and says which.
+#[test]
+fn sec_007_a_clone_retires_every_copied_space() {
+    let snapshot = Snapshot::new("clone-spaces", "");
+    let spaces = spaces_of(&snapshot.volume, &[CONTROL, DATA]);
+    let plan = snapshot.dir.join("restore.plan");
+    snapshot.claim(snapshot.boot().generation + 1);
+    json(&snapshot.plan("clone", &plan));
+    let restored = json(&snapshot.restore("clone", &plan));
+    let mut retired: Vec<String> = restored["spaces_retired"]
+        .as_array()
+        .expect("the spaces retired")
+        .iter()
+        .map(|space| space.as_str().expect("text").to_owned())
+        .collect();
+    retired.sort();
+    let mut expected: Vec<String> = spaces
+        .iter()
+        .map(|space| format!("{} {}", space.plane_id(), space.identifier()))
+        .collect();
+    expected.sort();
+    assert_eq!(retired, expected);
+    assert!(registry_of(&snapshot.volume).is_empty());
+    for space in spaces.iter() {
+        assert!(
+            !snapshot.volume.join(space.directory()).exists(),
+            "{} is gone",
+            space.directory()
+        );
+    }
+    assert!(snapshot.marker().expect("recorded").awaiting.is_empty());
+}
+
+/// WP-18 (Restore and clone: the scan covers every space and its tenants): a tenant directory
+/// that names no tenant refuses the plan before anything is written.
+#[test]
+fn a_damaged_space_layout_is_not_restored() {
+    let snapshot = Snapshot::new("damaged-layout", "");
+    let spaces = spaces_of(&snapshot.volume, &[CONTROL]);
+    let space = spaces.iter().next().expect("one");
+    std::fs::create_dir_all(
+        snapshot
+            .volume
+            .join(space.directory())
+            .join("data/tenants/nobody"),
+    )
+    .expect("laid out");
+    snapshot.claim(snapshot.boot().generation + 1);
+    let plan = snapshot.dir.join("restore.plan");
+    let refused = snapshot.plan("dr", &plan);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("not the directory of a tenant"),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(!plan.exists());
+}
+
 /// WP-7.9: a `clone` restore is a new Host: the emergency reset gives it a new identity and the
 /// old one retires, so nothing the snapshot's Host held is started under it.
 #[test]

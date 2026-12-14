@@ -570,20 +570,22 @@ permguard restore plan [OPTIONS] --mode <MODE> --reason <REASON> --out <FILE>
 permguard restore run [OPTIONS] --mode <MODE>
 ```
 
-| Mode       | What it does                                |
-| ---------- | ------------------------------------------- |
-| `dr`       | keeps the Host and starts a new incarnation |
-| `forensic` | is never served                             |
-| `clone`    | makes a new Host of the snapshot's data     |
+| Mode       | What it does                                                                                                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------- |
+| `dr`       | keeps the Host and every space and starts a new incarnation; its Authority and Control Planes serve once reconciled |
+| `forensic` | is never served: no space serves                                                                                    |
+| `clone`    | makes a new Host, which starts none of the snapshot's spaces                                                        |
 
 ```sh
 permguard restore plan --volume /var/lib/permguard --mode dr --reason "region lost" --out restore.plan
 permguard restore run --volume /var/lib/permguard --mode dr --confirm-file restore.plan
 ```
 
-`plan` proves the fence, scans the volume and opens its keys; `run` is refused when the volume or its claim moved since, or when its `--mode` is not the plan's.
+`plan` proves the fence, scans the volume, every space under `spaces/` and each space's `tenants/` directories, lists the spaces the Host holds and opens its keys; `run` is refused when the volume or its claim moved since, or when its `--mode` is not the plan's.
 A server started on the volume after the plan, or an offline command that opened its identity, moves it: raise the claim again with `volume claim` and plan again.
 A `dr` restore revokes every key of `authority.tokens`: the Host lost may have issued tokens, or revoked some, after the snapshot, so every access token issued before the restore is refused and clients obtain new ones with their access keys.
+It also retires the Authority Plane's status lists, so no list entry is drawn twice, and leaves the Authority and Control Planes not ready, answering `restore_not_reconciled`, until `restore reconcile` has applied the security mutations past the snapshot.
+A `clone` restore removes the snapshot's spaces from the Host's registry and its volume: the new Host's Planes start in new spaces.
 
 ## migrate
 

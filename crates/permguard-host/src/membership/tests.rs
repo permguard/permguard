@@ -1275,6 +1275,7 @@ fn a_coordinator_restored_from_an_older_snapshot_re_anchors_the_chain_its_member
         generation: 2,
         previous_boot_id: [0xB0; 16],
         plan_id: [0xA1; 16],
+        awaiting: Vec::new(),
     };
     crate::storage::write::replace_view(
         snapshot.volume().host(),

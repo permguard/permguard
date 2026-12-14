@@ -1,37 +1,51 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Restore modes (WP-7.9, `1-architecture/8-architecture-storage-operations.md` restore modes, P9).
+//! Restore modes (WP-7.9; `req1-iam-community.md` Restore and clone, Files on the volume).
 //!
 //! A restore runs offline: the server stopped, `LOCK` held, the storage fence proven by a claim
 //! generation above the one the snapshot's `BOOT` recorded, the volume scanned, then the mode's
-//! identity transition.
+//! identity transition, applied to every space of the Host.
 //!
 //! | Mode       | Identity       | Transition                                                                 |
 //! | ---------- | -------------- | -------------------------------------------------------------------------- |
-//! | `dr`       | same `host_id` | the next start mints a new boot id; every lease is the session's, fresh     |
-//! | `forensic` | no serving     | the server refuses to start; the offline tools read the volume             |
-//! | `clone`    | new `host_id`  | an emergency reset: no copied membership, lease or producer run starts     |
+//! | `dr`       | same `host_id` | the spaces keep their identifiers; the next start mints a new boot id, and every lease is fresh; the Authority and Control Planes await `restore reconcile` |
+//! | `forensic` | no serving     | the server refuses to start, so no space serves; the offline tools read the volume |
+//! | `clone`    | new `host_id`  | an emergency reset: no copied membership, lease, producer run or space starts |
 //!
 //! ```text
-//! host/RESTORE   view {1 v: 1, 2 mode, 3 at, 4 generation, 5 previous_boot_id, 6 plan_id}
+//! host/RESTORE   view {1 v: 1, 2 mode, 3 at, 4 generation, 5 previous_boot_id, 6 plan_id,
+//!                      7? awaiting: [{1 plane_id, 2 epoch, 3 number}]}
 //! ```
 //!
 //! The marker is written last, once the transition is done, as an operation of the mutation
-//! transaction ([`record`]); it stays as the record of the restore. The plan the run consumes is
-//! an operation of the same domain, [`PLAN`].
+//! transaction ([`record`]), through the Host's [`RestoreStore`]; it stays as the record of the
+//! restore. The plan the run consumes is an operation of the same domain, [`PLAN`]. A `dr`
+//! marker names the spaces of the Authority and Control Planes with the last `security_seq` the
+//! snapshot holds of each, where `restore reconcile` starts: those Planes start not ready, waiting
+//! on [`RESTORE_NOT_RECONCILED`], until it has run.
 
 use std::collections::BTreeMap;
 
 use permguard_objects::cbor::{self, Value};
+
+use permguard_core::codes::iam::RESTORE_NOT_RECONCILED as NOT_RECONCILED;
+use permguard_core::identifier::Kind;
+use permguard_core::security::SecuritySeq;
 
 use crate::identity::record::Boot;
 use crate::operations::journal::{Initiator, OperationId};
 use crate::operations::mutation::{
     Applied, Applying, Begin, Domain, Failure, MutationError, Mutations, Observed,
 };
+use crate::spaces::{PlaneId, Space, SpaceStore as _, Spaces, VolumeSpaces};
+use crate::storage::verify::Finding;
 use crate::storage::volume::Volume;
 use crate::storage::{StorageError, format, write};
+
+/// What a Plane restored for disaster recovery waits for before it serves, and the code its
+/// domain routes answer meanwhile: `restore_not_reconciled`.
+pub const RESTORE_NOT_RECONCILED: &str = NOT_RECONCILED;
 
 /// The marker, in `host/`.
 pub const MARKER: &str = "RESTORE";
@@ -91,6 +105,19 @@ pub struct Marker {
     pub previous_boot_id: [u8; 16],
     /// The plan the restore consumed.
     pub plan_id: [u8; 16],
+    /// The spaces awaiting `restore reconcile`, in plane id order: a `dr` restore's Authority and
+    /// Control Planes; none in another mode.
+    pub awaiting: Vec<Awaiting>,
+}
+
+/// A space a `dr` restore leaves awaiting `restore reconcile` (`req1-iam-community.md` Restore and
+/// clone): its Plane starts not ready, and reconcile applies the security mutations past `last`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Awaiting {
+    pub plane_id: PlaneId,
+    /// The last number of the space's `security_seq` the snapshot holds; `None` when the space
+    /// took none before it.
+    pub last: Option<SecuritySeq>,
 }
 
 fn uint(value: u64, what: &str) -> Result<Value, String> {
@@ -102,7 +129,10 @@ fn uint(value: u64, what: &str) -> Result<Value, String> {
 impl Marker {
     /// The canonical bytes.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        cbor::encode(&Value::Map(vec![
+        if self.mode != Mode::Dr && !self.awaiting.is_empty() {
+            return Err("only a `dr` restore leaves spaces awaiting reconcile".to_owned());
+        }
+        let mut pairs = vec![
             (Value::Int(1), Value::Int(VERSION)),
             (Value::Int(2), Value::Text(self.mode.as_str().to_owned())),
             (Value::Int(3), uint(self.at, "the restore's time")?),
@@ -112,11 +142,29 @@ impl Marker {
             ),
             (Value::Int(5), Value::Bytes(self.previous_boot_id.to_vec())),
             (Value::Int(6), Value::Bytes(self.plan_id.to_vec())),
-        ]))
-        .map_err(|error| error.to_string())
+        ];
+        if !self.awaiting.is_empty() {
+            let mut awaiting = Vec::with_capacity(self.awaiting.len());
+            for space in &self.awaiting {
+                let (epoch, number) = space
+                    .last
+                    .map_or((0, 0), |last| (last.epoch(), last.number()));
+                awaiting.push(Value::Map(vec![
+                    (
+                        Value::Int(1),
+                        Value::Bytes(space.plane_id.as_bytes().to_vec()),
+                    ),
+                    (Value::Int(2), uint(epoch, "an epoch")?),
+                    (Value::Int(3), uint(number, "a number")?),
+                ]));
+            }
+            pairs.push((Value::Int(7), Value::Array(awaiting)));
+        }
+        cbor::encode(&Value::Map(pairs)).map_err(|error| error.to_string())
     }
 
-    /// Reads the canonical bytes, closed: labels 1 to 6, the version first.
+    /// Reads the canonical bytes, closed: labels 1 to 7, the version first; spaces awaiting
+    /// reconcile only in a `dr` marker, each once, in plane id order.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         const WHAT: &str = "a restore marker";
         let Value::Map(pairs) =
@@ -127,7 +175,7 @@ impl Marker {
         let mut held = BTreeMap::new();
         for (key, value) in pairs {
             match key {
-                Value::Int(label) if (1..=6).contains(&label) => {
+                Value::Int(label) if (1..=7).contains(&label) => {
                     held.insert(label, value);
                 }
                 _ => return Err(format!("{WHAT} holds an unknown label")),
@@ -165,12 +213,61 @@ impl Marker {
             generation: int(&mut held, 4, "the claim generation")?,
             previous_boot_id: id(&mut held, 5, "the previous boot id")?,
             plan_id: id(&mut held, 6, "the plan id")?,
+            awaiting: match held.remove(&7) {
+                None => Vec::new(),
+                Some(Value::Array(items)) if !items.is_empty() => items
+                    .into_iter()
+                    .map(awaiting_of)
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err(format!("{WHAT}'s awaiting spaces are a non-empty array")),
+            },
         };
+        if marker.mode != Mode::Dr && !marker.awaiting.is_empty() {
+            return Err(format!(
+                "{WHAT} of a `{}` restore names spaces awaiting reconcile",
+                marker.mode.as_str()
+            ));
+        }
+        if !marker
+            .awaiting
+            .windows(2)
+            .all(|pair| pair[0].plane_id < pair[1].plane_id)
+        {
+            return Err(format!(
+                "{WHAT}'s awaiting spaces are not each once, in plane id order"
+            ));
+        }
         if let Some(label) = held.keys().next() {
             return Err(format!("{WHAT} holds the unexpected label {label}"));
         }
         Ok(marker)
     }
+}
+
+impl Marker {
+    /// Whether the Plane of the space `plane_id` awaits `restore reconcile` before it serves.
+    pub fn awaits(&self, plane_id: PlaneId) -> bool {
+        self.awaiting.iter().any(|space| space.plane_id == plane_id)
+    }
+}
+
+/// One space of a marker's awaiting array: `{1 plane_id, 2 epoch, 3 number}`, number 0 for a
+/// space that took none.
+fn awaiting_of(value: Value) -> Result<Awaiting, String> {
+    const WHAT: &str = "a space awaiting reconcile";
+    let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
+    let mut map = crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+    let plane_id = PlaneId::from_bytes(map.id(1).map_err(corrupt)?);
+    let epoch = map.uint(2).map_err(corrupt)?;
+    let number = map.uint(3).map_err(corrupt)?;
+    map.finish().map_err(corrupt)?;
+    if number == 0 && epoch != 0 {
+        return Err(format!("{WHAT} names epoch {epoch} and no number"));
+    }
+    Ok(Awaiting {
+        plane_id,
+        last: SecuritySeq::new(epoch, number),
+    })
 }
 
 /// The generation of the restore the volume's marker records, as the Host hands it to its Planes:
@@ -179,6 +276,30 @@ impl Marker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Restored(pub u64);
 
+/// Where the Host keeps its restore marker: the volume's `host/RESTORE` here, and `postgresql-s3`'s
+/// with the Host's shared state.
+pub trait RestoreStore: Send + Sync {
+    /// The marker, or `None` when the Host was never restored.
+    fn load(&self) -> Result<Option<Marker>, String>;
+    /// Replaces the marker, durably, before the call returns.
+    fn store(&self, marker: &Marker) -> Result<(), String>;
+}
+
+/// The restore marker of a Host on a volume: `host/RESTORE`.
+pub struct VolumeRestore<'a>(pub &'a Volume);
+
+impl RestoreStore for VolumeRestore<'_> {
+    fn load(&self) -> Result<Option<Marker>, String> {
+        marked(self.0).map_err(|error| format!("reading host/{MARKER}: {error}"))
+    }
+
+    fn store(&self, marker: &Marker) -> Result<(), String> {
+        let body = marker.encode()?;
+        write::replace_view(self.0.host(), MARKER, format::VIEW, &body)
+            .map_err(|error| format!("writing host/{MARKER}: {error}"))
+    }
+}
+
 /// The marker `volume` holds, if it was restored.
 pub fn marked(volume: &Volume) -> Result<Option<Marker>, StorageError> {
     write::read_view(volume.host(), MARKER, format::VIEW)?
@@ -186,22 +307,16 @@ pub fn marked(volume: &Volume) -> Result<Option<Marker>, StorageError> {
         .transpose()
 }
 
-/// Writes `marker` on `volume`, durably: the write of [`record`].
-fn mark(volume: &Volume, marker: &Marker) -> Result<(), StorageError> {
-    let body = marker.encode().map_err(StorageError::Corruption)?;
-    write::replace_view(volume.host(), MARKER, format::VIEW, &body)
-}
-
 /// The target a run names: the plan it consumed, which the marker records.
 fn run_target(plan_id: &[u8; 16]) -> String {
     format!("restore:{}", crate::identity::record::uuid_text(plan_id))
 }
 
-/// Records the restore `marker` describes, once its transition is done: the marker written as an
-/// operation of the mutation transaction, audited `host.restore.completed`.
+/// Records the restore `marker` describes in `store`, once its transition is done: the marker
+/// written as an operation of the mutation transaction, audited `host.restore.completed`.
 pub fn record(
     mutations: &Mutations,
-    volume: &Volume,
+    store: &dyn RestoreStore,
     marker: &Marker,
     initiator: Initiator,
 ) -> Result<(), MutationError<StorageError>> {
@@ -218,7 +333,9 @@ pub fn record(
             },
             |_applying: &Applying<'_>| {
                 // A marker that may be half written is the recovery's to judge.
-                mark(volume, marker).map_err(Failure::Indeterminate)?;
+                store
+                    .store(marker)
+                    .map_err(|error| Failure::Indeterminate(StorageError::Corruption(error)))?;
                 Ok(Applied {
                     revision: marker.generation,
                     target: target.clone(),
@@ -229,10 +346,10 @@ pub fn record(
         .map(|_| ())
 }
 
-/// A volume's restores as a domain of the mutation engine: a run shows applied once the marker
+/// A Host's restores as a domain of the mutation engine: a run shows applied once the marker
 /// records the plan it names; a plan step shows nothing of its own, so one a crash interrupted is
 /// failed and planned again.
-pub struct Restores<'a>(pub &'a Volume);
+pub struct Restores<'a>(pub &'a dyn RestoreStore);
 
 impl Domain for Restores<'_> {
     fn name(&self) -> &'static str {
@@ -246,7 +363,7 @@ impl Domain for Restores<'_> {
     ) -> Result<Option<Observed>, String> {
         // A marker that does not read is not a restore that never ran: it stops the recovery,
         // as it refuses every restore and every start that reads it.
-        let Some(marker) = marked(self.0).map_err(|error| error.to_string())? else {
+        let Some(marker) = self.0.load()? else {
             return Ok(None);
         };
         Ok(
@@ -256,6 +373,146 @@ impl Domain for Restores<'_> {
             }),
         )
     }
+}
+
+/// The spaces a `dr` restore of `spaces` leaves awaiting `restore reconcile`, the Authority and
+/// Control Planes', each with the last number of its `security_seq` `mutations` holds: what the
+/// snapshot knew, where reconcile starts (`req1-iam-community.md` Restore and clone).
+pub fn awaiting(spaces: &Spaces, mutations: &Mutations) -> Vec<Awaiting> {
+    spaces
+        .iter()
+        .filter(|space| matches!(space.kind(), Kind::AuthorityPlane | Kind::ControlPlane))
+        .map(|space| Awaiting {
+            plane_id: space.plane_id(),
+            last: mutations.last_security_seq(&space.plane_id()),
+        })
+        .collect()
+}
+
+/// What a `clone` restore does to the snapshot's spaces: none of them starts on the new Host
+/// (`req1-iam-community.md` Restore and clone), so each leaves the registry and the volume, its
+/// keys, memberships, streams and data with it; the configuration's Planes start in new spaces.
+/// The registry is emptied first, then every directory of `spaces/` removed, so a run a crash
+/// interrupted leaves only directories no registry names, which the next run removes. Answers the
+/// spaces the registry held.
+pub fn retire_copied_spaces(volume: &Volume) -> Result<Vec<Space>, String> {
+    let registry = VolumeSpaces::new(volume);
+    let held = registry.load()?.unwrap_or_default();
+    if !held.is_empty() {
+        registry.store(&Spaces::default())?;
+    }
+    let root = volume.root().join(crate::spaces::DIRECTORY);
+    if root.is_dir() {
+        let dir = crate::storage::Dir::open(&root).map_err(|error| error.to_string())?;
+        for name in dir.subdirs().map_err(|error| error.to_string())? {
+            dir.remove_tree(&name)
+                .map_err(|error| format!("removing spaces/{name}: {error}"))?;
+        }
+    }
+    Ok(held.iter().cloned().collect())
+}
+
+/// The damage a restore's scan finds in the layout of the volume at `root`, beside what the storage
+/// library's verification finds in its files (`req1-iam-community.md` Restore and clone: the scan
+/// covers every space): a space registry that does not read; an entry of `spaces/` that is not the
+/// directory of a plane id; and, in each space, an entry of a `tenants/` directory, under `data/`,
+/// `secrets/` or a stream's `consumer/`, that is not the directory of a tenant. Reads only.
+pub fn layout_findings(root: &std::path::Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut found = |path: std::path::PathBuf, what: String| findings.push(Finding { path, what });
+    let registry = root
+        .join(crate::storage::volume::HOST)
+        .join(crate::spaces::FILE);
+    if registry.is_file() {
+        let read = crate::storage::Dir::open(&root.join(crate::storage::volume::HOST))
+            .map_err(|error| error.to_string())
+            .and_then(|host| {
+                write::read_view(&host, crate::spaces::FILE, format::VIEW)
+                    .map_err(|error| error.to_string())
+            })
+            .and_then(|body| body.map(|body| Spaces::decode(&body)).transpose());
+        if let Err(error) = read {
+            found(
+                registry,
+                format!("the space registry does not read: {error}"),
+            );
+        }
+    }
+    let spaces = root.join(crate::spaces::DIRECTORY);
+    for (path, name, is_dir) in entries(&spaces, &mut found) {
+        let space = crate::secrets::parse_uuid(&name).map(PlaneId::from_bytes);
+        if !is_dir || space.is_none_or(|space| space == PlaneId::HOST) {
+            found(
+                path,
+                "not the directory of a space: its name is no plane id".to_owned(),
+            );
+            continue;
+        }
+        let mut tenants = vec![
+            path.join(crate::spaces::DATA)
+                .join(crate::spaces::tenants::TENANTS),
+            path.join(crate::spaces::SECRETS)
+                .join(crate::spaces::tenants::TENANTS),
+        ];
+        let streams = path.join(STREAMS);
+        for (stream, _, is_dir) in entries(&streams, &mut found) {
+            if !is_dir {
+                continue;
+            }
+            for (version, _, is_dir) in entries(&stream, &mut found) {
+                if is_dir {
+                    tenants.push(version.join(CONSUMER).join(crate::spaces::tenants::TENANTS));
+                }
+            }
+        }
+        for directory in tenants {
+            for (path, name, is_dir) in entries(&directory, &mut found) {
+                let tenant = permguard_core::identifier::Tenant::parse(&name)
+                    .filter(|tenant| tenant.to_string() == name);
+                if !is_dir || tenant.is_none() {
+                    found(
+                        path,
+                        "not the directory of a tenant: its name is no tenant".to_owned(),
+                    );
+                }
+            }
+        }
+    }
+    findings
+}
+
+/// A space's streams, `spaces/<plane_id>/streams/<type>/<version>/`, as the stream engine lays them.
+const STREAMS: &str = "streams";
+/// What a stream's consumer received, below its version: `consumer/tenants/<tenant>/`.
+const CONSUMER: &str = "consumer";
+
+/// The entries of `directory`, each with its name and whether it is a directory, in name order;
+/// none when it does not exist, and a finding when it cannot be listed.
+fn entries(
+    directory: &std::path::Path,
+    found: &mut impl FnMut(std::path::PathBuf, String),
+) -> Vec<(std::path::PathBuf, String, bool)> {
+    let listed = match std::fs::read_dir(directory) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            found(directory.to_path_buf(), format!("unreadable: {error}"));
+            return Vec::new();
+        }
+    };
+    let mut held = Vec::new();
+    for entry in listed {
+        match entry {
+            Ok(entry) => held.push((
+                entry.path(),
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.file_type().is_ok_and(|kind| kind.is_dir()),
+            )),
+            Err(error) => found(directory.to_path_buf(), format!("unreadable: {error}")),
+        }
+    }
+    held.sort();
+    held
 }
 
 /// The `BOOT` the snapshot's last start recorded: its boot id and the claim generation it ran
@@ -330,6 +587,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use permguard_core::assurance::AssuranceProfile;
+    use permguard_core::identifier::Identifier;
 
     use super::*;
 
@@ -351,6 +609,7 @@ mod tests {
             generation: 3,
             previous_boot_id: [7; 16],
             plan_id: [8; 16],
+            awaiting: Vec::new(),
         }
     }
 
@@ -416,10 +675,14 @@ mod tests {
         assert_eq!(fence(&volume).expect("fenced").boot_id, [9; 16]);
 
         assert_eq!(serving_refused(&volume).expect("reads"), None);
-        mark(&volume, &marker(Mode::Dr)).expect("marked");
+        VolumeRestore(&volume)
+            .store(&marker(Mode::Dr))
+            .expect("marked");
         assert_eq!(serving_refused(&volume).expect("reads"), None);
         assert_eq!(marked(&volume).expect("reads"), Some(marker(Mode::Dr)));
-        mark(&volume, &marker(Mode::Forensic)).expect("marked");
+        VolumeRestore(&volume)
+            .store(&marker(Mode::Forensic))
+            .expect("marked");
         assert!(serving_refused(&volume).expect("reads").is_some());
     }
 
@@ -431,7 +694,8 @@ mod tests {
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
         let mutations = Mutations::open_offline(&volume, "test").expect("the journal");
         let id = OperationId::from_bytes([1; 16]);
-        let restores = Restores(&volume);
+        let store = VolumeRestore(&volume);
+        let restores = Restores(&store);
         assert_eq!(
             restores
                 .observe(&id, Some(&run_target(&[8; 16])))
@@ -440,7 +704,7 @@ mod tests {
         );
         record(
             &mutations,
-            &volume,
+            &store,
             &marker(Mode::Clone),
             Initiator::System("cli".to_owned()),
         )
@@ -470,6 +734,256 @@ mod tests {
         assert_eq!(
             restores.observe(&id, None).expect("the domain answers"),
             None
+        );
+    }
+
+    fn space(identifier: &str) -> Identifier {
+        Identifier::parse(identifier).expect("an identifier")
+    }
+
+    const AUTHORITY: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+    const CONTROL: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const DATA: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+
+    /// The spaces of `identifiers`, recorded in the volume's registry as a first start records
+    /// them, each with a file in its data.
+    fn registered(volume: &Volume, identifiers: &[&str]) -> Spaces {
+        let configured: Vec<Identifier> = identifiers.iter().map(|text| space(text)).collect();
+        let opened =
+            crate::spaces::open(&VolumeSpaces::new(volume), &configured, 1_797_096_425_000)
+                .expect("the spaces open");
+        for held in opened.spaces.iter() {
+            let data = crate::spaces::state_dir(volume.root(), held).expect("its data");
+            std::fs::write(data.path().join("state"), b"held").expect("written");
+        }
+        opened.spaces
+    }
+
+    /// WP-18 (Restore and clone): a `dr` marker names the spaces awaiting reconcile with the
+    /// snapshot's last number of each, and reads back whole; another mode never names one, a
+    /// space twice or out of order, or an epoch without a number, is refused.
+    #[test]
+    fn a_dr_marker_names_the_spaces_awaiting_reconcile() {
+        let one = PlaneId::from_bytes([1; 16]);
+        let two = PlaneId::from_bytes([2; 16]);
+        let mut held = marker(Mode::Dr);
+        held.awaiting = vec![
+            Awaiting {
+                plane_id: one,
+                last: SecuritySeq::new(2, 9),
+            },
+            Awaiting {
+                plane_id: two,
+                last: None,
+            },
+        ];
+        let bytes = held.encode().expect("encodes");
+        let read = Marker::decode(&bytes).expect("reads");
+        assert_eq!(read, held);
+        assert!(read.awaits(one) && read.awaits(two));
+        assert!(!read.awaits(PlaneId::from_bytes([3; 16])));
+
+        let mut clone = held.clone();
+        clone.mode = Mode::Clone;
+        assert!(clone.encode().is_err(), "a clone awaits nothing");
+        let Value::Map(mut pairs) = cbor::decode_canonical(&bytes).expect("cbor") else {
+            panic!("a map");
+        };
+        let encode =
+            |pairs: Vec<(Value, Value)>| cbor::encode(&Value::Map(pairs)).expect("encodes");
+        let mut forensic = pairs.clone();
+        forensic[1].1 = Value::Text("forensic".to_owned());
+        assert!(Marker::decode(&encode(forensic)).is_err());
+        let entry = |id: [u8; 16], epoch: i64, number: i64| {
+            Value::Map(vec![
+                (Value::Int(1), Value::Bytes(id.to_vec())),
+                (Value::Int(2), Value::Int(epoch)),
+                (Value::Int(3), Value::Int(number)),
+            ])
+        };
+        for awaiting in [
+            vec![entry([2; 16], 0, 1), entry([1; 16], 0, 1)],
+            vec![entry([1; 16], 0, 1), entry([1; 16], 0, 2)],
+            vec![entry([1; 16], 3, 0)],
+            vec![],
+        ] {
+            pairs[6].1 = Value::Array(awaiting.clone());
+            assert!(
+                Marker::decode(&encode(pairs.clone())).is_err(),
+                "{awaiting:?}"
+            );
+        }
+    }
+
+    /// WP-18 (Restore and clone): the spaces a `dr` leaves awaiting reconcile are the Authority
+    /// and Control Planes', each after the last number the snapshot's mutation journal holds; a
+    /// Data Plane awaits nothing.
+    #[test]
+    fn a_dr_leaves_the_authority_and_control_planes_awaiting_reconcile() {
+        let root = scratch("awaiting");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let spaces = registered(&volume, &[AUTHORITY, CONTROL, DATA]);
+        let control = spaces.of(&space(CONTROL)).expect("held").plane_id();
+        let authority = spaces.of(&space(AUTHORITY)).expect("held").plane_id();
+        let mutations = Mutations::open_offline(&volume, "test").expect("the journal");
+        for _ in 0..3 {
+            mutations
+                .run(
+                    Begin {
+                        domain: DOMAIN,
+                        operation: PLAN,
+                        action: AUDIT_PLANNED,
+                        initiator: Initiator::System("test".to_owned()),
+                        request: None,
+                        target: None,
+                    },
+                    |applying: &Applying<'_>| {
+                        mutations
+                            .security_seq(applying.operation_id(), &control)
+                            .map_err(|error| Failure::Refused(StorageError::Corruption(error)))?;
+                        Ok(Applied {
+                            revision: 1,
+                            target: None,
+                            value: (),
+                        })
+                    },
+                )
+                .expect("numbered");
+        }
+        let mut awaiting = super::awaiting(&spaces, &mutations);
+        awaiting.sort_by_key(|space| space.plane_id);
+        let mut expected = vec![
+            Awaiting {
+                plane_id: control,
+                last: SecuritySeq::new(0, 3),
+            },
+            Awaiting {
+                plane_id: authority,
+                last: None,
+            },
+        ];
+        expected.sort_by_key(|space| space.plane_id);
+        assert_eq!(awaiting, expected);
+    }
+
+    /// SEC-007 (Restore and clone: `clone` starts no copied space): a clone retires every space
+    /// of the snapshot, from the registry and from the volume, so the new Host's Planes start in
+    /// new spaces under new plane ids; a run a crash interrupted after the registry is finished by
+    /// the next, and one more run finds nothing to retire.
+    #[test]
+    fn sec_007_a_clone_starts_no_copied_space() {
+        let root = scratch("clone-spaces");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let copied = registered(&volume, &[CONTROL, DATA]);
+
+        let retired = retire_copied_spaces(&volume).expect("retired");
+        assert_eq!(retired, copied.iter().cloned().collect::<Vec<_>>());
+        assert_eq!(
+            VolumeSpaces::new(&volume).load().expect("reads"),
+            Some(Spaces::default())
+        );
+        assert_eq!(
+            std::fs::read_dir(root.join(crate::spaces::DIRECTORY))
+                .expect("the spaces' directory")
+                .count(),
+            0,
+            "no copied space is left on the volume"
+        );
+        let started = registered(&volume, &[CONTROL, DATA]);
+        for space in started.iter() {
+            assert!(
+                copied.get(space.plane_id()).is_none(),
+                "{} starts in a new space",
+                space.identifier()
+            );
+        }
+
+        // Interrupted after the registry: the directories left are removed by the next run.
+        VolumeSpaces::new(&volume)
+            .store(&Spaces::default())
+            .expect("the registry emptied");
+        assert!(
+            root.join(started.iter().next().expect("one").directory())
+                .is_dir()
+        );
+        assert_eq!(retire_copied_spaces(&volume).expect("retired"), Vec::new());
+        assert_eq!(
+            std::fs::read_dir(root.join(crate::spaces::DIRECTORY))
+                .expect("the spaces' directory")
+                .count(),
+            0
+        );
+        assert_eq!(retire_copied_spaces(&volume).expect("retired"), Vec::new());
+    }
+
+    /// WP-18 (Restore and clone: the scan covers every space; Tenants on the volume): a layout of
+    /// spaces and tenants as the Host writes it holds no finding; a registry that does not read,
+    /// an entry of `spaces/` that is no space's, and an entry of a `tenants/` directory that is no
+    /// tenant's, under `data/`, `secrets/` or a stream's consumer, are each found.
+    #[test]
+    fn the_scan_covers_every_space_and_its_tenants() {
+        let root = scratch("layout");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let spaces = registered(&volume, &[CONTROL]);
+        let space = root.join(spaces.iter().next().expect("one").directory());
+        for good in [
+            "data/tenants/application/zones/z",
+            "data/tenants/0198f2aa-0000-7000-8000-0000000000a1",
+            "secrets/tenants/administration",
+            "streams/decisions/1/consumer/tenants/application",
+            "streams/decisions/1/producer/abc",
+        ] {
+            std::fs::create_dir_all(space.join(good)).expect("laid out");
+        }
+        assert_eq!(layout_findings(&root), Vec::new());
+
+        for bad in [
+            "data/tenants/acme",
+            "secrets/tenants/0198F2AA-0000-7000-8000-0000000000A1",
+            "streams/events/1/consumer/tenants/nobody",
+        ] {
+            std::fs::create_dir_all(space.join(bad)).expect("laid out");
+        }
+        std::fs::write(space.join("data/tenants/stray"), b"a file").expect("written");
+        std::fs::create_dir_all(root.join("spaces/not-a-plane")).expect("laid out");
+        std::fs::create_dir_all(root.join(format!("spaces/{}", PlaneId::HOST))).expect("laid out");
+        std::fs::write(root.join("spaces/stray"), b"a file").expect("written");
+        let mut found: Vec<String> = layout_findings(&root)
+            .into_iter()
+            .map(|finding| {
+                finding
+                    .path
+                    .strip_prefix(&root)
+                    .expect("below the volume")
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        found.sort();
+        let at = |rest: &str| {
+            format!(
+                "{}/{rest}",
+                space.strip_prefix(&root).expect("below").display()
+            )
+        };
+        let mut expected = vec![
+            at("data/tenants/acme"),
+            at("data/tenants/stray"),
+            at("secrets/tenants/0198F2AA-0000-7000-8000-0000000000A1"),
+            at("streams/events/1/consumer/tenants/nobody"),
+            "spaces/not-a-plane".to_owned(),
+            format!("spaces/{}", PlaneId::HOST),
+            "spaces/stray".to_owned(),
+        ];
+        expected.sort();
+        assert_eq!(found, expected);
+
+        write::replace_view(volume.host(), crate::spaces::FILE, format::VIEW, b"\x01")
+            .expect("damaged");
+        assert!(
+            layout_findings(&root)
+                .iter()
+                .any(|finding| finding.what.contains("the space registry does not read"))
         );
     }
 }
