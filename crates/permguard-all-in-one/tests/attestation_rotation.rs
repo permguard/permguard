@@ -460,11 +460,14 @@ fn admin_key_after_first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, 
                 owner: None,
                 state: None,
                 format: "x509".to_owned(),
-                anchor: Anchor {
+                anchor: Some(Anchor {
                     pem: std::fs::read_to_string(&pki.ca).expect("the CA reads"),
-                },
+                }),
                 crl: None,
                 prefixes: vec![ATTESTED.to_owned()],
+                trust_domain: None,
+                bundle: None,
+                map: Vec::new(),
             },
             &AuthorityTerms::default(),
         )

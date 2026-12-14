@@ -199,8 +199,8 @@ impl KeySets {
     }
 }
 
-/// One authority as the Authority Plane publishes it: by its owner and `id`, with its state, its
-/// anchors and its prefixes.
+/// One authority as the Authority Plane publishes it: by its owner and `id`, with its state, the
+/// roots in force, its prefixes and, for a SPIFFE trust domain, its mapping.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishedAuthority {
@@ -210,16 +210,27 @@ pub struct PublishedAuthority {
     /// `active`, `disabled` or `retired`: one that is not `active` attests nothing, and what its
     /// prefixes cover is refused, never attested by a shorter one.
     pub state: String,
-    /// `x509`.
+    /// `x509` or `spiffe`.
     pub format: String,
-    /// The CA certificates, PEM.
+    /// The CA certificates in force, PEM: an `x509` authority's anchors; a `spiffe` one's fixed
+    /// root, or the roots of the bundle it last read from its endpoint.
     pub anchors: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crl: Option<PublishedCrl>,
     pub prefixes: Vec<String>,
+    /// A `spiffe` authority's trust domain: the one an SVID it attests names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_domain: Option<String>,
+    /// A `spiffe` authority's bundle endpoint, and the bundle it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<PublishedBundle>,
+    /// A `spiffe` authority's rules, mapping each SPIFFE ID to its identifier.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map: Vec<crate::spiffe::Rule>,
 }
 
-/// An authority's CRL, as it is held: where the fetcher reads it, or the CRL itself.
+/// An authority's CRL, as it is held: where the fetcher reads it, the CRL itself, or both once
+/// the fetcher has read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublishedCrl {
@@ -227,6 +238,21 @@ pub struct PublishedCrl {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pem: Option<String>,
+}
+
+/// A `spiffe` authority's bundle endpoint and the bundle held from it: its roots are the
+/// authority's `anchors`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishedBundle {
+    pub url: String,
+    /// The `spiffe_sequence` of the bundle held; none before the first one is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+    /// Past it, without a fresh bundle, the authority attests nothing: `bundle.max_age` after the
+    /// bundle held was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_until: Option<u64>,
 }
 
 /// The authorities' document, its claims: what the Authority Plane signs with `trust`.

@@ -243,6 +243,31 @@ pub struct Crl {
     pub pem: Option<String>,
 }
 
+/// A SPIFFE trust domain's bundle endpoint (`req1-iam-community.md` Federation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bundle {
+    pub url: String,
+    /// `https_web`, the default, or `https_spiffe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// With `https_spiffe`: the endpoint's SPIFFE ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_spiffe_id: Option<String>,
+    /// With `https_spiffe`: the first bundle, handed over once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
+    /// Seconds; 24 hours when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<u64>,
+}
+
+/// One rule that maps a SPIFFE ID to an identifier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapRule {
+    pub spiffe: String,
+    pub permguard: String,
+}
+
 /// One trusted authority, as the attestations API carries it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedAuthority {
@@ -251,11 +276,23 @@ pub struct TrustedAuthority {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// `x509` or `spiffe`.
     pub format: String,
-    pub anchor: Anchor,
+    /// An `x509` authority's CA certificates, or a `spiffe` one's fixed root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crl: Option<Crl>,
     pub prefixes: Vec<String>,
+    /// With `spiffe`: its trust domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_domain: Option<String>,
+    /// With `spiffe`: its bundle endpoint, unless a fixed root is its anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<Bundle>,
+    /// With `spiffe`: the rules that map each SPIFFE ID to its identifier.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map: Vec<MapRule>,
 }
 
 /// One page of authorities.
@@ -1428,17 +1465,28 @@ fn authority_in(authority: Option<proto::Authority>) -> Result<TrustedAuthority,
         owner: given(authority.owner),
         state: given(authority.state),
         format: authority.format,
-        anchor: Anchor {
-            pem: authority
-                .anchor
-                .map(|anchor| anchor.pem)
-                .unwrap_or_default(),
-        },
+        anchor: authority.anchor.map(|anchor| Anchor { pem: anchor.pem }),
         crl: authority.crl.map(|crl| Crl {
             url: crl.url,
             pem: crl.pem,
         }),
         prefixes: authority.prefixes,
+        trust_domain: authority.trust_domain,
+        bundle: authority.bundle.map(|bundle| Bundle {
+            url: bundle.url,
+            profile: given(bundle.profile),
+            endpoint_spiffe_id: bundle.endpoint_spiffe_id,
+            initial: bundle.initial,
+            max_age: bundle.max_age,
+        }),
+        map: authority
+            .mappings
+            .into_iter()
+            .map(|rule| MapRule {
+                spiffe: rule.spiffe,
+                permguard: rule.permguard,
+            })
+            .collect(),
     })
 }
 
@@ -1449,17 +1497,36 @@ fn authority_out(authority: &TrustedAuthority) -> proto::Authority {
         owner: authority.owner.clone().unwrap_or_default(),
         state: authority.state.clone().unwrap_or_default(),
         format: authority.format.clone(),
-        anchor: Some(proto::AuthorityAnchor {
-            pem: authority.anchor.pem.clone(),
-        }),
+        anchor: authority
+            .anchor
+            .as_ref()
+            .map(|anchor| proto::AuthorityAnchor {
+                pem: anchor.pem.clone(),
+            }),
         crl: authority.crl.as_ref().map(|crl| proto::AuthorityCrl {
             url: crl.url.clone(),
             pem: crl.pem.clone(),
         }),
-        trust_domain: None,
-        bundle: None,
+        trust_domain: authority.trust_domain.clone(),
+        bundle: authority
+            .bundle
+            .as_ref()
+            .map(|bundle| proto::AuthorityBundle {
+                url: bundle.url.clone(),
+                profile: bundle.profile.clone().unwrap_or_default(),
+                endpoint_spiffe_id: bundle.endpoint_spiffe_id.clone(),
+                initial: bundle.initial.clone(),
+                max_age: bundle.max_age,
+            }),
         prefixes: authority.prefixes.clone(),
-        mappings: Vec::new(),
+        mappings: authority
+            .map
+            .iter()
+            .map(|rule| proto::SpiffeMapping {
+                spiffe: rule.spiffe.clone(),
+                permguard: rule.permguard.clone(),
+            })
+            .collect(),
     }
 }
 

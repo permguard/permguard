@@ -12,10 +12,14 @@
 //! | What a tenant's attests    | [`check`]: its prefixes inside its tenant's identifiers (`authority_forbidden`) |
 //! | Service accounts           | never attested: [`attests`]                                  |
 //!
+//! | Format   | Attests with                                                                  |
+//! | -------- | ----------------------------------------------------------------------------- |
+//! | `x509`   | its CA certificates, and its CRL: given, or read from its `url` by the trust fetcher |
+//! | `spiffe` | a trust domain's X.509-SVIDs, under the bundle the trust fetcher reads from its endpoint or a fixed root, each SPIFFE ID mapped by its rules (`req1-iam-community.md` Authority Plane and SPIFFE) |
+//!
 //! The authorities and their revision live in the Authority Plane's state, the table of
-//! [`crate::state`] named [`STORE`]: no configuration holds one. Only `x509` is served here; a
-//! `spiffe` authority, its bundle and mapping, and the fetcher that reads CRLs and bundles, fit
-//! the same table.
+//! [`crate::state`] named [`STORE`]: no configuration holds one. What the trust fetcher reads, a
+//! bundle or a CRL, is the authority's material, [`Fetched`], kept in the same item.
 
 use permguard_core::extension::{AuthorityRef, Owner};
 use permguard_core::identifier::{Identifier, Principal, Tenant};
@@ -23,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::key::{self, Key};
 use crate::state::{self, Item};
+use permguard_host::spiffe::{self, Rule};
 use permguard_host::x509;
 
 /// The table's name among the Authority Plane's state.
@@ -77,6 +82,89 @@ pub struct Crl {
     pub pem: Option<String>,
 }
 
+/// How a SPIFFE bundle endpoint is trusted (`req1-iam-community.md` Federation).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    /// By a public TLS certificate: the URL alone is needed at the start.
+    #[default]
+    HttpsWeb,
+    /// By an SVID of the same trust domain, `endpoint_spiffe_id`, under the bundle held: a first
+    /// bundle is handed over once.
+    HttpsSpiffe,
+}
+
+impl Profile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HttpsWeb => "https_web",
+            Self::HttpsSpiffe => "https_spiffe",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "https_web" => Some(Self::HttpsWeb),
+            "https_spiffe" => Some(Self::HttpsSpiffe),
+            _ => None,
+        }
+    }
+}
+
+/// A SPIFFE trust domain's bundle endpoint: read again on the bundle's refresh hint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleEndpoint {
+    pub url: String,
+    #[serde(default)]
+    pub profile: Profile,
+    /// With `https_spiffe`: the SPIFFE ID the endpoint shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_spiffe_id: Option<String>,
+    /// Seconds past which, without a fresh bundle, no token is issued under the authority;
+    /// [`BUNDLE_MAX_AGE`] when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<u64>,
+}
+
+/// What a `spiffe` authority holds beside its prefixes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spiffe {
+    /// The SPIFFE name of the domain: an SVID is verified only with this domain's bundle.
+    pub trust_domain: String,
+    /// Its bundle endpoint; `None` for a fixed root, the authority's `anchors`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<BundleEndpoint>,
+    /// The rules that map each SPIFFE ID to its identifier: exactly one maps it.
+    pub map: Vec<Rule>,
+    /// When its trust domain or its rules last changed: no token it attested before then stands,
+    /// since the identifier a SPIFFE ID maps to may have moved (Revocation).
+    #[serde(default)]
+    pub mapped_at: u64,
+}
+
+/// What the trust fetcher read for an authority, its last good material: a bundle from its
+/// endpoint, or its CRL from its `url`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fetched {
+    /// When it was read, or the first bundle handed over.
+    pub at: u64,
+    /// The bundle's CA certificates, PEM.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<String>,
+    /// The bundle's `spiffe_sequence`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+    /// The bundle's `spiffe_refresh_hint`, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_hint: Option<u64>,
+    /// The CRL read from `crl.url`, PEM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crl: Option<String>,
+}
+
 /// One authority, as the state holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,17 +173,29 @@ pub struct Trusted {
     pub owner: String,
     pub id: String,
     pub state: State,
-    /// `x509`.
+    /// `x509` or `spiffe`.
     pub format: String,
-    /// The CA certificates, PEM, one a string: a CA rotates by adding its new one first.
+    /// The CA certificates, PEM, one a string: a CA rotates by adding its new one first. A
+    /// `spiffe` authority's fixed root; none for one read from a bundle endpoint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crl: Option<Crl>,
     pub prefixes: Vec<Key>,
+    /// A `spiffe` authority's trust domain, bundle endpoint and rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spiffe: Option<Spiffe>,
+    /// What the trust fetcher last read for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched: Option<Fetched>,
 }
 
-/// The only format served here.
+/// An authority of CA certificates.
 pub const X509: &str = "x509";
+/// An authority of a SPIFFE trust domain.
+pub const SPIFFE: &str = "spiffe";
+/// How long a bundle serves without a fresh one when `bundle.max_age` is left out: 24 hours.
+pub const BUNDLE_MAX_AGE: u64 = 24 * 3_600;
 
 impl Item for Trusted {
     fn key(&self) -> String {
@@ -126,14 +226,22 @@ impl Trusted {
     }
 
     /// Whether `other` states the same authority: its certificates compared as DER, whatever
-    /// PEM spelled them.
+    /// PEM spelled them; what the fetcher read, and when the rules changed, are no part of what
+    /// its owner states.
     pub fn same(&self, other: &Trusted) -> bool {
+        let stated = |spiffe: &Option<Spiffe>| {
+            spiffe.as_ref().map(|spiffe| Spiffe {
+                mapped_at: 0,
+                ..spiffe.clone()
+            })
+        };
         self.owner == other.owner
             && self.id == other.id
             && self.state == other.state
             && self.format == other.format
             && self.crl == other.crl
             && self.prefixes == other.prefixes
+            && stated(&self.spiffe) == stated(&other.spiffe)
             && self.anchors_der().ok() == other.anchors_der().ok()
     }
 
@@ -144,6 +252,125 @@ impl Trusted {
             all.extend(x509::pem_certificates(pem)?);
         }
         Ok(all)
+    }
+
+    /// The CA certificates in force, DER: its anchors, or, for a `spiffe` authority read from a
+    /// bundle endpoint, the roots of the bundle held, none before the first one is read.
+    pub fn roots_der(&self) -> Result<Vec<Vec<u8>>, String> {
+        match self.bundle() {
+            None => self.anchors_der(),
+            Some(_) => {
+                let mut all = Vec::new();
+                for pem in self.fetched.iter().flat_map(|fetched| &fetched.roots) {
+                    all.extend(x509::pem_certificates(pem)?);
+                }
+                Ok(all)
+            }
+        }
+    }
+
+    /// The roots in force, PEM, as [`Self::roots_der`] reads them.
+    pub fn roots_pem(&self) -> Vec<String> {
+        match self.bundle() {
+            None => self.anchors.clone(),
+            Some(_) => self
+                .fetched
+                .as_ref()
+                .map(|fetched| fetched.roots.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Its bundle endpoint, for a `spiffe` authority that reads one.
+    pub fn bundle(&self) -> Option<&BundleEndpoint> {
+        self.spiffe
+            .as_ref()
+            .and_then(|spiffe| spiffe.bundle.as_ref())
+    }
+
+    /// Its CRL in force, PEM: the one given, or the one the fetcher read from its `url`; `None`
+    /// without a CRL, or with one still to read.
+    pub fn crl_pem(&self) -> Option<&str> {
+        let crl = self.crl.as_ref()?;
+        match &crl.pem {
+            Some(pem) => Some(pem),
+            None => self
+                .fetched
+                .as_ref()
+                .and_then(|fetched| fetched.crl.as_deref()),
+        }
+    }
+
+    /// Until when the bundle it holds attests, for a `spiffe` authority read from a bundle
+    /// endpoint: `bundle.max_age` after it was read; `None` before the first one.
+    pub fn fresh_until(&self) -> Option<u64> {
+        let bundle = self.bundle()?;
+        let fetched = self
+            .fetched
+            .as_ref()
+            .filter(|fetched| !fetched.roots.is_empty())?;
+        Some(
+            fetched
+                .at
+                .saturating_add(bundle.max_age.unwrap_or(BUNDLE_MAX_AGE)),
+        )
+    }
+
+    /// Whether its material attests at `now`: a bundle read within `bundle.max_age`; a CRL to read
+    /// read at all, its `nextUpdate` being the chain's check.
+    pub fn material_in_force(&self, now: u64) -> bool {
+        if self.bundle().is_some() && self.fresh_until().is_none_or(|until| now >= until) {
+            return false;
+        }
+        self.crl.is_none() || self.crl_pem().is_some()
+    }
+
+    /// This authority as its owner states it now, keeping of `held`, the one it replaces, what
+    /// the fetcher read from the same source when it is not older than what `self` brings, and
+    /// when its rules last changed (`mapped_at`, `now` when they change).
+    pub fn carried_from(mut self, held: Option<&Trusted>, now: u64) -> Self {
+        let rules = |authority: &Trusted| {
+            authority
+                .spiffe
+                .as_ref()
+                .map(|spiffe| (spiffe.trust_domain.clone(), spiffe.map.clone()))
+        };
+        let kept_at = held
+            .filter(|held| rules(held) == rules(&self))
+            .and_then(|held| held.spiffe.as_ref())
+            .map(|held| held.mapped_at);
+        if let Some(spiffe) = &mut self.spiffe {
+            spiffe.mapped_at = kept_at.unwrap_or(now);
+        }
+        let Some(held) = held else {
+            return self;
+        };
+        let source = |authority: &Trusted| {
+            (
+                authority.crl.as_ref().and_then(|crl| crl.url.clone()),
+                authority.spiffe.as_ref().map(|spiffe| {
+                    (
+                        spiffe.trust_domain.clone(),
+                        spiffe.bundle.as_ref().map(|bundle| {
+                            (
+                                bundle.url.clone(),
+                                bundle.profile,
+                                bundle.endpoint_spiffe_id.clone(),
+                            )
+                        }),
+                    )
+                }),
+            )
+        };
+        let newer = match (&held.fetched, &self.fetched) {
+            (Some(held), Some(brought)) => held.sequence >= brought.sequence,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if source(held) == source(&self) && newer {
+            self.fetched = held.fetched.clone();
+        }
+        self
     }
 }
 
@@ -172,9 +399,91 @@ pub enum Invalid {
     Forbidden(String),
 }
 
+/// Checks the address of trust material the fetcher reads: `https://`, or `http://`, which it
+/// reads in `development` only, with a host.
+fn check_fetched_url(url: &str, what: &str) -> Result<(), Invalid> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or_else(|| Invalid::Argument(format!("the {what} `{url}` is not https")))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() || host.contains('@') || url.contains('#') {
+        return Err(Invalid::Argument(format!(
+            "the {what} `{url}` names no host, or names a user or a fragment"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks what a `spiffe` authority states: its trust domain, its bundle endpoint and the
+/// profile it is trusted by, or a fixed root, and its rules.
+fn check_spiffe(authority: &Trusted, own: &Identifier) -> Result<(), Invalid> {
+    let argument = |why: String| Err(Invalid::Argument(why));
+    let Some(spiffe) = &authority.spiffe else {
+        return argument("a `spiffe` authority names its `trust_domain` and its `map`".to_owned());
+    };
+    spiffe::check_trust_domain(&spiffe.trust_domain).map_err(Invalid::Argument)?;
+    if authority.crl.is_some() {
+        return argument(
+            "a `spiffe` authority holds no CRL: a bundle drops a root, never lists certificates"
+                .to_owned(),
+        );
+    }
+    match (&spiffe.bundle, authority.anchors.is_empty()) {
+        (Some(bundle), true) => {
+            check_fetched_url(&bundle.url, "bundle endpoint")?;
+            match (bundle.profile, &bundle.endpoint_spiffe_id) {
+                (Profile::HttpsWeb, None) => {}
+                (Profile::HttpsSpiffe, Some(id)) => {
+                    let id = spiffe::SpiffeId::parse(id).map_err(Invalid::Argument)?;
+                    if id.trust_domain() != spiffe.trust_domain {
+                        return argument(format!(
+                            "the endpoint's SPIFFE ID `{id}` is not of the trust domain `{}`",
+                            spiffe.trust_domain
+                        ));
+                    }
+                }
+                (Profile::HttpsWeb, Some(_)) => {
+                    return argument(
+                        "`endpoint_spiffe_id` goes with the profile `https_spiffe`".to_owned(),
+                    );
+                }
+                (Profile::HttpsSpiffe, None) => {
+                    return argument(
+                        "the profile `https_spiffe` names the endpoint's `endpoint_spiffe_id`"
+                            .to_owned(),
+                    );
+                }
+            }
+            if bundle.max_age == Some(0) {
+                return argument("`bundle.max_age` is at least one second".to_owned());
+            }
+        }
+        (None, false) => {}
+        _ => {
+            return argument(
+                "a `spiffe` authority reads its bundle from an endpoint (`bundle`) or holds a                  fixed root (`anchor`), one of the two"
+                    .to_owned(),
+            );
+        }
+    }
+    if spiffe.map.is_empty() || spiffe.map.len() > spiffe::MAX_RULES {
+        return argument(format!(
+            "a `spiffe` authority maps by 1 to {} rules",
+            spiffe::MAX_RULES
+        ));
+    }
+    for rule in &spiffe.map {
+        rule.check(&spiffe.trust_domain, own)
+            .map_err(Invalid::Argument)?;
+    }
+    Ok(())
+}
+
 /// Checks `authority` as `own`, the Authority Plane, would hold it: an `id` of `[a-z0-9-]`, 1 to
-/// 63 characters; `x509`, with at least one CA certificate and a CRL that reads; prefixes in
-/// the Authority Plane's namespace, and, for a tenant's, inside that tenant's identifiers.
+/// 63 characters; `x509`, with at least one CA certificate and a CRL that reads, or `spiffe`, its
+/// trust domain, bundle endpoint or fixed root, and rules; prefixes in the Authority Plane's
+/// namespace, and, for a tenant's, inside that tenant's identifiers.
 pub fn check(authority: &Trusted, own: &Identifier) -> Result<(), Invalid> {
     let argument = |why: String| Err(Invalid::Argument(why));
     let id = &authority.id;
@@ -192,14 +501,22 @@ pub fn check(authority: &Trusted, own: &Identifier) -> Result<(), Invalid> {
     let Some(owner) = owner_of(&authority.owner) else {
         return argument(format!("`{}` is no owner", authority.owner));
     };
-    if authority.format != X509 {
-        return argument(format!(
-            "`{}` is not a format this Authority Plane serves: `x509`",
-            authority.format
-        ));
+    match authority.format.as_str() {
+        X509 if authority.spiffe.is_none() => {}
+        X509 => {
+            return argument(
+                "an `x509` authority names no trust domain, bundle or mapping".to_owned(),
+            );
+        }
+        SPIFFE => check_spiffe(authority, own)?,
+        other => {
+            return argument(format!(
+                "`{other}` is not a format this Authority Plane serves: `x509` or `spiffe`"
+            ));
+        }
     }
     let anchors = authority.anchors_der().map_err(Invalid::Argument)?;
-    if anchors.is_empty() || anchors.len() > MAX_ANCHORS {
+    if (authority.bundle().is_none() && anchors.is_empty()) || anchors.len() > MAX_ANCHORS {
         return argument(format!(
             "an anchor holds 1 to {MAX_ANCHORS} CA certificates"
         ));
@@ -209,11 +526,7 @@ pub fn check(authority: &Trusted, own: &Identifier) -> Result<(), Invalid> {
     }
     if let Some(crl) = &authority.crl {
         match (&crl.url, &crl.pem) {
-            (Some(url), None) => {
-                if !url.starts_with("https://") {
-                    return argument(format!("the CRL's `url` `{url}` is not https"));
-                }
-            }
+            (Some(url), None) => check_fetched_url(url, "CRL's `url`")?,
             (None, Some(pem)) => {
                 x509::pem_crl(pem).map_err(Invalid::Argument)?;
             }
@@ -327,6 +640,8 @@ mod tests {
                 .iter()
                 .map(|prefix| Key::parse(prefix).expect("a prefix"))
                 .collect(),
+            spiffe: None,
+            fetched: None,
         }
     }
 
@@ -422,5 +737,165 @@ mod tests {
         )
         .expect("an identifier");
         assert!(attests(&person));
+    }
+
+    fn spiffe(bundle: Option<BundleEndpoint>, anchors: Vec<String>) -> Trusted {
+        Trusted {
+            format: SPIFFE.to_owned(),
+            anchors,
+            spiffe: Some(Spiffe {
+                trust_domain: "acme.com".to_owned(),
+                bundle,
+                map: vec![Rule {
+                    spiffe: "spiffe://acme.com/ns/payments/sa/{name}".to_owned(),
+                    permguard: "permguard://acme.com/global/eu-west-1/data-plane/{name}".to_owned(),
+                }],
+                mapped_at: 0,
+            }),
+            ..authority(
+                "platform",
+                "acme-spire",
+                &["permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01"],
+            )
+        }
+    }
+
+    fn endpoint(profile: Profile, id: Option<&str>) -> Option<BundleEndpoint> {
+        Some(BundleEndpoint {
+            url: "https://spire.acme.com:8443".to_owned(),
+            profile,
+            endpoint_spiffe_id: id.map(str::to_owned),
+            max_age: None,
+        })
+    }
+
+    /// `req1-iam-community.md` Authority Plane and SPIFFE, The bundle: a `spiffe` authority names
+    /// its trust domain and its rules, and reads its bundle from an endpoint, trusted by a public
+    /// certificate or by an SVID of its trust domain, or holds a fixed root; never both, never a
+    /// CRL, never a rule outside its trust domain or the Authority Plane's partition.
+    #[test]
+    fn a_spiffe_authority_states_its_trust_domain_its_source_and_its_rules() {
+        check(
+            &spiffe(endpoint(Profile::HttpsWeb, None), Vec::new()),
+            &own(),
+        )
+        .expect("an endpoint");
+        check(
+            &spiffe(
+                endpoint(Profile::HttpsSpiffe, Some("spiffe://acme.com/spire/server")),
+                Vec::new(),
+            ),
+            &own(),
+        )
+        .expect("an endpoint trusted by its SVID");
+        let root = Ca::new("acme root", None).pem();
+        check(&spiffe(None, vec![root.clone()]), &own()).expect("a fixed root");
+        let refused = |authority: Trusted, why: &str| {
+            assert!(
+                matches!(check(&authority, &own()), Err(Invalid::Argument(_))),
+                "{why}"
+            );
+        };
+        refused(spiffe(None, Vec::new()), "neither an endpoint nor a root");
+        refused(
+            spiffe(endpoint(Profile::HttpsWeb, None), vec![root]),
+            "both an endpoint and a root",
+        );
+        refused(
+            spiffe(endpoint(Profile::HttpsSpiffe, None), Vec::new()),
+            "https_spiffe names the endpoint's SPIFFE ID",
+        );
+        refused(
+            spiffe(
+                endpoint(Profile::HttpsSpiffe, Some("spiffe://evil.com/spire/server")),
+                Vec::new(),
+            ),
+            "an endpoint of another trust domain",
+        );
+        refused(
+            spiffe(
+                endpoint(Profile::HttpsWeb, Some("spiffe://acme.com/spire/server")),
+                Vec::new(),
+            ),
+            "https_web names no SPIFFE ID",
+        );
+        let mut ftp = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new());
+        if let Some(bundle) = ftp
+            .spiffe
+            .as_mut()
+            .and_then(|spiffe| spiffe.bundle.as_mut())
+        {
+            bundle.url = "ftp://spire.acme.com/bundle".to_owned();
+        }
+        refused(ftp, "a scheme the fetcher does not read");
+        let mut unmapped = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new());
+        if let Some(spiffe) = &mut unmapped.spiffe {
+            spiffe.map.clear();
+        }
+        refused(unmapped, "no rule");
+        let mut elsewhere = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new());
+        if let Some(spiffe) = &mut elsewhere.spiffe {
+            spiffe.map[0].permguard =
+                "permguard://pluto.com/global/eu-west-1/data-plane/{name}".to_owned();
+        }
+        refused(elsewhere, "a rule outside the partition");
+        let mut revoking = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new());
+        revoking.crl = Some(Crl {
+            url: Some("https://pki.acme.com/acme.crl".to_owned()),
+            pem: None,
+        });
+        refused(revoking, "a CRL");
+        let mut x509 = authority(
+            "platform",
+            "acme-ca",
+            &["permguard://acme.com/global/eu-west-1/"],
+        );
+        x509.spiffe = spiffe(None, Vec::new()).spiffe;
+        refused(x509, "an x509 authority with a mapping");
+    }
+
+    /// What the fetcher read is kept when the authority is set again from the same source, and
+    /// dropped when its source changes; a change of its rules records when, so the tokens it
+    /// attested before are revoked.
+    #[test]
+    fn what_the_fetcher_read_is_kept_from_the_same_source_only() {
+        let mut held = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new());
+        held.fetched = Some(Fetched {
+            at: 10,
+            roots: vec![Ca::new("root", None).pem()],
+            sequence: Some(5),
+            refresh_hint: None,
+            crl: None,
+        });
+        if let Some(spiffe) = &mut held.spiffe {
+            spiffe.mapped_at = 7;
+        }
+        let same =
+            spiffe(endpoint(Profile::HttpsWeb, None), Vec::new()).carried_from(Some(&held), 99);
+        assert_eq!(same.fetched, held.fetched);
+        assert_eq!(same.spiffe.as_ref().map(|spiffe| spiffe.mapped_at), Some(7));
+        assert!(
+            same.same(&held),
+            "what was read is no part of what is stated"
+        );
+        let mut moved = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new());
+        if let Some(bundle) = moved
+            .spiffe
+            .as_mut()
+            .and_then(|spiffe| spiffe.bundle.as_mut())
+        {
+            bundle.url = "https://spire2.acme.com:8443".to_owned();
+        }
+        assert_eq!(moved.carried_from(Some(&held), 99).fetched, None);
+        let mut remapped = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new());
+        if let Some(spiffe) = &mut remapped.spiffe {
+            spiffe.map[0].spiffe = "spiffe://acme.com/ns/billing/sa/{name}".to_owned();
+        }
+        let remapped = remapped.carried_from(Some(&held), 99);
+        assert_eq!(
+            remapped.spiffe.as_ref().map(|spiffe| spiffe.mapped_at),
+            Some(99)
+        );
+        assert_eq!(remapped.fetched, held.fetched, "the same endpoint");
     }
 }

@@ -4968,6 +4968,69 @@
         "description": "An authority's CRL: one of `url` and `pem`.",
         "x-grpc-message": "permguard.authority.v1.AuthorityCrl"
       },
+      "AuthorityBundle": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The SPIFFE bundle endpoint: `https`, but in `development`.",
+            "x-grpc-field": "url"
+          },
+          "profile": {
+            "type": "string",
+            "description": "How the endpoint is trusted: `https_web`, a public TLS certificate, the default; or `https_spiffe`, an SVID of the same trust domain.",
+            "x-grpc-field": "profile",
+            "enum": [
+              "https_web",
+              "https_spiffe"
+            ]
+          },
+          "endpoint_spiffe_id": {
+            "type": "string",
+            "description": "With `https_spiffe`: the SPIFFE ID the endpoint shows.",
+            "x-grpc-field": "endpoint_spiffe_id"
+          },
+          "initial": {
+            "type": "string",
+            "description": "With `https_spiffe`: the first bundle, in the SPIFFE trust bundle format, handed over once; read, never answered.",
+            "x-grpc-field": "initial"
+          },
+          "max_age": {
+            "type": "integer",
+            "description": "Seconds past which, without a fresh bundle, no new token is issued under the authority; 24 hours when absent.",
+            "x-grpc-field": "max_age",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false,
+        "description": "A SPIFFE trust domain's bundle endpoint.",
+        "x-grpc-message": "permguard.authority.v1.AuthorityBundle"
+      },
+      "SpiffeMapping": {
+        "type": "object",
+        "properties": {
+          "spiffe": {
+            "type": "string",
+            "description": "`spiffe://<trust domain>/…`, each segment a literal or a `{name}`.",
+            "x-grpc-field": "spiffe"
+          },
+          "permguard": {
+            "type": "string",
+            "description": "`permguard://<org>/<partition>/…`, the names of `spiffe` as whole segments.",
+            "x-grpc-field": "permguard"
+          }
+        },
+        "required": [
+          "spiffe",
+          "permguard"
+        ],
+        "additionalProperties": false,
+        "description": "One rule that maps a SPIFFE ID to a Permguard identifier.",
+        "x-grpc-message": "permguard.authority.v1.SpiffeMapping"
+      },
       "Authority": {
         "type": "object",
         "properties": {
@@ -4993,15 +5056,16 @@
           },
           "format": {
             "type": "string",
-            "description": "`x509`.",
+            "description": "`x509`, CA certificates; or `spiffe`, a SPIFFE trust domain's X.509-SVIDs.",
             "x-grpc-field": "format",
             "enum": [
-              "x509"
+              "x509",
+              "spiffe"
             ]
           },
           "anchor": {
             "$ref": "#/components/schemas/AuthorityAnchor",
-            "description": "Its certificates.",
+            "description": "Its certificates: an `x509` authority's CA certificates, or a `spiffe` one's fixed root; none for a `spiffe` authority read from a bundle endpoint.",
             "x-grpc-field": "anchor"
           },
           "crl": {
@@ -5016,23 +5080,34 @@
             },
             "description": "What it attests: an identifier, or with a trailing `/` everything under it; `*` is refused.",
             "x-grpc-field": "prefixes"
+          },
+          "trust_domain": {
+            "type": "string",
+            "description": "With `spiffe`: the trust domain, registered once per owner; an SVID is verified with its bundle only.",
+            "x-grpc-field": "trust_domain"
+          },
+          "bundle": {
+            "$ref": "#/components/schemas/AuthorityBundle",
+            "description": "With `spiffe`: the bundle endpoint the trust fetcher reads, unless a fixed root is the anchor.",
+            "x-grpc-field": "bundle"
+          },
+          "map": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpiffeMapping"
+            },
+            "description": "With `spiffe`: the rules that map each SPIFFE ID to its identifier; a SPIFFE ID no rule maps, two rules map, or one maps outside the prefixes is refused.",
+            "x-grpc-field": "mappings"
           }
         },
         "required": [
           "id",
           "format",
-          "anchor",
           "prefixes"
         ],
         "additionalProperties": false,
         "description": "One trusted authority.",
-        "x-grpc-message": "permguard.authority.v1.Authority",
-        "x-grpc-only": [
-          "trust_domain",
-          "bundle",
-          "mappings"
-        ],
-        "x-grpc-note": "the members of a `spiffe` authority, served with SPIFFE (WP-20)"
+        "x-grpc-message": "permguard.authority.v1.Authority"
       },
       "AuthorityList": {
         "type": "object",
@@ -6340,25 +6415,6 @@
       "note": "`document_json` holds the JSON text of the document REST answers as the body of `/.well-known/server-configuration`, described by discovery.json",
       "fields": [
         "document_json"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.AuthorityBundle",
-      "note": "a member of a `spiffe` authority, served with SPIFFE (WP-20)",
-      "fields": [
-        "url",
-        "profile",
-        "endpoint_spiffe_id",
-        "initial",
-        "max_age"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.SpiffeMapping",
-      "note": "a member of a `spiffe` authority, served with SPIFFE (WP-20)",
-      "fields": [
-        "spiffe",
-        "permguard"
       ]
     },
     {

@@ -14,7 +14,8 @@
 //! | No fallback          | [`Authority::judge`]: `trust_widening` unless `allow_widen` and the caller manages the authority that takes the prefix over |
 //! | Never locked out     | [`Authority::judge`]: `rights_lockout`                             |
 //! | Revision             | the owner's, against `expected_revision`; the table's rises too    |
-//! | Revocation           | every token whose identifier's authority the change moves, or whose anchor it removes |
+//! | Revocation           | every token whose identifier's authority the change moves, or whose anchor or bundle root it removes, or whose SPIFFE ID's rules it changes |
+//! | One trust domain     | [`Authority::judge`]: a trust domain registered once per owner (`conflict`) |
 //! | Audit                | a security mutation, with the whole authority before and after in the trail |
 
 use permguard_core::idempotency::Idempotency;
@@ -33,11 +34,12 @@ use super::{
     not_found, resource, tenant_resource, token_failure, unavailable,
 };
 use crate::accounts::AccountsError;
-use crate::authorities::{self, Crl, State, Trusted};
+use crate::authorities::{self, BundleEndpoint, Crl, Fetched, Profile, Spiffe, State, Trusted};
 use crate::key::Key;
 use crate::revocations::{Revocation, Revoked};
 use crate::state::{Item, Written};
 use crate::tokens::{IssuedToken, status};
+use permguard_host::spiffe::{self, Rule};
 use permguard_host::x509;
 
 /// An authority's certificates, as the API carries them: one PEM text, one or more CA
@@ -46,6 +48,26 @@ use permguard_host::x509;
 #[serde(deny_unknown_fields)]
 pub struct AnchorBody {
     pub pem: String,
+}
+
+/// A SPIFFE trust domain's bundle endpoint, as the API carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleBody {
+    pub url: String,
+    /// `https_web`, the default, or `https_spiffe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// With `https_spiffe`: the endpoint's SPIFFE ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_spiffe_id: Option<String>,
+    /// With `https_spiffe`: the first bundle, in the SPIFFE trust bundle format, handed over once;
+    /// read, never answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
+    /// Seconds; 24 hours when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<u64>,
 }
 
 /// One authority, as the API carries it.
@@ -59,36 +81,62 @@ pub struct AuthorityBody {
     /// `active`, `disabled` or `retired`: answered, and read by `apply`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// `x509` or `spiffe`.
     pub format: String,
-    pub anchor: AnchorBody,
+    /// The CA certificates of an `x509` authority, or a `spiffe` one's fixed root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<AnchorBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crl: Option<Crl>,
     pub prefixes: Vec<String>,
+    /// With `spiffe`: the trust domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_domain: Option<String>,
+    /// With `spiffe`: the bundle endpoint, unless a fixed root is the anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<BundleBody>,
+    /// With `spiffe`: the rules that map each SPIFFE ID to its identifier.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map: Vec<Rule>,
 }
 
 impl AuthorityBody {
     fn of(authority: &Trusted) -> Self {
+        let spiffe = authority.spiffe.as_ref();
         Self {
             id: authority.id.clone(),
             owner: Some(authority.owner.clone()),
             state: Some(authority.state.as_str().to_owned()),
             format: authority.format.clone(),
-            anchor: AnchorBody {
+            anchor: (!authority.anchors.is_empty()).then(|| AnchorBody {
                 pem: authority.anchors.concat(),
-            },
+            }),
             crl: authority.crl.clone(),
             prefixes: authority.prefixes.iter().map(Key::to_string).collect(),
+            trust_domain: spiffe.map(|spiffe| spiffe.trust_domain.clone()),
+            bundle: authority.bundle().map(|bundle| BundleBody {
+                url: bundle.url.clone(),
+                profile: Some(bundle.profile.as_str().to_owned()),
+                endpoint_spiffe_id: bundle.endpoint_spiffe_id.clone(),
+                initial: None,
+                max_age: bundle.max_age,
+            }),
+            map: spiffe.map(|spiffe| spiffe.map.clone()).unwrap_or_default(),
         }
     }
 
-    /// The authority this body states, of `owner`, in `state`: its certificates read one by
-    /// one, its prefixes in their canonical form.
-    pub fn read(&self, owner: &str, state: State) -> Result<Trusted, Refusal> {
-        let anchors = x509::pem_certificates(&self.anchor.pem)
-            .map_err(|why| invalid(format!("the anchor of `{}`: {why}", self.id)))?
-            .iter()
-            .map(|der| pem_of(der))
-            .collect();
+    /// The authority this body states, of `owner`, in `state`, at `now`: its certificates read
+    /// one by one, its prefixes in their canonical form, a first bundle handed over read as what
+    /// the fetcher holds of it.
+    pub fn read(&self, owner: &str, state: State, now: u64) -> Result<Trusted, Refusal> {
+        let anchors = match &self.anchor {
+            None => Vec::new(),
+            Some(anchor) => x509::pem_certificates(&anchor.pem)
+                .map_err(|why| invalid(format!("the anchor of `{}`: {why}", self.id)))?
+                .iter()
+                .map(|der| pem_of(der))
+                .collect(),
+        };
         let prefixes = self
             .prefixes
             .iter()
@@ -97,6 +145,52 @@ impl AuthorityBody {
                     .map_err(|why| invalid(format!("`{prefix}` is not a prefix: {why}")))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let bundle = self
+            .bundle
+            .as_ref()
+            .map(|bundle| {
+                let profile = match bundle.profile.as_deref() {
+                    None => Profile::HttpsWeb,
+                    Some(profile) => Profile::parse(profile).ok_or_else(|| {
+                        invalid(format!(
+                            "`{profile}` is not a bundle endpoint's profile: `https_web` or \
+                             `https_spiffe`"
+                        ))
+                    })?,
+                };
+                Ok::<_, Refusal>(BundleEndpoint {
+                    url: bundle.url.trim().to_owned(),
+                    profile,
+                    endpoint_spiffe_id: bundle.endpoint_spiffe_id.clone(),
+                    max_age: bundle.max_age,
+                })
+            })
+            .transpose()?;
+        let fetched = match self
+            .bundle
+            .as_ref()
+            .and_then(|bundle| bundle.initial.as_deref())
+        {
+            None => None,
+            Some(initial) => {
+                let read = spiffe::Bundle::parse(initial.as_bytes())
+                    .map_err(|why| invalid(format!("the first bundle of `{}`: {why}", self.id)))?;
+                Some(Fetched {
+                    at: now,
+                    roots: read.roots.iter().map(|der| pem_of(der)).collect(),
+                    sequence: Some(read.sequence),
+                    refresh_hint: read.refresh_hint,
+                    crl: None,
+                })
+            }
+        };
+        let spiffe = (self.trust_domain.is_some() || bundle.is_some() || !self.map.is_empty())
+            .then(|| Spiffe {
+                trust_domain: self.trust_domain.clone().unwrap_or_default(),
+                bundle,
+                map: self.map.clone(),
+                mapped_at: now,
+            });
         Ok(Trusted {
             owner: owner.to_owned(),
             id: self.id.trim().to_owned(),
@@ -105,20 +199,27 @@ impl AuthorityBody {
             anchors,
             crl: self.crl.clone(),
             prefixes,
+            spiffe,
+            fetched,
         })
     }
 }
 
 /// A certificate's DER, as one PEM block.
-fn pem_of(der: &[u8]) -> String {
+pub(crate) fn pem_of(der: &[u8]) -> String {
+    pem_block("CERTIFICATE", der)
+}
+
+/// `der` as one PEM block of `label`.
+pub(crate) fn pem_block(label: &str, der: &[u8]) -> String {
     use base64::Engine as _;
     let text = base64::engine::general_purpose::STANDARD.encode(der);
-    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    let mut pem = format!("-----BEGIN {label}-----\n");
     for line in text.as_bytes().chunks(64) {
         pem.push_str(&String::from_utf8_lossy(line));
         pem.push('\n');
     }
-    pem.push_str("-----END CERTIFICATE-----\n");
+    pem.push_str(&format!("-----END {label}-----\n"));
     pem
 }
 
@@ -450,7 +551,8 @@ impl Authority {
         }
         let owner = self.owner_of_request(set.tenant.as_deref())?;
         let owner_name = authorities::owner_name(owner);
-        let proposed = set.authority.read(&owner_name, State::Active)?;
+        let now = self.now();
+        let proposed = set.authority.read(&owner_name, State::Active, now)?;
         self.change_one(
             actor,
             owner,
@@ -471,7 +573,8 @@ impl Authority {
                 Some(held) => Ok(Trusted {
                     state: held.state,
                     ..proposed.clone()
-                }),
+                }
+                .carried_from(Some(held), now)),
                 None => Ok(proposed.clone()),
             },
         )
@@ -657,7 +760,8 @@ impl Authority {
                         now,
                     )
                     .map_err(state_failure)?;
-                let revoked = self.revoke_moved(&judged.after, &principal, now)?;
+                let remapped = Self::remapped(&[(before.as_ref(), &after)]);
+                let revoked = self.revoke_moved(&judged.after, &remapped, &principal, now)?;
                 Ok(Applied {
                     revision: revision.revision,
                     target: Some(key.clone()),
@@ -725,6 +829,7 @@ impl Authority {
             )?
         };
         let approval = approved.as_ref().map(plans::Approval::of);
+        let now = self.now();
         let mut proposed = Vec::new();
         for body in &apply.document.authorities {
             let state = match body.state.as_deref() {
@@ -732,9 +837,8 @@ impl Authority {
                 Some(state) => State::parse(state)
                     .ok_or_else(|| invalid(format!("`{state}` is not an authority's state")))?,
             };
-            proposed.push(body.read(&owner_name, state)?);
+            proposed.push(body.read(&owner_name, state, now)?);
         }
-        let now = self.now();
         let plan =
             |held: &[Trusted]| -> Result<(Vec<Trusted>, Vec<AuthorityChange>), AccountsError> {
                 let mut written = Vec::new();
@@ -756,7 +860,7 @@ impl Authority {
                             ));
                         }
                         Some(before) if before.same(authority) => {}
-                        Some(_) => {
+                        Some(before) => {
                             changes.push(AuthorityChange {
                                 id: authority.id.clone(),
                                 action: if authority.state == State::Retired {
@@ -766,7 +870,7 @@ impl Authority {
                                 }
                                 .to_owned(),
                             });
-                            written.push(authority.clone());
+                            written.push(authority.clone().carried_from(Some(before), now));
                         }
                         None => {
                             changes.push(AuthorityChange {
@@ -879,6 +983,7 @@ impl Authority {
                         )
                     })
                     .collect();
+                let remapped = Self::remapped(&recorded);
                 let denied = self.crl_denials(&judged.after, now)?;
                 self.record_authorities(
                     applying,
@@ -897,7 +1002,7 @@ impl Authority {
                         now,
                     )
                     .map_err(state_failure)?;
-                let revoked = self.revoke_moved(&judged.after, &principal, now)?;
+                let revoked = self.revoke_moved(&judged.after, &remapped, &principal, now)?;
                 Ok(Applied {
                     revision: revision.revision,
                     target: Some(owner_name.clone()),
@@ -978,6 +1083,47 @@ impl Authority {
             after.insert(authority.key(), authority.clone());
         }
         let after: Vec<Trusted> = after.into_values().collect();
+        for authority in written {
+            // A trust domain is registered once per owner: two of its authorities would claim the
+            // same SVIDs (Federation).
+            if let Some(spiffe) = &authority.spiffe
+                && after.iter().any(|other| {
+                    other.key() != authority.key()
+                        && other.owner == authority.owner
+                        && other.state != State::Retired
+                        && other
+                            .spiffe
+                            .as_ref()
+                            .is_some_and(|held| held.trust_domain == spiffe.trust_domain)
+                })
+            {
+                return Err(coded(
+                    ErrorClass::Conflict,
+                    codes::common::CONFLICT,
+                    format!(
+                        "the trust domain `{}` is registered by another authority of this owner",
+                        spiffe.trust_domain
+                    ),
+                ));
+            }
+            // An endpoint trusted by an SVID of its trust domain is verified with a bundle held:
+            // the first one is handed over once.
+            if authority
+                .bundle()
+                .is_some_and(|bundle| bundle.profile == authorities::Profile::HttpsSpiffe)
+                && authority.roots_der().is_ok_and(|roots| roots.is_empty())
+            {
+                return Err(coded(
+                    ErrorClass::Validation,
+                    codes::common::INVALID_ARGUMENT,
+                    format!(
+                        "`{}` reads its bundle from an endpoint that shows an SVID: give its first \
+                         bundle (`bundle.initial`), handed over once",
+                        authority.id
+                    ),
+                ));
+            }
+        }
         // One prefix, one authority: the answer names no owner.
         for authority in written {
             for prefix in &authority.prefixes {
@@ -1088,6 +1234,7 @@ impl Authority {
     pub(super) fn revoke_moved(
         &self,
         after: &[Trusted],
+        remapped: &[String],
         by: &str,
         now: u64,
     ) -> Result<RevokedTokens, Failure<AccountsError>> {
@@ -1095,11 +1242,34 @@ impl Authority {
         let standing = crate::revocations::Standing::of(after, &revoked);
         self.revoke(
             None,
-            &|token: &IssuedToken| standing.revokes(token),
+            &|token: &IssuedToken| {
+                standing.revokes(token)
+                    || token
+                        .authority
+                        .as_ref()
+                        .is_some_and(|authority| remapped.contains(authority))
+            },
             status::INVALID,
             by,
             now,
         )
+    }
+
+    /// The authorities, `<owner>/<id>`, whose trust domain or rules a change from `before` to
+    /// `after` moves: every token they attested is revoked, since the identifier a SPIFFE ID maps
+    /// to may have moved (Revocation).
+    pub(super) fn remapped(changes: &[(Option<&Trusted>, &Trusted)]) -> Vec<String> {
+        let rules = |authority: &Trusted| {
+            authority
+                .spiffe
+                .as_ref()
+                .map(|spiffe| (spiffe.trust_domain.clone(), spiffe.map.clone()))
+        };
+        changes
+            .iter()
+            .filter(|(before, after)| before.is_some_and(|before| rules(before) != rules(after)))
+            .map(|(_, after)| after.key())
+            .collect()
     }
 
     /// The keys a change leaving `after` denies: those of the live tokens whose certificate a CRL
@@ -1205,10 +1375,11 @@ impl Authority {
     }
 }
 
-/// An authority as its record carries it, whole: every certificate and the CRL in DER, base64,
+/// An authority as its record carries it, whole: every certificate and CRL, its own and what the
+/// trust fetcher read, in DER, base64,
 /// the PEM armour taken off, since the trail refuses a fact shaped like a key or a certificate's
 /// armour; a replay puts the armour back.
-fn recorded_form(authority: &Trusted) -> Result<String, serde_json::Error> {
+pub(super) fn recorded_form(authority: &Trusted) -> Result<String, serde_json::Error> {
     let armourless = |pem: &str| -> String {
         pem.lines()
             .filter(|line| !line.starts_with("-----"))
@@ -1232,6 +1403,23 @@ fn recorded_form(authority: &Trusted) -> Result<String, serde_json::Error> {
     {
         let der = armourless(crl.as_str().unwrap_or_default());
         *crl = serde_json::Value::String(der);
+    }
+    // What the trust fetcher read: a bundle's roots and a CRL, the same way.
+    if let Some(fetched) = value.get_mut("fetched") {
+        if let Some(roots) = fetched
+            .get_mut("roots")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for root in roots.iter_mut() {
+                if let Some(pem) = root.as_str() {
+                    *root = serde_json::Value::String(armourless(pem));
+                }
+            }
+        }
+        if let Some(crl) = fetched.get_mut("crl").filter(|crl| crl.is_string()) {
+            let der = armourless(crl.as_str().unwrap_or_default());
+            *crl = serde_json::Value::String(der);
+        }
     }
     serde_json::to_string(&value)
 }

@@ -18,7 +18,7 @@
 use std::sync::PoisonError;
 
 use permguard_host::authz::published::{
-    self, Authorities, PublishedAuthority, PublishedCrl, REPUBLISH_EVERY,
+    self, Authorities, PublishedAuthority, PublishedBundle, PublishedCrl, REPUBLISH_EVERY,
 };
 use permguard_host::composition::{AuthoritiesV1, Jws, RingPresentation, Signer};
 
@@ -73,19 +73,32 @@ impl Item for Published {
     }
 }
 
-/// One authority as it is published: its owner, `id`, state, anchors, CRL and prefixes.
+/// One authority as it is published: its owner, `id`, state, the roots in force, its CRL as
+/// given or as the fetcher read it, its prefixes, and a SPIFFE trust domain's bundle and rules, so
+/// every Plane checks a peer with the roots the fetcher last read.
 fn published_of(authority: &Trusted) -> PublishedAuthority {
+    let spiffe = authority.spiffe.as_ref();
     PublishedAuthority {
         owner: authority.owner.clone(),
         id: authority.id.clone(),
         state: authority.state.as_str().to_owned(),
         format: authority.format.clone(),
-        anchors: authority.anchors.clone(),
+        anchors: authority.roots_pem(),
         crl: authority.crl.as_ref().map(|crl| PublishedCrl {
             url: crl.url.clone(),
-            pem: crl.pem.clone(),
+            pem: authority.crl_pem().map(str::to_owned),
         }),
         prefixes: authority.prefixes.iter().map(Key::to_string).collect(),
+        trust_domain: spiffe.map(|spiffe| spiffe.trust_domain.clone()),
+        bundle: authority.bundle().map(|bundle| PublishedBundle {
+            url: bundle.url.clone(),
+            sequence: authority
+                .fetched
+                .as_ref()
+                .and_then(|fetched| fetched.sequence),
+            fresh_until: authority.fresh_until(),
+        }),
+        map: spiffe.map(|spiffe| spiffe.map.clone()).unwrap_or_default(),
     }
 }
 

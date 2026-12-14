@@ -7,6 +7,7 @@
 //! binary that registers it alone. What it serves, the accounts, the access keys, the tokens and
 //! the lists, is `permguard-authority-plane`'s (the crate boundaries refactoring, RD-1).
 
+pub mod fetch;
 mod grpc;
 mod http;
 mod module;

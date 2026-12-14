@@ -330,6 +330,9 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("authority.attestation.enabled", AUTHORITY),
     mutation("authority.attestation.retired", AUTHORITY),
     mutation("authority.attestation.applied", AUTHORITY),
+    // What the trust fetcher read for an authority, a bundle or a CRL, stored as a change of the
+    // authorities (`req1-iam-community.md` The bundle: an endpoint or a fixed root, Lock).
+    mutation("authority.attestation.fetched", AUTHORITY),
     // A change under `operations.dual_control` planned, and a second principal's approval of it
     // (`req1-iam-community.md` Trust the CA at the Authority Plane, Who).
     mutation("authority.plan.created", AUTHORITY),

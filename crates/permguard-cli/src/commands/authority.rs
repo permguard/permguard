@@ -719,16 +719,41 @@ struct Material {
     url: Option<String>,
 }
 
-/// One authority, as `attestations set` reads it.
+/// A SPIFFE trust domain's bundle endpoint, as an authority file names it: its first bundle, for
+/// `https_spiffe`, a file the CLI reads and sends.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BundleFile {
+    url: String,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    endpoint_spiffe_id: Option<String>,
+    #[serde(default)]
+    initial: Option<std::path::PathBuf>,
+    /// Seconds.
+    #[serde(default)]
+    max_age: Option<u64>,
+}
+
+/// One authority, as `attestations set` reads it: `x509`, its anchor and CRL; or `spiffe`, its
+/// trust domain, its bundle endpoint or a fixed root as its anchor, and its `map`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuthorityFile {
     id: String,
     format: String,
-    anchor: Material,
+    #[serde(default)]
+    anchor: Option<Material>,
     #[serde(default)]
     crl: Option<Material>,
     prefixes: Vec<String>,
+    #[serde(default)]
+    trust_domain: Option<String>,
+    #[serde(default)]
+    bundle: Option<BundleFile>,
+    #[serde(default)]
+    map: Vec<permguard_client::authority::MapRule>,
 }
 
 /// The PEM text of `file`, named relative to the authority file's folder `base`; a CRL in DER is
@@ -772,14 +797,44 @@ fn authority_file(globals: &Globals, path: &Path) -> Result<TrustedAuthority, Fa
     let file: AuthorityFile = serde_norway::from_str(text)
         .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let anchor = match (&file.anchor.file, &file.anchor.pem, &file.anchor.url) {
-        (Some(anchor), None, None) => pem_of(base, anchor, "anchor")?,
-        (None, Some(pem), None) => pem.clone(),
-        _ => {
-            return Err(Failure::usage(format!(
-                "{}: `anchor` is `{{ file }}` or `{{ pem }}`",
-                path.display()
-            )));
+    let anchor = match &file.anchor {
+        None => None,
+        Some(anchor) => Some(match (&anchor.file, &anchor.pem, &anchor.url) {
+            (Some(anchor), None, None) => pem_of(base, anchor, "anchor")?,
+            (None, Some(pem), None) => pem.clone(),
+            _ => {
+                return Err(Failure::usage(format!(
+                    "{}: `anchor` is `{{ file }}` or `{{ pem }}`",
+                    path.display()
+                )));
+            }
+        }),
+    };
+    let bundle = match file.bundle {
+        None => None,
+        Some(bundle) => {
+            let initial = match &bundle.initial {
+                None => None,
+                Some(initial) => {
+                    let named = if initial.is_absolute() {
+                        initial.clone()
+                    } else {
+                        base.join(initial)
+                    };
+                    let bytes =
+                        crate::confirm::read_named(&named, "--file", "first bundle", MOST_READ)?;
+                    Some(String::from_utf8(bytes).map_err(|_| {
+                        Failure::usage(format!("{}: the bundle is not UTF-8", named.display()))
+                    })?)
+                }
+            };
+            Some(permguard_client::authority::Bundle {
+                url: bundle.url,
+                profile: bundle.profile,
+                endpoint_spiffe_id: bundle.endpoint_spiffe_id,
+                initial,
+                max_age: bundle.max_age,
+            })
         }
     };
     let crl = match file.crl {
@@ -809,9 +864,12 @@ fn authority_file(globals: &Globals, path: &Path) -> Result<TrustedAuthority, Fa
         owner: None,
         state: None,
         format: file.format,
-        anchor: Anchor { pem: anchor },
+        anchor: anchor.map(|pem| Anchor { pem }),
         crl,
         prefixes: file.prefixes,
+        trust_domain: file.trust_domain,
+        bundle,
+        map: file.map,
     })
 }
 
@@ -1109,23 +1167,35 @@ fn bootstrap(
         None => None,
         Some(path) => {
             let file = authority_file(globals, path)?;
+            if file.format != authorities::X509 {
+                return Err(Failure::usage(format!(
+                    "{}: `authority rights bootstrap` sets the authority that attests a person, an \
+                     `x509` one: SPIFFE attests workloads only",
+                    path.display()
+                )));
+            }
             let body = AuthorityBody {
                 id: file.id,
                 owner: None,
                 state: None,
                 format: file.format,
-                anchor: AnchorBody {
-                    pem: file.anchor.pem,
-                },
+                anchor: file.anchor.map(|anchor| AnchorBody { pem: anchor.pem }),
                 crl: file.crl.map(|crl| authorities::Crl {
                     url: crl.url,
                     pem: crl.pem,
                 }),
                 prefixes: file.prefixes,
+                trust_domain: None,
+                bundle: None,
+                map: Vec::new(),
             };
             Some(
-                body.read(permguard_authority_plane::state::PLATFORM, State::Active)
-                    .map_err(|refusal| Failure::usage(refused_text(&refusal)))?,
+                body.read(
+                    permguard_authority_plane::state::PLATFORM,
+                    State::Active,
+                    permguard_core::time::unix_now(),
+                )
+                .map_err(|refusal| Failure::usage(refused_text(&refusal)))?,
             )
         }
     };
@@ -1361,7 +1431,10 @@ mod tests {
         .expect("written");
         let read = authority_file(&globals_in(&dir), Path::new("acme-ca.yml"))
             .unwrap_or_else(|_| unreachable!("the file reads"));
-        assert!(read.anchor.pem.starts_with("-----BEGIN CERTIFICATE-----"));
+        assert!(
+            read.anchor
+                .is_some_and(|anchor| anchor.pem.starts_with("-----BEGIN CERTIFICATE-----"))
+        );
         let crl = read.crl.unwrap_or_else(|| unreachable!("a CRL"));
         assert_eq!(crl.url, None);
         assert!(crl.pem.is_some_and(|pem| pem.contains("BEGIN X509 CRL")));
@@ -1382,6 +1455,46 @@ mod tests {
         )
         .expect("written");
         assert!(authority_file(&globals_in(&dir), Path::new("unknown.yml")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `req1-iam-community.md` Federation: a `spiffe` authority file names its trust domain, its
+    /// bundle endpoint and profile, and its `map`; its first bundle is a file the CLI reads and
+    /// sends, never its path.
+    #[test]
+    fn a_spiffe_authority_file_sends_its_first_bundle_never_its_path() {
+        let dir = std::env::temp_dir().join(format!("permguard-cli-spiffe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        std::fs::write(
+            dir.join("acme.bundle"),
+            r#"{"keys":[],"spiffe_sequence":1}"#,
+        )
+        .expect("written");
+        std::fs::write(
+            dir.join("acme-spire.yml"),
+            "id: acme-spire\nformat: spiffe\ntrust_domain: acme.com\n\
+             bundle:\n  url: https://spire.acme.com:8443\n  profile: https_spiffe\n  \
+             endpoint_spiffe_id: spiffe://acme.com/spire/server\n  initial: acme.bundle\n  \
+             max_age: 3600\n\
+             prefixes:\n  - permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01\n\
+             map:\n  - spiffe: spiffe://acme.com/ns/payments/sa/{name}\n    \
+             permguard: permguard://acme.com/global/eu-west-1/data-plane/{name}\n",
+        )
+        .expect("written");
+        let read = authority_file(&globals_in(&dir), Path::new("acme-spire.yml"))
+            .unwrap_or_else(|_| unreachable!("the file reads"));
+        assert_eq!(read.format, "spiffe");
+        assert!(read.anchor.is_none());
+        assert_eq!(read.trust_domain.as_deref(), Some("acme.com"));
+        let bundle = read
+            .bundle
+            .unwrap_or_else(|| unreachable!("a bundle endpoint"));
+        assert_eq!(
+            bundle.initial.as_deref(),
+            Some(r#"{"keys":[],"spiffe_sequence":1}"#)
+        );
+        assert_eq!(bundle.max_age, Some(3600));
+        assert_eq!(read.map.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

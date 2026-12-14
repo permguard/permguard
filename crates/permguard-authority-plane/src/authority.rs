@@ -18,6 +18,7 @@
 //! | revocations      | a Host revoked, keys denied; every revocation a security mutation (`revocations`) |
 
 mod attestations;
+mod fetched;
 mod plans;
 mod platform;
 mod publication;
@@ -27,9 +28,10 @@ mod token;
 
 pub use attestations::{
     AnchorBody, ApplyAnswer, ApplyAuthorities, AuthoritiesDocument, AuthorityAnswer, AuthorityBody,
-    AuthorityChange, AuthorityGot, AuthorityList, ManagementAnswer, PrefixChange, RetireAuthority,
-    SetAuthority, StateChange,
+    AuthorityChange, AuthorityGot, AuthorityList, BundleBody, ManagementAnswer, PrefixChange,
+    RetireAuthority, SetAuthority, StateChange,
 };
+pub use fetched::{Kept, merged};
 pub use plans::{
     ApprovalView, ApprovePlan, DIRECTORY as PLANS_DIRECTORY, DOMAIN as PLANS_DOMAIN, HeldPlan,
     PlanApproved, PlanView, STORE as PLANS_STORE,
@@ -120,6 +122,8 @@ pub mod actions {
     pub const AUTHORITY_ENABLED: &str = "authority.attestation.enabled";
     pub const AUTHORITY_RETIRED: &str = "authority.attestation.retired";
     pub const AUTHORITIES_APPLIED: &str = "authority.attestation.applied";
+    /// What the trust fetcher read for an authority, stored.
+    pub const AUTHORITY_FETCHED: &str = "authority.attestation.fetched";
     /// The whole authority after a change, in the trail beside the mutation's record.
     pub const AUTHORITY_RECORDED: &str = permguard_host::audit::AUDIT_AUTHORITY_RECORDED;
     /// A Host revoked: its tokens end, and it gets none again.

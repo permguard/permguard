@@ -8,7 +8,7 @@
 //! | Server                                         | Proved by                                                   |
 //! | ---------------------------------------------- | ----------------------------------------------------------- |
 //! | the Platform Plane, and each Plane it names    | its attestation chained to `platform.anchor`, its one URI SAN the identifier expected ([`UnderAnchor`]) |
-//! | a peer: Host to Host, Plane to Plane           | its attestation chained to the authority the Authority Plane publishes for the identifier expected, the longest prefix that covers it, `active`, under a published document still in force ([`verify_peer`], on the authorities [`AuthorityTrust::authorities`] holds) |
+//! | a peer: Host to Host, Plane to Plane           | its attestation chained to the authority the Authority Plane publishes for the identifier expected, the longest prefix that covers it, `active`, under a published document still in force ([`verify_peer`], on the authorities [`AuthorityTrust::authorities`] holds): its one URI SAN the identifier expected, or, under a SPIFFE trust domain's authority, its SPIFFE ID mapped to it by the authority's rules |
 //!
 //! Every Host roots that trust in one setting, `platform.anchor`: the certificate of the authority
 //! that attests the Platform Plane and the Authority Plane ([`PlatformAnchor`]). The name the
@@ -93,8 +93,9 @@ impl ServerTrust for UnderAnchor {
 /// Whether `chain`, a peer server's, proves `expected` at `now` under `document`, the published
 /// authorities in force: refused with none, since no new peer connection is accepted under a
 /// document past its `expires_at`; then the one authority whose prefix is the longest that covers
-/// `expected`, which must be `active` and `x509`, never a shorter one in its place; then the chain
-/// to one of its anchors, its CRL when the document carries it, and its one URI SAN `expected`.
+/// `expected`, which must be `active`, never a shorter one in its place; then the chain to one of
+/// its anchors, its CRL when the document carries it, and its one URI SAN `expected`, or, for a
+/// SPIFFE trust domain's authority, its SPIFFE ID mapped to `expected`.
 pub fn verify_peer(
     document: Option<&PublishedDocument>,
     chain: &[Vec<u8>],
@@ -110,7 +111,7 @@ pub fn verify_peer(
     let authority = longest(&document.authorities.authorities, expected).ok_or_else(|| {
         format!("no authority the Authority Plane publishes attests `{expected}`")
     })?;
-    if authority.state != "active" || authority.format != "x509" {
+    if authority.state != "active" || !matches!(authority.format.as_str(), "x509" | "spiffe") {
         return Err(format!(
             "`{expected}` is attested by the {} `{}` authority `{}` of {}, which attests nothing",
             authority.state, authority.format, authority.id, authority.owner
@@ -122,6 +123,9 @@ pub fn verify_peer(
         .map(|pem| x509::pem_certificates(pem))
         .collect::<Result<Vec<_>, _>>()?
         .concat();
+    if authority.format == "spiffe" {
+        return verify_svid_peer(authority, &anchors, chain, expected, now);
+    }
     let crl = authority
         .crl
         .as_ref()
@@ -135,6 +139,45 @@ pub fn verify_peer(
         )
     })?;
     proves(proved, expected)
+}
+
+/// A peer that shows an X.509-SVID, under `authority`, a SPIFFE trust domain's (`req1-iam-community.md`
+/// Who the server is: "a SPIFFE ID the authority's mapping turns into it"): its bundle fresh, the
+/// chain to one of its roots, the SPIFFE ID of its trust domain, and the one rule that maps it
+/// giving `expected`.
+fn verify_svid_peer(
+    authority: &PublishedAuthority,
+    roots: &[Vec<u8>],
+    chain: &[Vec<u8>],
+    expected: &Identifier,
+    now: u64,
+) -> Result<x509::Proved, String> {
+    let named = || format!("the authority `{}` of {}", authority.id, authority.owner);
+    if let Some(bundle) = &authority.bundle
+        && bundle.fresh_until.is_none_or(|until| now >= until)
+    {
+        return Err(format!(
+            "{} holds no bundle fresh enough to attest anything",
+            named()
+        ));
+    }
+    let svid = x509::verify_svid_server(chain, roots, now)
+        .map_err(|refused| format!("it does not chain to {}: {refused}", named()))?;
+    if Some(svid.spiffe_id.trust_domain()) != authority.trust_domain.as_deref() {
+        return Err(format!(
+            "its SPIFFE ID `{}` is not of the trust domain of {}",
+            svid.spiffe_id,
+            named()
+        ));
+    }
+    let mapped = crate::spiffe::map(&authority.map, &svid.spiffe_id)?;
+    if mapped != *expected {
+        return Err(format!(
+            "its SPIFFE ID `{}` maps to `{mapped}`, not `{expected}`",
+            svid.spiffe_id
+        ));
+    }
+    Ok(svid.proved(mapped))
 }
 
 /// The one authority whose prefix is the longest that covers `identifier`: a prefix without a
@@ -207,6 +250,9 @@ mod tests {
             anchors: vec![ca.pem()],
             crl: None,
             prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
+            trust_domain: None,
+            bundle: None,
+            map: Vec::new(),
         }
     }
 
@@ -366,6 +412,62 @@ mod tests {
             verify_peer(Some(&revoked), &[billing], &id(CONTROL_PLANE), now())
                 .expect_err("revoked")
                 .contains("revoked"),
+        );
+    }
+
+    /// `req1-iam-community.md` Who the server is: a peer that shows an X.509-SVID is proved by its
+    /// SPIFFE ID, which the authority's mapping turns into the identifier expected, under the
+    /// bundle the document holds while it is fresh; an SVID of another trust domain, one mapped
+    /// elsewhere, and a bundle past `bundle.max_age` are refused.
+    #[test]
+    fn a_peer_with_an_svid_is_proved_by_the_mapping_of_its_spiffe_id() {
+        let spire = Ca::new("acme SPIRE", None);
+        let (svid, _) =
+            spire.attest_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
+        let spiffe = |fresh_until: u64| PublishedAuthority {
+            format: "spiffe".to_owned(),
+            trust_domain: Some("acme.com".to_owned()),
+            bundle: Some(crate::authz::published::PublishedBundle {
+                url: "https://spire.acme.com:8443".to_owned(),
+                sequence: Some(42),
+                fresh_until: Some(fresh_until),
+            }),
+            map: vec![crate::spiffe::Rule {
+                spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
+                permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
+            }],
+            ..authority("acme-spire", "active", &spire, &[CONTROL_PLANE])
+        };
+        let held = document(vec![spiffe(now() + 3_600)], now());
+        let proved = verify_peer(
+            Some(&held),
+            std::slice::from_ref(&svid),
+            &id(CONTROL_PLANE),
+            now(),
+        )
+        .expect("its SPIFFE ID maps to the identifier expected");
+        assert_eq!(proved.identifier, id(CONTROL_PLANE));
+        let (elsewhere, _) = spire.attest_server(
+            "spiffe://acme.com/eu-west-1/control-plane/payments",
+            &["cp"],
+        );
+        assert!(
+            verify_peer(Some(&held), &[elsewhere], &id(CONTROL_PLANE), now())
+                .expect_err("mapped elsewhere")
+                .contains("maps to"),
+        );
+        let (evil, _) =
+            spire.attest_server("spiffe://evil.com/eu-west-1/control-plane/billing", &["cp"]);
+        assert!(
+            verify_peer(Some(&held), &[evil], &id(CONTROL_PLANE), now())
+                .expect_err("another trust domain")
+                .contains("trust domain"),
+        );
+        let stale = document(vec![spiffe(now() - 1)], now());
+        assert!(
+            verify_peer(Some(&stale), &[svid], &id(CONTROL_PLANE), now())
+                .expect_err("a bundle past its max_age")
+                .contains("fresh"),
         );
     }
 }

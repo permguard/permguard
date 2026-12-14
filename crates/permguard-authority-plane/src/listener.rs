@@ -3,12 +3,13 @@
 
 //! What the Authority Plane's own listener verifies a client certificate against
 //! (`req1-iam-community.md` Trust the CA at the Authority Plane, The listener follows; Who can use
-//! mTLS): every active `x509` authority it holds, each with its anchors and its CRL.
+//! mTLS): every active authority it holds, an `x509` one with its anchors and its CRL, a SPIFFE
+//! trust domain's with the roots of its bundle, for the X.509-SVIDs of that trust domain.
 //!
 //! | Rule                          | Here                                                           |
 //! | ----------------------------- | -------------------------------------------------------------- |
 //! | asked, never required         | the listener's verifier; access keys come without a certificate |
-//! | every registered authority    | [`ListenerTrust::follow`]: the active `x509` authorities, read at a revision |
+//! | every registered authority    | [`ListenerTrust::follow`]: the active authorities, read at a revision |
 //! | rebuilt and swapped           | one swap of the whole set: a handshake reads the old or the new, and no connection is dropped |
 //! | an optimisation               | `/token` verifies the credential again in its own transaction, against the one authority of its prefix |
 
@@ -21,9 +22,17 @@ use crate::state::{StateError, Table};
 use permguard_host::x509;
 
 /// One authority's material, as a handshake verifies a chain against it.
-struct Anchored {
-    anchors: Vec<Vec<u8>>,
-    crl: Option<Vec<u8>>,
+enum Anchored {
+    /// An `x509` authority's anchors and CRL.
+    X509 {
+        anchors: Vec<Vec<u8>>,
+        crl: Option<Vec<u8>>,
+    },
+    /// A SPIFFE trust domain's roots: an SVID of that trust domain only.
+    Spiffe {
+        trust_domain: String,
+        roots: Vec<Vec<u8>>,
+    },
 }
 
 /// The authorities the listener trusts, at the revision they were read.
@@ -65,7 +74,7 @@ impl ListenerTrust {
         let authorities: Vec<Anchored> = table
             .all()?
             .iter()
-            .filter(|authority| authority.state == State::Active && authority.format == X509)
+            .filter(|authority| authority.state == State::Active)
             .filter_map(anchored)
             .collect();
         let mut held = self
@@ -81,14 +90,28 @@ impl ListenerTrust {
 }
 
 /// The material of `authority`, when it reads: its anchors and, when it holds one, its CRL; a
-/// CRL still to fetch leaves the authority out, as `/token` issues nothing under it.
+/// SPIFFE trust domain's roots. A CRL or a bundle still to fetch leaves the authority out, as
+/// `/token` issues nothing under it; a bundle past its `max_age` stays until the next revision,
+/// since `/token` decides.
 fn anchored(authority: &Trusted) -> Option<Anchored> {
-    let anchors = authority.anchors_der().ok()?;
-    let crl = match &authority.crl {
-        None => None,
-        Some(crl) => Some(x509::pem_crl(crl.pem.as_deref()?).ok()?),
-    };
-    Some(Anchored { anchors, crl })
+    let roots = authority.roots_der().ok()?;
+    if roots.is_empty() {
+        return None;
+    }
+    if authority.format == X509 {
+        let crl = match &authority.crl {
+            None => None,
+            Some(_) => Some(x509::pem_crl(authority.crl_pem()?).ok()?),
+        };
+        return Some(Anchored::X509 {
+            anchors: roots,
+            crl,
+        });
+    }
+    Some(Anchored::Spiffe {
+        trust_domain: authority.spiffe.as_ref()?.trust_domain.clone(),
+        roots,
+    })
 }
 
 impl ClientTrust for ListenerTrust {
@@ -99,8 +122,15 @@ impl ClientTrust for ListenerTrust {
             .read()
             .map(|held| Arc::clone(&held.authorities))
             .map_err(|_| "the listener's trust is poisoned".to_owned())?;
-        if authorities.iter().any(|authority| {
-            x509::verify(chain, &authority.anchors, authority.crl.as_deref(), now).is_ok()
+        if authorities.iter().any(|authority| match authority {
+            Anchored::X509 { anchors, crl } => {
+                x509::verify(chain, anchors, crl.as_deref(), now).is_ok()
+            }
+            Anchored::Spiffe {
+                trust_domain,
+                roots,
+            } => x509::verify_svid(chain, roots, now)
+                .is_ok_and(|svid| svid.spiffe_id.trust_domain() == trust_domain),
         }) {
             Ok(())
         } else {
@@ -128,6 +158,8 @@ mod tests {
             anchors: vec![ca.pem()],
             crl: None,
             prefixes: vec![Key::parse("permguard://acme.com/global/").expect("a prefix")],
+            spiffe: None,
+            fetched: None,
         }
     }
 

@@ -31,7 +31,7 @@ permguard-owner-only.workspace = true
 permguard-objects.workspace = true
 # The second backend of the stores: their PostgreSQL implementations are beside the file ones.
 permguard-postgres.workspace = true
-# The OS CSPRNG: access keys, secret keys, salts, token ids and list entries.
+# The OS CSPRNG: access keys, secret keys, salts, token ids and list entries; the fetcher's jitter.
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true

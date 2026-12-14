@@ -1814,13 +1814,16 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
                 owner: None,
                 state: None,
                 format: "x509".to_owned(),
-                anchor: Anchor {
+                anchor: Some(Anchor {
                     pem: std::fs::read_to_string(&acme).expect("the CA reads"),
-                },
+                }),
                 crl: None,
                 prefixes: vec![format!(
                     "{AUTHORITY_PLANE}/tenants/administration/identity/"
                 )],
+                trust_domain: None,
+                bundle: None,
+                map: Vec::new(),
             },
             &AuthorityTerms::default(),
         )

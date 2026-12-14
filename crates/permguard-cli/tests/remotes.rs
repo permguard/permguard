@@ -146,6 +146,9 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
             anchors: vec![ca.pem()],
             crl: None,
             prefixes: vec!["permguard://localhost/global/local/".to_owned()],
+            trust_domain: None,
+            bundle: None,
+            map: Vec::new(),
         }],
     );
     let keys = authority.key_set().to_string();

@@ -27,6 +27,7 @@ pub mod bootstrap;
 pub mod cbor;
 pub mod completion;
 pub mod development;
+pub mod fetcher;
 mod handles;
 #[cfg(test)]
 mod instances;

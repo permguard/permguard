@@ -20,4 +20,10 @@ fuzz_target!(|data: &[u8]| {
     let _ = x509::verify(&chain, &[data.to_vec()], Some(data), now);
     let _ = x509::verify_server(&[data.to_vec()], &[], None, now);
     let _ = x509::verify_server(&chain, &[data.to_vec()], Some(data), now);
+    // The same bytes as an X.509-SVID under a bundle's roots, a client's and a server's, and as a
+    // CRL the trust fetcher read.
+    let _ = x509::verify_svid(&[data.to_vec()], &[], now);
+    let _ = x509::verify_svid(&chain, &[data.to_vec()], now);
+    let _ = x509::verify_svid_server(&chain, &[data.to_vec()], now);
+    let _ = x509::crl_of(data);
 });

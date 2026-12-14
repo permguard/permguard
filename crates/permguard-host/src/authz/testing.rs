@@ -222,6 +222,9 @@ pub fn authority(id: &str, prefix: &str) -> PublishedAuthority {
         anchors: vec!["-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_owned()],
         crl: None,
         prefixes: vec![prefix.to_owned()],
+        trust_domain: None,
+        bundle: None,
+        map: Vec::new(),
     }
 }
 

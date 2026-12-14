@@ -291,11 +291,14 @@ fn an_authority_change_is_recorded_whole_before_and_after_in_its_owners_trail() 
         owner: None,
         state: state.map(str::to_owned),
         format: authorities::X509.to_owned(),
-        anchor: AnchorBody {
+        anchor: Some(AnchorBody {
             pem: bench.ca.pem(),
-        },
+        }),
         crl: None,
         prefixes: vec![DP.to_owned()],
+        trust_domain: None,
+        bundle: None,
+        map: Vec::new(),
     };
     bench
         .authority
@@ -1811,9 +1814,12 @@ fn two_authorities_with_one_prefix_are_refused_naming_no_owner() {
                     owner: None,
                     state: None,
                     format: authorities::X509.to_owned(),
-                    anchor: AnchorBody { pem: ca.pem() },
+                    anchor: Some(AnchorBody { pem: ca.pem() }),
                     crl: None,
                     prefixes: vec!["permguard://acme.com/global/eu-west-1/".to_owned()],
+                    trust_domain: None,
+                    bundle: None,
+                    map: Vec::new(),
                 },
                 tenant: None,
                 expected_revision: None,

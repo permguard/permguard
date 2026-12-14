@@ -16,7 +16,7 @@
 //! | name constraints          | URI and DNS subtrees, as RFC 5280 4.2.1.10 reads them; any other form refuses the chain |
 //! | critical extensions       | one this verifier does not read refuses the chain                 |
 //! | the CRL                   | signed by the anchor, its `nextUpdate` not passed, the serial not in it |
-//! | the identity              | exactly one URI SAN, an identifier in its canonical form          |
+//! | the identity              | exactly one URI SAN, an identifier in its canonical form; for an X.509-SVID ([`verify_svid`]), a SPIFFE ID, which its authority's mapping turns into the identifier |
 //!
 //! The verifier is Permguard's own, not `webpki`'s: `webpki` refuses every chain under a URI name
 //! constraint, which is how the domain's CA states the trust domain it attests for.
@@ -25,6 +25,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::identifier::Identifier;
 use sha2::Digest as _;
+
+use crate::spiffe::SpiffeId;
 use x509_parser::certificate::X509Certificate;
 use x509_parser::extensions::{GeneralName, ParsedExtension};
 use x509_parser::prelude::FromDer as _;
@@ -69,6 +71,30 @@ impl std::fmt::Display for Refused {
 
 fn refused(why: impl Into<String>) -> Refused {
     Refused(why.into())
+}
+
+// conformance: boundary
+/// The CRL `bytes` hold, as the trust fetcher reads it from an authority's `url`: DER, or one
+/// `X509 CRL` PEM block, which reads as a CRL; answered as DER.
+pub fn crl_of(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.starts_with(b"-----BEGIN ") {
+        let text = std::str::from_utf8(bytes).map_err(|_| "the CRL is not UTF-8 PEM".to_owned())?;
+        return pem_crl(text);
+    }
+    CertificateRevocationList::from_der(bytes)
+        .map_err(|error| format!("the CRL does not read: {error}"))?;
+    Ok(bytes.to_vec())
+}
+
+/// When the CRL `der` was issued, and its `nextUpdate`, seconds since the epoch: what tells a CRL
+/// from an older one, and when it is read again.
+pub fn crl_times(der: &[u8]) -> Option<(u64, Option<u64>)> {
+    let (_, list) = CertificateRevocationList::from_der(der).ok()?;
+    let seconds = |time: x509_parser::time::ASN1Time| u64::try_from(time.timestamp()).ok();
+    Some((
+        seconds(list.last_update())?,
+        list.next_update().and_then(seconds),
+    ))
 }
 
 /// The certificates of a PEM text, as DER, in their order.
@@ -181,7 +207,7 @@ pub fn verify(
     crl: Option<&[u8]>,
     now: u64,
 ) -> Result<Proved, Refused> {
-    verify_end(End::Client, chain, anchors, crl, now)
+    verify_end(End::Client, chain, anchors, crl, now)?.identified()
 }
 
 // conformance: boundary
@@ -194,7 +220,75 @@ pub fn verify_server(
     crl: Option<&[u8]>,
     now: u64,
 ) -> Result<Proved, Refused> {
-    verify_end(End::Server, chain, anchors, crl, now)
+    verify_end(End::Server, chain, anchors, crl, now)?.identified()
+}
+
+/// What an X.509-SVID's chain proved: its SPIFFE ID, and what a [`Proved`] keeps beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Svid {
+    /// The end entity's one URI SAN.
+    pub spiffe_id: SpiffeId,
+    chain: Chained,
+}
+
+impl Svid {
+    /// What the chain proved, for the identifier the SPIFFE ID's authority maps it to.
+    pub fn proved(&self, identifier: Identifier) -> Proved {
+        self.chain.clone().proved(identifier)
+    }
+}
+
+// conformance: boundary
+/// Verifies `chain`, an X.509-SVID the end entity first, against `roots`, the bundle of the trust
+/// domain the authority holds, at `now` (`req1-iam-community.md` Authority Plane and SPIFFE): the
+/// path and dates as [`verify`] checks them, no CRL, the one URI SAN a SPIFFE ID of that trust
+/// domain. The mapping that turns it into an identifier is its authority's.
+pub fn verify_svid(chain: &[Vec<u8>], roots: &[Vec<u8>], now: u64) -> Result<Svid, Refused> {
+    svid_of(verify_end(End::Client, chain, roots, None, now)?)
+}
+
+// conformance: boundary
+/// Verifies `chain`, a server's X.509-SVID, as [`verify_svid`] does a client's: its end entity's
+/// extended key usage, when it states one, allows server authentication.
+pub fn verify_svid_server(chain: &[Vec<u8>], roots: &[Vec<u8>], now: u64) -> Result<Svid, Refused> {
+    svid_of(verify_end(End::Server, chain, roots, None, now)?)
+}
+
+fn svid_of(chain: Chained) -> Result<Svid, Refused> {
+    let spiffe_id = SpiffeId::parse(&chain.uri)
+        .map_err(|error| refused(format!("its URI SAN is not a SPIFFE ID: {error}")))?;
+    Ok(Svid { spiffe_id, chain })
+}
+
+/// A chain verified up to its anchor, its one URI SAN not yet read as anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Chained {
+    uri: String,
+    certificate: String,
+    key: Option<String>,
+    anchor: String,
+    serial: String,
+    not_after: u64,
+}
+
+impl Chained {
+    fn proved(self, identifier: Identifier) -> Proved {
+        Proved {
+            identifier,
+            certificate: self.certificate,
+            key: self.key,
+            anchor: self.anchor,
+            serial: self.serial,
+            not_after: self.not_after,
+        }
+    }
+
+    /// What it proved, its one URI SAN an identifier.
+    fn identified(self) -> Result<Proved, Refused> {
+        let identifier = Identifier::parse(&self.uri)
+            .map_err(|error| refused(format!("its URI SAN is not an identifier: {error}")))?;
+        Ok(self.proved(identifier))
+    }
 }
 
 fn verify_end(
@@ -203,7 +297,7 @@ fn verify_end(
     anchors: &[Vec<u8>],
     crl: Option<&[u8]>,
     now: u64,
-) -> Result<Proved, Refused> {
+) -> Result<Chained, Refused> {
     let (leaf_der, rest) = chain
         .split_first()
         .ok_or_else(|| refused("no certificate"))?;
@@ -243,8 +337,7 @@ fn verify_end(
             uris.len()
         )));
     };
-    let identifier = Identifier::parse(uri)
-        .map_err(|error| refused(format!("its URI SAN is not an identifier: {error}")))?;
+    let uri = uri.clone();
     let intermediates = rest
         .iter()
         .map(|der| parse(der))
@@ -267,8 +360,8 @@ fn verify_end(
             if let Some(crl) = crl {
                 not_revoked(crl, anchor, &leaf, now)?;
             }
-            return Ok(Proved {
-                identifier,
+            return Ok(Chained {
+                uri,
                 certificate: URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(leaf_der)),
                 key: key_thumbprint(&leaf),
                 anchor: sha256_hex(anchor_der),
@@ -626,6 +719,12 @@ pub mod testing {
 
         /// [`Ca::crl_pem`], its `nextUpdate` the first day of `year`.
         pub fn crl_pem_until(&self, revoked: &[&[u8]], year: i32) -> String {
+            self.crl_pem_between(revoked, 2020, year)
+        }
+
+        /// [`Ca::crl_pem`], issued the first day of `issued` and its `nextUpdate` the first day of
+        /// `next`.
+        pub fn crl_pem_between(&self, revoked: &[&[u8]], issued: i32, next: i32) -> String {
             use x509_parser::prelude::FromDer as _;
             let revoked_certs = revoked
                 .iter()
@@ -641,8 +740,8 @@ pub mod testing {
                 })
                 .collect();
             let params = rcgen::CertificateRevocationListParams {
-                this_update: rcgen::date_time_ymd(2020, 1, 1),
-                next_update: rcgen::date_time_ymd(year, 1, 1),
+                this_update: rcgen::date_time_ymd(issued, 1, 1),
+                next_update: rcgen::date_time_ymd(next, 1, 1),
                 crl_number: rcgen::SerialNumber::from(1_u64),
                 issuing_distribution_point: None,
                 revoked_certs,

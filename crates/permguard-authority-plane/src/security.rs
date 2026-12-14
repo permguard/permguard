@@ -157,6 +157,23 @@ fn decode_authority(record: &[u8]) -> Result<Mutation, String> {
         let der = crl.as_str().unwrap_or_default().to_owned();
         *crl = serde_json::Value::String(armour("X509 CRL", &der));
     }
+    // What the trust fetcher read: a bundle's roots and a CRL, the same way.
+    if let Some(fetched) = value.get_mut("fetched") {
+        if let Some(roots) = fetched
+            .get_mut("roots")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for root in roots.iter_mut() {
+                if let Some(der) = root.as_str() {
+                    *root = serde_json::Value::String(armour("CERTIFICATE", der));
+                }
+            }
+        }
+        if let Some(crl) = fetched.get_mut("crl").filter(|crl| crl.is_string()) {
+            let der = crl.as_str().unwrap_or_default().to_owned();
+            *crl = serde_json::Value::String(armour("X509 CRL", &der));
+        }
+    }
     serde_json::from_value(value)
         .map(Mutation::Authority)
         .map_err(|error| error.to_string())

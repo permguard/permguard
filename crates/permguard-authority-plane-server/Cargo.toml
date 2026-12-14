@@ -60,7 +60,19 @@ permguard-contracts = { workspace = true, features = ["authority-server"] }
 prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "net"] }
+# The trust fetcher's network: one HTTP/1.1 GET per fetch, over TLS on the address it checked, with
+# the provider and the attested-server verifier every Permguard endpoint uses; an `https_web`
+# bundle endpoint and a CRL's `url` trusted by the platform's roots.
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+permguard-tls.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio-rustls.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
 tracing.workspace = true
@@ -68,8 +80,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 permguard-host = { workspace = true, features = ["test-support"] }
-http.workspace = true
-http-body-util.workspace = true
+# The certificates of the endpoints the trust fetcher's tests reach.
+rcgen.workspace = true
 # The DPoP proofs a client signs at the token endpoint.
 ring.workspace = true
 tower.workspace = true

@@ -210,7 +210,12 @@ impl PlaneModule for AuthorityPlaneModule {
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {
-        domain::services(&self.composition)
+        domain::services(&self.composition, |egress| {
+            Ok(
+                Arc::new(crate::fetch::HttpFetch::with_platform_roots(egress))
+                    as Arc<dyn permguard_authority_plane::fetcher::Fetch>,
+            )
+        })
     }
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {

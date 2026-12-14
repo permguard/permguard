@@ -15,6 +15,8 @@
 mod revocations;
 #[cfg(test)]
 mod rights_api;
+#[cfg(test)]
+mod spiffe;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -553,6 +555,8 @@ fn trusted(owner: &str, id: &str, ca: &Ca, prefixes: &[&str]) -> Trusted {
             .iter()
             .map(|prefix| Key::parse(prefix).expect("a prefix"))
             .collect(),
+        spiffe: None,
+        fetched: None,
     }
 }
 
@@ -1016,9 +1020,12 @@ fn sec_033_taking_a_prefix_away_never_widens_without_allow_widen() {
             owner: None,
             state: None,
             format: "x509".to_owned(),
-            anchor: AnchorBody { pem: narrow.pem() },
+            anchor: Some(AnchorBody { pem: narrow.pem() }),
             crl: None,
             prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
+            trust_domain: None,
+            bundle: None,
+            map: Vec::new(),
         },
         tenant: None,
         expected_revision: None,
@@ -1113,11 +1120,14 @@ fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tena
         owner: None,
         state: None,
         format: "x509".to_owned(),
-        anchor: AnchorBody {
+        anchor: Some(AnchorBody {
             pem: corporate.pem(),
-        },
+        }),
         crl: None,
         prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
+        trust_domain: None,
+        bundle: None,
+        map: Vec::new(),
     };
     let set = |tenant: Option<&str>, prefixes: &[&str]| SetAuthority {
         authority: body(prefixes),
@@ -1671,9 +1681,12 @@ fn a_change_that_leaves_no_attested_administrator_is_refused() {
                     owner: None,
                     state: None,
                     format: "x509".to_owned(),
-                    anchor: AnchorBody { pem: other.pem() },
+                    anchor: Some(AnchorBody { pem: other.pem() }),
                     crl: None,
                     prefixes: vec![MARIO.to_owned()],
+                    trust_domain: None,
+                    bundle: None,
+                    map: Vec::new(),
                 },
                 tenant: None,
                 expected_revision: None,

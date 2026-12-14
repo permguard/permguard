@@ -3877,12 +3877,12 @@ pub enum AttestationsAction {
         #[arg(long)]
         tenant: Option<String>,
     },
-    /// Set one authority, new or replaced, from a file whose anchor and CRL files are sent.
+    /// Set one authority, new or replaced, from a file whose anchor, CRL and first bundle files are sent.
     #[command(
-        after_help = "Examples:\n  permguard authority attestations set --file acme-ca.yml\n  permguard authority attestations set --file acme-ca.yml --expected-revision 6 --allow-widen"
+        after_help = "Examples:\n  permguard authority attestations set --file acme-ca.yml\n  permguard authority attestations set --file acme-spire.yml\n  permguard authority attestations set --file acme-ca.yml --expected-revision 6 --allow-widen"
     )]
     Set {
-        /// The authority: `id`, `format`, `anchor: { file }`, optional `crl`, `prefixes`.
+        /// The authority: `id`, `format`, `prefixes`; for `x509`, `anchor: { file }` and an optional `crl`; for `spiffe`, `trust_domain`, `bundle: { url, profile, endpoint_spiffe_id, initial, max_age }` or a fixed root as `anchor`, and `map`.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         /// The tenant owning it; the platform's when absent.

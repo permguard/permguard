@@ -7,8 +7,8 @@
 //!
 //! | Step | Check                                                                              |
 //! | ---: | ---------------------------------------------------------------------------------- |
-//! | 1-3  | an access key and its secret; or the certificate the handshake proved, chaining to the one `active` authority whose prefix is the longest for its URI SAN, within its CRL, read in the token's transaction |
-//! | 4    | the URI SAN equals `client_id`: it becomes `sub`; a service account is never attested |
+//! | 1-3  | an access key and its secret; or the certificate the handshake proved, chaining to the one `active` authority whose prefix is the longest for its URI SAN, within its CRL, read in the token's transaction; or an X.509-SVID, chaining to the bundle of the trust domain in its SAN, held within `bundle.max_age`, its SPIFFE ID mapped by exactly one rule of that authority to an identifier whose longest prefix is that authority's |
+//! | 4    | the URI SAN equals `client_id`: it becomes `sub`, or the identifier an SVID's SPIFFE ID maps to; a service account, and for an SVID any principal, is never attested |
 //! | 5-6  | `resource`, the Authority Plane when left out, is a destination of the longest entry, the longest destination applying alone; the roles resolved, one element per selector |
 //! | 7    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential; `cnf.x5t#S256` and `Bearer` for a certificate without one; none for an access key without one |
 //! | 8    | the tenant held by the directory, every element admitted by the role policy and inside the tenant |
@@ -73,6 +73,8 @@ struct Proved {
     access_key: String,
     /// The authority that attested it, with what the chain proved; none for an access key.
     attested: Option<(authorities::Trusted, x509::Proved)>,
+    /// The SPIFFE ID of an X.509-SVID, which `permguard_attestation.subject` names.
+    subject: Option<String>,
 }
 
 /// The resource a token is for: the Authority Plane itself when left out (RFC 8707).
@@ -305,7 +307,7 @@ impl Authority {
                 )
             })
             .map_err(TokenRefusal::Unavailable)??;
-        let (token, tenant, proved_method, attested) = issued;
+        let (token, tenant, proved_method, attested, subject) = issued;
         let mut claims = serde_json::json!({
             "iss": self.issuer,
             "sub": token.subject,
@@ -323,6 +325,9 @@ impl Authority {
         if let Some(authority) = &attested {
             attestation["authority"] = serde_json::json!(authority.id);
             attestation["owner"] = serde_json::json!(authority.owner);
+        }
+        if let Some(subject) = &subject {
+            attestation["subject"] = serde_json::json!(subject);
         }
         claims[ATTESTATION] = attestation;
         if let Some(tenant) = tenant {
@@ -403,6 +408,7 @@ impl Authority {
             method,
             access_key: key.access_key,
             attested: None,
+            subject: None,
         })
     }
 
@@ -429,6 +435,12 @@ impl Authority {
                 "`client_id` names the identifier the certificate attests (RFC 8705)".to_owned(),
             ));
         }
+        if request
+            .client_id
+            .starts_with(permguard_host::spiffe::SCHEME)
+        {
+            return self.proved_by_svid(request, now);
+        }
         let identifier = Identifier::parse(&request.client_id)
             .map_err(|_| refuse("client_id is no identifier"))?;
         if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
@@ -452,19 +464,22 @@ impl Authority {
         if authority.state != State::Active {
             return Err(refuse("the authority for its prefix is not active"));
         }
+        if authority.format != authorities::X509 {
+            return Err(refuse(
+                "the authority for its prefix is a SPIFFE trust domain's: it attests SVIDs only",
+            ));
+        }
         if let Owner::Tenant(tenant) = authority.owner_ref()
             && !crate::key::Key::Identifier(identifier.clone()).within_tenant(&self.own, tenant)
         {
             return Err(refuse("a tenant's authority outside its tenant"));
         }
-        let anchors = authority.anchors_der().map_err(TokenRefusal::Unavailable)?;
-        let crl = match &authority.crl {
-            None => None,
-            Some(crl) => match &crl.pem {
-                Some(pem) => Some(x509::pem_crl(pem).map_err(TokenRefusal::Unavailable)?),
-                // A CRL to fetch, which no fetcher has read: no token under it.
-                None => return Err(refuse("the authority's CRL has not been read")),
-            },
+        let anchors = authority.roots_der().map_err(TokenRefusal::Unavailable)?;
+        let crl = match (&authority.crl, authority.crl_pem()) {
+            (None, _) => None,
+            (Some(_), Some(pem)) => Some(x509::pem_crl(pem).map_err(TokenRefusal::Unavailable)?),
+            // A CRL to fetch, which the fetcher has not read: no token under it.
+            (Some(_), None) => return Err(refuse("the authority's CRL has not been read")),
         };
         let proved = x509::verify(&request.chain, &anchors, crl.as_deref(), now)
             .map_err(|refused| refuse(&refused.0))?;
@@ -476,6 +491,100 @@ impl Authority {
             method: Method::TlsClientAuth,
             access_key: String::new(),
             attested: Some((authority.clone(), proved)),
+            subject: None,
+        })
+    }
+
+    /// The X.509-SVID the handshake proved, verified again in the token's transaction against the
+    /// authorities read there (`req1-iam-community.md` Authority Plane and SPIFFE): `client_id` its
+    /// SPIFFE ID; the chain verified only with the bundle of the trust domain in its SAN, held
+    /// within `bundle.max_age`, or its fixed root; the SPIFFE ID mapped by exactly one rule of that
+    /// authority to an identifier of this partition, a workload's, whose longest prefix is that
+    /// authority's, `active`. Of the authorities of that trust domain, one owner's each, exactly
+    /// one attests it; `invalid_client` otherwise, naming no authority and no owner.
+    fn proved_by_svid(&self, request: &TokenRequest, now: u64) -> Result<Proved, TokenRefusal> {
+        let refuse = |why: &str| {
+            tracing::info!(
+                event.name = "authority.attestation_refused",
+                component = crate::COMPONENT,
+                reason = why,
+                "an attestation was refused at the token endpoint"
+            );
+            TokenRefusal::InvalidClient
+        };
+        let asked = permguard_host::spiffe::SpiffeId::parse(&request.client_id)
+            .map_err(|_| refuse("client_id is no SPIFFE ID"))?;
+        let held = self
+            .authorities
+            .all()
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+        let mut attested = Vec::new();
+        let mut last = "no authority of its trust domain";
+        for authority in held.iter().filter(|authority| {
+            authority.state == State::Active
+                && authority
+                    .spiffe
+                    .as_ref()
+                    .is_some_and(|spiffe| spiffe.trust_domain == asked.trust_domain())
+        }) {
+            let Some(spiffe) = &authority.spiffe else {
+                continue;
+            };
+            if !authority.material_in_force(now) {
+                last = "the bundle of its trust domain is past its max_age, or not read yet";
+                continue;
+            }
+            let roots = authority.roots_der().map_err(TokenRefusal::Unavailable)?;
+            let svid = match x509::verify_svid(&request.chain, &roots, now) {
+                Ok(svid) => svid,
+                Err(_) => {
+                    last = "it chains to no root of the bundle of its trust domain";
+                    continue;
+                }
+            };
+            if svid.spiffe_id != asked {
+                return Err(refuse("the URI SAN is not client_id"));
+            }
+            let Ok(identifier) = permguard_host::spiffe::map(&spiffe.map, &asked) else {
+                last = "no rule, or two, map its SPIFFE ID";
+                continue;
+            };
+            if identifier.org() != self.own.org() || identifier.partition() != self.own.partition()
+            {
+                last = "it maps to an identifier of another trust domain or partition";
+                continue;
+            }
+            if identifier.principal().is_some() {
+                last = "SPIFFE attests workloads, never a principal";
+                continue;
+            }
+            let longest = authorities::attesting(&held, &identifier).is_some_and(|(by, _)| {
+                crate::state::Item::key(by) == crate::state::Item::key(authority)
+            });
+            if !longest {
+                last = "the identifier it maps to is not under that authority's longest prefix";
+                continue;
+            }
+            if let Owner::Tenant(tenant) = authority.owner_ref()
+                && !crate::key::Key::Identifier(identifier.clone()).within_tenant(&self.own, tenant)
+            {
+                last = "a tenant's authority outside its tenant";
+                continue;
+            }
+            let proved = svid.proved(identifier.clone());
+            attested.push((authority, identifier, proved));
+        }
+        let mut attested = attested.into_iter();
+        let (Some((authority, identifier, proved)), None) = (attested.next(), attested.next())
+        else {
+            return Err(refuse(last));
+        };
+        Ok(Proved {
+            identifier,
+            method: Method::TlsClientAuth,
+            access_key: String::new(),
+            attested: Some((authority.clone(), proved)),
+            subject: Some(asked.to_string()),
         })
     }
 
@@ -541,6 +650,7 @@ impl Authority {
             Option<TenantClaim>,
             Method,
             Option<authorities::Trusted>,
+            Option<String>,
         ),
         TokenRefusal,
     > {
@@ -715,7 +825,13 @@ impl Authority {
                 now,
             )
             .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
-        Ok((token, tenant, proved.method, authority))
+        Ok((
+            token,
+            tenant,
+            proved.method,
+            authority,
+            proved.subject.clone(),
+        ))
     }
 
     /// Tenant containment at `/token` (Authority Plane, Important): every element of a token of a

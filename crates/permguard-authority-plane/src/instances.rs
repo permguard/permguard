@@ -425,6 +425,8 @@ fn two_replicas_serve_one_authorities_document_on_postgresql() {
             prefixes: vec![
                 crate::key::Key::parse("permguard://acme.com/global/eu-west-1/").expect("a prefix"),
             ],
+            spiffe: None,
+            fetched: None,
         })],
         "test",
         permguard_core::time::unix_now(),
@@ -563,6 +565,8 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
                     crate::key::Key::parse("permguard://acme.com/global/eu-west-1/")
                         .expect("a prefix"),
                 ],
+                spiffe: None,
+                fetched: None,
             })],
             "test",
             now,

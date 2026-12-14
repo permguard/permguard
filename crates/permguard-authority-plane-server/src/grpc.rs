@@ -12,8 +12,8 @@ use permguard_core::Disclosure;
 
 use crate::authority::{
     AccountAnswer, AccountView, AnchorBody, ApplyAuthorities, ApplyRights, ApprovePlan,
-    AuthoritiesDocument, Authority, AuthorityAnswer, AuthorityBody, Change, CreateAccount,
-    CreateKey, DeleteGrant, EntryBody, GrantBody, KeyView, Refusal, RetireAuthority,
+    AuthoritiesDocument, Authority, AuthorityAnswer, AuthorityBody, BundleBody, Change,
+    CreateAccount, CreateKey, DeleteGrant, EntryBody, GrantBody, KeyView, Refusal, RetireAuthority,
     RevocationView, RevokeHost, RevokeToken, RightsChange, RightsDocument, RoleView, SetAuthority,
     SetGrant, StateChange, TokenRefusal, TokenView, UpdateAccount,
 };
@@ -142,48 +142,67 @@ fn authority_out(authority: AuthorityBody) -> v1::Authority {
         owner: authority.owner.unwrap_or_default(),
         state: authority.state.unwrap_or_default(),
         format: authority.format,
-        anchor: Some(v1::AuthorityAnchor {
-            pem: authority.anchor.pem,
-        }),
+        anchor: authority
+            .anchor
+            .map(|anchor| v1::AuthorityAnchor { pem: anchor.pem }),
         crl: authority.crl.map(|crl| v1::AuthorityCrl {
             url: crl.url,
             pem: crl.pem,
         }),
-        trust_domain: None,
-        bundle: None,
+        trust_domain: authority.trust_domain,
+        bundle: authority.bundle.map(|bundle| v1::AuthorityBundle {
+            url: bundle.url,
+            profile: bundle.profile.unwrap_or_default(),
+            endpoint_spiffe_id: bundle.endpoint_spiffe_id,
+            initial: bundle.initial,
+            max_age: bundle.max_age,
+        }),
         prefixes: authority.prefixes,
-        mappings: Vec::new(),
+        mappings: authority
+            .map
+            .into_iter()
+            .map(|rule| v1::SpiffeMapping {
+                spiffe: rule.spiffe,
+                permguard: rule.permguard,
+            })
+            .collect(),
     }
 }
 
-/// The authority a request carries; a SPIFFE trust domain, bundle or mapping is not served here.
+/// The authority a request carries: an `x509` authority's certificates and CRL, or a SPIFFE trust
+/// domain's bundle endpoint or fixed root and its rules.
 fn authority_in(authority: Option<v1::Authority>) -> Result<AuthorityBody, Status> {
     let authority =
         authority.ok_or_else(|| Status::invalid_argument("the request names no authority"))?;
-    if authority.trust_domain.is_some()
-        || authority.bundle.is_some()
-        || !authority.mappings.is_empty()
-    {
-        return Err(Status::invalid_argument(
-            "a SPIFFE authority is not served by this Authority Plane: `x509` only",
-        ));
-    }
     Ok(AuthorityBody {
         id: authority.id,
         owner: None,
         state: (!authority.state.is_empty()).then_some(authority.state),
         format: authority.format,
-        anchor: AnchorBody {
-            pem: authority
-                .anchor
-                .map(|anchor| anchor.pem)
-                .unwrap_or_default(),
-        },
+        anchor: authority
+            .anchor
+            .map(|anchor| AnchorBody { pem: anchor.pem }),
         crl: authority.crl.map(|crl| Crl {
             url: crl.url,
             pem: crl.pem,
         }),
         prefixes: authority.prefixes,
+        trust_domain: authority.trust_domain,
+        bundle: authority.bundle.map(|bundle| BundleBody {
+            url: bundle.url,
+            profile: (!bundle.profile.is_empty()).then_some(bundle.profile),
+            endpoint_spiffe_id: bundle.endpoint_spiffe_id,
+            initial: bundle.initial,
+            max_age: bundle.max_age,
+        }),
+        map: authority
+            .mappings
+            .into_iter()
+            .map(|rule| permguard_host::spiffe::Rule {
+                spiffe: rule.spiffe,
+                permguard: rule.permguard,
+            })
+            .collect(),
     })
 }
 

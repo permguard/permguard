@@ -158,15 +158,10 @@ impl Standing {
     pub fn of(authorities: &[Trusted], revoked: &[Revoked]) -> Self {
         let mut crls = BTreeMap::new();
         for authority in authorities {
-            let Some(crl) = authority
-                .crl
-                .as_ref()
-                .and_then(|crl| crl.pem.as_deref())
-                .and_then(|pem| x509::pem_crl(pem).ok())
-            else {
+            let Some(crl) = authority.crl_pem().and_then(|pem| x509::pem_crl(pem).ok()) else {
                 continue;
             };
-            for anchor in authority.anchors_der().unwrap_or_default() {
+            for anchor in authority.roots_der().unwrap_or_default() {
                 if let Some(serials) = x509::revoked_serials(&crl, &anchor) {
                     crls.insert((authority.key(), x509::sha256_hex(&anchor)), serials);
                 }
@@ -206,7 +201,9 @@ impl Standing {
 
     /// Whether `token` is revoked: its `sub` a Host revoked, its key denied, its certificate
     /// revoked by its authority's CRL, or the authority that attested it no longer the one, or no
-    /// longer `active`, or its anchor gone (Revocation).
+    /// longer `active`, or the root it chained to no longer among the roots in force, its anchors
+    /// or the bundle the fetcher read, or, for a SPIFFE trust domain's, its rules changed since it
+    /// was issued (Revocation).
     pub fn revokes(&self, token: &IssuedToken) -> bool {
         if self.hosts.contains(&token.subject)
             || token
@@ -227,8 +224,12 @@ impl Standing {
             Some((now, _)) => {
                 now.key() != *was
                     || now.state != State::Active
+                    || now
+                        .spiffe
+                        .as_ref()
+                        .is_some_and(|spiffe| spiffe.mapped_at > token.issued_at)
                     || !token.anchor.as_ref().is_some_and(|anchor| {
-                        now.anchors_der()
+                        now.roots_der()
                             .unwrap_or_default()
                             .iter()
                             .any(|der| x509::sha256_hex(der) == *anchor)

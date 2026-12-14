@@ -1,0 +1,362 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The trust fetcher's network against real TLS endpoints on this machine: its egress rules, its
+//! limits, the two profiles a bundle endpoint is trusted by, and a failure that fails its own fetch
+//! only.
+
+#![allow(clippy::expect_used, clippy::panic)]
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use permguard_host::x509::testing::Ca;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+use super::*;
+
+/// What a test endpoint answers every request.
+#[derive(Clone)]
+enum Answer {
+    Ok(Vec<u8>),
+    Status(u16),
+    Redirect,
+}
+
+/// An HTTPS endpoint on 127.0.0.1 showing `certificate`, its key `key`, answering `answer`: its
+/// address, and how many connections reached it.
+async fn serve(
+    certificate: Vec<u8>,
+    key: &rcgen::KeyPair,
+    answer: Answer,
+) -> (SocketAddr, Arc<AtomicUsize>) {
+    let config = rustls::ServerConfig::builder_with_provider(permguard_tls::provider())
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![rustls::pki_types::CertificateDer::from(certificate)],
+            rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).expect("a key"),
+        )
+        .expect("a server");
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bound");
+    let address = listener.local_addr().expect("an address");
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&connections);
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            counted.fetch_add(1, Ordering::SeqCst);
+            let (acceptor, answer) = (acceptor.clone(), answer.clone());
+            tokio::spawn(async move {
+                let Ok(mut stream) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => request.extend_from_slice(&buffer[..read]),
+                    }
+                }
+                let (status, headers, body) = match answer {
+                    Answer::Ok(body) => ("200 OK", String::new(), body),
+                    Answer::Status(code) => (
+                        if code == 500 {
+                            "500 Internal Server Error"
+                        } else {
+                            "404 Not Found"
+                        },
+                        String::new(),
+                        Vec::new(),
+                    ),
+                    Answer::Redirect => (
+                        "302 Found",
+                        "location: https://127.0.0.1:1/bundle\r\n".to_owned(),
+                        Vec::new(),
+                    ),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    (address, connections)
+}
+
+/// A server certificate of `ca` for 127.0.0.1, as a public endpoint shows one.
+fn web_certificate(ca: &Ca) -> (Vec<u8>, rcgen::KeyPair) {
+    let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("params");
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let key = rcgen::KeyPair::generate().expect("a key");
+    let issuer = rcgen::Issuer::from_params(&ca.params, &ca.key);
+    let certificate = params.signed_by(&key, &issuer).expect("signed");
+    (certificate.der().to_vec(), key)
+}
+
+/// The roots an `https_web` endpoint is trusted by in a test: `ca` alone.
+fn web_roots(ca: &Ca) -> rustls::RootCertStore {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(ca.der()))
+        .expect("a root");
+    roots
+}
+
+/// The loopback addresses, allowed.
+fn loopback() -> Egress {
+    Egress::new(
+        vec![
+            "127.0.0.1".parse().expect("a network"),
+            "::1".parse().expect("a network"),
+        ],
+        false,
+    )
+}
+
+/// SEC-034: a fetch never reaches a destination the egress rules refuse: loopback, private,
+/// link-local (the cloud metadata address among them) and unspecified addresses are refused unless
+/// `authorityPlane.egress.allow` lists them, every address a name resolves to is checked, and
+/// nothing is sent when one is refused; only `https`, but in `development`.
+#[tokio::test]
+async fn sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse() {
+    let closed = Egress::default();
+    for refused in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "0.0.0.0",
+        "::1",
+        "::",
+        "fd00:ec2::254",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+    ] {
+        let address: IpAddr = refused.parse().expect("an address");
+        assert!(
+            matches!(closed.admits(address), Err(Refused::Egress(_))),
+            "{refused}"
+        );
+    }
+    closed
+        .admits("203.0.113.7".parse().expect("an address"))
+        .expect("a public address");
+    let allowed = Egress::new(vec!["10.1.0.0/16".parse().expect("a network")], false);
+    allowed
+        .admits("10.1.2.3".parse().expect("an address"))
+        .expect("listed");
+    assert!(
+        allowed
+            .admits("10.2.0.1".parse().expect("an address"))
+            .is_err()
+    );
+
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = web_certificate(&ca);
+    let bundle = permguard_host::spiffe::testing::bundle_json(&[ca.der()], 1, 300);
+    let (address, connections) = serve(certificate, &key, Answer::Ok(bundle.into_bytes())).await;
+    let url = format!("https://{address}/bundle");
+    let refused = HttpFetch::new(Egress::default(), web_roots(&ca))
+        .fetch(&url, "application/json", &Endpoint::Web)
+        .await
+        .expect_err("loopback, not allowed");
+    assert!(matches!(refused, Refused::Egress(_)), "{refused}");
+    let by_name = HttpFetch::new(Egress::default(), web_roots(&ca))
+        .fetch(
+            &format!("https://localhost:{}/bundle", address.port()),
+            "application/json",
+            &Endpoint::Web,
+        )
+        .await
+        .expect_err("a name that resolves to loopback");
+    assert!(matches!(by_name, Refused::Egress(_)), "{by_name}");
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "nothing reached the endpoint"
+    );
+    let plain = HttpFetch::new(loopback(), web_roots(&ca))
+        .fetch(
+            &format!("http://{address}/bundle"),
+            "application/json",
+            &Endpoint::Web,
+        )
+        .await
+        .expect_err("http outside development");
+    assert!(matches!(plain, Refused::Egress(_)), "{plain}");
+    let read = HttpFetch::new(loopback(), web_roots(&ca))
+        .fetch(&url, "application/json", &Endpoint::Web)
+        .await
+        .expect("allowed");
+    assert!(permguard_host::spiffe::Bundle::parse(&read).is_ok());
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+/// A fetch follows no redirect, reads at most 1 MiB, and trusts an `https_web` endpoint only under
+/// the platform's roots.
+#[tokio::test]
+async fn a_fetch_follows_no_redirect_and_reads_within_its_limit() {
+    let ca = Ca::new("public CA", None);
+    let fetcher = HttpFetch::new(loopback(), web_roots(&ca));
+    let (certificate, key) = web_certificate(&ca);
+    let (redirecting, _) = serve(certificate.clone(), &key, Answer::Redirect).await;
+    let redirect = fetcher
+        .fetch(
+            &format!("https://{redirecting}/bundle"),
+            "application/json",
+            &Endpoint::Web,
+        )
+        .await
+        .expect_err("a redirect");
+    assert!(refused_text(&redirect).contains("redirect"), "{redirect}");
+    let (large, _) = serve(
+        certificate.clone(),
+        &key,
+        Answer::Ok(vec![b' '; MAX_ANSWER_BYTES + 1]),
+    )
+    .await;
+    assert!(
+        fetcher
+            .fetch(
+                &format!("https://{large}/bundle"),
+                "application/json",
+                &Endpoint::Web
+            )
+            .await
+            .is_err(),
+        "past 1 MiB"
+    );
+    let stranger = Ca::new("another CA", None);
+    let (unknown, unknown_key) = web_certificate(&stranger);
+    let (untrusted, _) = serve(unknown, &unknown_key, Answer::Ok(b"{}".to_vec())).await;
+    assert!(
+        fetcher
+            .fetch(
+                &format!("https://{untrusted}/bundle"),
+                "application/json",
+                &Endpoint::Web
+            )
+            .await
+            .is_err(),
+        "a certificate the roots do not hold"
+    );
+}
+
+fn refused_text(refused: &Refused) -> String {
+    refused.to_string()
+}
+
+/// `req1-iam-community.md` Federation, the `https_spiffe` profile: the endpoint is trusted by an
+/// SVID of its trust domain, the SPIFFE ID the authority names, under the bundle held; another
+/// SPIFFE ID, or an SVID the bundle does not root, ends the handshake.
+#[tokio::test]
+async fn an_https_spiffe_endpoint_is_trusted_by_its_svid_only() {
+    let spire = Ca::new("acme SPIRE", None);
+    let (certificate, key) = spire.attest_server("spiffe://acme.com/spire/server", &["localhost"]);
+    let bundle = permguard_host::spiffe::testing::bundle_json(&[spire.der()], 9, 300);
+    let (address, _) = serve(certificate, &key, Answer::Ok(bundle.into_bytes())).await;
+    let fetcher = HttpFetch::new(loopback(), rustls::RootCertStore::empty());
+    let url = format!("https://{address}/");
+    let named = |id: &str, roots: Vec<Vec<u8>>| Endpoint::Spiffe {
+        id: SpiffeId::parse(id).expect("a SPIFFE ID"),
+        roots,
+    };
+    fetcher
+        .fetch(
+            &url,
+            "application/json",
+            &named("spiffe://acme.com/spire/server", vec![spire.der()]),
+        )
+        .await
+        .expect("its SVID");
+    assert!(
+        fetcher
+            .fetch(
+                &url,
+                "application/json",
+                &named("spiffe://acme.com/spire/other", vec![spire.der()])
+            )
+            .await
+            .is_err(),
+        "another SPIFFE ID"
+    );
+    assert!(
+        fetcher
+            .fetch(
+                &url,
+                "application/json",
+                &named(
+                    "spiffe://acme.com/spire/server",
+                    vec![Ca::new("another", None).der()]
+                )
+            )
+            .await
+            .is_err(),
+        "a root the bundle does not hold"
+    );
+}
+
+/// SEC-034, the network's side: an endpoint that fails fails its own fetch only; another
+/// authority's endpoint, read beside it, answers its bundle.
+#[tokio::test]
+async fn sec_034_a_failing_endpoint_fails_its_own_fetch_only() {
+    use permguard_authority_plane::authorities::{
+        BundleEndpoint, Profile, SPIFFE, Spiffe, State, Trusted,
+    };
+    use permguard_authority_plane::fetcher::{Due, Read};
+
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = web_certificate(&ca);
+    let bundle = permguard_host::spiffe::testing::bundle_json(&[ca.der()], 3, 300);
+    let (failing, _) = serve(certificate.clone(), &key, Answer::Status(500)).await;
+    let (serving, _) = serve(certificate, &key, Answer::Ok(bundle.into_bytes())).await;
+    let fetcher = HttpFetch::new(loopback(), web_roots(&ca));
+    let authority = |id: &str, address: SocketAddr| Trusted {
+        owner: permguard_authority_plane::state::PLATFORM.to_owned(),
+        id: id.to_owned(),
+        state: State::Active,
+        format: SPIFFE.to_owned(),
+        anchors: Vec::new(),
+        crl: None,
+        prefixes: Vec::new(),
+        spiffe: Some(Spiffe {
+            trust_domain: format!("{id}.example"),
+            bundle: Some(BundleEndpoint {
+                url: format!("https://{address}/bundle"),
+                profile: Profile::HttpsWeb,
+                endpoint_spiffe_id: None,
+                max_age: None,
+            }),
+            map: Vec::new(),
+            mapped_at: 0,
+        }),
+        fetched: None,
+    };
+    let broken = Due::of(&authority("broken", failing))
+        .expect("a fetch")
+        .expect("an endpoint");
+    let working = Due::of(&authority("working", serving))
+        .expect("a fetch")
+        .expect("an endpoint");
+    let (broken, working) = tokio::join!(broken.read(&fetcher), working.read(&fetcher));
+    let refused = broken.expect_err("its endpoint fails");
+    assert!(refused.to_string().contains("500"), "{refused}");
+    match working.expect("the other endpoint answers") {
+        Read::Bundle(bundle) => assert_eq!(bundle.sequence, 3),
+        Read::Crl(_) => panic!("a bundle was asked"),
+    }
+}

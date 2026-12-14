@@ -324,7 +324,7 @@ authorityPlane:
   #   cert: /etc/permguard/attestation/authority-plane.pem
   #   key: /etc/permguard/attestation/authority-plane.key
   #   chain: /etc/permguard/attestation/chain.pem
-  # The private networks its trust fetcher may reach (target): addresses or networks in CIDR
+  # The private networks its trust fetcher may reach: addresses or networks in CIDR
   # notation. None unless listed: no bundle endpoint or CRL address that resolves to a loopback,
   # private, link-local or unspecified address is fetched.
   # egress:

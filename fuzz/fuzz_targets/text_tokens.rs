@@ -41,5 +41,6 @@ fuzz_target!(|data: &[u8]| {
     let _ = permguard_core::fence::Barrier::parse(text);
     let _ = permguard_authority_plane::key::Key::parse(text);
     let _ = permguard_authority_plane::authorities::State::parse(text);
+    let _ = permguard_authority_plane::authorities::Profile::parse(text);
     let _ = ErrorClass::from_str(text);
 });

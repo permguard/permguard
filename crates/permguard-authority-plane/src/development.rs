@@ -135,6 +135,8 @@ pub fn seed(
                 pem: Some(crl.to_owned()),
             }),
             prefixes: vec![partition],
+            spiffe: None,
+            fetched: None,
         })],
         BY,
         now,

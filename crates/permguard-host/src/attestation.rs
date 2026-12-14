@@ -163,15 +163,17 @@ fn stated(config: &Config, space: &Space) -> Result<Option<Attestation>, String>
 
 /// The identifier of `space`: the one URI SAN of its attestation's certificate, of its kind and
 /// with no tenant. Without an attestation, under `autogenerate`, the one provisioning wrote; else
-/// refused, naming the setting. An SVID is refused too: its identifier is what an authority's
-/// mapping gives it, which this release does not read.
+/// refused, naming the setting. An SVID is refused too: its identifier is what its authority's
+/// mapping gives it, which the Authority Plane publishes and a Host reads only once its spaces are
+/// open.
 pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, String> {
     let certificate = match stated(config, space)? {
         Some(Attestation::Files { cert, .. }) => config.resolve(&cert),
         Some(Attestation::Spiffe { .. }) => {
             return Err(format!(
-                "{}'s attestation is an SVID: its identifier is what an authority's mapping gives \
-                 it, which this release does not read; give it a certificate ({}.cert and .key)",
+                "{}'s attestation is an SVID: its identifier is what its authority's mapping \
+                 gives it, which the Authority Plane publishes and the Host reads only once its \
+                 spaces are open; give it a certificate ({}.cert and .key)",
                 space.what, space.section
             ));
         }

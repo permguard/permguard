@@ -840,12 +840,67 @@ fn asks_without_requiring(config: &permguard_core::Config) -> anyhow::Result<()>
     Ok(())
 }
 
-/// The Authority Plane's background work: the pass that keeps its lists signed.
-pub fn services(composition: &Arc<Composition>) -> Vec<Box<dyn PlaneTask>> {
-    vec![Box::new(ListsService {
-        composition: Arc::clone(composition),
-        task: Mutex::new(None),
-    })]
+/// How the server package gives the trust fetcher its network, under the egress rules of a
+/// configuration: the domain opens no connection.
+pub type FetchOf = fn(crate::fetcher::Egress) -> anyhow::Result<Arc<dyn crate::fetcher::Fetch>>;
+
+/// The Authority Plane's background work: the pass that keeps its lists signed, and the trust
+/// fetcher, reading through the network `fetch` gives.
+pub fn services(composition: &Arc<Composition>, fetch: FetchOf) -> Vec<Box<dyn PlaneTask>> {
+    vec![
+        Box::new(ListsService {
+            composition: Arc::clone(composition),
+            task: Mutex::new(None),
+        }),
+        Box::new(FetcherService {
+            composition: Arc::clone(composition),
+            fetch,
+            task: Mutex::new(None),
+        }),
+    ]
+}
+
+/// The trust fetcher (`req1-iam-community.md` The bundle: an endpoint or a fixed root): reads the
+/// bundles and CRLs of the authorities from their addresses, under `authorityPlane.egress.allow`.
+struct FetcherService {
+    composition: Arc<Composition>,
+    fetch: FetchOf,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl PlaneTask for FetcherService {
+    fn name(&self) -> &'static str {
+        "authority-trust-fetcher"
+    }
+
+    fn start<'a>(&'a self, context: &'a PlaneContext<'a>) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let Some(authority) = self.composition.authority(context) else {
+                return Ok(());
+            };
+            let fetcher = (self.fetch)(crate::fetcher::Egress::of(context.config())?)?;
+            let task = tokio::spawn(crate::fetcher::run(authority, fetcher));
+            *self
+                .task
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+            Ok(())
+        })
+    }
+
+    fn stop<'a>(&'a self, _context: &'a PlaneContext<'a>) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if let Some(task) = self
+                .task
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                task.abort();
+            }
+            Ok(())
+        })
+    }
 }
 
 /// The pass that keeps the lists signed within their `ttl`, hands them to this Host, and retires

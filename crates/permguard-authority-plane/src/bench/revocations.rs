@@ -463,14 +463,17 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
                     owner: None,
                     state: None,
                     format: authorities::X509.to_owned(),
-                    anchor: AnchorBody {
+                    anchor: Some(AnchorBody {
                         pem: bench.ca.pem(),
-                    },
+                    }),
                     crl: Some(Crl {
                         url: None,
                         pem: Some(bench.ca.crl_pem(&[&certificate])),
                     }),
                     prefixes: vec!["permguard://acme.com/global/eu-west-1/".to_owned()],
+                    trust_domain: None,
+                    bundle: None,
+                    map: Vec::new(),
                 },
                 tenant: None,
                 expected_revision: None,
