@@ -3,19 +3,26 @@
 
 //! Reading events back: bounded, filtered, and honest about what it proves.
 //!
+//! # One copy, read where it was received
+//!
+//! The records are the runs the Host's consumer received of each ledger, under
+//! `streams/<type>/<version>/consumer/tenants/<tenant>/`, the only copy of their bytes
+//! (`req1-iam-community.md`, Tenants on the volume): a read names positions in them, a run and a
+//! sequence, by the ledger's concrete ids, in its zone's tenant, and copies nothing.
+//!
 //! # Filtering does not stall pagination
 //!
 //! A page may legitimately match nothing while still advancing over the positions it examined —
-//! and a consumer that stopped on "empty" would stop in the middle of a ledger whose next segment
-//! is full of what it asked for. So `next` advances over non-matching positions, the scan work is
+//! and a consumer that stopped on "empty" would stop in the middle of a ledger whose next run is
+//! full of what it asked for. So `next` advances over non-matching positions, the scan work is
 //! bounded separately from the records returned, and a consumer stops from `next`, `more` and its
 //! own `until`. Never from emptiness.
 //!
 //! # `event_type` is a first-class filter, not a predicate over everything
 //!
 //! Listing one type must not scan and decode every other type retained for the ledger. When the
-//! filter names types, the read walks the store's per-type index and reads only the positions it
-//! names; when it names none, it walks the segments. The two are the same contract with different
+//! filter names types, the read walks the [type index](super::index) and reads only the positions
+//! it names; when it names none, it walks the runs. The two are the same contract with different
 //! costs, and the difference is visible in `coverage.examined`.
 //!
 //! # What a filtered block does not claim
@@ -25,8 +32,6 @@
 //! verifies with. Claiming otherwise for a view that cannot prove it is the one thing a store
 //! holding evidence must not do.
 
-use std::collections::BTreeMap;
-
 use permguard_stream::cursor::{
     Cursor, CursorError, Position, filter_digest, open_watermark, seal_watermark,
 };
@@ -35,12 +40,8 @@ use crate::decisions::cursorkey::CursorKeys;
 use permguard_stream::{Block, Coverage, Frontier, Window};
 use serde_json::Value;
 
-use super::store::{EventStore, Scope, read_segment};
-use crate::decisions::read::{HostRun, carried_copy_held, host_key, unhex16};
-
-/// What every consumer run's cursor stream is named with.
-const HOST_KEY_PREFIX: &str = "host:";
-use permguard_core::authz::Resource;
+use super::index::EventIndex;
+use crate::decisions::read::{HostRun, carried_copy_held, host_key, ledger_resource, unhex16};
 use permguard_host::composition::StreamConsumer;
 
 /// The API family an event-log offset belongs to.
@@ -48,6 +49,41 @@ pub const API: &str = permguard_core::domains::interface::EVENTS_NATIVE_V1ALPHA1
 
 /// Where a carried record names the place it was first written (BUG-0398).
 const CARRIED_FROM: &[&str] = &["stream", "producer", "carried_from"];
+
+/// How many records a read takes of a run at a time.
+const PAGE: usize = 64;
+
+/// Which records a reader is asking for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// One run of a ledger the Host's consumer holds, by its producer's class, `host_id` and the
+    /// run's id: the privileged read of one producer's chain.
+    Stream {
+        zone: String,
+        ledger: String,
+        class: String,
+        producer: String,
+        instance: String,
+    },
+    /// One ledger's records, from every run of it.
+    Tenant { zone: String, ledger: String },
+}
+
+impl Scope {
+    /// A stable name for this scope, which an offset is bound to.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Stream {
+                zone,
+                ledger,
+                class,
+                producer,
+                instance,
+            } => format!("stream:{zone}:{ledger}:{class}:{producer}:{instance}"),
+            Self::Tenant { zone, ledger } => format!("tenant:{zone}:{ledger}"),
+        }
+    }
+}
 
 /// What a reader is narrowing to.
 ///
@@ -221,8 +257,8 @@ pub enum ReadError {
     /// resolve is a statement about the request, and answering it with an empty page would let a
     /// mistyped or wrongly-shaped scope read as an audit trail with nothing in it.
     Unknown(String),
-    /// A producer stream neither the store nor the Host's consumer ever held: `not_found`, never
-    /// an empty complete page (WP-6.3c, after the review).
+    /// A run the Host's consumer does not hold: `not_found`, never an empty complete page
+    /// (WP-6.3c, after the review).
     NotHeld(String),
     /// The search gave up before reaching the end of its snapshot.
     ///
@@ -267,39 +303,25 @@ impl std::error::Error for ReadError {}
 
 /// One page of events.
 pub type Page = Block<Value>;
-
-/// Where a read finds its events: the legacy store, and the Host's consumer of the event stream
-/// when one is composed (WP-6.2b).
+/// Where a read finds its events: the Host's consumer of the event stream, when one is composed
+/// (WP-6.2b); the catalog that names a zone's tenant; and the type index, on a volume.
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
-    /// The legacy store; `None` on a backend with no volume, which keeps none (decision X125).
-    pub store: Option<&'a EventStore>,
     pub host: Option<&'a StreamConsumer>,
+    pub catalog: Option<&'a std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
+    /// The event-type index; `None` on a backend with no volume, where a typed read walks the
+    /// runs.
+    pub index: Option<&'a EventIndex>,
 }
 
-/// Whether `scope` reads the legacy store, and the consumer runs it covers: a stream scope naming
-/// a `host_id` and a run the consumer holds reads that run alone; a tenant scope reads the legacy
-/// store, then every run of its ledger by producer and opening order (WP-6.2b, as WP-6.1b).
-pub(crate) fn sources_of(
-    sources: &Sources<'_>,
-    scope: &Scope,
-) -> Result<(bool, Vec<HostRun>), ReadError> {
-    let unavailable = |error: String| ReadError::Unavailable(error);
+/// The consumer runs `scope` covers: a stream scope naming a data plane's `host_id` and a run
+/// the consumer holds reads that run alone; a tenant scope every run of its ledger by producer
+/// and opening order (WP-6.2b, as WP-6.1b), read from its tenant's directory alone.
+pub(crate) fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRun>, ReadError> {
     let Some(host) = sources.host else {
-        return Ok((true, Vec::new()));
+        return Ok(Vec::new());
     };
-    let held = |zone: &str, ledger: &str| {
-        let resource = Resource::ledger(
-            "data",
-            permguard_core::identifier::Tenant::Application,
-            zone,
-            ledger,
-        );
-        host.runs(&resource)
-            .map_err(unavailable)
-            .map(|runs| (resource, runs))
-    };
-    match scope {
+    let (zone, ledger, only) = match scope {
         Scope::Stream {
             zone,
             ledger,
@@ -308,64 +330,37 @@ pub(crate) fn sources_of(
             instance,
         } => {
             let (Some(producer), Some(run)) = (unhex16(producer), unhex16(instance)) else {
-                return Ok((true, Vec::new()));
+                return Ok(Vec::new());
             };
             if class != permguard_events::PRODUCER_CLASS_DATA_PLANE {
-                return Ok((true, Vec::new()));
+                return Ok(Vec::new());
             }
-            let (resource, runs) = held(zone, ledger)?;
-            let runs: Vec<HostRun> = runs
-                .into_iter()
-                .filter(|held| held.producer == producer && held.run == run)
-                .map(|held| HostRun {
-                    key: host_key(&held),
-                    resource: resource.clone(),
-                    run: held,
-                })
-                .collect();
-            if runs.is_empty() {
-                return Ok((true, Vec::new()));
-            }
-            Ok((false, runs))
+            (zone, ledger, Some((producer, run)))
         }
-        Scope::Tenant { zone, ledger } => {
-            let (resource, runs) = held(zone, ledger)?;
-            Ok((
-                true,
-                runs.into_iter()
-                    .map(|held| HostRun {
-                        key: host_key(&held),
-                        resource: resource.clone(),
-                        run: held,
-                    })
-                    .collect(),
-            ))
-        }
-    }
+        Scope::Tenant { zone, ledger } => (zone, ledger, None),
+    };
+    let resource = ledger_resource(sources.catalog, zone, ledger).map_err(|error| match error {
+        crate::decisions::read::ReadError::Unavailable(detail) => ReadError::Unavailable(detail),
+        other => ReadError::Unavailable(other.to_string()),
+    })?;
+    Ok(host
+        .runs(&resource)
+        .map_err(ReadError::Unavailable)?
+        .into_iter()
+        .filter(|held| {
+            only.is_none_or(|(producer, run)| held.producer == producer && held.run == run)
+        })
+        .map(|held| HostRun {
+            key: host_key(&held),
+            resource: resource.clone(),
+            run: held,
+        })
+        .collect())
 }
 
-/// Reads one bounded, filtered block of `scope` from the legacy store alone.
-pub fn read(
-    store: &EventStore,
-    scope: &Scope,
-    filters: &Filters,
-    keys: &CursorKeys,
-    window: &Window,
-) -> Result<Page, ReadError> {
-    read_with(
-        &Sources {
-            store: Some(store),
-            host: None,
-        },
-        scope,
-        filters,
-        keys,
-        window,
-    )
-}
-
-/// Reads one bounded, filtered block of `scope` from `sources`: the legacy store first, then each
-/// consumer run, each from the position the cursor keeps for it (WP-6.2b).
+/// Reads one bounded, filtered block of `scope` from `sources`: each consumer run, from the
+/// position the cursor keeps for it (WP-6.2b); by the type index when the filters name types and
+/// an index is kept.
 pub fn read_with(
     sources: &Sources<'_>,
     scope: &Scope,
@@ -373,44 +368,23 @@ pub fn read_with(
     keys: &CursorKeys,
     window: &Window,
 ) -> Result<Page, ReadError> {
-    let store = sources.store;
-    let (legacy, host_runs) = sources_of(sources, scope)?;
-    // A stream nobody held is not an empty one (WP-6.3c, after the review).
+    let host_runs = runs_of(sources, scope)?;
+    // A run nobody held is not an empty one (WP-6.3c, after the review).
     if let Scope::Stream { .. } = scope
-        && legacy
         && host_runs.is_empty()
-        && !match store {
-            Some(store) => store
-                .scope_path(scope)
-                .map_err(|error| ReadError::Unavailable(error.to_string()))?
-                .is_dir(),
-            None => false,
-        }
     {
         return Err(ReadError::NotHeld(
-            "this store holds no such producer stream in this ledger".to_owned(),
+            "the Host's stream holds no such run in this ledger".to_owned(),
         ));
     }
-    let gate = store.map(|store| store.scope_gate(scope));
-    let _reading = gate.as_ref().map(|gate| match gate.lock() {
-        Ok(held) => held,
-        Err(poisoned) => poisoned.into_inner(),
-    });
-    // Without a legacy store there is nothing legacy to read: only the consumer's runs.
-    let legacy = legacy && store.is_some();
-    let (legacy_end, segments) = if let (true, Some(store)) = (legacy, store) {
-        (
-            store
-                .frontier(scope)
-                .map_err(|error| ReadError::Unavailable(error.to_string()))?,
-            store
-                .segments(scope)
-                .map_err(|error| ReadError::Unavailable(error.to_string()))?,
-        )
-    } else {
-        (Frontier::empty(), Vec::new())
-    };
-    let oldest_segment = segments.first().map(|(first, _)| *first).unwrap_or(0);
+    let index = sources.index.filter(|_| !filters.event_types.is_empty());
+    // A run the consumer no longer holds leaves no positions behind.
+    if let (Some(index), Scope::Tenant { .. }, Some(held)) = (index, scope, host_runs.first()) {
+        let runs: Vec<_> = host_runs.iter().map(|held| held.run.clone()).collect();
+        index
+            .retain(&held.resource, &runs)
+            .map_err(ReadError::Unavailable)?;
+    }
     let stream = scope.key();
     let bound = filters.digest();
     // The resource's own key (WP-3.3): an offset of one resource never opens under another's.
@@ -427,26 +401,14 @@ pub fn read_with(
         .transpose()
         .map_err(ReadError::Offset)?;
 
-    let beginning = |until: Option<Frontier>| {
-        let mut cursor = Cursor::beginning(API, &stream, &bound, until);
-        cursor.advance(
-            &stream,
-            Position {
-                segment: oldest_segment,
-                offset: 0,
-            },
-        );
-
-        cursor
-    };
-    let oldest_available = beginning(until.clone())
+    let oldest_available = Cursor::beginning(API, &stream, &bound, until.clone())
         .seal_v2(key, keys.now(), keys.lifetime())
         .map_err(ReadError::Offset)?;
 
     let mut cursor = match &window.from {
         Some(token) => Cursor::open_any(token, key, API, &stream, &bound, keys.now())
             .map_err(ReadError::Offset)?,
-        None => beginning(until.clone()),
+        None => Cursor::beginning(API, &stream, &bound, until.clone()),
     };
     // An export declares its bound on its second page — the first could not have, because the
     // bound is that page's own watermark. Once declared it cannot be changed or dropped.
@@ -459,95 +421,16 @@ pub fn read_with(
     }
 
     let mut records: Vec<Value> = Vec::new();
-    // Where each record came from: `None` the legacy store, else the consumer run it was read of.
-    let mut origins: Vec<Option<usize>> = Vec::new();
+    // The consumer run each record was read of.
+    let mut origins: Vec<usize> = Vec::new();
     let mut examined = 0usize;
     let mut scan_bounded = false;
     let mut stopped_early = false;
     let mut end = Frontier::empty();
-
-    if let (true, Some(store)) = (legacy, store) {
-        let mut position = cursor.position(&stream);
-        if position.segment == 0 {
-            position.segment = oldest_segment;
-        }
-        if position.segment < oldest_segment {
-            return Err(ReadError::Expired {
-                oldest: oldest_available,
-                oldest_sequence: oldest_segment,
-                requested_sequence: position.segment,
-            });
-        }
-
-        let by_index = !filters.event_types.is_empty();
-        let walked = if by_index {
-            // The index names exactly the positions of the requested types, so the other types
-            // retained for this ledger are never opened.
-            indexed(
-                store,
-                scope,
-                filters,
-                &segments,
-                position,
-                Bounds {
-                    window,
-                    until: until.as_ref(),
-                },
-                cursor.frontier.clone(),
-            )?
-        } else {
-            scanned(
-                scope,
-                &segments,
-                filters,
-                position,
-                Bounds {
-                    window,
-                    until: until.as_ref(),
-                },
-                cursor.frontier.clone(),
-            )?
-        };
-
-        cursor.advance(&stream, walked.position);
-        cursor.frontier = walked.frontier;
-        let target = until.as_ref().unwrap_or(&legacy_end);
-        if !walked.stopped_early && !walked.scan_bounded {
-            let through = target.covered_through(&stream);
-            cursor.frontier.cover(&stream, through);
-            cursor.advance(&stream, position_of(through));
-        }
-        // The legacy producer streams the legacy walk reached through, never a consumer run's:
-        // a run is covered only as the loop below reads it (after the review).
-        if cursor.frontier.covered_through(&stream) >= target.covered_through(&stream) {
-            for (producer, sequence) in &target.covered {
-                if !producer.starts_with(HOST_KEY_PREFIX) {
-                    cursor.frontier.cover(producer, *sequence);
-                }
-            }
-        }
-        for (producer, sequence) in &target.covered {
-            end.cover(producer, *sequence);
-        }
-        examined = walked.examined;
-        scan_bounded = walked.scan_bounded;
-        stopped_early = walked.stopped_early;
-        origins.extend(walked.records.iter().map(|_| None));
-        records = walked.records;
-    }
-
-    // Then each consumer run, from where the cursor stands in it.
     let limit = window.records();
     let budget = window.bytes();
-    let mut bytes: u64 = records
-        .iter()
-        .map(|record| {
-            serde_json::to_vec(record)
-                .map(|held| held.len() as u64)
-                .unwrap_or(0)
-        })
-        .sum();
-    for (index, held) in host_runs.iter().enumerate() {
+    let mut bytes = 0u64;
+    for (at_run, held) in host_runs.iter().enumerate() {
         let run = &held.run;
         // An export reads a run up to the end its bound names, and a run its bound does not name
         // belongs to a later export (after the review).
@@ -580,50 +463,54 @@ pub fn read_with(
         let host = sources
             .host
             .ok_or_else(|| ReadError::Unavailable("no consumer is composed".to_owned()))?;
-        let mut next = from;
-        'run: while next <= last {
-            let page = host
-                .records(&held.resource, &run.producer, &run.run, next, 64)
-                .map_err(ReadError::Unavailable)?;
-            if page.records.is_empty() {
-                break;
-            }
-            for (seq, bytes_of) in page.records {
-                if seq > last {
-                    break 'run;
-                }
-                if examined >= permguard_stream::window::MAX_EXAMINED {
+        // The positions to read: those the type index names, or the whole run from `from`.
+        let positions = match index {
+            Some(index) => match index
+                .positions(
+                    host,
+                    &held.resource,
+                    run,
+                    &filters.event_types,
+                    (from, last),
+                    &mut examined,
+                )
+                .map_err(ReadError::Unavailable)?
+            {
+                Some(positions) => Some(positions),
+                // The index stopped at the examination bound: the next read goes on from here.
+                None => {
                     scan_bounded = true;
-                    break 'run;
-                }
-                examined += 1;
-                let value: Value = serde_json::from_slice(&bytes_of).map_err(|error| {
-                    ReadError::Unavailable(format!("a record of the Host's stream: {error}"))
-                })?;
-                // A copy of an event this view reads where it was first written (BUG-0398).
-                if carried_copy_held(&value, CARRIED_FROM, &run.producer, &host_runs) {
-                    next = seq + 1;
                     continue;
                 }
-                if !filters.matches(&value) {
-                    next = seq + 1;
-                    continue;
-                }
-                let size = bytes_of.len() as u64;
-                if !records.is_empty() && bytes + size > budget {
-                    stopped_early = true;
-                    break 'run;
-                }
-                bytes += size;
-                records.push(value);
-                origins.push(Some(index));
-                next = seq + 1;
-                if records.len() >= limit {
-                    stopped_early = true;
-                    break 'run;
-                }
+            },
+            None => None,
+        };
+        let mut matched = Matched {
+            records: &mut records,
+            origins: &mut origins,
+            examined: &mut examined,
+            bytes: &mut bytes,
+            limit,
+            budget,
+            run: at_run,
+        };
+        let walked = match positions {
+            Some(positions) => {
+                matched.positions(sources, &host_runs, held, filters, (&positions, last))?
             }
-        }
+            None => matched.walk(sources, &host_runs, held, filters, from, last)?,
+        };
+        let next = match walked {
+            Walked::Through { next } => next,
+            Walked::Stopped { next } => {
+                stopped_early = true;
+                next
+            }
+            Walked::Bounded { next } => {
+                scan_bounded = true;
+                next
+            }
+        };
         cursor.advance(
             &held.key,
             Position {
@@ -642,36 +529,14 @@ pub fn read_with(
         || scan_bounded;
 
     let (proof, inclusion) = if window.proof {
-        let legacy_records: Vec<Value> = records
-            .iter()
-            .zip(&origins)
-            .filter(|(_, origin)| origin.is_none())
-            .map(|(record, _)| record.clone())
-            .collect();
-        let (mut proof, mut inclusion) = match store {
-            Some(store) => proofs(store, &legacy_records)?,
-            None => (Vec::new(), Vec::new()),
-        };
-        // Each entry names its format (owner decision of 2026-10-18): the JWS members unchanged.
-        for envelope in &mut proof {
-            if let Some(object) = envelope.as_object_mut() {
-                object.insert(
-                    "format".to_owned(),
-                    Value::from(crate::decisions::read::LEGACY_FORMAT),
-                );
-            }
-        }
-        let (host_proof, host_inclusion) = crate::decisions::read::host_proof(
+        crate::decisions::read::host_proof(
             sources.host,
             &host_runs,
             &records,
             &origins,
             permguard_core::domains::digest::EVENT_RECORD,
         )
-        .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-        proof.extend(host_proof);
-        inclusion.extend(host_inclusion);
-        (proof, inclusion)
+        .map_err(|error| ReadError::Unavailable(error.to_string()))?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -700,47 +565,128 @@ pub fn read_with(
     })
 }
 
-fn progress(position: Position) -> u64 {
-    position
-        .segment
-        .saturating_sub(1)
-        .saturating_add(position.offset)
+/// How a walk of one run ended.
+enum Walked {
+    /// The run was read to `next`: through its last position, or as far as it still holds.
+    Through { next: u64 },
+    /// The page filled: the run goes on from `next`.
+    Stopped { next: u64 },
+    /// The examination bound was reached: the run goes on from `next`.
+    Bounded { next: u64 },
 }
 
-fn position_of(progress: u64) -> Position {
-    if progress == 0 {
-        return Position {
-            segment: 1,
-            offset: 0,
-        };
+/// What a page has gathered so far, and its bounds.
+struct Matched<'a> {
+    records: &'a mut Vec<Value>,
+    origins: &'a mut Vec<usize>,
+    examined: &'a mut usize,
+    bytes: &'a mut u64,
+    limit: usize,
+    budget: u64,
+    /// The run being read, by its place among the read's runs.
+    run: usize,
+}
+
+impl Matched<'_> {
+    /// Examines the record at `seq`: kept when it matches, as the page's bounds allow. `Some` when
+    /// the walk stops before it.
+    fn examine(
+        &mut self,
+        runs: &[HostRun],
+        held: &HostRun,
+        filters: &Filters,
+        (seq, bytes_of): (u64, Vec<u8>),
+    ) -> Result<Option<Walked>, ReadError> {
+        if *self.examined >= permguard_stream::window::MAX_EXAMINED {
+            return Ok(Some(Walked::Bounded { next: seq }));
+        }
+        *self.examined += 1;
+        let value: Value = serde_json::from_slice(&bytes_of).map_err(|error| {
+            ReadError::Unavailable(format!("a record of the Host's stream: {error}"))
+        })?;
+        // A copy of an event this view reads where it was first written (BUG-0398).
+        if carried_copy_held(&value, CARRIED_FROM, &held.run.producer, runs)
+            || !filters.matches(&value)
+        {
+            return Ok(None);
+        }
+        let size = bytes_of.len() as u64;
+        if !self.records.is_empty() && *self.bytes + size > self.budget {
+            return Ok(Some(Walked::Stopped { next: seq }));
+        }
+        *self.bytes += size;
+        self.records.push(value);
+        self.origins.push(self.run);
+        if self.records.len() >= self.limit {
+            return Ok(Some(Walked::Stopped { next: seq + 1 }));
+        }
+        Ok(None)
     }
-    let next = progress.saturating_add(1);
-    let segment =
-        next.saturating_sub(1) / super::store::SEGMENT_RECORDS * super::store::SEGMENT_RECORDS + 1;
 
-    Position {
-        segment,
-        offset: next.saturating_sub(segment),
+    /// Walks `held` from `from` through `last`, every record examined.
+    fn walk(
+        &mut self,
+        sources: &Sources<'_>,
+        runs: &[HostRun],
+        held: &HostRun,
+        filters: &Filters,
+        from: u64,
+        last: u64,
+    ) -> Result<Walked, ReadError> {
+        let host = sources
+            .host
+            .ok_or_else(|| ReadError::Unavailable("no consumer is composed".to_owned()))?;
+        let mut next = from;
+        while next <= last {
+            let page = host
+                .records(
+                    &held.resource,
+                    &held.run.producer,
+                    &held.run.run,
+                    next,
+                    PAGE,
+                )
+                .map_err(ReadError::Unavailable)?;
+            if page.records.is_empty() {
+                break;
+            }
+            for (seq, bytes_of) in page.records {
+                if seq > last {
+                    return Ok(Walked::Through { next: last + 1 });
+                }
+                if let Some(stopped) = self.examine(runs, held, filters, (seq, bytes_of))? {
+                    return Ok(stopped);
+                }
+                next = seq + 1;
+            }
+        }
+        Ok(Walked::Through { next })
     }
-}
 
-fn at_bound(scope: &Scope, position: Position, until: Option<&Frontier>) -> bool {
-    until.is_some_and(|bound| progress(position) >= bound.covered_through(&scope.key()))
-}
-
-fn observe(scope: &Scope, frontier: &mut Frontier, position: Position, record: &Value) {
-    frontier.cover(&scope.key(), progress(position));
-    if matches!(scope, Scope::Tenant { .. })
-        && let Some(stream) = record
-            .get("stream")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<permguard_events::Stream>(value).ok())
-        && let Some(sequence) = record.get("seq").and_then(Value::as_u64)
-    {
-        frontier.cover(
-            &Scope::for_stream(&stream).key(),
-            sequence.saturating_add(1),
-        );
+    /// Reads only the records at `positions` of `held`, which the type index named through
+    /// `last`.
+    fn positions(
+        &mut self,
+        sources: &Sources<'_>,
+        runs: &[HostRun],
+        held: &HostRun,
+        filters: &Filters,
+        (positions, last): (&[u64], u64),
+    ) -> Result<Walked, ReadError> {
+        let host = sources
+            .host
+            .ok_or_else(|| ReadError::Unavailable("no consumer is composed".to_owned()))?;
+        for chunk in positions.chunks(PAGE) {
+            let found = host
+                .records_at(&held.resource, &held.run.producer, &held.run.run, chunk)
+                .map_err(ReadError::Unavailable)?;
+            for record in found {
+                if let Some(stopped) = self.examine(runs, held, filters, record)? {
+                    return Ok(stopped);
+                }
+            }
+        }
+        Ok(Walked::Through { next: last + 1 })
     }
 }
 
@@ -793,326 +739,6 @@ pub fn get(
 
 /// How many pages a single-record lookup walks before it stops and says so.
 const SEARCH_PAGES: usize = 10_000;
-
-/// What one walk of the store produced.
-struct Walked {
-    records: Vec<Value>,
-    position: Position,
-    frontier: Frontier,
-    examined: usize,
-    scan_bounded: bool,
-    /// Whether the walk stopped with matching positions still ahead of it.
-    stopped_early: bool,
-}
-
-/// What a walk stops at: the window's limits, and the bound an export's `until` opened to.
-#[derive(Clone, Copy)]
-struct Bounds<'a> {
-    window: &'a Window,
-    until: Option<&'a Frontier>,
-}
-
-/// Walks the segments, matching as it goes.
-fn scanned(
-    scope: &Scope,
-    segments: &[(u64, std::path::PathBuf)],
-    filters: &Filters,
-    mut position: Position,
-    bounds: Bounds<'_>,
-    mut frontier: Frontier,
-) -> Result<Walked, ReadError> {
-    let Bounds { window, until } = bounds;
-    let limit = window.records();
-    let budget = window.bytes();
-    let mut records = Vec::new();
-    let mut bytes = 0u64;
-    let mut examined = 0usize;
-    let mut stopped = false;
-
-    'segments: for (first, path) in segments {
-        if *first < position.segment {
-            continue;
-        }
-        if *first > position.segment {
-            position.segment = *first;
-            position.offset = 0;
-        }
-        loop {
-            if at_bound(scope, position, until) {
-                break 'segments;
-            }
-            let (found, next_offset) = read_segment(path, position.offset, 64)
-                .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-            if found.is_empty() {
-                break;
-            }
-            for record in found {
-                if at_bound(scope, position, until) {
-                    break 'segments;
-                }
-                examined += 1;
-                position.offset += 1;
-                if !filters.matches(&record) {
-                    observe(scope, &mut frontier, position, &record);
-                    continue;
-                }
-                let size = serde_json::to_vec(&record)
-                    .map(|held| held.len() as u64)
-                    .unwrap_or(0);
-                if !records.is_empty() && bytes + size > budget {
-                    // Step back: this record has not been returned, so the next page must start at
-                    // it rather than past it.
-                    position.offset -= 1;
-                    stopped = true;
-                    break;
-                }
-                bytes += size;
-                observe(scope, &mut frontier, position, &record);
-                records.push(record);
-                if records.len() >= limit {
-                    stopped = true;
-                    break;
-                }
-            }
-            if stopped || examined >= permguard_stream::window::MAX_EXAMINED {
-                break;
-            }
-            position.offset = next_offset;
-        }
-        if stopped || examined >= permguard_stream::window::MAX_EXAMINED {
-            break;
-        }
-    }
-
-    Ok(Walked {
-        records,
-        position,
-        frontier,
-        examined,
-        scan_bounded: examined >= permguard_stream::window::MAX_EXAMINED,
-        stopped_early: stopped,
-    })
-}
-
-/// Walks only the positions the type index names.
-fn indexed(
-    store: &EventStore,
-    scope: &Scope,
-    filters: &Filters,
-    segments: &[(u64, std::path::PathBuf)],
-    mut position: Position,
-    bounds: Bounds<'_>,
-    mut frontier: Frontier,
-) -> Result<Walked, ReadError> {
-    let Bounds { window, until } = bounds;
-    let limit = window.records();
-    let budget = window.bytes();
-    let paths: BTreeMap<u64, &std::path::PathBuf> = segments
-        .iter()
-        .map(|(first, path)| (*first, path))
-        .collect();
-
-    // Every requested type's positions, merged into one order. Sorted rather than interleaved by
-    // hand, so the block comes back in the scope's own order whatever order the types were asked
-    // in.
-    let mut positions: Vec<(u64, u64)> = Vec::new();
-    for event_type in &filters.event_types {
-        positions.extend(
-            store
-                .positions_of(scope, event_type)
-                .map_err(|error| ReadError::Unavailable(error.to_string()))?,
-        );
-    }
-    positions.sort_unstable();
-    positions.dedup();
-
-    let mut records = Vec::new();
-    let mut bytes = 0u64;
-    let mut examined = 0usize;
-    let mut stopped = false;
-    let mut last = position;
-
-    for (segment, line) in positions {
-        if (segment, line) < (position.segment, position.offset) {
-            continue;
-        }
-        if at_bound(
-            scope,
-            Position {
-                segment,
-                offset: line,
-            },
-            until,
-        ) {
-            break;
-        }
-        let Some(path) = paths.get(&segment) else {
-            continue;
-        };
-        examined += 1;
-        let held = super::store::read_line(path, line)
-            .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-        let Some(record) = held else {
-            continue;
-        };
-        last = Position {
-            segment,
-            offset: line + 1,
-        };
-        if !filters.matches(&record) {
-            observe(scope, &mut frontier, last, &record);
-            continue;
-        }
-        let size = serde_json::to_vec(&record)
-            .map(|held| held.len() as u64)
-            .unwrap_or(0);
-        if !records.is_empty() && bytes + size > budget {
-            last = Position {
-                segment,
-                offset: line,
-            };
-            stopped = true;
-            break;
-        }
-        bytes += size;
-        observe(scope, &mut frontier, last, &record);
-        records.push(record);
-        if records.len() >= limit {
-            stopped = true;
-            break;
-        }
-        if examined >= permguard_stream::window::MAX_EXAMINED {
-            break;
-        }
-    }
-    position = last;
-
-    Ok(Walked {
-        records,
-        position,
-        frontier,
-        examined,
-        scan_bounded: examined >= permguard_stream::window::MAX_EXAMINED,
-        stopped_early: stopped,
-    })
-}
-
-/// The envelopes covering a page's records, and one inclusion path per record.
-fn proofs(store: &EventStore, records: &[Value]) -> Result<(Vec<Value>, Vec<Value>), ReadError> {
-    use base64::Engine as _;
-
-    struct BatchProof {
-        envelope: permguard_events::envelope::Envelope,
-        digests: Vec<String>,
-    }
-
-    let unavailable = |detail: String| ReadError::Unavailable(detail);
-    let mut batches: Vec<BatchProof> = Vec::new();
-    let mut proof = Vec::new();
-    let mut inclusion = Vec::with_capacity(records.len());
-
-    for record in records {
-        // Read identity from the returned record itself. A tenant cannot use a proof request to
-        // name a producer stream it was not already entitled to read.
-        let sequence = record
-            .get("seq")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| unavailable("an event record has no sequence".to_owned()))?;
-        let stream: permguard_events::Stream = serde_json::from_value(
-            record
-                .get("stream")
-                .cloned()
-                .ok_or_else(|| unavailable("an event record has no stream".to_owned()))?,
-        )
-        .map_err(|error| unavailable(format!("an event record has an invalid stream: {error}")))?;
-
-        let found = batches.iter().position(|batch| {
-            batch.envelope.stream == stream
-                && (batch.envelope.first_seq..=batch.envelope.last_seq).contains(&sequence)
-        });
-        let batch_index = match found {
-            Some(index) => index,
-            None => {
-                let signed = store
-                    .envelope_covering(&stream, sequence)
-                    .map_err(|error| unavailable(error.to_string()))?
-                    .ok_or_else(|| {
-                        unavailable(format!(
-                            "no signed batch covers sequence {sequence} of {}",
-                            Scope::for_stream(&stream).key()
-                        ))
-                    })?;
-                let payload = signed
-                    .get("payload")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| unavailable("a signed batch has no payload".to_owned()))?;
-                let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                    .decode(payload)
-                    .map_err(|error| {
-                        unavailable(format!("a batch payload is not base64: {error}"))
-                    })?;
-                let envelope: permguard_events::envelope::Envelope = serde_json::from_slice(&bytes)
-                    .map_err(|error| {
-                        unavailable(format!("a batch payload is not an event envelope: {error}"))
-                    })?;
-                if envelope.stream != stream
-                    || !(envelope.first_seq..=envelope.last_seq).contains(&sequence)
-                {
-                    return Err(unavailable(format!(
-                        "the selected signed batch does not cover sequence {sequence} of {}",
-                        Scope::for_stream(&stream).key()
-                    )));
-                }
-                let held = store
-                    .records_between(&stream, envelope.first_seq, envelope.last_seq)
-                    .map_err(|error| unavailable(error.to_string()))?;
-                let digests: Vec<String> = held
-                    .iter()
-                    .map(permguard_events::digest_of)
-                    .collect::<Result<_, _>>()
-                    .map_err(|error| unavailable(error.to_string()))?;
-                let root = permguard_decisions::merkle::root(&digests)
-                    .ok_or_else(|| unavailable("a signed batch has no Merkle leaves".to_owned()))?;
-                if root != envelope.merkle_root {
-                    return Err(unavailable(format!(
-                        "the retained producer records do not reproduce the Merkle root of batch \
-                         {}..={}",
-                        envelope.first_seq, envelope.last_seq
-                    )));
-                }
-                proof.push(signed);
-                batches.push(BatchProof { envelope, digests });
-                batches.len() - 1
-            }
-        };
-
-        let batch = &batches[batch_index];
-        let index = usize::try_from(sequence.saturating_sub(batch.envelope.first_seq))
-            .map_err(|_| unavailable("a Merkle leaf position is too large".to_owned()))?;
-        let leaf = batch
-            .digests
-            .get(index)
-            .ok_or_else(|| unavailable("a Merkle leaf is missing".to_owned()))?;
-        let returned =
-            permguard_events::digest_of(record).map_err(|error| unavailable(error.to_string()))?;
-        if returned != *leaf {
-            return Err(unavailable(format!(
-                "the returned record at sequence {sequence} differs from its producer copy"
-            )));
-        }
-        let path = permguard_decisions::merkle::path(&batch.digests, index)
-            .ok_or_else(|| unavailable("a Merkle inclusion path cannot be built".to_owned()))?;
-        inclusion.push(serde_json::json!({
-            "seq": sequence,
-            "leaf": leaf,
-            "root": batch.envelope.merkle_root,
-            "path": path,
-        }));
-    }
-
-    Ok((proof, inclusion))
-}
-
 /// Turns the scope a reader named into the one the records are keyed by.
 ///
 /// # Why a read has to do this at all
@@ -1169,8 +795,8 @@ fn identify(
     })
 }
 
-/// Whether a tenant named by ids is a ledger anything holds or held: the catalog, the legacy
-/// store's view, or the Host's consumer. Ids nobody ever held are no ledger, and a read of them is
+/// Whether a tenant named by ids is a ledger anything holds or held: the catalog, or the Host's
+/// consumer. Ids nobody ever held are no ledger, and a read of them is
 /// answered `scope_unknown`, never an empty page; a ledger deleted from the catalog keeps its
 /// events readable by its old ids (BUG-0150).
 pub fn held_by_ids(
@@ -1207,18 +833,7 @@ pub fn held_by_ids(
         zone: zone.to_owned(),
         ledger: ledger.to_owned(),
     };
-    let viewed = match sources.store {
-        Some(store) => store
-            .scope_path(&scope)
-            .map_err(|error| ReadError::Unavailable(error.to_string()))?
-            .is_dir(),
-        None => false,
-    };
-    if viewed {
-        return Ok(true);
-    }
-    let (_, runs) = sources_of(sources, &scope)?;
-    Ok(!runs.is_empty())
+    Ok(!runs_of(sources, &scope)?.is_empty())
 }
 
 /// The scope a read is served from, with its zone and ledger canonicalized.
@@ -1229,10 +844,8 @@ pub fn held_by_ids(
 /// records sat under their identities.
 pub fn canonical(
     catalog: Option<&std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
-    scope: crate::events::store::Scope,
-) -> Result<crate::events::store::Scope, ReadError> {
-    use crate::events::store::Scope;
-
+    scope: Scope,
+) -> Result<Scope, ReadError> {
     let Some(catalog) = catalog else {
         return Ok(scope);
     };
@@ -1289,7 +902,6 @@ mod tests {
             Ok(Some("9999-12-31T23:59:59Z".to_owned()))
         );
     }
-    use crate::events::store::Scope;
     use permguard_core::catalog::{Catalog, Selector};
     use permguard_std::catalog::FileCatalog;
 
@@ -1407,7 +1019,6 @@ mod tests {
 mod scope_tests {
     use super::tests::catalog;
     use super::*;
-    use crate::events::store::Scope;
     use permguard_core::catalog::Selector;
 
     /// The privileged stream read is resolved too, not returned as it was named.

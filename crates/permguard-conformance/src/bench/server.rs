@@ -115,7 +115,7 @@ pub fn configuration(ports: (u16, u16, u16), evidence: &str) -> String {
             "  public:\n",
             "    http: {{ enabled: true, addr: 127.0.0.1:{control} }}\n",
             "    grpc: {{ enabled: true, addr: 127.0.0.1:{control} }}\n",
-            "  decisions: {{ enabled: \"{store}\", directory: \"data/decisions/store\", retention: \"7d\" }}\n",
+            "  decisions: {{ enabled: \"{store}\" }}\n",
             "dataPlane:\n",
             "  public:\n",
             "    http: {{ enabled: true, addr: 127.0.0.1:{data} }}\n",

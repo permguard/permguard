@@ -154,30 +154,22 @@ controlPlane:
       interval: "1h"
       grace: "1h"
 
-  # Where the decisions its data planes answer are kept. Records arrive signed and chained, are
-  # stored verbatim so they stay verifiable exactly as they were signed, and are indexed into a
-  # physical partition per zone and ledger — a tenant reads a directory that contains only its own.
+  # The decisions its data planes answer. Records arrive signed and chained, kept verbatim and
+  # once in the runs the Host received, filed by tenant, so they stay verifiable exactly as they
+  # were signed and a tenant's read opens only that tenant's directory.
   decisions:
     enabled: "true"
-    directory: "data/decisions/store"
-    retention: "30d"
 
   # ── The event store ──────────────────────────────────────────────────────────────────────────
   # The receiving end of a data plane's `events` block, and the only supported remote source for
   # reading events back: a data plane's journal is a shipping buffer, so a read there would answer
   # differently depending on which plane it reached.
   #
-  # Off by default, like the decision store: a plane that receives nothing should not create one,
-  # and a deployment that has not decided its retention should not be given one by accident.
+  # Off by default, like the decision log: a plane that receives nothing serves nothing. What it
+  # serves is read from the runs its Host received, under the Control Plane's space; only an index
+  # naming positions in them is kept beside, by tenant and zone.
   # events:
   #   enabled: "true"
-  #   directory: data/event-store    # under the working directory
-  #   retention: "90d"               # how long a tenant's events are kept before sealed segments
-  #                                  # are dropped. Whole segments only — a row removed from the
-  #                                  # middle would leave a chain with a hole in it, while a
-  #                                  # segment that has left is a gap a reader is told about.
-  #                                  # Envelopes and the archived verification keys that prove
-  #                                  # retained records are never dropped with them.
   #   # no producer key file: events arrive over the Host's `events.ship`
 
 dataPlane:

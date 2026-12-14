@@ -68,12 +68,6 @@ controlPlane:
   # ── The event store ──────────────────────────────────────────────────────────────────────────
   events:
     enabled: "true"
-    directory: data/event-store
-    # How long a tenant's events are kept before sealed segments are dropped. Whole segments only:
-    # a row removed from the middle would leave a chain with a hole in it, while a segment that has
-    # left is a gap a reader is told about. Envelopes and the archived verification keys that prove
-    # retained records are never dropped with them.
-    retention: "90d"
     # Events arrive over the Host's `events.ship`: no producer key file is configured (WP-6.2b).
 
   # Reclaiming what nothing references. A laptop cadence, so the loop is watchable; `grace` is at
@@ -84,13 +78,11 @@ controlPlane:
       interval: "5m"
       grace: "15m"
 
-  # Where the decisions its data planes answer are kept. Records arrive signed and chained, are
-  # stored verbatim so they stay verifiable exactly as they were signed, and are indexed into a
-  # physical partition per zone and ledger — a tenant reads a directory that contains only its own.
+  # The decisions its data planes answer. Records arrive signed and chained, kept verbatim and
+  # once in the runs the Host received, filed by tenant, so they stay verifiable exactly as they
+  # were signed and a tenant's read opens only that tenant's directory.
   decisions:
     enabled: "true"
-    directory: "data/decisions/store"
-    retention: "7d"
     # Records arrive over the Host's `decisions.ship`, from the members of this Host, verified
     # under their memberships' pinned rings: no key file is read.
 

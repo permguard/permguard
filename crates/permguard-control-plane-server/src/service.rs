@@ -578,8 +578,7 @@ mod tests {
     use super::*;
     use permguard_core::ProductIdentity;
     use permguard_core::config::{
-        SETTING_EVENT_STORE_DIRECTORY, SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD,
-        SETTING_WORKING_DIR,
+        SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD, SETTING_WORKING_DIR,
     };
     use permguard_std::audit::RecordingAuditSink;
     use permguard_std::storage::MemoryStorage;
@@ -616,10 +615,6 @@ mod tests {
             (SETTING_WORKING_DIR.to_owned(), root.display().to_string()),
             (SETTING_EVENT_STORE_ENABLED.to_owned(), "true".to_owned()),
             (SETTING_EXPERIMENTAL_DOGWOOD.to_owned(), "true".to_owned()),
-            (
-                SETTING_EVENT_STORE_DIRECTORY.to_owned(),
-                "events".to_owned(),
-            ),
         ];
 
         permguard_core::Config::from_layers(
@@ -667,21 +662,13 @@ mod tests {
         server.with_plane_handles(PLANE, std::sync::Arc::new(registration))
     }
 
-    fn stream() -> permguard_events::Stream {
-        permguard_events::Stream::new(
-            permguard_events::Producer::data_plane("plane-a", "instance-1"),
-            "zone-1",
-            "ledger-1",
-        )
-    }
-
-    /// One store per directory, however many surfaces ask for it.
+    /// One event index per space, however many surfaces ask for it.
     ///
-    /// The failure this pins down is not "two objects exist": it is that the per-stream write gate
-    /// lives *inside* the store, so a second store is a second lock, and the HTTP and gRPC surfaces
-    /// of one plane would serialise ingest against different mutexes — which is not serialising it.
+    /// The failure this pins down is not "two objects exist": the gates that serialise an index's
+    /// catch-up live *inside* it, so a second index over one directory is a second lock, and the
+    /// HTTP and gRPC surfaces of one plane would append the same run's positions twice.
     #[test]
-    fn both_surfaces_share_one_event_store_and_therefore_one_write_gate() {
+    fn both_surfaces_share_one_event_index_and_therefore_one_gate() {
         let config = receiving("event-store");
         let storage = MemoryStorage::new();
         let audit = RecordingAuditSink::new();
@@ -695,29 +682,24 @@ mod tests {
         let http = module
             .composition
             .event_facade(&context)
-            .expect("the store opens");
+            .expect("the facade composes");
         let grpc = module
             .composition
             .event_facade(&context)
-            .expect("the store opens");
-
-        let (http, grpc) = (
-            http.store.expect("a legacy store on files"),
-            grpc.store.expect("a legacy store on files"),
-        );
+            .expect("the facade composes");
         assert!(
-            std::sync::Arc::ptr_eq(&http, &grpc),
-            "the two surfaces composed two stores over one directory"
-        );
-        assert!(
-            std::sync::Arc::ptr_eq(&http.gate(&stream()), &grpc.gate(&stream())),
-            "one stream's write gate is not shared, so the two surfaces do not exclude each other"
+            std::sync::Arc::ptr_eq(
+                &http.index.expect("an index on a volume"),
+                &grpc.index.expect("an index on a volume")
+            ),
+            "the two surfaces composed two indexes over one space"
         );
     }
 
-    /// The decision log is composed the same way, and was broken the same way.
+    /// The decision log is composed once too: a tail on either surface waits on one list of
+    /// arrivals.
     #[test]
-    fn both_surfaces_share_one_decision_store() {
+    fn both_surfaces_share_one_decision_facade() {
         let config = receiving("decision-store");
         let storage = MemoryStorage::new();
         let audit = RecordingAuditSink::new();
@@ -733,11 +715,8 @@ mod tests {
             module.composition.decision_facade(&context),
         ) {
             (Some(http), Some(grpc)) => assert!(
-                std::sync::Arc::ptr_eq(
-                    &http.store.expect("a legacy store on files"),
-                    &grpc.store.expect("a legacy store on files")
-                ),
-                "the two surfaces composed two decision stores over one directory"
+                std::sync::Arc::ptr_eq(&http.arrivals, &grpc.arrivals),
+                "the two surfaces composed two decision facades over one space"
             ),
             (None, None) => {
                 // This deployment does not serve the decision log; the refusal is shared too.
@@ -746,7 +725,7 @@ mod tests {
         }
     }
 
-    /// The store is composed with the ceiling the configuration declares
+    /// The facade is composed with the ceiling the configuration declares
     /// (`controlPlane.decisions.accept`), and with none where it declares none.
     #[test]
     fn the_decision_store_is_composed_with_its_ceiling() {

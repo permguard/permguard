@@ -368,11 +368,12 @@ Which proof runs is decided by the scope, not by preference. A **tenant view**
 is a subsequence of a producer's stream — the records in between belong to other
 tenants and must not be disclosed — so the chain cannot be checked across it,
 and each record is proven by its **inclusion path** into a batch the data plane
-signed. Ask for the whole producer stream and the **chain** is what verifies:
+signed. Ask for one run of a producer, named by a record's `pdp` and `instance`, and the **chain** is what verifies:
 
 ```bash
-PDP=all-in-one-local
-INST=$(ls .volume/all-in-one/data/decisions/store/streams/$PDP | head -1)
+FIRST=$(permguard decisions list --zone acme --ledger main-ledger -o json --limit 1)
+PDP=$(echo "$FIRST" | jq -r '.decisions[0].pdp')
+INST=$(echo "$FIRST" | jq -r '.decisions[0].instance')
 permguard decisions list --pdp $PDP --instance $INST --verify --keys /tmp/pdp-keys.json
 # chain  intact
 ```
@@ -381,8 +382,9 @@ permguard decisions list --pdp $PDP --instance $INST --verify --keys /tmp/pdp-ke
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-PDP=all-in-one-local
-INST=$(ls .volume/all-in-one/data/decisions/store/streams/$PDP | head -1)
+FIRST=$(task cli -- decisions list --zone acme --ledger main-ledger -o json --limit 1)
+PDP=$(echo "$FIRST" | jq -r '.decisions[0].pdp')
+INST=$(echo "$FIRST" | jq -r '.decisions[0].instance')
 task cli -- decisions list --pdp $PDP --instance $INST --verify --keys /tmp/pdp-keys.json
 # chain  intact
 ```

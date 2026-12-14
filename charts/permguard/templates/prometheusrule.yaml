@@ -128,20 +128,6 @@ spec:
           annotations:
             summary: "The control plane rejected a decision-log batch"
             runbook_url: "https://docs.permguard.com/how-it-works/evidence"
-        - alert: PermguardDecisionStoreRefusingBatches
-          expr: increase(permguard_decisions_refusals_total[5m]) > 0
-          labels:
-            severity: warning
-          annotations:
-            summary: "The decision store refused one or more batches"
-            runbook_url: "https://docs.permguard.com/how-it-works/evidence"
-        - alert: PermguardDecisionStreamClosed
-          expr: increase(permguard_decisions_streams_closed_total[1h]) > 0
-          labels:
-            severity: critical
-          annotations:
-            summary: "A decision stream was permanently closed"
-            runbook_url: "https://docs.permguard.com/how-it-works/evidence"
     - name: permguard.tls
       rules:
         - alert: PermguardCertificateExpiringSoon

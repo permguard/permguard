@@ -768,10 +768,9 @@ impl DecisionLogMode {
 
 /// Where the durable local record lives, under the working directory.
 ///
-/// Distinct from where a control plane *keeps* what it receives
-/// (`SETTING_DECISION_STORE_DIRECTORY`), and that is not a style choice: in the
-/// all-in-one both planes share one volume, and a spool writing its segments
-/// into the store's directory would put a producer's private working state
+/// Distinct from where a control plane *keeps* what it receives, its Host's consumer in its space,
+/// and that is not a style choice: in the all-in-one both planes share one volume, and a spool
+/// writing its segments among the received runs would put a producer's private working state
 /// among the records an auditor reads.
 pub const SETTING_LOG_SPOOL_DIRECTORY: &str = "PERMGUARD_DECISIONS_LOG_SPOOL_DIRECTORY";
 
@@ -955,38 +954,15 @@ pub const SETTING_LOG_COMMITMENT_KEY_REF: &str = "PERMGUARD_DECISIONS_LOG_COMMIT
 pub const SETTING_LOG_COMMITMENT_KEY_VERSION: &str =
     "PERMGUARD_DECISIONS_LOG_COMMITMENT_KEY_VERSION";
 
-/// Runtime setting keys for the decision-log store: where a control plane keeps what data planes
-/// ship it.
+/// Whether a control plane receives and serves the decision log of what data planes ship it.
 ///
-/// Off by default, like the producer half: a plane that receives nothing should not create a
-/// store, and a deployment that has not decided its retention should not be given one by accident.
+/// Off by default, like the producer half: a plane that receives nothing serves nothing.
 pub const SETTING_DECISION_STORE_ENABLED: &str = "PERMGUARD_DECISIONS_STORE_ENABLED";
-
-/// Where the segments live, under the working directory.
-pub const SETTING_DECISION_STORE_DIRECTORY: &str = "PERMGUARD_DECISIONS_STORE_DIRECTORY";
 
 /// Whether this control plane receives and serves an event store.
 ///
-/// Off by default, like the decision store: a plane that receives nothing should not create one,
-/// and a deployment that has not decided its retention should not be given one by accident.
+/// Off by default, like the decision log: a plane that receives nothing serves nothing.
 pub const SETTING_EVENT_STORE_ENABLED: &str = "PERMGUARD_EVENTS_STORE_ENABLED";
-
-/// Where the event store's segments live, under the working directory.
-pub const SETTING_EVENT_STORE_DIRECTORY: &str = "PERMGUARD_EVENTS_STORE_DIRECTORY";
-
-/// How long a tenant's events are kept before sealed segments are dropped.
-///
-/// A ceiling on the store rather than on any one policy: the *plane that decides* keeps what its
-/// own `max_window` requires, and this is how long the whole history stays available to read,
-/// export and verify.
-pub const SETTING_EVENT_STORE_RETENTION: &str = "PERMGUARD_EVENTS_STORE_RETENTION";
-
-/// How long records are kept before their segments leave.
-///
-/// This is the bound on how far behind a reader may fall, and it is stated rather than defaulted
-/// to forever: a decision log that never forgets is a data-protection liability, and one that
-/// forgets without saying so makes a consumer report a clean run it did not have.
-pub const SETTING_DECISION_STORE_RETENTION: &str = "PERMGUARD_DECISIONS_STORE_RETENTION";
 
 /// Runtime setting key for NOTP batch compression: `deflate` (default) or `none`.
 ///
@@ -1276,20 +1252,6 @@ const DEFAULT_LOG_SPOOL_DIRECTORY: &str = "data/decisions/spool";
 
 /// Where the temporal event journals live, under the volume.
 pub const DEFAULT_EVENTS_DIRECTORY: &str = "data/events";
-/// Where the control plane's event store lives, under the volume: beside the legacy event history,
-/// never inside it, so neither its archive nor `migrate finalize` takes it for the history's
-/// (BUG-0122, BUG-0124).
-pub const DEFAULT_EVENT_STORE_DIRECTORY: &str = "data/event-store";
-/// Where releases before kept the control plane's event store by default, inside
-/// [`DEFAULT_EVENTS_DIRECTORY`]: a store found there is moved to [`DEFAULT_EVENT_STORE_DIRECTORY`]
-/// at start when the configuration names the default.
-pub const LEGACY_EVENT_STORE_DIRECTORY: &str = "data/events/store";
-/// How long a control plane keeps a tenant's events before dropping sealed segments.
-///
-/// Thirty days: long enough that an investigation into something noticed a week later still has
-/// the evidence, and short enough that a deployment which never thought about it does not
-/// accumulate history for ever.
-pub const DEFAULT_EVENT_STORE_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// The bound on one ledger's event records, excluding the reserve.
 pub const DEFAULT_EVENTS_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// When a journal segment is closed and a new one started.
@@ -1397,11 +1359,6 @@ const DEFAULT_RESPONSE_SIGNING_VALIDITY: Duration = Duration::from_secs(300);
 const MAX_RESPONSE_SIGNING_VALIDITY: Duration = Duration::from_secs(3600);
 const DEFAULT_RESPONSE_SIGNING_CLOCK_SKEW: Duration = Duration::from_secs(30);
 const MAX_RESPONSE_SIGNING_CLOCK_SKEW: Duration = Duration::from_secs(300);
-
-/// Ninety days: long enough for the investigation that starts a quarter late, short enough that
-/// nobody keeps personal data indefinitely by not choosing.
-const DEFAULT_DECISION_STORE_DIRECTORY: &str = "data/decisions/store";
-const DEFAULT_DECISION_STORE_RETENTION: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
 /// The conventional local OTLP/gRPC collector endpoint.
 const DEFAULT_OTEL_ENDPOINT: &str = "http://127.0.0.1:4317";
@@ -1761,11 +1718,7 @@ pub struct Config {
     events_destination: Option<crate::decisions::EventDestination>,
     log_include: crate::decisions::IncludeSection,
     decision_store_enabled: bool,
-    decision_store_directory: String,
     event_store_enabled: bool,
-    event_store_directory: String,
-    event_store_retention: Duration,
-    decision_store_retention: Duration,
     decision_producer_keys: Vec<crate::decisions::DecisionProducerSource>,
     decision_accept: Option<crate::decisions::IncludeSection>,
     /// The published key sets of the producers this plane accepts *event* records from.
@@ -2013,11 +1966,7 @@ impl Default for Config {
             events_destination: None,
             log_include: crate::decisions::IncludeSection::default(),
             decision_store_enabled: false,
-            decision_store_directory: DEFAULT_DECISION_STORE_DIRECTORY.to_owned(),
             event_store_enabled: false,
-            event_store_directory: DEFAULT_EVENT_STORE_DIRECTORY.to_owned(),
-            event_store_retention: DEFAULT_EVENT_STORE_RETENTION,
-            decision_store_retention: DEFAULT_DECISION_STORE_RETENTION,
             decision_producer_keys: Vec::new(),
             decision_accept: None,
             event_producer_keys: Vec::new(),
@@ -4571,22 +4520,6 @@ produce: use `EdDSA` or `ES256`"
         self.event_store_enabled
     }
 
-    /// Where the event store keeps what it receives.
-    pub fn event_store_directory(&self) -> PathBuf {
-        self.working_dir().join(&self.event_store_directory)
-    }
-
-    /// Whether the control plane's event store is where it is by default, not where the
-    /// configuration put it.
-    pub fn event_store_directory_is_default(&self) -> bool {
-        self.event_store_directory == DEFAULT_EVENT_STORE_DIRECTORY
-    }
-
-    /// How long a tenant's events are kept before sealed segments are dropped.
-    pub fn event_store_retention(&self) -> Duration {
-        self.event_store_retention
-    }
-
     /// Where this plane keeps its event journals: `<volume>/data/events` unless told otherwise.
     pub fn events_directory(&self) -> PathBuf {
         self.working_dir().join(&self.events_directory)
@@ -4856,16 +4789,6 @@ produce: use `EdDSA` or `ES256`"
         self.decision_store_enabled
     }
 
-    /// Where it keeps them, under the working directory.
-    pub fn decision_store_directory(&self) -> &str {
-        &self.decision_store_directory
-    }
-
-    /// How long it keeps them.
-    pub fn decision_store_retention(&self) -> Duration {
-        self.decision_store_retention
-    }
-
     /// The published key sets of the producers this plane accepts records from, each bound to
     /// one exact producer identity.
     pub fn decision_producer_keys(&self) -> &[crate::decisions::DecisionProducerSource] {
@@ -5130,12 +5053,12 @@ produce: use `EdDSA` or `ES256`"
     ///
     /// ```text
     /// <volume>/data/mirrors/<zone>/<ledger>/  verified copies      (data plane)
-    /// <volume>/data/decisions/store/          the decision log     (control plane)
     /// <volume>/data/decisions/spool/          records not yet shipped (data plane)
     /// ```
     ///
-    /// The Control Plane's catalog and ledgers are not here: they are in its space,
-    /// `spaces/<plane_id>/data/tenants/<tenant>/zones/`, which the Host's registry names.
+    /// The Control Plane's catalog, ledgers and the indexes of what it received are not here:
+    /// they are in its space, `spaces/<plane_id>/data/tenants/<tenant>/zones/`, which the Host's
+    /// registry names.
     pub fn data_directory(&self) -> PathBuf {
         self.working_dir().join("data")
     }
@@ -5747,13 +5670,7 @@ produce: use `EdDSA` or `ES256`"
             SETTING_EVENTS_PULL_MAX_STALENESS => d(self.events_pull_max_staleness),
             SETTING_EXPERIMENTAL_DOGWOOD => b(self.experimental_dogwood()),
             SETTING_DECISION_STORE_ENABLED => b(self.decision_store_enabled),
-            SETTING_DECISION_STORE_DIRECTORY => Some(self.decision_store_directory.clone()),
-            SETTING_DECISION_STORE_RETENTION => d(self.decision_store_retention),
             SETTING_EVENT_STORE_ENABLED => b(self.event_store_enabled),
-            SETTING_EVENT_STORE_DIRECTORY => {
-                Some(self.event_store_directory().display().to_string())
-            }
-            SETTING_EVENT_STORE_RETENTION => d(self.event_store_retention),
             SETTING_KEYS_ENABLED => b(self.keys_enabled),
             SETTING_KEYS_DIRECTORY => Some(self.keys_directory().display().to_string()),
             SETTING_CONTROL_KEYS_ENABLED => b(self.control_signing_keys_enabled()),
@@ -6717,26 +6634,6 @@ produce: use `EdDSA` or `ES256`"
             self.event_store_enabled = parse_bool(value)
                 .with_context(|| format!("reading {SETTING_EVENT_STORE_ENABLED}"))?;
         }
-        if let Some(value) = settings.get(SETTING_EVENT_STORE_DIRECTORY) {
-            self.event_store_directory = value.trim().to_owned();
-            if self.event_store_directory.is_empty() {
-                anyhow::bail!(
-                    "reading {SETTING_EVENT_STORE_DIRECTORY}: the event store needs a directory of \
-                     its own"
-                );
-            }
-        }
-        if let Some(value) = settings.get(SETTING_EVENT_STORE_RETENTION) {
-            self.event_store_retention = parse_duration(value)
-                .with_context(|| format!("reading {SETTING_EVENT_STORE_RETENTION}"))?;
-            if self.event_store_retention.is_zero() {
-                anyhow::bail!(
-                    "reading {SETTING_EVENT_STORE_RETENTION}: a store that keeps nothing is not a \
-                     store, and a plane that received events and dropped them immediately would \
-                     acknowledge history it did not keep"
-                );
-            }
-        }
         if let Some(value) = settings.get(SETTING_EVENTS_ENABLED) {
             self.events_enabled =
                 parse_bool(value).with_context(|| format!("reading {SETTING_EVENTS_ENABLED}"))?;
@@ -7057,25 +6954,6 @@ produce: use `EdDSA` or `ES256`"
         if let Some(value) = settings.get(SETTING_DECISION_STORE_ENABLED) {
             self.decision_store_enabled = parse_bool(value)
                 .with_context(|| format!("reading {SETTING_DECISION_STORE_ENABLED}"))?;
-        }
-        if let Some(value) = settings.get(SETTING_DECISION_STORE_DIRECTORY) {
-            self.decision_store_directory = value.trim().to_owned();
-            if self.decision_store_directory.is_empty() {
-                anyhow::bail!(
-                    "reading {SETTING_DECISION_STORE_DIRECTORY}: the store needs a directory of \
-                     its own"
-                );
-            }
-        }
-        if let Some(value) = settings.get(SETTING_DECISION_STORE_RETENTION) {
-            self.decision_store_retention = parse_duration(value)
-                .with_context(|| format!("reading {SETTING_DECISION_STORE_RETENTION}"))?;
-            if self.decision_store_retention.is_zero() {
-                anyhow::bail!(
-                    "reading {SETTING_DECISION_STORE_RETENTION}: a record that is kept for no time \
-                     is a record that was never worth receiving"
-                );
-            }
         }
 
         if let Some(value) = settings.get(SETTING_AUTHZ_CACHE_PARTITIONS) {
@@ -7892,9 +7770,7 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_COPYRIGHT_YEAR,
     SETTING_DATA_KEYS_DIRECTORY,
     SETTING_DATA_KEYS_ENABLED,
-    SETTING_DECISION_STORE_DIRECTORY,
     SETTING_DECISION_STORE_ENABLED,
-    SETTING_DECISION_STORE_RETENTION,
     SETTING_DEVELOPMENT_MODE,
     SETTING_EVENTS_ALLOWED_LATENESS,
     SETTING_EVENTS_CLOCK_SKEW,
@@ -7915,9 +7791,7 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_EVENTS_WARM_BYTES,
     SETTING_EVENTS_WARM_PARTITION_BYTES,
     SETTING_EVENTS_WARM_ZONE_BYTES,
-    SETTING_EVENT_STORE_DIRECTORY,
     SETTING_EVENT_STORE_ENABLED,
-    SETTING_EVENT_STORE_RETENTION,
     SETTING_EXPERIMENTAL_DOGWOOD,
     SETTING_GC_ENABLED,
     SETTING_GC_GRACE,
@@ -8115,8 +7989,6 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_AUDIT_DIRECTORY,
     SETTING_SECRETS_DIRECTORY,
     SETTING_EVENTS_DIRECTORY,
-    SETTING_EVENT_STORE_DIRECTORY,
-    SETTING_DECISION_STORE_DIRECTORY,
     SETTING_LOG_SPOOL_DIRECTORY,
     SETTING_KEYS_DIRECTORY,
     SETTING_CONTROL_KEYS_DIRECTORY,

@@ -400,22 +400,14 @@ controlPlane:
   #     grace: "24h"         # how old an unreachable object must be before it may go
   #     max_removals: "10000" # objects one sweep removes at most; the next resumes where it stopped
 
-  # # Where the decisions this deployment's data planes answer are kept. Off by default: a control
-  # # plane that receives nothing should not create a store, and a deployment that has not decided
-  # # its retention should not be handed one by accident.
+  # # Whether this plane serves the decisions its data planes answer. Off by default: a control
+  # # plane that receives nothing serves nothing.
   # #
-  # # Records arrive signed and chained and are stored VERBATIM — the producer chain is taken over
-  # # the bytes the producer signed, so a store that re-serialised them would break every digest
-  # # after the first. They are indexed into a physical partition per (zone, ledger): a tenant reads
-  # # a directory that contains only its own records, because a bug in a filter leaks a neighbour's
-  # # data and a partition cannot.
+  # # Records arrive signed and chained over the Host's `decisions.ship` and are kept VERBATIM, once,
+  # # in the runs the Host received, filed by tenant: a read names positions in them and never
+  # # copies a record, and a tenant's read opens only that tenant's directory.
   # decisions:
   #   enabled: "true"
-  #   directory: "data/decisions/store"  # under the working directory; put it on a volume that survives
-  #   retention: "90d"           # how long records are kept. This is also the bound on how far
-  #                              # behind a reader may fall: past it, a consumer is told
-  #                              # `offset_expired` and where the remaining records begin, rather
-  #                              # than resuming from the wrong place and reporting a clean run.
   #   # Records arrive over the Host's `decisions.ship`, verified under the members' pinned rings:
   #   # no producer key file is read (`producer_keys` is retired and refused at start).
   #   # The ceiling on what a decision record may carry in clear to be kept here, whatever its

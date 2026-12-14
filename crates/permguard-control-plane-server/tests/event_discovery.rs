@@ -17,8 +17,7 @@ use std::path::PathBuf;
 use http::Request;
 use http_body_util::BodyExt as _;
 use permguard_core::config::{
-    SETTING_EVENT_STORE_DIRECTORY, SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD,
-    SETTING_WORKING_DIR,
+    SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD, SETTING_WORKING_DIR,
 };
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_std::audit::RecordingAuditSink;
@@ -79,7 +78,6 @@ fn receiving(tag: &str) -> Config {
         (SETTING_WORKING_DIR, &root.to_string_lossy()),
         (SETTING_EVENT_STORE_ENABLED, "true"),
         (SETTING_EXPERIMENTAL_DOGWOOD, "true"),
-        (SETTING_EVENT_STORE_DIRECTORY, "events"),
     ])
 }
 

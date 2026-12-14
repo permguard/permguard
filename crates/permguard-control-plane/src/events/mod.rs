@@ -11,39 +11,35 @@
 //! have been shipped and evicted. The whole history is here, across every producer that
 //! contributed to it, and that is the only place a question about the past has one answer.
 //!
-//! # Verbatim, always
+//! # One copy, by tenant
 //!
-//! Records and envelopes are stored exactly as the producer signed them. Never deserialized and
-//! re-serialized: a re-rendered record is a different byte string, and a different byte string has
-//! a different digest, and a digest that does not match is indistinguishable from tampering. The
-//! store parses records to *index* them and copies bytes to store them.
+//! The runs the Host's consumer received, under
+//! `spaces/<plane_id>/streams/<type>/<version>/consumer/tenants/<tenant>/`, are the only copy of
+//! the records, exactly as their producer signed them (`req1-iam-community.md`, Tenants on the
+//! volume). What this plane adds is an index that names positions in those runs, never a copy:
+//! `spaces/<plane_id>/data/tenants/<tenant>/zones/<zone>/events/`.
 //!
 //! # The files
 //!
 //! | File | Owns |
 //! | --- | --- |
-//! | [`store`] | the layout, the append, the tenant views and the event-type index |
-//! | [`ingest`] | verifying a signed batch and making it durable before acknowledging it |
+//! | [`index`] | the event-type index: each type's positions in the runs of a ledger |
 //! | [`read`] | the bounded, filtered read, over the shared stream-window contract |
-//! | [`retention`] | dropping sealed segments while keeping what proves the rest |
 //! | `http` / `grpc`, in `permguard-control-plane-server` | the two transports, over one facade and one validation path |
 //! | [`import`] | the `events.import` task: the required origins' history, served to a member's Host |
 //! | [`measure`] | what it counts about itself |
 //!
 //! # What is not here
 //!
-//! No private key material. The store archives the *public* keys a batch was signed under, so a
-//! record stays verifiable after its producer has rotated a dozen times; nothing it holds could
-//! sign anything.
+//! No key material: the consumer keeps the ring statements each run's batches were verified
+//! under, which a reader checks them against.
 
 pub mod configuration;
 pub mod facade;
 pub mod import;
-pub mod ingest;
+pub mod index;
 pub mod measure;
 pub mod read;
-pub mod retention;
-pub mod store;
 
-pub use ingest::{Accepted, Refused};
-pub use store::EventStore;
+pub use index::EventIndex;
+pub use read::Scope;

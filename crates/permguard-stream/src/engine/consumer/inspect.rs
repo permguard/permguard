@@ -266,6 +266,39 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
         })
     }
 
+    fn records_at(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<(u64, Vec<u8>)>, String> {
+        let mut wanted = seqs.to_vec();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let (Some(&low), Some(&high)) = (wanted.first(), wanted.last()) else {
+            return Ok(Vec::new());
+        };
+        let key = self.descriptor.key(resource, *producer).map_err(wrap)?;
+        // One hold and one read of the run, from the first position to the last: the records in
+        // between are passed over as bytes, never decoded.
+        let found = self
+            .with_held(&key, *run, false, |held| {
+                let from = low.max(held.oldest_retained).max(1);
+                let to = high.min(held.acked);
+                if from > to {
+                    return Ok(Vec::new());
+                }
+                held.records(from, to)
+            })
+            .map_err(wrap)?
+            .unwrap_or_default();
+        Ok(found
+            .into_iter()
+            .filter(|(seq, _)| wanted.binary_search(seq).is_ok())
+            .collect())
+    }
+
     fn batch(
         &self,
         resource: &Resource,

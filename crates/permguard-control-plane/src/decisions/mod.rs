@@ -1,46 +1,38 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The decision-log store, as specified in `docs/decision-logs.md`.
+//! The decision log, as specified in `docs/decision-logs.md`.
 //!
 //! ```text
-//! legacy producers ──► ingest ──► producer streams (verbatim, append-only)
-//! the Host's consumer of `data/decisions` ──► the tenant view, by concrete ids
-//!                              │
-//!                              ▼  read from an offset
+//! Data Planes ── decisions.ship ──► the Host's consumer: the runs it received, by tenant
+//!                                       │  read by position, never copied
+//!                                       ▼
 //!                        SIEM, data lake, an application, the CLI
 //! ```
 //!
-//! Since WP-6.3a the tenant view reads the Host's consumer alone, by the ledger's concrete ids;
-//! this store keeps the legacy producers' streams, read whole by `pdp` and `instance`.
+//! The runs the Host's consumer received, under
+//! `spaces/<plane_id>/streams/<type>/<version>/consumer/tenants/<tenant>/`, are the only copy of
+//! the records (`req1-iam-community.md`, Tenants on the volume): a read names positions in them,
+//! a run and a sequence, by the ledger's concrete ids, in its zone's tenant. A decision read
+//! declares no filter, so it walks a ledger's runs in order and keeps no index of its own.
 //!
 //! | Module | What it does |
 //! | --- | --- |
 //! | [`configuration`] | what this plane publishes about the decision log interface |
-//! | [`ingest`] | verifies a batch and answers with a contiguous durable sequence |
-//! | `http`, in `permguard-control-plane-server` | the shipping and reading routes |
+//! | `http`, in `permguard-control-plane-server` | the reading routes |
 //! | `grpc`, in `permguard-control-plane-server` | the same contract, over the other transport |
-//! | [`store`] | keeps the legacy producers' records verbatim, per producer stream |
-//! | [`offset`] | where a consumer stands, opaque and bound to its scope |
+//! | [`cursorkey`] | the secret read offsets are signed with |
 //! | [`read`] | serving a page of records, and the proofs that go with them |
-//! | [`retention`] | how long they are kept, and what leaving looks like |
-//! | [`measure`] | what the store reports about itself |
+//! | [`measure`] | what the reads report |
 //!
-//! **One writer, many readers.** The store keeps no per-consumer state, so any
-//! number of readers coexist and none can back-pressure a producer. Exporters
-//! — OTLP, object storage, a broker, a webhook — are *readers*, configured,
-//! never a branch in the write path.
+//! **One writer, many readers.** The consumer keeps no per-reader state, so any number of
+//! readers coexist and none can back-pressure a producer. Exporters — OTLP, object storage, a
+//! broker, a webhook — are *readers*, configured, never a branch in the write path.
 
 pub mod configuration;
 pub mod cursorkey;
 pub mod facade;
-pub mod ingest;
 pub mod measure;
-pub mod offset;
 pub mod read;
-pub mod retention;
-pub mod store;
 
-pub use ingest::{Accepted, Refused};
-pub use offset::{Offset, OffsetError};
-pub use store::{DecisionStore, Scope};
+pub use read::Scope;

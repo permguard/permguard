@@ -447,7 +447,7 @@ pub mod events {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
     use permguard_control_plane::decisions::cursorkey::CursorKeys;
-    use permguard_control_plane::events::store::EventStore;
+    use permguard_control_plane::events::EventIndex;
     use permguard_core::authz::Resource;
     use permguard_core::encoding::hex;
     use permguard_host::composition::{
@@ -656,14 +656,15 @@ pub mod events {
     }
 
     pub struct Fixture {
-        pub store: Arc<EventStore>,
+        /// The type index, in the Control Plane's data in its space.
+        pub index: Arc<EventIndex>,
         pub consumer: StreamConsumer,
         pub held: Arc<Held>,
         pub keys: CursorKeys,
     }
 
     impl Fixture {
-        /// Two producers holding runs of the ledger; no legacy record.
+        /// Two producers holding runs of the ledger.
         pub fn new(tag: &str) -> Self {
             let root = scratch(tag);
             let resource = Resource::ledger(
@@ -679,7 +680,7 @@ pub mod events {
                 ]),
             });
             Self {
-                store: Arc::new(EventStore::open(root.join("store")).expect("a store")),
+                index: Arc::new(EventIndex::new(root.join("data"))),
                 consumer: StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>),
                 held,
                 keys: CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key"),
@@ -687,12 +688,12 @@ pub mod events {
         }
     }
 
-    /// The facade a test serves its reads and signers from, over the fixture's store and consumer.
+    /// The facade a test serves its reads and signers from, over the fixture's consumer and index.
     pub fn facade(fixture: &Fixture) -> permguard_control_plane::events::facade::EventFacade {
         permguard_control_plane::events::facade::EventFacade {
             fences: None,
             members: None,
-            store: Some(Arc::clone(&fixture.store)),
+            index: Some(Arc::clone(&fixture.index)),
             host: Some(fixture.consumer.clone()),
             cursor_key: fixture.keys.clone(),
             catalog: None,

@@ -49,20 +49,8 @@
       "reason": "the file implementation of `decisions::cursorkey::CursorRoots`"
     },
     {
-      "path": "crates/permguard-control-plane/src/decisions/retention.rs",
-      "reason": "the sweep of that decision store's old segments"
-    },
-    {
-      "path": "crates/permguard-control-plane/src/decisions/store.rs",
-      "reason": "the decision store a release before the Host's consumer wrote on a volume: read, and swept, never written; no other backend has one"
-    },
-    {
-      "path": "crates/permguard-control-plane/src/events/retention.rs",
-      "reason": "the sweep of that event store's old segments"
-    },
-    {
-      "path": "crates/permguard-control-plane/src/events/store.rs",
-      "reason": "the event store a release before the Host's consumer wrote on a volume: read, and swept, never written; no other backend has one"
+      "path": "crates/permguard-control-plane/src/events/index.rs",
+      "reason": "the event-type index on a volume: positions in the consumer's runs, under `data/tenants/<tenant>/zones/<zone>/events/`; the shared backend keeps none"
     },
     {
       "path": "crates/permguard-control-plane/src/fences/files.rs",
@@ -70,7 +58,7 @@
     },
     {
       "path": "crates/permguard-control-plane/src/plane.rs",
-      "reason": "the Control Plane's composition: makes its file stores below the configured directories and declares its tree to deep verification"
+      "reason": "the Control Plane's composition: makes its file stores in its space and declares its tree to deep verification"
     },
     {
       "path": "crates/permguard-control-plane/src/store/files.rs",

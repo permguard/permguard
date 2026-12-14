@@ -26,7 +26,7 @@ use serde_json::Value;
 use tonic::{Request, Response, Status};
 
 use super::http::DecisionFacade;
-use super::store::Scope;
+use super::read::Scope;
 use super::{measure, read};
 use crate::v1::decision_log_server::DecisionLog;
 use crate::v1::{

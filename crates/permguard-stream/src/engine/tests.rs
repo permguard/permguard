@@ -5281,6 +5281,19 @@ fn the_consumer_answers_its_runs_records_and_batches() {
         .expect("records");
     assert_eq!(page.records, vec![(2, b"r1".to_vec()), (3, b"r2".to_vec())]);
     assert_eq!(page.low_watermark, None);
+    // By position, as an index names them: each held sequence once, in order, and none past what
+    // the run acknowledged.
+    assert_eq!(
+        consumer
+            .records_at(
+                &ledger(1),
+                &host.identity.host_id(),
+                &first_run,
+                &[3, 1, 3, 9]
+            )
+            .expect("records"),
+        vec![(1, b"r0".to_vec()), (3, b"r2".to_vec())]
+    );
     let batch = consumer
         .batch(&ledger(1), &host.identity.host_id(), &second_run, 2)
         .expect("read")
@@ -10654,5 +10667,48 @@ fn arch_010_a_consumer_files_by_tenant_and_no_directory_is_a_profile() {
             .consumer_component()
             .starts_with("tenants/0198f2aa-0000-7000-8000-000000000099/"),
         "another tenant's runs never share a directory"
+    );
+}
+
+/// SEC-023 (Tenants on the volume, At rest, by directory): the runs of one resource are read from
+/// its directory alone: another tenant's directory beside it, unreadable, is never opened.
+#[cfg(unix)]
+#[test]
+fn sec_023_a_resources_runs_are_read_from_its_own_directory_alone() {
+    use permguard_host::composition::StreamConsumerReads as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let host = Host::new("runs-own-directory");
+    let consumer = consumer_on(&host);
+    let (producer, run) = streaming(&host, 2);
+    let shipping = subscribed("decisions", true, 1);
+    assert!(
+        pump(
+            &producer,
+            &consumer,
+            &host,
+            &shipping,
+            vec![pin_of(&host)],
+            1
+        )
+        .iter()
+        .all(|outcome| *outcome == Outcome::Ok)
+    );
+    let tenants = consumer_run_dir(&host, &host, &run)
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "tenants"))
+        .expect("the consumer files by tenant")
+        .to_path_buf();
+    let other = tenants.join("0198f2aa-0000-7000-8000-000000000009");
+    std::fs::create_dir_all(other.join("a-resource")).expect("another tenant's runs");
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o000)).expect("locked");
+    let runs = consumer.runs(&ledger(1));
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).expect("unlocked");
+    assert_eq!(
+        runs.expect("read without the other tenant's directory")
+            .iter()
+            .map(|held| (held.run, held.acked))
+            .collect::<Vec<_>>(),
+        vec![(run, 2)]
     );
 }

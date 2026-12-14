@@ -1,40 +1,10 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What the event store counts about itself.
-//!
-//! Two questions, and the numbers that answer them: *is it accepting* — batches and records by
-//! outcome, and how long ingest takes; *is it serving* — reads by scope and outcome, and how much
-//! work a filtered read did that a consumer did not see.
+//! What the event reads count about themselves: reads by scope and outcome, and how much work a
+//! filtered read did that a consumer did not see.
 
-use permguard_core::metrics::{Metric, SECONDS};
-
-/// Batches offered, by outcome: `accepted`, `replayed`, `out_of_order`, `refused`.
-pub const BATCHES: Metric = Metric::counter(
-    "permguard_events_batches_total",
-    "Event batches offered to the store, by outcome.",
-);
-
-/// Records made durable, by zone and ledger.
-pub const RECORDS: Metric = Metric::counter(
-    "permguard_events_records_total",
-    "Event records made durable.",
-);
-
-/// Streams closed because two different records claimed one sequence.
-///
-/// Never zero for long without a reason: a fork is a bug or an attack, and both are worth paging.
-pub const FORKS: Metric = Metric::counter(
-    "permguard_events_forks_total",
-    "Producer streams closed permanently because two records claimed one sequence.",
-);
-
-/// How long accepting one batch took, verification and flush included.
-pub const INGEST_SECONDS: Metric = Metric::histogram(
-    "permguard_events_ingest_seconds",
-    "How long accepting one event batch took.",
-    SECONDS,
-);
+use permguard_core::metrics::Metric;
 
 /// Reads answered, by scope and outcome: `ok`, `expired`, `refused`, `denied` (WP-6.3c).
 pub const READS: Metric = Metric::counter(

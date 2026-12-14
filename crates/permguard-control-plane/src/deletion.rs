@@ -12,7 +12,7 @@
 //! |                                          | every participant replica is cleaned or excluded   |
 //! |                                          | the tenant holds no zone (read under the zones' lock) and no hold |
 //! | leaves the tenant's tombstone            | a security mutation: the fence's last generation and every participant's record |
-//! | then removes the tenant's data           | its deleted zones' ledgers, the runs it received, then every `tenants/<tenant>/` of its space, under `data/` and `secrets/`, whole; on the shared backend what its deleted zones held |
+//! | then removes the tenant's data           | its deleted zones' ledgers, the runs it received, then every `tenants/<tenant>/` of its space, under `data/` and `secrets/`, whole, the event indexes over those runs with it; on the shared backend what its deleted zones held |
 //!
 //! The fixed tenants, `administration` and `application`, are never deleted (`invalid_argument`).
 //! The tombstone refuses every zone created under the tenant from then (`tenant_deleted`), and
@@ -499,6 +499,12 @@ mod tests {
                 .join("objects"),
         )
         .expect("what the ledger held");
+        // The event index of what its Data Planes shipped, positions in the runs received.
+        let index = zone_directory
+            .join(crate::events::index::DIRECTORY)
+            .join(&ledger.id);
+        std::fs::create_dir_all(&index).expect("the zone's event index");
+        std::fs::write(index.join("01-02.idx"), b"[1,\"login\"]\n").expect("a run's positions");
         assert!(zone_directory.is_dir());
         assert!(
             catalog
@@ -522,6 +528,7 @@ mod tests {
         // `data/tenants/<tenant>/` is gone whole, its zones' tombstones with it; the tenant's
         // tombstone stays, at the catalog's root.
         assert!(!directory.exists(), "{} is removed", directory.display());
+        assert!(!index.exists(), "the event index goes with its tenant");
         assert!(
             catalog
                 .zone_tombstone(tenant, &zone.id)

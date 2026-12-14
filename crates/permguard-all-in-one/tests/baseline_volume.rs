@@ -175,8 +175,8 @@ runtime: {{ planes: [platform, control, data] }}
   public:
     http: {{ enabled: true, addr: 127.0.0.1:{control} }}
     grpc: {{ enabled: true, addr: 127.0.0.1:{control} }}
-  decisions: {{ enabled: \"true\", directory: data/decisions/store, retention: 7d }}
-  events: {{ enabled: \"true\", directory: data/events/store, retention: 90d }}
+  decisions: {{ enabled: \"true\" }}
+  events: {{ enabled: \"true\" }}
 dataPlane:
   public:
     http: {{ enabled: true, addr: 127.0.0.1:{data} }}

@@ -7,25 +7,25 @@
 use std::sync::Arc;
 
 use permguard_core::metrics::labels;
-use permguard_core::{ApiError, Disclosure, ErrorClass, Jwk, Metrics};
+use permguard_core::{ApiError, Disclosure, ErrorClass, Metrics};
 use permguard_stream::Window;
 
+use super::index::EventIndex;
 use super::measure;
-use super::read::{self, Filters};
-use super::store::{EventStore, Scope};
+use super::read::{self, Filters, Scope};
 
 /// Everything a request means, shared by both transports.
 #[derive(Clone)]
 pub struct EventFacade {
-    /// Where events are kept.
-    /// The legacy store; `None` on a backend with no volume, which keeps none (decision X125).
-    pub store: Option<Arc<EventStore>>,
-    /// The Host's consumer of the event stream, which the public reads answer from beside the
-    /// store (WP-6.2b); `None` when no engine consumes it.
+    /// The Host's consumer of the event stream: the runs it received, the only copy of their
+    /// records, which the public reads answer from (WP-6.2b); `None` when no engine consumes it.
     pub host: Option<permguard_host::composition::StreamConsumer>,
+    /// The event-type index over those runs, on a volume; `None` where none is kept.
+    pub index: Option<Arc<EventIndex>>,
     /// The secret read offsets are signed with.
     pub cursor_key: crate::decisions::cursorkey::CursorKeys,
-    /// The catalog, for turning the scope a reader named into the one records are keyed by.
+    /// The catalog, for turning the scope a reader named into the one records are keyed by, and
+    /// naming the tenant a zone's records are filed under.
     ///
     /// Optional because the contract makes it optional: a build that composes no catalog has no
     /// names to resolve, and a reader there addresses records by identity or not at all.
@@ -75,8 +75,8 @@ impl EventFacade {
             {
                 evidence::unknown(&self.authorization, actor).map_err(Gated::Denied)?;
                 return Err(Gated::Refused(read::ReadError::Unknown(format!(
-                    "`{zone}/{ledger}` is not a ledger this store holds: ids neither the catalog, \
-                     the event store nor the Host's stream holds"
+                    "`{zone}/{ledger}` is not a ledger this store holds: ids neither the catalog \
+                     nor the Host's stream holds"
                 ))));
             }
             Ok(scope) => scope,
@@ -107,34 +107,14 @@ impl EventFacade {
         );
     }
 
-    /// Where its reads find their events: the store, and the Host's consumer (WP-6.2b).
+    /// Where its reads find their events: the Host's consumer (WP-6.2b), the catalog that names
+    /// a zone's tenant, and the type index.
     pub fn sources(&self) -> read::Sources<'_> {
         read::Sources {
-            store: self.store.as_deref(),
             host: self.host.as_ref(),
+            catalog: self.catalog.as_ref(),
+            index: self.index.as_deref(),
         }
-    }
-
-    /// Every key that may verify evidence this store already holds.
-    ///
-    /// The published sets plus the archive. Read-only by construction: nothing that reaches this
-    /// admits a record, it only re-checks records admitted earlier under keys that were current
-    /// then.
-    pub fn verification_keys(&self) -> Result<Vec<Jwk>, String> {
-        let mut keys: Vec<Jwk> = Vec::new();
-        let archived = match &self.store {
-            Some(store) => store.archived_keys().map_err(|error| error.to_string())?,
-            None => Vec::new(),
-        };
-        for key in archived {
-            // A key id is scoped to its producer. Two producers may legitimately publish
-            // different material under the same label, and a verifier must try both.
-            if !keys.iter().any(|held| held == &key) {
-                keys.push(key);
-            }
-        }
-
-        Ok(keys)
     }
 
     /// The event types this store accepts.
@@ -146,15 +126,14 @@ impl EventFacade {
         permguard_languages::event::EVENT_TYPES.to_vec()
     }
 
-    /// Accepts one batch.
     /// Which key signed which stretch of each producer stream of one ledger — the answer both
     /// transports serve, so REST and gRPC cannot drift apart about who signed what.
     ///
     /// `until_seq` of zero means "from `from_seq` onward"; both zero means the whole history.
     /// The filters narrow to one producer class, producer or incarnation; the answer is one
-    /// bounded page of [`SIGNERS_STREAM_CEILING`] streams, walked and cut at the directory —
-    /// never collected whole and trimmed — and a truncated page carries `next`, the cursor the
-    /// following ask passes back as `after`.
+    /// bounded page of [`SIGNERS_STREAM_CEILING`] runs, in their `(class, producer, instance)`
+    /// order, and a truncated page carries `next`, the cursor the following ask passes back as
+    /// `after`.
     ///
     /// Open by ids, which name no ledger to whoever does not hold them already. Asked by a name,
     /// it is gated as the reads are, before the name is looked up: a caller who may not read the
@@ -213,71 +192,11 @@ impl EventFacade {
         };
         let until = if until_seq == 0 { u64::MAX } else { until_seq };
 
-        // The legacy producer streams, where a legacy store is kept (decision X125).
         let mut truncated = false;
         let mut answered = Vec::new();
-        if let Some(store) = &self.store {
-            let page = store
-                .producer_streams_page(
-                    &zone,
-                    &ledger,
-                    ask.producer_class.as_deref(),
-                    ask.producer.as_deref(),
-                    ask.instance.as_deref(),
-                    ask.after
-                        .as_ref()
-                        .map(permguard_stream::StreamPosition::as_tuple),
-                    SIGNERS_STREAM_CEILING,
-                )
-                .map_err(|error| {
-                    ApiError::new(
-                        ErrorClass::Unavailable,
-                        permguard_core::codes::stream::STORE_UNAVAILABLE,
-                        error.to_string(),
-                    )
-                })?;
-            truncated = page.truncated;
-            for stream in page.streams {
-                let state = store.stream_state(&stream).map_err(|error| {
-                    ApiError::new(
-                        ErrorClass::Unavailable,
-                        permguard_core::codes::stream::STORE_UNAVAILABLE,
-                        error.to_string(),
-                    )
-                })?;
-                let signers = store.signers(&stream).map_err(|error| {
-                    ApiError::new(
-                        ErrorClass::Unavailable,
-                        permguard_core::codes::stream::STORE_UNAVAILABLE,
-                        error.to_string(),
-                    )
-                })?;
 
-                let spans = signers.covering(from_seq, until);
-                if spans.len() > permguard_stream::MAX_SIGNER_SPANS {
-                    return Err(Gated::Refused(ApiError::new(
-                        ErrorClass::Validation,
-                        permguard_core::codes::stream::SIGNER_RANGE_TOO_WIDE,
-                        format!(
-                            "this range crosses more than {} signing-key spans; narrow `from_seq` and \
-                             `until_seq`",
-                            permguard_stream::MAX_SIGNER_SPANS
-                        ),
-                    )));
-                }
-                answered.push(StreamSignersView {
-                    producer_class: stream.producer.class,
-                    producer: stream.producer.id,
-                    instance: stream.producer.instance,
-                    acked: state.acked,
-                    spans: spans.to_vec(),
-                });
-            }
-        }
-
-        // The Host consumer's runs of the ledger beside the legacy streams (WP-6.2b), in the same
-        // `(class, producer, instance)` order: past `after`, and no further than the last legacy
-        // stream of a truncated page, so the next page skips none of the streams in between.
+        // The Host consumer's runs of the ledger (WP-6.2b), in `(class, producer, instance)`
+        // order, past `after`.
         if let Some(host) = &self.host {
             let tuple = |view: &StreamSignersView| {
                 (
@@ -290,7 +209,6 @@ impl EventFacade {
                 .after
                 .as_ref()
                 .map(|after| permguard_stream::StreamPosition::clone(after).into_tuple());
-            let reached = truncated.then(|| answered.last().map(tuple)).flatten();
             let unavailable = |error: String| {
                 ApiError::new(
                     ErrorClass::Unavailable,
@@ -298,12 +216,9 @@ impl EventFacade {
                     error,
                 )
             };
-            let resource = permguard_core::authz::Resource::ledger(
-                "data",
-                permguard_core::identifier::Tenant::Application,
-                &zone,
-                &ledger,
-            );
+            let resource =
+                crate::decisions::read::ledger_resource(self.catalog.as_ref(), &zone, &ledger)
+                    .map_err(|error| Gated::Refused(unavailable(error.to_string())))?;
             for run in host.signers(&resource).map_err(unavailable)? {
                 let view = StreamSignersView {
                     producer_class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
@@ -319,9 +234,6 @@ impl EventFacade {
                     || !asked(&ask.producer, &view.producer)
                     || !asked(&ask.instance, &view.instance)
                     || after.as_ref().is_some_and(|after| tuple(&view) <= *after)
-                    || reached
-                        .as_ref()
-                        .is_some_and(|reached| tuple(&view) > *reached)
                 {
                     continue;
                 }

@@ -233,10 +233,12 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
             .update_ref(applying, "main", None, &digest)
             .expect("created");
     });
-    let decisions =
-        FileCursorRoots::new(config.working_dir().join(config.decision_store_directory()))
-            .roots()
-            .expect("minted");
+    let decisions = FileCursorRoots::new(permguard_control_plane::plane::cursor_directory(
+        &zones,
+        permguard_control_plane::plane::DECISIONS_API,
+    ))
+    .roots()
+    .expect("minted");
 
     // The Authority Plane's state, in its space of the Host's registry.
     let authority =

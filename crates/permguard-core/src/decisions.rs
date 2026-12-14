@@ -51,13 +51,7 @@ use crate::config::{
     SETTING_LOG_SPOOL_DIRECTORY, SETTING_MAX_BLOCKING, SETTING_RESPONSE_SIGNING_CLOCK_SKEW,
     SETTING_RESPONSE_SIGNING_ENABLED, SETTING_RESPONSE_SIGNING_VALIDITY,
 };
-use crate::config::{
-    SETTING_DECISION_STORE_DIRECTORY, SETTING_DECISION_STORE_ENABLED,
-    SETTING_DECISION_STORE_RETENTION,
-};
-use crate::config::{
-    SETTING_EVENT_STORE_DIRECTORY, SETTING_EVENT_STORE_ENABLED, SETTING_EVENT_STORE_RETENTION,
-};
+use crate::config::{SETTING_DECISION_STORE_ENABLED, SETTING_EVENT_STORE_ENABLED};
 use crate::config::{
     SETTING_EVENTS_ALLOWED_LATENESS, SETTING_EVENTS_CLOCK_SKEW, SETTING_EVENTS_DIRECTORY,
     SETTING_EVENTS_ENABLED, SETTING_EVENTS_MAX_BYTES, SETTING_EVENTS_MAX_RECORD_BYTES,
@@ -327,12 +321,6 @@ pub struct DecisionStoreSection {
     /// Whether this plane receives decision records at all.
     #[serde(default)]
     enabled: Option<String>,
-    /// Where they are kept, under the working directory.
-    #[serde(default)]
-    directory: Option<String>,
-    /// How long they are kept before segments leave.
-    #[serde(default)]
-    retention: Option<String>,
     /// The published key sets of the producers this plane accepts records from.
     ///
     /// A batch is signed by the **data plane** that decided, not by this one,
@@ -374,14 +362,10 @@ pub struct DecisionProducerSource {
 impl DecisionStoreSection {
     /// The block, as pairs for the configuration-file layer.
     pub fn settings(&self) -> Vec<(String, String)> {
-        [
-            (SETTING_DECISION_STORE_ENABLED, self.enabled.as_ref()),
-            (SETTING_DECISION_STORE_DIRECTORY, self.directory.as_ref()),
-            (SETTING_DECISION_STORE_RETENTION, self.retention.as_ref()),
-        ]
-        .into_iter()
-        .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone())))
-        .collect()
+        [(SETTING_DECISION_STORE_ENABLED, self.enabled.as_ref())]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone())))
+            .collect()
     }
 
     /// The producers' key sets, as declared: each a JWKS path bound to one producer.
@@ -516,12 +500,6 @@ pub struct EventStoreSection {
     /// Whether this plane receives event records at all.
     #[serde(default)]
     enabled: Option<String>,
-    /// Where they are kept, under the working directory.
-    #[serde(default)]
-    directory: Option<String>,
-    /// How long they are kept before sealed segments leave.
-    #[serde(default)]
-    retention: Option<String>,
     /// The published key sets of the producers this plane accepts records from.
     ///
     /// A batch is signed by the **data plane** that recorded, not by this one, so this plane
@@ -545,14 +523,10 @@ pub struct EventProducerSource {
 impl EventStoreSection {
     /// The block, as pairs for the configuration-file layer.
     pub fn settings(&self) -> Vec<(String, String)> {
-        [
-            (SETTING_EVENT_STORE_ENABLED, self.enabled.as_ref()),
-            (SETTING_EVENT_STORE_DIRECTORY, self.directory.as_ref()),
-            (SETTING_EVENT_STORE_RETENTION, self.retention.as_ref()),
-        ]
-        .into_iter()
-        .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone())))
-        .collect()
+        [(SETTING_EVENT_STORE_ENABLED, self.enabled.as_ref())]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone())))
+            .collect()
     }
 
     /// The producers' published key sets, by path.

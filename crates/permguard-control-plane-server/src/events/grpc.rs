@@ -17,8 +17,8 @@ use tonic::{Request, Response, Status};
 use permguard_core::{ApiError, Disclosure, ErrorClass};
 
 use super::http::EventFacade;
+use super::read::Scope;
 use super::read::{self, Filters};
-use super::store::Scope;
 use crate::v1::event_log_server::EventLog;
 use crate::v1::{
     EventCoverage, EventEndpoints, EventOffsets, GetEventConfigurationRequest,

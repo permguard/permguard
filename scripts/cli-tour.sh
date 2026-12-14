@@ -73,7 +73,7 @@ controlPlane:
   public:
     http: { enabled: true, addr: 0.0.0.0:6443 }
     grpc: { enabled: true, addr: 0.0.0.0:6443 }
-  decisions: { enabled: "true", directory: data/decisions/store, retention: "7d" }
+  decisions: { enabled: "true" }
 dataPlane:
   public:
     http: { enabled: true, addr: 0.0.0.0:7443 }

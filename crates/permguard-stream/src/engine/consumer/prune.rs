@@ -84,7 +84,8 @@ impl<C: RecordCodec> Consumer<C> {
         self.runs_under(None)
     }
 
-    /// The runs this consumer holds of `resource`, reading its directory alone (WP-6.1b).
+    /// The runs this consumer holds of `resource`, reading its directory alone, never another
+    /// resource's or another tenant's (WP-6.1b; Tenants on the volume, At rest, by directory).
     pub(super) fn runs_of(
         &self,
         resource: &Resource,
@@ -93,16 +94,18 @@ impl<C: RecordCodec> Consumer<C> {
         self.runs_under(Some((&component, resource)))
     }
 
-    /// The runs held, of one resource when `only` names it with its directory.
+    /// The runs held, of one resource when `only` names it with its directory: then only that
+    /// directory is opened.
     fn runs_under(
         &self,
         only: Option<(&str, &Resource)>,
     ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
+        let components = match only {
+            Some((component, _)) => vec![component.to_owned()],
+            None => self.runs.components()?,
+        };
         let mut found = Vec::new();
-        for component in self.runs.components()? {
-            if only.is_some_and(|(only, _)| only != component) {
-                continue;
-            }
+        for component in components {
             for producer in self.runs.producers(&component)? {
                 let Some(producer_id) = unhex16(&producer) else {
                     continue;

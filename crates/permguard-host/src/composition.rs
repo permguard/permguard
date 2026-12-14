@@ -3305,6 +3305,29 @@ pub trait StreamConsumerReads: Send + Sync {
         limit: usize,
     ) -> Result<ConsumedPage, String>;
 
+    /// The records at `seqs` of `producer`'s run `run` over `resource`, by sequence: what an
+    /// index naming positions in the run reads (`req1-iam-community.md`, Tenants on the volume).
+    /// A sequence the run does not hold, below its retained prefix or past what it acknowledged,
+    /// has none. By default, [`Self::records`] of each sequence, `seqs` taken in ascending order.
+    fn records_at(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<(u64, Vec<u8>)>, String> {
+        let mut found = Vec::new();
+        for seq in seqs {
+            found.extend(
+                self.records(resource, producer, run, *seq, 1)?
+                    .records
+                    .into_iter()
+                    .filter(|(held, _)| held == seq),
+            );
+        }
+        Ok(found)
+    }
+
     /// The batch file, as admitted, covering `seq` of `producer`'s run `run` over `resource`.
     fn batch(
         &self,
@@ -3507,6 +3530,17 @@ impl StreamConsumer {
         limit: usize,
     ) -> Result<ConsumedPage, String> {
         self.reads.records(resource, producer, run, from, limit)
+    }
+
+    /// [`StreamConsumerReads::records_at`].
+    pub fn records_at(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<(u64, Vec<u8>)>, String> {
+        self.reads.records_at(resource, producer, run, seqs)
     }
 
     pub fn batch(

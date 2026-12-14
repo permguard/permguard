@@ -15,13 +15,13 @@
 //! | the scope is unknown  | a grant covering the whole plane         | the same denial as a foreign   |
 //! |                       |                                          | ledger; `not_found` otherwise  |
 //! | the scope is resolved | the ledger exactly, or the whole plane   | `403`                          |
-//! |                       | for a legacy stream mixing tenants       |                                |
+//! |                       | for a run the consumer does not hold     |                                |
 //!
-//! The discovery documents and the legacy ingest are not evidence reads and stay as they are. The
+//! The discovery documents are not evidence reads and stay as they are. The
 //! signers stay open by ids, which name no ledger to whoever does not hold them already; asked by
 //! a name, they go through this gate, so a name is never looked up for a caller who may not learn
-//! whether it exists (BUG-0149). A tenant named by ids nothing ever held, in the catalog, the
-//! store or the Host's consumer, is unknown, not an empty page (BUG-0150).
+//! whether it exists (BUG-0149). A tenant named by ids nothing ever held, in the catalog or the
+//! Host's consumer, is unknown, not an empty page (BUG-0150).
 
 use permguard_core::AccessDenial;
 use permguard_core::authz::{Actor, Resource, operations};
@@ -61,12 +61,38 @@ pub fn unknown(authorization: &Authorization, actor: &Actor) -> Result<(), Acces
     authorization.not_found_or_forbidden(actor, operations::EVIDENCE_READ, &plane())
 }
 
-/// Authorizes a read of the ledger `zone_id`/`ledger_id`, exactly, under its zone's tenant, and as
-/// that tenant's fence serves the read. A zone the catalog no longer holds, whose evidence stays
-/// readable by its ids, is read under the tenant its evidence is kept under: the runs it received
-/// are keyed by `application` until they are filed by tenant (WP-40). Only a zone the catalog
-/// answers it does not hold is: a catalog that fails to answer refuses the read, never reads it
-/// under another tenant. Without a catalog composed there are no fences either.
+/// The tenant the zone `zone_id` is of, which its evidence is filed under: the zone's, while the
+/// catalog holds it; the tenant its tombstone names, once it is deleted, so its evidence stays
+/// readable by its ids; `application` when no catalog is composed or neither names one, as a zone
+/// created under no tenant is (`req1-iam-community.md`, Tenants). A catalog that fails to answer
+/// is an error, never read as another tenant.
+pub(crate) fn zone_tenant(
+    catalog: Option<&dyn permguard_core::catalog::Catalog>,
+    zone_id: &str,
+) -> Result<permguard_core::identifier::Tenant, permguard_core::catalog::CatalogError> {
+    use permguard_core::catalog::{CatalogError, Selector};
+    use permguard_core::identifier::Tenant;
+
+    let Some(catalog) = catalog else {
+        return Ok(Tenant::Application);
+    };
+    match crate::catalog::gate::zone_in_its_tenant(catalog, &Selector::Id(zone_id.to_owned())) {
+        Ok(zone) => return Ok(zone.tenant),
+        Err(CatalogError::NotFound { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    for tenant in catalog.tenants()? {
+        if catalog.zone_tombstone(tenant, zone_id)?.is_some() {
+            return Ok(tenant);
+        }
+    }
+    Ok(Tenant::Application)
+}
+
+/// Authorizes a read of the ledger `zone_id`/`ledger_id`, exactly, under its zone's tenant
+/// ([`zone_tenant`]), and as that tenant's fence serves the read. A catalog that fails to answer
+/// refuses the read, never reads it under another tenant. Without a catalog composed there are no
+/// fences either.
 pub(crate) fn on_ledger(
     authorization: &Authorization,
     catalog: Option<&dyn permguard_core::catalog::Catalog>,
@@ -75,31 +101,20 @@ pub(crate) fn on_ledger(
     zone_id: &str,
     ledger_id: &str,
 ) -> Result<(), AccessDenial> {
-    use permguard_core::catalog::CatalogError;
-    use permguard_core::identifier::Tenant;
-    let tenant = match catalog.map(|catalog| {
-        crate::catalog::gate::zone_in_its_tenant(
-            catalog,
-            &permguard_core::catalog::Selector::Id(zone_id.to_owned()),
-        )
-    }) {
-        Some(Ok(zone)) => zone.tenant,
-        None | Some(Err(CatalogError::NotFound { .. })) => Tenant::Application,
-        Some(Err(error)) => {
-            tracing::warn!(
-                event.name = "evidence.zone_unread",
-                component = "control-plane",
-                error = %error,
-                "the catalog did not answer which tenant a zone is of: the evidence read is refused"
-            );
-            return Err(AccessDenial::Unavailable {
-                code: permguard_core::codes::common::UNAVAILABLE,
-                message: "the catalog did not answer which tenant the zone is of: the read is \
-                          refused rather than made under another tenant"
-                    .to_owned(),
-            });
+    let tenant = zone_tenant(catalog, zone_id).map_err(|error| {
+        tracing::warn!(
+            event.name = "evidence.zone_unread",
+            component = "control-plane",
+            error = %error,
+            "the catalog did not answer which tenant a zone is of: the evidence read is refused"
+        );
+        AccessDenial::Unavailable {
+            code: permguard_core::codes::common::UNAVAILABLE,
+            message: "the catalog did not answer which tenant the zone is of: the read is \
+                      refused rather than made under another tenant"
+                .to_owned(),
         }
-    };
+    })?;
     authorization.authorize(
         actor,
         operations::EVIDENCE_READ,
@@ -116,9 +131,9 @@ pub(crate) fn on_ledger(
     }
 }
 
-/// Authorizes a read only a grant covering the whole plane may make: a legacy decision stream,
-/// which mixes every tenant's records. A grant on the plane's own node alone is not one (after
-/// the review).
+/// Authorizes a read only a grant covering the whole plane may make: a decision stream that names
+/// no run the Host's consumer holds, and so no ledger, is `not_found` to such a caller alone. A
+/// grant on the plane's own node alone is not one (after the review).
 pub(crate) fn on_plane(authorization: &Authorization, actor: &Actor) -> Result<(), AccessDenial> {
     authorization.not_found_or_forbidden(actor, operations::EVIDENCE_READ, &plane())
 }

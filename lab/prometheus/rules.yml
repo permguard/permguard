@@ -155,20 +155,6 @@ groups:
         annotations:
           summary: "The control plane rejected a decision-log batch"
 
-      - alert: PermguardDecisionStoreRefusingBatches
-        expr: increase(permguard_decisions_refusals_total[5m]) > 0
-        labels:
-          severity: warning
-        annotations:
-          summary: "The decision store refused one or more batches"
-
-      - alert: PermguardDecisionStreamClosed
-        expr: increase(permguard_decisions_streams_closed_total[1h]) > 0
-        labels:
-          severity: critical
-        annotations:
-          summary: "A decision stream was permanently closed"
-
   - name: permguard-tls
     rules:
       # A timestamp rather than "days remaining", so the subtraction happens here and is true

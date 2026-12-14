@@ -415,16 +415,11 @@ fn control_plane(
     imported.carried("archives", archived);
 
     let mut roots = 0;
-    for (store, directory) in [
-        (
-            permguard_control_plane::plane::DECISIONS_API,
-            config.working_dir().join(config.decision_store_directory()),
-        ),
-        (
-            permguard_control_plane::plane::EVENTS_API,
-            config.event_store_directory(),
-        ),
+    for store in [
+        permguard_control_plane::plane::DECISIONS_API,
+        permguard_control_plane::plane::EVENTS_API,
     ] {
+        let directory = permguard_control_plane::plane::cursor_directory(&zones_root, store);
         if let Some(held) =
             permguard_control_plane::decisions::cursorkey::files::FileCursorRoots::new(&directory)
                 .export()?

@@ -1,7 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! WP-6.2b: the public event reads over the legacy store and the Host's consumer.
+//! WP-6.2b: the public event reads over the Host's consumer, and the type index naming positions
+//! in its runs.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -10,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use permguard_core::authz::Resource;
 use permguard_host::composition::{ConsumedPage, ConsumedRun, StreamConsumerReads};
 use permguard_stream::engine::batch::{Envelope, Jws, KeyView, SealedBatch, digest_string};
 use serde_json::json;
@@ -229,14 +231,16 @@ fn run(resource: &Resource, producer: u8, run: u8, types: &[&str]) -> Run {
 }
 
 struct Fixture {
-    store: Arc<EventStore>,
+    /// The Control Plane's data in its space, where the type index is kept.
+    data: std::path::PathBuf,
+    index: Arc<EventIndex>,
     consumer: StreamConsumer,
     held: Arc<Held>,
     keys: CursorKeys,
 }
 
 impl Fixture {
-    /// Two producers holding runs of the ledger; no legacy record.
+    /// Two producers holding runs of the ledger.
     fn new(tag: &str) -> Self {
         let root = scratch(tag);
         let resource = Resource::ledger(
@@ -251,8 +255,10 @@ impl Fixture {
                 run(&resource, 1, 7, &[LOGIN, LOGIN]),
             ]),
         });
+        let data = root.join("data");
         Self {
-            store: Arc::new(EventStore::open(root.join("store")).expect("a store")),
+            index: Arc::new(EventIndex::new(&data)),
+            data,
             consumer: StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>),
             held,
             keys: CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key"),
@@ -261,8 +267,9 @@ impl Fixture {
 
     fn sources(&self) -> Sources<'_> {
         Sources {
-            store: Some(self.store.as_ref()),
             host: Some(&self.consumer),
+            catalog: None,
+            index: Some(&self.index),
         }
     }
 
@@ -337,8 +344,8 @@ fn a_stream_read_names_one_host_run() {
     let page = fixture.read(&scope, &Filters::default(), &Window::default());
     assert_eq!(ids(&page), ["h-1-7-1", "h-1-7-2"]);
     assert!(page.coverage.contiguous);
-    // A run the consumer does not hold, which the legacy store does not hold either, is no
-    // stream: `not_found`, never an empty page (WP-6.3c, after the review).
+    // A run the consumer does not hold is no stream: `not_found`, never an empty page (WP-6.3c,
+    // after the review).
     let unknown = Scope::Stream {
         zone: ZONE.to_owned(),
         ledger: LEDGER.to_owned(),
@@ -367,8 +374,17 @@ fn the_filters_apply_to_the_consumers_records() {
     };
     let page = fixture.read(&tenant(), &filters, &Window::default());
     assert_eq!(ids(&page), ["h-2-9-2"]);
-    assert_eq!(page.coverage.examined, 5, "every consumer record examined");
+    assert_eq!(
+        page.coverage.examined, 6,
+        "every consumer record indexed once, then the one position read"
+    );
     assert!(!page.more);
+    let again = fixture.read(&tenant(), &filters, &Window::default());
+    assert_eq!(ids(&again), ["h-2-9-2"]);
+    assert_eq!(
+        again.coverage.examined, 1,
+        "the index names the one position: no record of another type is read"
+    );
     let by_producer = Filters {
         producer: Some(hex(&[1; 16])),
         ..Filters::default()
@@ -439,117 +455,11 @@ fn a_position_behind_retention_is_answered_and_a_lookup_finds_a_host_record() {
     );
 }
 
-/// Two legacy records of the tenant in the store, with the signed envelope covering them.
-fn legacy(store: &EventStore) {
-    let stream = permguard_events::Stream::new(
-        permguard_events::Producer::data_plane("plane-before", "01931f2c"),
-        ZONE,
-        LEDGER,
-    );
-    let records: Vec<Value> = (1..=2)
-        .map(|seq| {
-            json!({
-                "v": 1,
-                "record_type": permguard_events::RECORD_TYPE,
-                "event_type": LOGIN,
-                "event_id": format!("l-{seq}"),
-                "seq": seq,
-                "kind": "response",
-                "occurred_at": "2026-10-18T09:00:00Z",
-                "stream": stream,
-            })
-        })
-        .collect();
-    store
-        .append_batch(&stream, &records.iter().collect::<Vec<_>>())
-        .expect("appended");
-    let digests: Vec<String> = records
-        .iter()
-        .map(|record| permguard_events::digest_of(record).expect("a digest"))
-        .collect();
-    let envelope = permguard_events::envelope::Envelope {
-        stream: stream.clone(),
-        first_seq: 1,
-        last_seq: 2,
-        count: 2,
-        previous_head: permguard_events::GENESIS.to_owned(),
-        head: digests[1].clone(),
-        merkle_root: permguard_decisions::merkle::root(&digests).expect("a root"),
-        event_types: vec![LOGIN.to_owned()],
-        record_version: 1,
-        at: "2026-10-18T09:00:00Z".to_owned(),
-    };
-    store
-        .keep_envelope(
-            &stream,
-            1,
-            &json!({
-                "protected": "e30",
-                "payload": B64.encode(serde_json::to_vec(&envelope).expect("renders")),
-                "signature": "c2ln",
-            }),
-        )
-        .expect("kept");
-    store
-        .acknowledge(&stream, 2, &digests[1])
-        .expect("acknowledged");
-}
-
-#[test]
-fn the_legacy_store_is_read_first_and_its_proof_entry_names_its_format() {
-    let fixture = Fixture::new("mixed");
-    legacy(&fixture.store);
-    let page = fixture.read(
-        &tenant(),
-        &Filters::default(),
-        &Window {
-            proof: true,
-            ..Window::default()
-        },
-    );
-    assert_eq!(
-        ids(&page),
-        [
-            "l-1", "l-2", "h-2-9-1", "h-2-9-2", "h-2-9-3", "h-1-7-1", "h-1-7-2"
-        ]
-    );
-    assert_eq!(
-        page.proof[0]["format"],
-        crate::decisions::read::LEGACY_FORMAT
-    );
-    assert!(
-        page.proof[0]["payload"].is_string(),
-        "the JWS members unchanged"
-    );
-    assert!(
-        page.proof[1..]
-            .iter()
-            .all(|entry| entry["format"] == crate::decisions::read::HOST_FORMAT)
-    );
-    assert_eq!(page.inclusion.len(), page.records.len());
-    assert!(!page.more);
-    // Paged one at a time, the boundary between the sources loses nothing.
-    let mut window = Window {
-        limit_records: 1,
-        ..Window::default()
-    };
-    let mut seen = Vec::new();
-    for _ in 0..20 {
-        let page = fixture.read(&tenant(), &Filters::default(), &window);
-        seen.extend(ids(&page));
-        if !page.more {
-            break;
-        }
-        window.from = Some(page.next);
-    }
-    assert_eq!(seen.len(), 7, "{seen:?}");
-}
-
-/// The facade a test serves its reads and signers from, over the fixture's store and consumer.
+/// The facade a test serves its reads and signers from, over the fixture's consumer and index.
 fn facade(fixture: &Fixture) -> crate::events::facade::EventFacade {
     crate::events::facade::EventFacade {
         members: None,
-        store: Some(Arc::clone(&fixture.store)),
+        index: Some(Arc::clone(&fixture.index)),
         host: Some(fixture.consumer.clone()),
         cursor_key: fixture.keys.clone(),
         catalog: None,
@@ -634,7 +544,7 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
 }
 
 /// WP-6.2b, after the review: a run longer than one page may examine is searched to its end, and
-/// an export bounded past the legacy store keeps `more` until its runs are read to the bound.
+/// a bounded export keeps `more` until its runs are read to the bound.
 #[test]
 fn a_lookup_past_the_examination_bound_finds_the_record_and_more_holds() {
     let root = scratch("long-run");
@@ -649,12 +559,13 @@ fn a_lookup_past_the_examination_bound_finds_the_record_and_more_holds() {
     let held = Arc::new(Held {
         runs: Mutex::new(vec![run(&resource, 1, 7, &types)]),
     });
-    let store = Arc::new(EventStore::open(root.join("store")).expect("a store"));
+    let index = EventIndex::new(root.join("data"));
     let consumer = StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>);
     let keys = CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key");
     let sources = Sources {
-        store: Some(store.as_ref()),
         host: Some(&consumer),
+        catalog: None,
+        index: Some(&index),
     };
     let last = format!("h-1-7-{count}");
     let found = get(&sources, &tenant(), &last, &keys)
@@ -796,7 +707,7 @@ fn an_export_reads_the_consumer_runs_to_its_bound_and_no_further() {
 }
 
 /// A stream scope reads a consumer run only when it names the data-plane class: another class
-/// with the same identifiers is a legacy stream, and the legacy store holds none.
+/// with the same identifiers names no run, `not_found`.
 #[test]
 fn a_stream_read_of_another_class_never_names_a_host_run() {
     let fixture = Fixture::new("class");
@@ -815,15 +726,15 @@ fn a_stream_read_of_another_class_never_names_a_host_run() {
         &Window::default(),
     );
     assert!(
-        page.as_ref().map_or(true, |page| page.records.is_empty()),
+        matches!(page, Err(ReadError::NotHeld(_))),
         "{:?}",
         page.map(|page| ids(&page))
     );
 }
 
 /// WP-6.2b, the review's blocking defect: an export whose run outlasts two examination bounds is
-/// read to its end. The bound names the run's end, and neither the legacy part nor `more` may take
-/// that for the run having been read.
+/// read to its end. The bound names the run's end, and `more` may not take that for the run
+/// having been read.
 #[test]
 fn an_export_reads_a_run_longer_than_two_examination_bounds_to_its_end() {
     let root = scratch("longer-run");
@@ -838,12 +749,13 @@ fn an_export_reads_a_run_longer_than_two_examination_bounds_to_its_end() {
     let held = Arc::new(Held {
         runs: Mutex::new(vec![run(&resource, 1, 7, &types)]),
     });
-    let store = Arc::new(EventStore::open(root.join("store")).expect("a store"));
+    let index = EventIndex::new(root.join("data"));
     let consumer = StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>);
     let keys = CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key");
     let sources = Sources {
-        store: Some(store.as_ref()),
         host: Some(&consumer),
+        catalog: None,
+        index: Some(&index),
     };
     let last = format!("h-1-7-{count}");
     let filters = Filters {
@@ -1030,5 +942,102 @@ fn a_carried_event_that_names_no_original_is_read_beside_it() {
         [
             "h-2-9-1", "h-2-9-2", "h-2-9-3", "h-1-7-1", "h-1-7-2", "h-1-7-2"
         ]
+    );
+}
+
+/// Tenants on the volume: the event-type index of a ledger is kept under its zone, in its
+/// tenant's directory, `data/tenants/<tenant>/zones/<zone>/events/<ledger>/`, one file a run
+/// naming positions in it and never a record's bytes; a typed read reads only those positions, a
+/// line a crash tore is indexed again, and a run the consumer no longer holds takes its file with
+/// it.
+#[test]
+fn the_type_index_names_positions_in_the_runs_under_the_zone_of_its_tenant() {
+    let fixture = Fixture::new("index-files");
+    let logins = Filters {
+        event_types: vec![LOGIN.to_owned()],
+        ..Filters::default()
+    };
+    let page = fixture.read(&tenant(), &logins, &Window::default());
+    assert_eq!(ids(&page), ["h-2-9-1", "h-2-9-3", "h-1-7-1", "h-1-7-2"]);
+    let directory = fixture
+        .data
+        .join("tenants/application/zones")
+        .join(ZONE)
+        .join("events")
+        .join(LEDGER);
+    let file = directory.join(format!("{}-{}.idx", hex(&[2; 16]), hex(&[9; 16])));
+    let held = std::fs::read_to_string(&file).expect("the run's index");
+    assert_eq!(
+        held,
+        format!("[1,\"{LOGIN}\"]\n[2,\"other.v1\"]\n[3,\"{LOGIN}\"]\n"),
+        "positions and types, never a record"
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&directory)
+        .expect("listed")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .into_string()
+                .expect("a name")
+        })
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            format!("{}-{}.idx", hex(&[1; 16]), hex(&[7; 16])),
+            format!("{}-{}.idx", hex(&[2; 16]), hex(&[9; 16])),
+        ]
+    );
+
+    // A line a crash tore is cut and indexed again; the answer is the same.
+    std::fs::write(&file, format!("[1,\"{LOGIN}\"]\n[2,\"oth")).expect("torn");
+    let again = fixture.read(&tenant(), &logins, &Window::default());
+    assert_eq!(ids(&again), ids(&page));
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("the run's index"),
+        held
+    );
+
+    // A run the consumer no longer holds leaves no positions behind.
+    fixture.held.runs.lock().unwrap().remove(0);
+    let rest = fixture.read(&tenant(), &logins, &Window::default());
+    assert_eq!(ids(&rest), ["h-1-7-1", "h-1-7-2"]);
+    assert!(!file.exists());
+}
+
+/// SEC-023: a typed read of one tenant's ledger opens only that tenant's directory: the index of
+/// a zone of another tenant is never written or read by it, and each tenant's index names only
+/// positions in its own runs.
+#[test]
+fn sec_023_a_typed_read_keeps_its_index_in_its_own_tenants_directory() {
+    let fixture = Fixture::new("sec-023-index");
+    let other = permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000009")
+        .expect("a tenant");
+    let theirs = Resource::ledger("data", other, ZONE, LEDGER);
+    fixture
+        .held
+        .runs
+        .lock()
+        .unwrap()
+        .push(run(&theirs, 3, 3, &[LOGIN, LOGIN]));
+    let logins = Filters {
+        event_types: vec![LOGIN.to_owned()],
+        ..Filters::default()
+    };
+    let page = fixture.read(&tenant(), &logins, &Window::default());
+    assert_eq!(
+        ids(&page),
+        ["h-2-9-1", "h-2-9-3", "h-1-7-1", "h-1-7-2"],
+        "the application tenant's runs alone"
+    );
+    assert!(
+        !fixture
+            .data
+            .join("tenants")
+            .join(other.to_string())
+            .exists(),
+        "nothing of the other tenant is opened or written"
     );
 }

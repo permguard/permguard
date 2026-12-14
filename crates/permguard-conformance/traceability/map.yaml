@@ -2123,7 +2123,7 @@ sections:
       - crates/permguard-server/src/plane/mod.rs
     tests:
       - crates/permguard-control-plane-server/src/service.rs::health_names_a_decision_store_that_did_not_compose
-      - crates/permguard-control-plane-server/tests/module.rs::the_decision_store_is_preflighted_instead_of_disappearing_behind_health
+      - crates/permguard-control-plane-server/tests/module.rs::the_decision_log_starts_with_no_producer_keys_and_refuses_retired_ones
       - crates/permguard-control-plane-server/tests/module.rs::the_event_store_needs_both_switches_and_says_so_when_it_has_one
       - crates/permguard-control-plane-server/src/api.rs::the_grpc_server_configuration_carries_the_plane_phase
     gaps:
@@ -2141,7 +2141,7 @@ sections:
       - crates/permguard-std/tests/catalog.rs::a_deleted_ledger_leaves_a_tombstone_and_its_directory
       - crates/permguard-control-plane/tests/gc_sweep.rs::a_transfer_session_pins_its_closure_however_old
       - crates/permguard-control-plane-server/tests/authorization.rs::f21_the_catalog_answers_401_to_nobody_and_a_stranger_and_nothing_is_readable_without_a_grant
-      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id_and_never_the_legacy_views
+      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id
       - crates/permguard-control-plane-server/src/service.rs::health_names_a_decision_store_that_did_not_compose
     gaps:
       - "open (code): the catalog journal and snapshot are not implemented"
@@ -2319,8 +2319,6 @@ sections:
     paths:
       - crates/permguard-stream/src/engine/ingest.rs
       - crates/permguard-stream/src/engine/consumer.rs
-      - crates/permguard-control-plane/src/decisions/ingest.rs
-      - crates/permguard-control-plane/src/events/ingest.rs
     tests:
       - crates/permguard-stream/src/engine/tests.rs::an_exact_replay_is_ok_and_a_differing_one_a_fork
       - crates/permguard-stream/src/engine/tests.rs::a_batch_ahead_is_out_of_order_and_stores_nothing
@@ -2334,18 +2332,18 @@ sections:
       - crates/permguard-control-plane/src/events/read/host_reads.rs
       - crates/permguard-stream/src/frontier.rs
     tests:
-      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id_and_never_the_legacy_views
+      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id
       - crates/permguard-control-plane/src/decisions/read.rs::pages_resume_across_sources_without_a_gap_or_a_repeat
       - crates/permguard-control-plane/src/events/read/host_reads.rs::the_tenant_view_reads_every_consumer_run_of_its_ledger_in_order
       - crates/permguard-stream/src/frontier.rs::a_merged_view_has_no_single_number_and_says_so
   "3-control-plane/3-control-plane-evidence-stores.md#indexes":
     paths:
-      - crates/permguard-control-plane/src/events/store.rs
+      - crates/permguard-control-plane/src/events/index.rs
       - crates/permguard-control-plane/src/events/read.rs
     tests:
       - crates/permguard-control-plane/src/events/read/host_reads.rs::the_tenant_view_reads_every_consumer_run_of_its_ledger_in_order
-    gaps:
-      - "open (code): no rebuildable indexes with a source frontier over the Host consumer stream; reads scan runs"
+      - crates/permguard-control-plane/src/events/read/host_reads.rs::the_type_index_names_positions_in_the_runs_under_the_zone_of_its_tenant
+      - crates/permguard-control-plane/src/events/read/host_reads.rs::the_filters_apply_to_the_consumers_records
   "3-control-plane/3-control-plane-evidence-stores.md#reads":
     paths:
       - crates/permguard-control-plane/src/evidence.rs
@@ -2384,15 +2382,12 @@ sections:
       - crates/permguard-control-plane/src/decisions/cursorkey.rs
       - crates/permguard-control-plane/src/decisions/cursorkey/files.rs
       - crates/permguard-control-plane/src/decisions/cursorkey/suite.rs
-      - crates/permguard-control-plane/src/decisions/store.rs
-      - crates/permguard-control-plane/src/events/store.rs
+      - crates/permguard-control-plane/src/events/index.rs
     tests:
       - crates/permguard-control-plane/src/decisions/cursorkey.rs::the_file_backend_keeps_the_contract
       - crates/permguard-control-plane/src/decisions/cursorkey.rs::a_root_swapped_in_silence_is_refused_by_its_witness
       - crates/permguard-control-plane/src/decisions/cursorkey.rs::a_rotation_keeps_outstanding_offsets_working_while_the_previous_key_is_kept
       - crates/permguard-control-plane/tests/cursor_crash.rs::a_minting_interrupted_at_every_step_leaves_a_root
-    gaps:
-      - "open (code): the facades hold the legacy stores of a volume always; a process with no volume composes none, WP-27.4"
   "3-control-plane/3-control-plane-evidence-stores.md#files":
     paths:
       - crates/permguard-stream/src/engine/consumer.rs
@@ -2413,12 +2408,12 @@ sections:
       - crates/permguard-stream/src/frontier.rs
       - crates/permguard-stream/src/engine/retention.rs
     tests:
-      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id_and_never_the_legacy_views
+      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id
       - crates/permguard-control-plane/src/events/read/host_reads.rs::the_tenant_view_reads_every_consumer_run_of_its_ledger_in_order
       - crates/permguard-stream/src/engine/tests.rs::the_ingest_refuses_what_its_task_does_not_pin
       - crates/permguard-stream/src/frontier.rs::a_merged_view_has_no_single_number_and_says_so
       - crates/permguard-stream/src/engine/tests.rs::a_pass_anchors_audits_then_deletes_what_was_acknowledged
-      - crates/permguard-control-plane-server/src/service.rs::both_surfaces_share_one_event_store_and_therefore_one_write_gate
+      - crates/permguard-control-plane-server/src/service.rs::both_surfaces_share_one_event_index_and_therefore_one_gate
   "4-data-plane/1-data-plane.md#responsibilities":
     paths:
       - crates/permguard-data-plane/src/lib.rs
@@ -4198,7 +4193,6 @@ sections:
       - crates/permguard-stream/src/engine/tests.rs::a_sealed_batch_is_kept_before_it_is_answered_and_never_signed_again
   "7-contracts/3-contract-evidence-decisions.md#ship":
     paths:
-      - crates/permguard-control-plane/src/decisions/ingest.rs
       - crates/permguard-control-plane-server/src/decisions/http.rs
       - crates/permguard-control-plane-server/src/decisions/grpc.rs
     tests:
@@ -4212,10 +4206,9 @@ sections:
       - crates/permguard-control-plane/src/decisions/read.rs
       - crates/permguard-control-plane-server/src/decisions/http.rs
       - crates/permguard-control-plane-server/src/decisions/grpc.rs
-      - crates/permguard-control-plane/src/decisions/offset.rs
     tests:
       - crates/permguard-control-plane/src/decisions/read.rs::a_stream_read_names_a_host_run
-      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id_and_never_the_legacy_views
+      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id
       - crates/permguard-control-plane-server/src/decisions/http.rs::a_read_takes_only_its_parameters_and_only_its_own_cursors
       - crates/permguard-control-plane/src/events/read/host_reads.rs::a_page_holds_to_its_record_and_byte_bounds
       - crates/permguard-control-plane/src/decisions/read.rs::a_host_proof_carries_the_sealed_batch_and_its_paths
@@ -4246,7 +4239,6 @@ sections:
     paths:
       - crates/permguard-core/src/codes.rs
       - crates/permguard-control-plane-server/src/decisions/http.rs
-      - crates/permguard-control-plane/src/decisions/ingest.rs
       - crates/permguard-stream/src/engine/ingest.rs
     tests:
       - crates/permguard-stream/src/engine/tests.rs::the_answers_carry_the_stable_codes
@@ -4295,10 +4287,8 @@ sections:
       - crates/permguard-control-plane-server/src/events/http.rs::test_the_event_wire_types_match_openapi_evidence_events
   "7-contracts/4-contract-evidence-events.md#ingest":
     paths:
-      - crates/permguard-control-plane/src/events/ingest.rs
       - crates/permguard-control-plane-server/src/events/http.rs
       - crates/permguard-control-plane-server/src/events/grpc.rs
-      - crates/permguard-control-plane/src/events/store.rs
     tests:
       - crates/permguard-stream/tests/stream_ingest.rs::two_producers_interleave_for_an_hour_and_no_record_disappears
       - crates/permguard-stream/src/engine/tests.rs::a_batch_ahead_is_out_of_order_and_stores_nothing
@@ -4322,11 +4312,9 @@ sections:
     paths:
       - crates/permguard-control-plane-server/src/events/http.rs
       - crates/permguard-control-plane-server/src/events/grpc.rs
-      - crates/permguard-control-plane/src/events/store.rs
     tests:
       - crates/permguard-control-plane/src/events/read/host_reads.rs::the_signers_read_answers_each_consumer_run_in_stream_order
       - crates/permguard-control-plane/src/events/read/host_reads.rs::the_signers_read_narrows_the_consumer_runs_by_class
-      - crates/permguard-control-plane/src/events/store.rs::the_stream_walk_is_paged_filtered_and_cut_at_the_directory
   "7-contracts/4-contract-evidence-events.md#discovery-document":
     paths:
       - crates/permguard-control-plane/src/events/configuration.rs
@@ -5197,7 +5185,7 @@ findings:
   "F-06":
     tests:
       - crates/permguard-data-plane-server/tests/authz_decision.rs::a_decision_names_the_host_and_its_run
-      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id_and_never_the_legacy_views
+      - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id
       - crates/permguard-cli/tests/host_membership_lifecycle.rs::the_stream_commands_answer_the_same_over_both_transports
   "F-07":
     tests:
@@ -5635,7 +5623,7 @@ legacy:
       - crates/permguard-decisions/tests/legacy_fixtures.rs::test_the_v1_decision_spool_fixture_migrates_into_its_archive
       - crates/permguard-events/tests/legacy_fixtures.rs::test_the_v1_event_journal_fixture_migrates_into_its_archive
       - crates/permguard-data-plane-server/tests/module.rs::a_decision_log_server_or_an_event_destination_is_refused_as_retired
-      - crates/permguard-control-plane-server/tests/module.rs::the_decision_store_is_preflighted_instead_of_disappearing_behind_health
+      - crates/permguard-control-plane-server/tests/module.rs::the_decision_log_starts_with_no_producer_keys_and_refuses_retired_ones
   "configured-url-and-tls-trust-first-contact-rings-per-plane-key-endpoints-as-authority":
     paths:
       - crates/permguard-sync/src/round.rs

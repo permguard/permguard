@@ -7,8 +7,6 @@
 //! configuration, and the work it runs beside whatever serves it. Its routes, on both transports,
 //! are `permguard-control-plane-server`'s.
 
-use anyhow::Context as _;
-
 use permguard_core::PlaneContext;
 
 use crate::COMPONENT;
@@ -20,23 +18,18 @@ use crate::catalog::CatalogFacade;
 ///
 /// A server's HTTP and gRPC routes are both built for the same
 /// plane — always, in the shipped single-port shape, where the two surfaces share one address.
-/// Building a store inside each meant *two* [`crate::events::EventStore`] values over one
-/// directory, and a store is not a stateless handle: it carries the per-stream write gate that
-/// makes ingest's read-check-append atomic. Two gate maps are two locks that do not see each
-/// other, so an HTTP batch and a gRPC batch for the same producer stream could interleave the
-/// sequence the gate exists to serialise — a corruption reachable from the default configuration
-/// and invisible to a test that exercises one transport at a time.
+/// Building a store inside each would mean two stores over one directory, and a store is not a
+/// stateless handle: it carries the gates that make a read-check-write atomic, a ledger's
+/// compare-and-swap or an event index's catch-up. Two gate maps are two locks that do not see each
+/// other — a corruption reachable from the default configuration and invisible to a test that
+/// exercises one transport at a time.
 ///
 /// So the composition root is here: resolved once, keyed by the directory it opened, and handed to
 /// both surfaces.
 #[derive(Default)]
 pub struct Composition {
     events: Composed<crate::events::facade::EventFacade>,
-    event_store:
-        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::events::EventStore>>>>,
-    /// The composed facade, shared with the service that re-reads the producers' published keys.
-    /// The trust set lives behind an `Arc` inside it, so what that service reloads is what
-    /// ingestion admits under.
+    /// The composed event facade, for whatever reports the event capability's state.
     event_trust: std::sync::Arc<std::sync::Mutex<Option<crate::events::facade::EventFacade>>>,
     decisions: Composed<crate::decisions::facade::DecisionFacade>,
     decision_state:
@@ -253,16 +246,10 @@ impl Composition {
         if !events_served(config) {
             return None;
         }
-        let directory = config.event_store_directory();
+        let directory = ComposedStores::key(context)?;
 
-        composed(&self.events, directory.clone(), || {
-            build_event_facade(
-                context,
-                &directory,
-                &self.event_store,
-                &self.event_trust,
-                self.fences(context)?,
-            )
+        composed(&self.events, directory, || {
+            build_event_facade(context, &self.event_trust, self.fences(context)?)
         })
     }
 
@@ -317,23 +304,11 @@ impl Composition {
         if !config.decision_store_enabled() {
             return None;
         }
-        let directory = config.working_dir().join(config.decision_store_directory());
+        let directory = ComposedStores::key(context)?;
 
-        composed(&self.decisions, directory.clone(), || {
-            build_decision_facade(
-                context,
-                &directory,
-                &self.decision_state,
-                self.fences(context)?,
-            )
+        composed(&self.decisions, directory, || {
+            build_decision_facade(context, &self.decision_state, self.fences(context)?)
         })
-    }
-
-    /// The event store this plane composed, shared with its retention sweep.
-    pub fn event_store(
-        &self,
-    ) -> &std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::events::EventStore>>>> {
-        &self.event_store
     }
 
     /// The composed event facade, for whatever reports the event capability's state.
@@ -446,8 +421,7 @@ fn events_startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A configured decision store is a startup requirement, not an optional
-/// route that may disappear behind a ready health endpoint.
+/// What the decision log refuses of a configuration before anything binds.
 fn decisions_startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
     // Retired (iteration 02, WP-10.4): decisions arrive over the Host's `decisions.ship`, verified
     // under the membership's pinned rings; no batch is accepted over a public route and no key
@@ -460,28 +434,6 @@ fn decisions_startup_check(config: &permguard_core::Config) -> anyhow::Result<()
              memberships' pinned rings. Remove it"
         );
     }
-    // On a backend with no volume there is no legacy store to open and no cursor key file: the
-    // database keeps the roots (decision X125).
-    if !config.decision_store_enabled() || !config.storage_backend().has_volume() {
-        return Ok(());
-    }
-
-    let directory = config.working_dir().join(config.decision_store_directory());
-    // Open and drop as a preflight. The facade composed after startup owns the
-    // actual per-stream gates; this pass establishes that the configured path
-    // and its durable cursor key are usable before any listener reports ready.
-    crate::decisions::DecisionStore::open(&directory).with_context(|| {
-        format!(
-            "opening the configured decision store at {}",
-            directory.display()
-        )
-    })?;
-    crate::decisions::cursorkey::load_root(&directory).with_context(|| {
-        format!(
-            "loading the decision store cursor key at {}",
-            directory.display()
-        )
-    })?;
 
     Ok(())
 }
@@ -503,8 +455,8 @@ pub const DECISIONS_API: &str = "decisions";
 pub const EVENTS_API: &str = "events";
 
 /// The Control Plane's evidence on a backend that is not a volume (iteration 03, WP-28.1): what
-/// the composition hands it. No legacy store is kept there (decision X125): the evidence arrives
-/// over the Host's ship tasks, and every read is the consumer's.
+/// the composition hands it. The evidence arrives over the Host's ship tasks, and every read is
+/// the consumer's, as on a volume.
 pub struct SharedEvidence {
     /// The cursor roots of each evidence store, by its API's name.
     pub cursor_roots: SharedCursorRoots,
@@ -523,63 +475,47 @@ fn shared_evidence(
     ))
 }
 
-/// The cursor keys of `api`: from the roots the backend keeps, or the root file beside the store.
-fn cursor_keys(
-    evidence: Option<&(
-        std::sync::Arc<SharedEvidence>,
-        std::sync::Arc<permguard_host::secrets::sealed::Sealer>,
-    )>,
-    directory: &std::path::Path,
-    host_id: [u8; 16],
-    api: &str,
-) -> anyhow::Result<crate::decisions::cursorkey::CursorKeys> {
-    match evidence {
-        Some((evidence, sealer)) => crate::decisions::cursorkey::CursorKeys::open(
-            (evidence.cursor_roots)(std::sync::Arc::clone(sealer), api).as_ref(),
-            host_id,
-            api,
-        ),
-        None => crate::decisions::cursorkey::load(directory, host_id, api),
-    }
+/// Where a volume keeps the cursor root of the evidence API `api`: `cursors/<api>/` at the root
+/// of the Control Plane's data in its space, the space's own state and never a tenant's.
+pub fn cursor_directory(data: &std::path::Path, api: &str) -> std::path::PathBuf {
+    data.join("cursors").join(api)
 }
 
-/// The event store's facade, when this deployment receives events.
-///
-/// Built the same way the decision store's is, and for the same reasons: the producers' published
-/// keys come from files rather than from dialling back, the offset key lives beside the store it
-/// issues positions into, and a store that cannot be opened means the surface is not served rather
-/// than served badly.
+/// The cursor keys of `api`, read offsets keyed per Host: from the roots the backend keeps, or
+/// the root file in this plane's data in its space.
+fn cursor_keys(
+    context: &PlaneContext<'_>,
+    api: &str,
+) -> anyhow::Result<crate::decisions::cursorkey::CursorKeys> {
+    let host_id = crate::handles::host_id(context).ok_or_else(|| {
+        anyhow::anyhow!("no Host identity is composed: read offsets are keyed per Host")
+    })?;
+    let keys = match shared_evidence(context) {
+        Some((evidence, sealer)) => crate::decisions::cursorkey::CursorKeys::open(
+            (evidence.cursor_roots)(sealer, api).as_ref(),
+            host_id,
+            api,
+        )?,
+        None => {
+            let data = data_directory(context).ok_or_else(|| {
+                anyhow::anyhow!("this plane keeps no data in a space: no cursor root is kept")
+            })?;
+            crate::decisions::cursorkey::load(&cursor_directory(&data, api), host_id, api)?
+        }
+    };
+    Ok(keys.with_lifetime(context.config().stream_cursor_ttl()))
+}
+
+/// The event facade, when this deployment receives events: its reads answer from the Host's
+/// consumer, with the type index on a volume, and its offsets are signed with this plane's cursor
+/// root; one whose offsets cannot be signed is not served rather than served badly.
 fn build_event_facade(
     context: &PlaneContext<'_>,
-    directory: &std::path::Path,
-    shared: &std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::events::EventStore>>>>,
     facades: &std::sync::Arc<std::sync::Mutex<Option<crate::events::facade::EventFacade>>>,
     fences: std::sync::Arc<crate::fences::Fences>,
 ) -> Option<crate::events::facade::EventFacade> {
     let config = context.config();
-    let evidence = shared_evidence(context);
-    let store = match &evidence {
-        Some(_) => None,
-        None => match crate::events::EventStore::open(directory) {
-            Ok(store) => Some(std::sync::Arc::new(store)),
-            Err(error) => {
-                tracing::error!(
-                    event.name = "events.unavailable",
-                    component = COMPONENT,
-                    error = %error,
-                    "the event store is configured and could not be opened"
-                );
-                return None;
-            }
-        },
-    };
-    let cursor_key = match crate::handles::host_id(context)
-        .ok_or_else(|| {
-            anyhow::anyhow!("no Host identity is composed: read offsets are keyed per Host")
-        })
-        .and_then(|host_id| cursor_keys(evidence.as_ref(), directory, host_id, EVENTS_API))
-        .map(|keys| keys.with_lifetime(context.config().stream_cursor_ttl()))
-    {
+    let cursor_key = match cursor_keys(context, EVENTS_API) {
         Ok(key) => key,
         Err(error) => {
             tracing::error!(
@@ -606,8 +542,9 @@ fn build_event_facade(
     let facade = crate::events::facade::EventFacade {
         catalog: context.catalog().map(std::sync::Arc::clone),
         fences: Some(fences),
-        store,
         host,
+        index: data_directory(context)
+            .map(|data| std::sync::Arc::new(crate::events::EventIndex::new(data))),
         cursor_key,
         disclosure: config.error_detail(),
         metrics: context.metrics().clone(),
@@ -624,9 +561,6 @@ fn build_event_facade(
         ),
         arrivals,
     };
-    if let Ok(mut held) = shared.lock() {
-        held.clone_from(&facade.store);
-    }
     if let Ok(mut held) = facades.lock() {
         *held = Some(facade.clone());
     }
@@ -634,40 +568,16 @@ fn build_event_facade(
     Some(facade)
 }
 
+/// The decision log's facade: its reads answer from the Host's consumer, and its offsets are
+/// signed with this plane's cursor root; one whose offsets cannot be signed is not served at all
+/// rather than served with offsets a consumer could edit.
 fn build_decision_facade(
     context: &PlaneContext<'_>,
-    directory: &std::path::Path,
     shared: &std::sync::Arc<std::sync::Mutex<Option<crate::decisions::facade::DecisionFacade>>>,
     fences: std::sync::Arc<crate::fences::Fences>,
 ) -> Option<crate::decisions::facade::DecisionFacade> {
     let config = context.config();
-    let evidence = shared_evidence(context);
-    let store = match &evidence {
-        Some(_) => None,
-        None => match crate::decisions::DecisionStore::open(directory) {
-            Ok(store) => Some(std::sync::Arc::new(store)),
-            Err(error) => {
-                tracing::error!(
-                    event.name = "decisions.unavailable",
-                    component = COMPONENT,
-                    error = %error,
-                    "the decision log is configured but its store could not be opened"
-                );
-                return None;
-            }
-        },
-    };
-
-    // The offset signing key lives beside the store it issues positions into, and is created on
-    // first use. A store that cannot hold one cannot issue a resumable offset, so the decision log
-    // is not served at all rather than served with offsets a consumer could edit.
-    let cursor_key = match crate::handles::host_id(context)
-        .ok_or_else(|| {
-            anyhow::anyhow!("no Host identity is composed: read offsets are keyed per Host")
-        })
-        .and_then(|host_id| cursor_keys(evidence.as_ref(), directory, host_id, DECISIONS_API))
-        .map(|keys| keys.with_lifetime(context.config().stream_cursor_ttl()))
-    {
+    let cursor_key = match cursor_keys(context, DECISIONS_API) {
         Ok(key) => key,
         Err(error) => {
             tracing::error!(
@@ -692,7 +602,6 @@ fn build_decision_facade(
         host.on_ingest(arrivals.wake());
     }
     let facade = crate::decisions::facade::DecisionFacade {
-        store,
         ceiling: config.decision_ceiling(),
         cursor_key,
         disclosure: config.error_detail(),
@@ -930,14 +839,6 @@ pub fn services(composition: &Composition) -> Vec<Box<dyn permguard_core::PlaneT
         // What startup does not read: a sample of the objects, checked in the background.
         Box::new(crate::verify::VerifyService::new()),
         Box::new(crate::gc::GcService::new(composition.stores.clone())),
-        Box::new(crate::decisions::retention::RetentionService::new()),
-        // The event store's own sweep. Registered beside the decision store's rather than
-        // relying on it: they are two stores with two windows, and the event one held a
-        // `sweep` nothing ever called.
-        Box::new(
-            crate::events::retention::EventRetentionService::new()
-                .with_store(std::sync::Arc::clone(composition.event_store())),
-        ),
     ]
 }
 
@@ -946,33 +847,36 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_stream::StreamD
     let mut streams = Vec::new();
 
     // Declared whether or not the deployment turned them on: "not here" and "here, turned
-    // off" are different answers, and discovery serves the second one too. Only enabled
-    // streams own their directories.
-
-    // The decision store: what the data planes ship, kept and served. The directory predates
-    // the versioned layout and stays where recorded evidence already is.
-    if let Ok(identity) = permguard_stream::StreamIdentity::new("control-plane", "decisions") {
-        streams.push(permguard_stream::StreamDescriptor {
-            identity,
-            role: permguard_stream::Role::Consumer,
-            record_type: permguard_core::domains::record::DECISION_V1.to_owned(),
-            directory: config.working_dir().join(config.decision_store_directory()),
-            legacy: true,
-            enabled: config.decision_store_enabled(),
-        });
-    }
-
-    // The event store, likewise. Its default directory nests under the root the data plane
-    // journals in — the exact fragility the registry names at startup on an all-in-one.
-    if let Ok(identity) = permguard_stream::StreamIdentity::new("control-plane", "events") {
-        streams.push(permguard_stream::StreamDescriptor {
-            identity,
-            role: permguard_stream::Role::Consumer,
-            record_type: permguard_events::RECORD_TYPE.to_owned(),
-            directory: config.event_store_directory(),
-            legacy: true,
-            enabled: events_served(config),
-        });
+    // off" are different answers, and discovery serves the second one too. What this plane
+    // receives is kept by the Host's consumer in its space; the registry names each stream by
+    // the versioned layout, which no legacy directory shares.
+    for (stream_type, record_type, enabled) in [
+        (
+            "decisions",
+            permguard_core::domains::record::DECISION_V1,
+            config.decision_store_enabled(),
+        ),
+        (
+            "events",
+            permguard_events::RECORD_TYPE,
+            events_served(config),
+        ),
+    ] {
+        if let Ok(identity) = permguard_stream::StreamIdentity::new("control-plane", stream_type) {
+            let directory = permguard_stream::layout::stream_directory(
+                &config.data_directory(),
+                &identity,
+                permguard_stream::Role::Consumer,
+            );
+            streams.push(permguard_stream::StreamDescriptor {
+                identity,
+                role: permguard_stream::Role::Consumer,
+                record_type: record_type.to_owned(),
+                directory,
+                legacy: false,
+                enabled,
+            });
+        }
     }
 
     streams

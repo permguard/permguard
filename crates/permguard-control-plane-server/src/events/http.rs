@@ -48,8 +48,8 @@ use permguard_stream::Window;
 
 #[cfg(test)]
 use super::measure;
+use super::read::Scope;
 use super::read::{self, Filters};
-use super::store::Scope;
 
 pub use super::facade::*;
 use crate::wire;
@@ -690,18 +690,11 @@ mod openapi {
             oldest_available: "BBBB".to_owned(),
             high_watermark: "CCCC".to_owned(),
             more: false,
-            // Each entry names its format (WP-6.2b): the legacy JWS, and a Host batch's.
-            proof: vec![
-                {
-                    let mut legacy = serde_json::to_value(&signed).expect("a signature serialises");
-                    legacy["format"] = json!(crate::decisions::read::LEGACY_FORMAT);
-                    legacy
-                },
-                json!({
-                    "format": crate::decisions::read::HOST_FORMAT,
-                    "signature": serde_json::to_value(&signed).expect("a signature serialises"),
-                }),
-            ],
+            // Each entry names its format (WP-6.2b): a Host batch's.
+            proof: vec![json!({
+                "format": crate::decisions::read::HOST_FORMAT,
+                "signature": serde_json::to_value(&signed).expect("a signature serialises"),
+            })],
             inclusion: vec![json!({
                 "seq": 1,
                 "leaf": leaves[0],
@@ -736,7 +729,8 @@ mod openapi {
             .expect("an object")
             .remove("name");
         assert!(!doc.accepts_json("EventBlock", &nameless));
-        // A proof entry naming no format, or the other format's members, is not one.
+        // A proof entry naming no format, or another format, is not one: the legacy store's JWS
+        // is gone with the store.
         let mut unnamed = serde_json::to_value(&page).expect("a page serialises");
         unnamed["proof"][0]
             .as_object_mut()
@@ -744,7 +738,7 @@ mod openapi {
             .remove("format");
         assert!(!doc.accepts_json("EventBlock", &unnamed));
         let mut crossed = serde_json::to_value(&page).expect("a page serialises");
-        crossed["proof"][1]["format"] = json!(crate::decisions::read::LEGACY_FORMAT);
+        crossed["proof"][0]["format"] = json!("legacy-jws-v1");
         assert!(!doc.accepts_json("EventBlock", &crossed));
         let bare = permguard_stream::Block {
             proof: Vec::new(),
@@ -904,17 +898,12 @@ mod openapi {
         use http_body_util::BodyExt as _;
         use permguard_stream::cursor::CursorError;
 
-        let root =
-            std::env::temp_dir().join(format!("permguard-events-refusal-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
         let facade = EventFacade {
             fences: None,
             members: None,
             host: None,
+            index: None,
             catalog: None,
-            store: Some(std::sync::Arc::new(
-                crate::events::EventStore::open(&root).expect("it opens"),
-            )),
             cursor_key: crate::decisions::cursorkey::CursorKeys::from_root(
                 b"a-test-cursor-key-of-32-bytes!!!!",
                 [1; 16],
@@ -946,7 +935,6 @@ mod openapi {
             let body: serde_json::Value = serde_json::from_slice(&bytes).expect("a JSON body");
             assert_eq!(body["code"], code, "{body}");
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -976,21 +964,14 @@ mod gate {
         ))
     }
 
-    /// A store nobody wrote, read under a grant of `evidence.read` on `selector` alone.
-    fn facade(tag: &str, selector: &str) -> EventFacade {
-        let root = std::env::temp_dir().join(format!(
-            "permguard-events-gate-{tag}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+    /// A plane that received nothing, read under a grant of `evidence.read` on `selector` alone.
+    fn facade(selector: &str) -> EventFacade {
         EventFacade {
             fences: None,
             members: None,
             host: None,
+            index: None,
             catalog: None,
-            store: Some(Arc::new(
-                crate::events::EventStore::open(&root).expect("it opens"),
-            )),
             cursor_key: crate::decisions::cursorkey::CursorKeys::from_root(
                 b"a-test-cursor-key-of-32-bytes!!!!",
                 [1; 16],
@@ -1048,7 +1029,7 @@ mod gate {
             )
         };
 
-        let served = facade("header", "plane/control/*");
+        let served = facade("plane/control/*");
         let (status, document) = get(served.clone()).await;
         assert_eq!(status, 200);
         assert_eq!(
@@ -1125,10 +1106,7 @@ mod gate {
     /// ledger they name, and no other.
     #[tokio::test]
     async fn an_event_read_takes_evidence_read_on_its_ledger() {
-        let held = facade(
-            "ledger",
-            "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
-        );
+        let held = facade("plane/control/tenant/application/profile/native/zone/acme/ledger/main");
         let stream = |ledger: &str| {
             format!(
                 "/events/v1alpha1/zones/acme/ledgers/{ledger}/records?producer_class={}&producer=p&instance=i",
@@ -1161,10 +1139,7 @@ mod gate {
     /// takes.
     #[tokio::test]
     async fn every_published_filter_is_accepted_by_the_tenant_read() {
-        let held = facade(
-            "published-filters",
-            "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
-        );
+        let held = facade("plane/control/tenant/application/profile/native/zone/acme/ledger/main");
         let document = crate::events::configuration::FILTERS;
         assert!(document.contains(&"event_type"), "{document:?}");
         for name in document {
@@ -1183,10 +1158,7 @@ mod gate {
     async fn the_grpc_event_reads_are_gated_as_the_rest_reads() {
         use crate::v1::event_log_server::EventLog;
 
-        let held = facade(
-            "grpc",
-            "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
-        );
+        let held = facade("plane/control/tenant/application/profile/native/zone/acme/ledger/main");
         let list = |ledger: &str| {
             let mut request = tonic::Request::new(crate::v1::ListRecordsRequest {
                 zone: "acme".to_owned(),
@@ -1241,7 +1213,7 @@ mod gate {
             metrics: permguard_core::Metrics::new(
                 Arc::clone(&registry) as Arc<dyn permguard_core::Recorder>
             ),
-            ..facade("before", "plane/data/*")
+            ..facade("plane/data/*")
         };
         assert_eq!(
             status(&held, "/events/v1alpha1/zones/acme/ledgers/main/records").await,
@@ -1315,18 +1287,15 @@ mod gate {
             )
             .expect("another");
         let catalog: Arc<dyn permguard_core::catalog::Catalog> = Arc::new(catalog);
-        let on = |tag: &str, selector: &str| EventFacade {
+        let on = |selector: &str| EventFacade {
             fences: None,
             catalog: Some(Arc::clone(&catalog)),
-            ..facade(tag, selector)
+            ..facade(selector)
         };
-        let ledger = on(
-            "unknown-ledger",
-            &format!(
-                "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
-                zone.id, main.id
-            ),
-        );
+        let ledger = on(&format!(
+            "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+            zone.id, main.id
+        ));
         let records = |name: &str| format!("/events/v1alpha1/zones/acme/ledgers/{name}/records");
         let record = |name: &str| format!("/events/v1alpha1/zones/acme/ledgers/{name}/records/e-1");
         assert_eq!(status(&ledger, &records("main")).await, StatusCode::OK);
@@ -1357,7 +1326,7 @@ mod gate {
                 .expect_err("refused");
             assert_eq!(refused.code(), tonic::Code::PermissionDenied, "{name}");
         }
-        let plane = on("unknown-plane", "plane/control/*");
+        let plane = on("plane/control/*");
         assert_eq!(
             status(&plane, &records("nowhere")).await,
             StatusCode::NOT_FOUND

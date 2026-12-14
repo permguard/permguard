@@ -207,24 +207,21 @@ controlPlane:
 
   # Extra configuration merged into the generated ConfigMap, so a value that has no field in this
   # file can still be set without forking the chart. This is where a control plane in a cluster says
-  # where it keeps the decisions its data planes ship it:
+  # it serves the decisions its data planes ship it, kept by its Host in the Control Plane's space
+  # on the volume, so put that volume on a PersistentVolume: it holds an audit trail, not a cache:
   #
   #   extraConfig:
   #     controlPlane:
   #       decisions:
   #         enabled: "true"
-  #         directory: "data/decisions/store"  # put it on a PersistentVolume: it is an audit store, not a cache
-  #         retention: "90d"         # also the bound on how far behind a reader may fall
   #
-  # and where it keeps the events they ship it — the only supported remote source for reading
-  # events back, because a data plane's journal is a shipping buffer rather than an archive:
+  # and the events they ship it — the only supported remote source for reading events back,
+  # because a data plane's journal is a shipping buffer rather than an archive:
   #
   #   extraConfig:
   #     controlPlane:
   #       events:
   #         enabled: "true"
-  #         directory: "data/event-store"      # a PersistentVolume, for the same reason
-  #         retention: "90d"
   #         # no producer key file: events arrive over the Host's `events.ship`
   #     experimental:
   #       dogwood: { enabled: "true" }        # required alongside it, and refused if missing
