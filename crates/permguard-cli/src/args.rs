@@ -3330,6 +3330,42 @@ pub enum GcAction {
         #[command(subcommand)]
         action: GcObjectsAction,
     },
+    /// A deleted tenant's data on the Control Plane, leaving its tombstone.
+    Tenant {
+        #[command(subcommand)]
+        action: GcTenantAction,
+    },
+}
+
+/// `permguard gc tenant …`, under `gc.manage` on `plane/control/tenant/<tenant>/*`: the last step
+/// of deleting a tenant on a Control Plane.
+#[derive(Debug, Subcommand)]
+pub enum GcTenantAction {
+    /// Plan the deletion, changing nothing, and write the plan to a new owner-only file.
+    #[command(
+        after_help = "It prints what the deletion removes. Refused deletion_incomplete unless the tenant is fenced deleting, its fence in force, every participant replica cleaned or excluded (tenants fence status), and it holds no zone and no hold; the fixed tenants administration and application are never deleted.
+
+Examples:\n  permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000077 --out tenant.plan\n  permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000077 --out tenant.plan -o json"
+    )]
+    Plan {
+        /// The tenant, a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// A new owner-only file that receives the plan.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Delete the tenant: its tombstone first, then its data, and print what was removed.
+    #[command(
+        after_help = "Every condition of the plan is checked again in the catalog's own transaction; the tombstone refuses every zone created under the tenant from then (tenant_deleted).
+
+Examples:\n  permguard gc tenant run --confirm-file tenant.plan\n  permguard gc tenant run --confirm-file tenant.plan -o json"
+    )]
+    Run {
+        /// The plan file `plan` wrote.
+        #[arg(long, value_name = "FILE")]
+        confirm_file: PathBuf,
+    },
 }
 
 /// `permguard gc objects …`, under `gc.manage` on the Control Plane, a zone or a ledger of it.

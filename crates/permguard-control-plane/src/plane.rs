@@ -52,6 +52,8 @@ pub struct Composition {
     fences: Composed<std::sync::Arc<crate::fences::Fences>>,
     /// Whether the `events.import` handler was offered to the Host, once (WP-6.2c1).
     import: std::sync::OnceLock<()>,
+    /// Whether what this plane decides of its tenants' data was handed to the Host, once.
+    tenants: std::sync::OnceLock<()>,
 }
 
 /// The stores of what a zones directory keeps: every ledger's, and the zones' archives.
@@ -145,6 +147,66 @@ impl Composition {
                     component = COMPONENT,
                     error = %error,
                     "the events.import task is not served by this plane"
+                );
+            }
+        });
+    }
+
+    /// Hands the Host, once, what this plane decides of its tenants' data: which stream runs it
+    /// keeps of what its Data Planes ship, the zones and ledgers the catalog holds under their
+    /// tenants' fences (Filed on receipt), and the deletion of a tenant, the garbage-collection
+    /// job `tenant` (`req1-iam-community.md`, Tenants on the volume).
+    pub fn serve_tenants(&self, context: &PlaneContext<'_>) {
+        self.tenants.get_or_init(|| {
+            let (Some(registration), Some(facade)) = (
+                crate::handles::registration(context),
+                catalog_facade(self, context),
+            ) else {
+                return;
+            };
+            let receipt = std::sync::Arc::new(crate::receipt::Receipt {
+                catalog: std::sync::Arc::clone(&facade.catalog),
+                fences: std::sync::Arc::clone(&facade.fences.store),
+            });
+            if let Err(error) = registration.receive_runs(receipt) {
+                tracing::error!(
+                    event.name = "stream.receipt_unserved",
+                    component = COMPONENT,
+                    error = %error,
+                    "this plane cannot decide which stream runs the Host keeps: every run is \
+                     refused until it does"
+                );
+            }
+            let consumers = [
+                permguard_decisions::stream::STREAM,
+                permguard_events::stream::STREAM,
+            ]
+            .into_iter()
+            .filter_map(|stream| registration.stream_consumer(stream).ok().flatten())
+            .collect();
+            // A Host that hands no holds cannot say a tenant holds none: no deletion is served.
+            let Ok(holds) = crate::handles::holds(context) else {
+                tracing::error!(
+                    event.name = "gc.job_unprovided",
+                    component = COMPONENT,
+                    "the deletion of a tenant is not served: the Host hands this plane no holds"
+                );
+                return;
+            };
+            let job = std::sync::Arc::new(crate::deletion::TenantJob {
+                catalog: std::sync::Arc::clone(&facade.catalog),
+                fences: std::sync::Arc::clone(&facade.fences),
+                holds,
+                consumers,
+                ledgers: self.stores.under(context).ledgers,
+                mutations: facade.mutations.clone(),
+            });
+            if let Err(error) = registration.provide_gc_job(permguard_host::gc::TENANT, job) {
+                tracing::error!(
+                    event.name = "gc.job_unprovided",
+                    component = COMPONENT,
+                    error = %error,
+                    "the deletion of a tenant is not served by this plane"
                 );
             }
         });

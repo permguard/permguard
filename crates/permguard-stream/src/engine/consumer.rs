@@ -455,7 +455,7 @@ impl<C: RecordCodec> Consumer<C> {
     /// Where `key`'s runs are kept: its resource's component and its producer, as the store
     /// names them.
     fn place_of(key: &StreamKey) -> (String, String) {
-        (key.resource_component(), hex(&key.producer_host_id))
+        (key.consumer_component(), hex(&key.producer_host_id))
     }
 
     /// `key`'s run `run_id`, read without opening its journal; `None` when absent.
@@ -581,7 +581,7 @@ impl<C: RecordCodec> Consumer<C> {
             };
             return work(&mut held).map(Some);
         }
-        let at = (key.resource_component(), key.producer_host_id, run_id);
+        let at = (key.consumer_component(), key.producer_host_id, run_id);
         if !all.contains_key(&at) {
             let Some(opened) = self.open(key, run_id, create)? else {
                 return Ok(None);
@@ -596,6 +596,19 @@ impl<C: RecordCodec> Consumer<C> {
             all.remove(&at);
         }
         done.map(Some)
+    }
+
+    /// Removes every run of `tenant`'s resources, `tenants/<tenant>/` whole: the runs held open
+    /// of it are let go first, so nothing writes into what is removed (Tenants on the volume,
+    /// deleting a tenant). Answers whether any was held.
+    pub fn forget_tenant(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<bool, StreamError> {
+        let mut all = lock(&self.held);
+        let prefix = format!("{}/{tenant}/", store::TENANTS);
+        all.retain(|(component, _, _), _| !component.starts_with(&prefix));
+        self.runs.remove_tenant(&tenant.to_string())
     }
 
     /// The consumer of `descriptor` over `runs`, on whatever backend keeps them: how a process
@@ -1319,5 +1332,9 @@ impl Runs for Reopened {
 
     fn keep_reserve(&self, component: &str, producer: &str) {
         self.0.keep_reserve(component, producer);
+    }
+
+    fn remove_tenant(&self, tenant: &str) -> Result<bool, StreamError> {
+        self.0.remove_tenant(tenant)
     }
 }

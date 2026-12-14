@@ -198,6 +198,10 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
         self.add_reader(wake);
     }
 
+    fn remove_tenant(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        self.forget_tenant(tenant).map_err(wrap)
+    }
+
     fn runs(
         &self,
         resource: &Resource,

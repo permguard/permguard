@@ -382,4 +382,9 @@ pub fn copy_objects(from: &dyn LedgerStore, to: &dyn LedgerStore) -> Result<usiz
 pub trait Ledgers: Send + Sync {
     /// The store of the ledger `ledger` of the zone `zone`, both catalog ids.
     fn ledger(&self, zone: &str, ledger: &str) -> Arc<dyn LedgerStore>;
+
+    /// Removes everything the ledgers of the zone `zone` hold, a zone its catalog deleted, as its
+    /// tenant's deletion does (`req1-iam-community.md`, Tenants on the volume, step 6); answers
+    /// whether anything was held.
+    fn remove_zone(&self, zone: &str) -> Result<bool>;
 }

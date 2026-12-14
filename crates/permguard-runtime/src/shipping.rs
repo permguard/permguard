@@ -68,6 +68,12 @@ pub const SHIP_ROUNDS: permguard_core::metrics::Metric = permguard_core::metrics
     "Shipping rounds, by outcome.",
 );
 
+/// The batches a coordinator refused `ledger_not_held`, whose runs were dropped and are never sent
+/// again (`req1-iam-community.md`, Tenants on the volume, Refused, dropped).
+pub const SHIP_DROPPED: permguard_core::metrics::Metric = permguard_core::metrics::Metric::counter(
+    "permguard_stream_ship_dropped_total",
+    "Shipped batches a coordinator refused ledger_not_held: their runs dropped, never sent again.",
+);
 /// What the shipper reports to, beside the Host it ships for.
 #[derive(Clone)]
 pub struct Observing {
@@ -403,6 +409,12 @@ pub fn drive_observed(
                     (false, true) => "deferred",
                     (false, false) => "empty",
                 };
+                if round.dropped > 0 {
+                    #[allow(clippy::cast_precision_loss)]
+                    observing
+                        .metrics
+                        .add(&SHIP_DROPPED, &[], round.dropped as f64);
+                }
                 observing.metrics.count(
                     &SHIP_ROUNDS,
                     &[(permguard_core::metrics::labels::OUTCOME, outcome)],

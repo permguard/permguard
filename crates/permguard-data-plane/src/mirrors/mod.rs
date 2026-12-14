@@ -185,6 +185,7 @@ impl PlaneTask for MirrorService {
                     .map(ToString::to_string)
                     .unwrap_or_default(),
                 plane_id: crate::handles::plane_id(context),
+                cleanup: Some(Arc::new(Cleanup::of(context))),
                 reap_grace: config.mirrors_reap_grace(),
                 holds: crate::handles::holds(context),
                 // One pool for the life of the plane, not one per round: work
@@ -521,6 +522,53 @@ async fn audited(recorder: &dyn Records, outcome: &round::Outcome) {
                 "a reap candidacy changed and its audit record did not"
             );
         }
+    }
+}
+
+/// What this replica removes of a tenant being deleted (`req1-iam-community.md`, Tenants on the
+/// volume, step 3): once its spool holds no run of the tenant, the runs it received of it, every
+/// `tenants/<tenant>/` directory of the streams it consumes in its space.
+struct Cleanup {
+    producers: Vec<permguard_host::composition::StreamProducer>,
+    consumers: Vec<permguard_host::composition::StreamConsumer>,
+}
+
+impl Cleanup {
+    fn of(context: &PlaneContext<'_>) -> Self {
+        #[allow(unused_mut)]
+        let mut cleanup = Self {
+            producers: Vec::new(),
+            consumers: Vec::new(),
+        };
+        #[cfg(feature = "decision-evidence")]
+        cleanup
+            .producers
+            .extend(crate::handles::decision_producer(context));
+        #[cfg(feature = "event-evidence")]
+        {
+            cleanup
+                .producers
+                .extend(crate::handles::event_producer(context));
+            cleanup
+                .consumers
+                .extend(crate::handles::event_consumer(context));
+        }
+        let _ = context;
+        cleanup
+    }
+}
+
+impl permguard_sync::fenced::Cleanup for Cleanup {
+    fn clean(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        for producer in &self.producers {
+            if producer.holds_tenant(tenant)? {
+                return Ok(false);
+            }
+        }
+        for consumer in &self.consumers {
+            consumer.remove_tenant(tenant)?;
+        }
+        Ok(true)
     }
 }
 

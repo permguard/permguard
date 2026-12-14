@@ -794,11 +794,66 @@ pub fn gc_command(
     action: crate::args::GcAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    use crate::args::{GcAction, GcObjectsAction};
+    use crate::args::{GcAction, GcObjectsAction, GcTenantAction};
     use permguard_host::api::gc::{GcPlanned, PlanGc, RunGc};
 
-    let GcAction::Objects { action } = action;
     let host = online_host(globals, trace, false)?;
+    let action = match action {
+        GcAction::Objects { action } => action,
+        GcAction::Tenant { action } => {
+            let job = permguard_host::gc::TENANT;
+            match action {
+                GcTenantAction::Plan { tenant, out } => {
+                    let tenant =
+                        permguard_core::identifier::Tenant::parse(&tenant).ok_or_else(|| {
+                            Failure::usage(format!(
+                                "--tenant takes a tenant, a UUID in lower case, and `{tenant}` \
+                                 is not one"
+                            ))
+                        })?;
+                    let reserved = reserve(globals, &out)?;
+                    let planned = host
+                        .plan_gc(
+                            job,
+                            &PlanGc {
+                                idempotency: idempotency(),
+                                resource: Some(
+                                    permguard_core::authz::Resource::plane_tenant(
+                                        CONTROL_PLANE,
+                                        tenant,
+                                    )
+                                    .to_string(),
+                                ),
+                            },
+                        )
+                        .map_err(failed)?;
+                    fill(reserved, &planned)?;
+                    render_json(&planned, globals, trace)?;
+                }
+                GcTenantAction::Run { confirm_file } => {
+                    let plan: GcPlanned =
+                        read_json(&rooted_file(globals, &confirm_file), "gc plan")?;
+                    if plan.job != job {
+                        return Err(Failure::usage(format!(
+                            "--confirm-file plans the `{}` job, not `{job}`",
+                            plan.job
+                        )));
+                    }
+                    let ran = host
+                        .run_gc(
+                            job,
+                            &RunGc {
+                                idempotency: idempotency(),
+                                receipt: plan.receipt,
+                            },
+                        )
+                        .map_err(failed)?;
+                    render_json(&ran, globals, trace)?;
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
     match action {
         GcObjectsAction::Plan { zone, ledger, out } => {
             // An id is one component of the scope: anything else would move it (after the

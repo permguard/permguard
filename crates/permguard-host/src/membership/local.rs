@@ -381,11 +381,13 @@ impl LocalShipping {
     }
 
     /// Ships every batch the local subscriptions have due to the Control Plane's handlers.
-    /// Answers how many batches were answered; a failure is logged, and the next pass retries.
-    pub fn ship_due(&self) -> usize {
+    /// Answers how many batches were answered and the runs dropped on `ledger_not_held`, which
+    /// the caller records; a failure is logged, and the next pass retries.
+    pub fn ship_due(&self) -> LocalRound {
         let _passing = self.passing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut round = LocalRound::default();
         let Some(epoch) = self.epoch() else {
-            return 0;
+            return round;
         };
         let selector = local_selector();
         if let Err(error) = self
@@ -397,7 +399,6 @@ impl LocalShipping {
         if let Err(error) = self.cut_over() {
             warn_failed(&error);
         }
-        let mut shipped = 0;
         for (task_type, handler) in self.tasks() {
             let subscription = subscribed(task_type, epoch, &selector);
             let resources = match self.engine.due(&subscription) {
@@ -408,13 +409,14 @@ impl LocalShipping {
                 }
             };
             for resource in resources {
-                match self.ship_stream(&subscription, handler.as_ref(), &resource) {
-                    Ok(count) => shipped += count,
-                    Err(error) => warn_failed(&error),
+                if let Err(error) =
+                    self.ship_stream(&subscription, handler.as_ref(), &resource, &mut round)
+                {
+                    warn_failed(&error);
                 }
             }
         }
-        shipped
+        round
     }
 
     /// Journals the cutover every local stream waits for: once `data.attest` activated a new key,
@@ -464,8 +466,8 @@ impl LocalShipping {
         subscription: &Subscribed<'_>,
         handler: &dyn TaskHandler,
         resource: &str,
-    ) -> Result<usize, String> {
-        let mut count = 0;
+        round: &mut LocalRound,
+    ) -> Result<(), String> {
         while let Some(shipment) = self.engine.next(
             subscription,
             resource,
@@ -475,7 +477,7 @@ impl LocalShipping {
             let context = self.context(subscription.task_type, subscription.epoch, resource);
             match handler.handle(&context, &shipment.body) {
                 Ok(answer) => {
-                    count += 1;
+                    round.shipped += 1;
                     if !self
                         .engine
                         .answered(subscription, resource, &shipment, &answer)?
@@ -483,8 +485,20 @@ impl LocalShipping {
                         break;
                     }
                 }
+                // A zone or a ledger the Control Plane does not hold, or a tenant it fences
+                // `deleting`: the run is dropped, never sent again (Tenants on the volume).
+                Err(refusal) if refusal.code == permguard_core::codes::stream::LEDGER_NOT_HELD => {
+                    let through = self.engine.dropped(subscription, resource, &shipment)?;
+                    round.dropped.push(Dropped {
+                        task_id: subscription.task_id.to_owned(),
+                        resource: resource.to_owned(),
+                        run: permguard_core::encoding::hex(&shipment.run),
+                        through,
+                    });
+                }
                 Err(refusal)
-                    if refusal.code == permguard_core::codes::stream::STORE_UNAVAILABLE =>
+                    if refusal.code == permguard_core::codes::stream::STORE_UNAVAILABLE
+                        || refusal.code == permguard_core::codes::iam::TENANT_FENCED =>
                 {
                     self.engine.deferred(subscription, resource)?;
                     break;
@@ -497,8 +511,27 @@ impl LocalShipping {
                 }
             }
         }
-        Ok(count)
+        Ok(())
     }
+}
+
+/// What one pass of the local ship tasks did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalRound {
+    /// The batches the Control Plane answered.
+    pub shipped: usize,
+    /// The runs it refused `ledger_not_held`, dropped: never sent again.
+    pub dropped: Vec<Dropped>,
+}
+
+/// A run dropped on `ledger_not_held`, for the Host's trail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropped {
+    pub task_id: String,
+    pub resource: String,
+    pub run: String,
+    /// The last sequence dropped.
+    pub through: u64,
 }
 
 /// What the local ship tasks cover: every stream of the Data Plane.
@@ -940,7 +973,7 @@ mod tests {
             identity.host_id(),
             Arc::clone(&ring),
         );
-        assert_eq!(local.ship_due(), 2);
+        assert_eq!(local.ship_due().shipped, 2);
         assert_eq!(
             *engine.log.lock().expect("the log"),
             [
@@ -977,7 +1010,7 @@ mod tests {
             identity.host_id(),
             ring,
         );
-        assert_eq!(deferring.ship_due(), 0);
+        assert_eq!(deferring.ship_due().shipped, 0);
         assert_eq!(
             *engine.log.lock().expect("the log"),
             [
@@ -1004,7 +1037,7 @@ mod tests {
             identity.host_id(),
             Arc::clone(&ring),
         );
-        assert_eq!(local.ship_due(), 2);
+        assert_eq!(local.ship_due().shipped, 2);
         let log = engine.log.lock().expect("the log").clone();
         assert_eq!(
             log[..3],

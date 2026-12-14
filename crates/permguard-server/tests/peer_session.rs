@@ -728,6 +728,7 @@ async fn side_with(
         .expect("the stream engine opens");
         let producer = engine
             .register_producer(
+                permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
                 permguard_decisions::stream::descriptor(),
                 permguard_decisions::stream::Codec,
             )
@@ -742,6 +743,7 @@ async fn side_with(
         };
         let consumer = engine
             .register_consumer(
+                permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
                 permguard_decisions::stream::descriptor(),
                 permguard_decisions::stream::Codec,
             )
@@ -763,7 +765,7 @@ async fn side_with(
     let members = permguard_host::membership::Store::open(&host.volume).expect("the memberships");
     let ship: Arc<dyn permguard_host::membership::task::TaskHandler> = match &engine {
         Some((_, consumer)) => Arc::new(permguard_stream::engine::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(consumer),
             pins: Arc::clone(&members) as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
         }),

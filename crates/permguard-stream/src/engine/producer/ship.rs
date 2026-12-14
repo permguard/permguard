@@ -1212,7 +1212,7 @@ impl<C: RecordCodec> Producer<C> {
 
     /// The mark `physical` would take now: its newest run that a required subscription is
     /// behind on (interpretation of 2026-10-15), `None` when none is.
-    fn behind_of(&self, physical: &Physical) -> Result<Option<Unshipped>, StreamError> {
+    pub(super) fn behind_of(&self, physical: &Physical) -> Result<Option<Unshipped>, StreamError> {
         let signer = self.signer_ring()?;
         let runs = physical.runs(signer, &self.descriptor)?;
         let writer = physical.writer();
@@ -1958,6 +1958,45 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             .remove(&Self::backoff_key(resource, subscribed));
         self.truncate(&physical).map_err(wrap)?;
         Ok(go_on)
+    }
+
+    fn dropped(
+        &self,
+        subscribed: &Subscribed<'_>,
+        resource: &str,
+        shipment: &Shipment,
+    ) -> Result<u64, String> {
+        let wrap = |error: StreamError| error.to_string();
+        if !self.ships(subscribed) {
+            return Err(format!("{resource} is not shipped under this subscription"));
+        }
+        let signer = self.signer_ring().map_err(wrap)?;
+        let physical = self.stream_of(resource).map_err(wrap)?;
+        // Every record of the run sealed so far: the coordinator holds none of it and never will.
+        let sealed = physical
+            .runs(signer, &self.descriptor)
+            .map_err(wrap)?
+            .into_iter()
+            .find(|(run, ..)| *run == shipment.run)
+            .map_or(shipment.last_seq, |(_, _, _, sealed)| sealed)
+            .max(shipment.last_seq);
+        {
+            let writer = physical.writer();
+            let mut subscription =
+                subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)
+                    .map_err(wrap)?
+                    .unwrap_or_else(|| Subscription::new(subscribed));
+            if subscription.acked(&shipment.run) < sealed {
+                subscription.set_acked(shipment.run, sealed);
+            }
+            keep_subscription(&writer.dir, &subscription).map_err(wrap)?;
+        }
+        self.backoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&Self::backoff_key(resource, subscribed));
+        self.truncate(&physical).map_err(wrap)?;
+        Ok(sealed)
     }
 
     fn deferred(&self, subscribed: &Subscribed<'_>, resource: &str) -> Result<(), String> {

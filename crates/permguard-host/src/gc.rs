@@ -11,6 +11,7 @@
 //! | Job       | Plane         | Receipt operation | Sweeps                                             |
 //! | --------- | ------------- | ----------------- | -------------------------------------------------- |
 //! | `objects` | Control Plane | `gc.objects`      | the objects no ref, pin, hold or grace keeps       |
+//! | `tenant`  | Control Plane | `gc.tenant`       | a deleted tenant's data, leaving its tombstone     |
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -24,8 +25,11 @@ use crate::operations::plan;
 /// The Control Plane's object sweep.
 pub const OBJECTS: &str = "objects";
 
+/// The Control Plane's deletion of a tenant's data (`req1-iam-community.md`, Tenants on the
+/// volume, step 6), on `plane/control/tenant/<tenant>`.
+pub const TENANT: &str = "tenant";
 /// Every job the Host API plans and runs.
-pub const JOBS: &[&str] = &[OBJECTS];
+pub const JOBS: &[&str] = &[OBJECTS, TENANT];
 
 /// The most resources a report lists one by one: the rest are counted in
 /// [`Report::omitted`], so an answer stays one journal entry a retry is answered from.
@@ -35,6 +39,7 @@ pub const MAX_ENTRIES: usize = 256;
 pub fn plan_operation(job: &str) -> Option<&'static str> {
     match job {
         OBJECTS => Some(plan::GC_OBJECTS),
+        TENANT => Some(plan::GC_TENANT),
         _ => None,
     }
 }
@@ -84,12 +89,15 @@ pub enum GcError {
     NotFound(String),
     /// The job could not read what it sweeps.
     Failed(String),
+    /// The job refuses the scope now, with a stable code: `deletion_incomplete` for a tenant whose
+    /// deletion is not complete, `invalid_argument` for one that is never deleted.
+    Refused { code: &'static str, why: String },
 }
 
 impl std::fmt::Display for GcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotFound(why) | Self::Failed(why) => f.write_str(why),
+            Self::NotFound(why) | Self::Failed(why) | Self::Refused { why, .. } => f.write_str(why),
         }
     }
 }

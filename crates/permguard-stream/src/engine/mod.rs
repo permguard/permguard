@@ -18,14 +18,18 @@
 //! ```
 //!
 //! ```text
-//! host/streams/<plane>/<type>/<version>/
+//! spaces/<plane_id>/streams/<type>/<version>/
 //! ├── DESCRIPTOR                                      the protected fields' digest
-//! ├── producer/<sha256(resource)>/<producer-host>/
+//! ├── producer/<sha256(resource)>/<producer-host>/   one spool: the space's own state
 //! │   ├── STATE  RESERVE
 //! │   └── records/seg-<first>.pgj                     the storage library's framed journal
-//! └── consumer/<sha256(resource)>/<producer-host>/<run>/
-//!     └── records/seg-<first>.pgj
+//! └── consumer/tenants/<tenant>/<sha256(resource)>/<producer-host>/<run>/
+//!     └── records/seg-<first>.pgj                     a tenant's data: what deleting it removes
 //! ```
+//!
+//! A stream lives in the space of the Plane that produces it, or consumes it: each Plane its own
+//! copy, named by its plane id, never by its kind (`req1-iam-community.md`, Files on the volume,
+//! Tenants on the volume).
 //!
 //! A resource is in a path as its digest, a Host and a run as their hex ids: validated
 //! identifiers or fixed digests, never a caller's text. ANCHOR, batches, signers and
@@ -57,6 +61,7 @@ use permguard_core::authz::Resource;
 use permguard_host::identity::Identity;
 use permguard_host::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Ring};
 use permguard_host::membership::record::TaskType;
+use permguard_host::spaces::PlaneId;
 use permguard_host::storage::Dir;
 use permguard_host::storage::format;
 use permguard_host::storage::volume::Volume;
@@ -93,7 +98,7 @@ pub const LEGACY_ENGINES: [&str; 10] = [
     "crates/permguard-data-plane/src/temporal/submit.rs",
 ];
 
-/// The directory below `host/` every stream lives in.
+/// The directory below a space every stream of it lives in.
 pub const STREAMS: &str = "streams";
 /// The view pinning a descriptor version's protected fields.
 const DESCRIPTOR: &str = "DESCRIPTOR";
@@ -199,6 +204,22 @@ impl StreamKey {
     /// The resource's path component: the hex of its SHA-256, never its text.
     pub fn resource_component(&self) -> String {
         hex(&Sha256::digest(self.resource.as_bytes()))
+    }
+
+    /// Where a consumer files the runs of this key (`req1-iam-community.md`, Tenants on the
+    /// volume): `tenants/<tenant>/<sha256(resource)>`, the tenant read from the resource, never
+    /// from a record's body, `administration` for a resource that names none. A read for a tenant
+    /// opens only that tenant's directory, and deleting the tenant removes it whole.
+    pub fn consumer_component(&self) -> String {
+        let tenant = Resource::parse(&self.resource)
+            .ok()
+            .and_then(|resource| resource.tenant())
+            .unwrap_or(permguard_core::identifier::Tenant::Administration);
+        format!(
+            "{}/{tenant}/{}",
+            consumer::store::TENANTS,
+            self.resource_component()
+        )
     }
 }
 
@@ -421,13 +442,14 @@ pub trait RecordCodec: Send + Sync + 'static {
 
 /// The engine of one Host.
 pub struct Streams {
+    /// The volume's root: each stream lives below the space it is registered in.
     root: Dir,
     host_id: [u8; 16],
     boot_id: [u8; 16],
     claim: u64,
     operations: Arc<Ring>,
     time: Arc<TimeGuard>,
-    registered: Mutex<BTreeSet<(String, String, u32, &'static str)>>,
+    registered: Mutex<BTreeSet<(PlaneId, String, u32, &'static str)>>,
     /// The size past which a stream's journal segment rolls: where a prefix deletion can end.
     segment_bytes: u64,
 }
@@ -456,7 +478,7 @@ impl Streams {
             )));
         }
         Ok(Self {
-            root: volume.host().subdir(STREAMS, true)?,
+            root: Dir::open(volume.root())?,
             host_id: identity.host_id(),
             boot_id: identity.boot_id(),
             claim: volume.generation(),
@@ -474,29 +496,36 @@ impl Streams {
         self
     }
 
-    /// The directory of `descriptor` and `role`, after checking the descriptor and pinning its
-    /// protected fields: a version whose fields changed is refused.
-    fn register(&self, descriptor: &Descriptor, role: &'static str) -> Result<Dir, StreamError> {
+    /// The directory of `descriptor` and `role` in `space`, after checking the descriptor and
+    /// pinning its protected fields: a version whose fields changed is refused.
+    fn register(
+        &self,
+        space: PlaneId,
+        descriptor: &Descriptor,
+        role: &'static str,
+    ) -> Result<Dir, StreamError> {
         descriptor.check()?;
         let mut registered = self
             .registered
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let identity = (
-            descriptor.plane.clone(),
+            space,
             descriptor.stream_type.clone(),
             descriptor.version,
             role,
         );
         if registered.contains(&identity) {
             return Err(StreamError::Duplicate(format!(
-                "the {role} of `{}/{}` version {}",
+                "the {role} of `{}/{}` version {} in the space {space}",
                 descriptor.plane, descriptor.stream_type, descriptor.version
             )));
         }
         let version = self
             .root
-            .subdir(&descriptor.plane, true)?
+            .subdir(permguard_host::spaces::DIRECTORY, true)?
+            .subdir(&space.to_string(), true)?
+            .subdir(STREAMS, true)?
             .subdir(&descriptor.stream_type, true)?
             .subdir(&descriptor.version.to_string(), true)?;
         let digest = descriptor.protected_digest();
@@ -516,13 +545,14 @@ impl Streams {
         Ok(dir)
     }
 
-    /// The typed producer handle of `descriptor`.
+    /// The typed producer handle of `descriptor`, its spool in `space`, the producing Plane's.
     pub fn register_producer<C: RecordCodec>(
         &self,
+        space: PlaneId,
         descriptor: Descriptor,
         codec: C,
     ) -> Result<Producer<C>, StreamError> {
-        let dir = self.register(&descriptor, "producer")?;
+        let dir = self.register(space, &descriptor, "producer")?;
         Ok(Producer::new(
             producer::Context {
                 dir,
@@ -538,13 +568,15 @@ impl Streams {
         ))
     }
 
-    /// The typed consumer handle of `descriptor`.
+    /// The typed consumer handle of `descriptor`, its runs in `space`, the receiving Plane's, by
+    /// tenant.
     pub fn register_consumer<C: RecordCodec>(
         &self,
+        space: PlaneId,
         descriptor: Descriptor,
         codec: C,
     ) -> Result<Consumer<C>, StreamError> {
-        let dir = self.register(&descriptor, "consumer")?;
+        let dir = self.register(space, &descriptor, "consumer")?;
         Ok(Consumer::new(
             Arc::new(consumer::store::FileRuns::new(
                 dir,
@@ -754,6 +786,23 @@ impl permguard_host::composition::StreamShipping for Served {
             producer.deferred(subscription, resource)?;
         }
         Ok(())
+    }
+
+    fn dropped(
+        &self,
+        subscription: &permguard_host::composition::Subscribed<'_>,
+        resource: &str,
+        shipment: &permguard_host::composition::Shipment,
+    ) -> Result<u64, String> {
+        // The producer that sealed the shipment's run drops it; every other holds no such run.
+        let mut refused = None;
+        for producer in &self.shipping {
+            match producer.dropped(subscription, resource, shipment) {
+                Ok(through) => return Ok(through),
+                Err(error) => refused = Some(error),
+            }
+        }
+        Err(refused.unwrap_or_else(|| format!("no producer ships {resource}")))
     }
 
     fn retain(&self, membership_id: &[u8; 16], task_ids: &[String]) -> Result<(), String> {

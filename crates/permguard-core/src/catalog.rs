@@ -183,6 +183,28 @@ pub struct Tombstone {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+    /// The tenant a deleted zone was of, what `gc tenant` removes with it; `application` for a
+    /// tombstone written before zones carried a tenant, as their zones are (D-255).
+    #[serde(default = "application")]
+    pub tenant: Tenant,
+}
+
+/// What a deleted tenant leaves in a Control Plane's catalog (`req1-iam-community.md`, Tenants on
+/// the volume): written by `gc tenant run`, a security mutation, it refuses every zone created
+/// under the tenant from then (`tenant_deleted`) and keeps the fence's last generation and every
+/// participant replica's record, cleaned, or excluded with its barrier, who stated it and when,
+/// never under the tenant's own directories.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantTombstone {
+    pub tenant: Tenant,
+    pub deleted_at: u64,
+    /// The fence's last generation.
+    pub generation: u64,
+    /// The fence's record of every participant, whole, in the JSON the Control Plane keeps it in.
+    pub participants: String,
+    /// The operation that deleted it, for recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 /// Everything a catalog holds, each record as it was written: what an import carries to another
@@ -480,6 +502,34 @@ pub trait Catalog: Send + Sync {
         Ok(None)
     }
 
+    /// The tombstones of `tenant`'s deleted zones: what its deletion removes the ledgers of.
+    fn zone_tombstones(&self, tenant: Tenant) -> Result<Vec<Tombstone>, CatalogError> {
+        let _ = tenant;
+        Ok(Vec::new())
+    }
+
+    /// The tombstone a deleted tenant left (Tenants on the volume); `None` for a tenant never
+    /// deleted on this Control Plane.
+    fn tenant_tombstone(&self, tenant: Tenant) -> Result<Option<TenantTombstone>, CatalogError> {
+        let _ = tenant;
+        Ok(None)
+    }
+
+    /// Deletes `tombstone.tenant`, held to `write`: its tombstone is kept, in the mutation domain
+    /// of the zones, and from then no zone is created under it. Refused
+    /// [`CatalogError::TenantHoldsZones`] while the catalog holds a zone of it; a tenant already
+    /// deleted is answered with the tombstone it holds, nothing written.
+    fn delete_tenant_with(
+        &self,
+        tombstone: &TenantTombstone,
+        write: &Write<'_>,
+    ) -> Result<TenantTombstone, CatalogError> {
+        let _ = (tombstone, write);
+        Err(CatalogError::backend(
+            "this catalog keeps no tenant's deletion",
+        ))
+    }
+
     /// Archives or restores a ledger, held to `write` (WP-7.3b). A ledger already in `state` is
     /// answered as it stands: nothing is written and its revision does not move (BUG-0147).
     fn set_ledger_state_with(
@@ -520,6 +570,10 @@ pub enum CatalogError {
     Unavailable { detail: String },
     /// The tenant's fence, read where the write commits, does not serve it: nothing was written.
     Fenced(crate::fence::Fenced),
+    /// The tenant was deleted on this Control Plane: its tombstone refuses every new zone of it.
+    TenantDeleted { tenant: Tenant },
+    /// The tenant still holds zones, which its deletion waits for.
+    TenantHoldsZones { tenant: Tenant, zones: usize },
     /// The store itself failed.
     Backend { detail: String },
 }
@@ -569,6 +623,15 @@ impl fmt::Display for CatalogError {
                 f,
                 "the tenant `{}` is fenced `{}`: it serves no such write of it",
                 fenced.tenant, fenced.state
+            ),
+            Self::TenantDeleted { tenant } => write!(
+                f,
+                "the tenant `{tenant}` was deleted on this Control Plane: no zone is created \
+                 under it again"
+            ),
+            Self::TenantHoldsZones { tenant, zones } => write!(
+                f,
+                "the tenant `{tenant}` still holds {zones} zone(s): delete them first"
             ),
             Self::Backend { detail } => write!(f, "the catalog store failed: {detail}"),
         }

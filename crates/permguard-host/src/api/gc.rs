@@ -9,6 +9,9 @@
 //! | `POST /host/v1/gc/{job}/plan`    | `gc.manage` | `{request_id, resource?}` | the receipt; the candidates, what is kept and why |
 //! | `POST /host/v1/gc/{job}/run`     | `gc.manage` | `{request_id, receipt}`   | what was removed, what was kept and why, receipt  |
 //!
+//! The job `tenant` takes a tenant of the Control Plane as its scope,
+//! `plane/control/tenant/<tenant>`, and deletes its data (Tenants on the volume, step 6).
+//!
 //! The grant is checked on the scope: the job's Plane when `resource` is absent, or a zone or
 //! ledger of it, and the run on the scope its plan names. A plan changes nothing. A run spends its
 //! plan in an operation of its own (`host.plan.consumed`), sweeps the scope again outside any
@@ -119,6 +122,15 @@ fn refusal_of(job: &str, step: &str, error: GcError) -> Refusal {
         GcError::Failed(why) => Refusal::new(
             ErrorClass::Unavailable,
             codes::common::UNAVAILABLE,
+            format!("the gc job `{job}` {step} nothing: {why}"),
+        ),
+        GcError::Refused { code, why } => Refusal::new(
+            if code == codes::common::INVALID_ARGUMENT {
+                ErrorClass::Validation
+            } else {
+                ErrorClass::Conflict
+            },
+            code,
             format!("the gc job `{job}` {step} nothing: {why}"),
         ),
     }

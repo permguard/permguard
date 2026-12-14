@@ -25,7 +25,9 @@ use std::sync::{Arc, Barrier};
 use super::super::StreamError;
 use super::store::Runs;
 
-const COMPONENT: &str = "c0ffee";
+const COMPONENT: &str = "tenants/application/c0ffee";
+/// A resource of another tenant.
+const OTHER_TENANT: &str = "tenants/0198f2aa-0000-7000-8000-000000000099/beef";
 const PRODUCER: &str = "0102030405060708090a0b0c0d0e0f10";
 const RUN: &str = "a1a2a3a4a5a6a7a8a9aaabacadaeafb0";
 const OTHER_RUN: &str = "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0";
@@ -228,7 +230,11 @@ fn a_file_is_published_once<R: Runs + ?Sized>(runs: &R) {
 }
 
 fn runs_are_listed<R: Runs + ?Sized>(runs: &R) {
-    for (component, run) in [(COMPONENT, RUN), (COMPONENT, OTHER_RUN), ("beef", RUN)] {
+    for (component, run) in [
+        (COMPONENT, RUN),
+        (COMPONENT, OTHER_RUN),
+        (OTHER_TENANT, RUN),
+    ] {
         drop(
             runs.open(component, PRODUCER, run, true)
                 .expect("opened")
@@ -237,7 +243,7 @@ fn runs_are_listed<R: Runs + ?Sized>(runs: &R) {
     }
     let mut components = runs.components().expect("listed");
     components.sort();
-    assert_eq!(components, ["beef", COMPONENT]);
+    assert_eq!(components, [OTHER_TENANT, COMPONENT]);
     assert_eq!(runs.producers(COMPONENT).expect("listed"), [PRODUCER]);
     let mut held = runs.runs(COMPONENT, PRODUCER).expect("listed");
     held.sort();
@@ -245,6 +251,23 @@ fn runs_are_listed<R: Runs + ?Sized>(runs: &R) {
     assert!(runs.runs("absent", PRODUCER).expect("listed").is_empty());
     runs.release_reserve(COMPONENT, PRODUCER).expect("released");
     runs.keep_reserve(COMPONENT, PRODUCER);
+    // Deleting a tenant removes its runs whole, and no other tenant's (Tenants on the volume).
+    assert!(
+        runs.remove_tenant("0198f2aa-0000-7000-8000-000000000099")
+            .expect("removed")
+    );
+    assert_eq!(runs.components().expect("listed"), [COMPONENT]);
+    assert!(
+        runs.peek(OTHER_TENANT, PRODUCER, RUN)
+            .expect("answered")
+            .is_none()
+    );
+    assert!(
+        !runs
+            .remove_tenant("0198f2aa-0000-7000-8000-000000000099")
+            .expect("answered"),
+        "nothing left to remove"
+    );
 }
 
 fn opens_together_append_one_journal<R: Runs + ?Sized>(runs: &Arc<R>) {

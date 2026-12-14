@@ -299,6 +299,7 @@ impl Snapshot {
         } else {
             let producer = engine
                 .register_producer(
+                    permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
                     permguard_decisions::stream::descriptor(),
                     permguard_decisions::stream::Codec,
                 )
@@ -313,6 +314,7 @@ impl Snapshot {
         } else {
             let producer = engine
                 .register_producer(
+                    permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
                     permguard_events::stream::descriptor(),
                     permguard_events::stream::Codec,
                 )
@@ -484,7 +486,9 @@ fn a_dr_restore_refuses_a_producer_stream_it_does_not_know() {
     let snapshot = Snapshot::new("dr-unknown-stream", "");
     let unknown = snapshot
         .volume
-        .join("host/streams/data/unknown/1/producer/somewhere");
+        .join("spaces")
+        .join(permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]).to_string())
+        .join("streams/unknown/1/producer/somewhere");
     std::fs::create_dir_all(&unknown).expect("a producer directory");
     let previous = snapshot.boot();
     snapshot.claim(previous.generation + 1);
@@ -493,7 +497,7 @@ fn a_dr_restore_refuses_a_producer_stream_it_does_not_know() {
     let refused = snapshot.restore("dr", &plan);
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains("`data/unknown` version 1"),
+        stderr(&refused).contains("`unknown` version 1"),
         "{}",
         stderr(&refused)
     );

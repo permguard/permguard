@@ -418,6 +418,55 @@ impl Runs for PostgresRuns {
     }
 
     fn keep_reserve(&self, _component: &str, _producer: &str) {}
+
+    /// The rows first, in one unit: once they are gone no row names the bytes, which are
+    /// unlinked from the bucket after, as a run's files are.
+    fn remove_tenant(&self, tenant: &str) -> Result<bool, StreamError> {
+        let prefix = format!(
+            "{}/{tenant}/",
+            permguard_stream::engine::consumer::store::TENANTS
+        );
+        let pattern = format!("{}%", like_escaped(&prefix));
+        let removed = self
+            .database
+            .write(|unit| {
+                let mut removed = 0;
+                for table in [
+                    "permguard_stream_views",
+                    "permguard_stream_frames",
+                    "permguard_stream_shelves",
+                    "permguard_stream_runs",
+                ] {
+                    removed += unit.execute(
+                        &format!(
+                            "DELETE FROM {table} WHERE consumer = $1 AND component LIKE $2 \
+                             ESCAPE '\\'"
+                        ),
+                        &[&self.consumer, &pattern],
+                    )?;
+                }
+                Ok(removed)
+            })
+            .map_err(|error| failed("removing a tenant's runs", error))?;
+        let objects = format!("streams/{}/{prefix}", self.consumer);
+        for listed in self
+            .bucket
+            .list(&objects)
+            .map_err(|error| failed("listing a tenant's files", error))?
+        {
+            self.bucket
+                .delete(&listed.key)
+                .map_err(|error| failed("removing a tenant's file", error))?;
+        }
+        Ok(removed > 0)
+    }
+}
+
+/// `text` with the characters `LIKE` reads, `%`, `_` and the escape itself, escaped.
+fn like_escaped(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 /// One run: its journal and views in rows, its shelves in the bucket.

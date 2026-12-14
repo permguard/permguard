@@ -53,6 +53,9 @@ pub const IDENTITY_RESET: &str = "identity.reset";
 pub const RESTORE: &str = "restore";
 /// An operator's run of the Control Plane's object sweep (WP-7.11b).
 pub const GC_OBJECTS: &str = "gc.objects";
+/// An operator's deletion of a tenant's data on a Control Plane (`req1-iam-community.md`, Tenants
+/// on the volume: `gc tenant run`).
+pub const GC_TENANT: &str = "gc.tenant";
 /// A subsystem's layout migration of a stopped server's volume, offline (TC-3).
 pub const MIGRATE: &str = "migrate";
 /// An operator's confirmation of the Authority Plane's Host identity this Host trusts
@@ -65,6 +68,7 @@ pub const OPERATIONS: &[&str] = &[
     IDENTITY_RESET,
     RESTORE,
     GC_OBJECTS,
+    GC_TENANT,
     MIGRATE,
     AUTHORITY_TRUST,
 ];

@@ -3330,10 +3330,33 @@ impl HostApi {
             Err(_) => crate::membership::member::ShipRound::default(),
         };
         // The local ship tasks beside the memberships': no session, no coordinator to reach.
-        round.shipped += self
-            .local_shipping
-            .as_ref()
-            .map_or(0, |local| local.ship_due());
+        if let Some(local) = &self.local_shipping {
+            let local = local.ship_due();
+            round.shipped += local.shipped;
+            round.dropped += local.dropped.len();
+            for dropped in &local.dropped {
+                tracing::warn!(
+                    event.name = "host.stream.dropped",
+                    component = "host",
+                    code = permguard_core::codes::stream::LEDGER_NOT_HELD,
+                    stream = %dropped.resource,
+                    run = %dropped.run,
+                    through = dropped.through,
+                    "the Control Plane holds no zone or ledger of this run: it is dropped and \
+                     never sent again"
+                );
+                if let Ok(mutations) = self.mutations() {
+                    crate::membership::member::record_dropped(
+                        mutations,
+                        &crate::membership::local::LOCAL_MEMBERSHIP,
+                        &dropped.task_id,
+                        &dropped.resource,
+                        &dropped.run,
+                        dropped.through,
+                    );
+                }
+            }
+        }
         // Whether or not this round could reach a coordinator: what it refused earlier still
         // keeps those streams from shipping.
         self.report_refused();

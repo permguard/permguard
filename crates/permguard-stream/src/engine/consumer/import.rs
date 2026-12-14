@@ -81,7 +81,7 @@ impl<C: RecordCodec> StreamImport for Consumer<C> {
             .descriptor
             .key(resource, [0; 16])
             .map_err(wrap)?
-            .resource_component();
+            .consumer_component();
         self.runs
             .resource_view(&component, IMPORT)
             .map_err(wrap)?
@@ -128,7 +128,7 @@ impl<C: RecordCodec> StreamImport for Consumer<C> {
             .descriptor
             .key(resource, [0; 16])
             .map_err(wrap)?
-            .resource_component();
+            .consumer_component();
         let bytes = state.encode().map_err(|error| error.to_string())?;
         self.runs
             .replace_resource_view(&component, IMPORT, &bytes)

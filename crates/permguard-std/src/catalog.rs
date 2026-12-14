@@ -272,6 +272,31 @@ impl FileCatalog {
         })
     }
 
+    /// A deleted tenant's tombstone, beside the zones' and never under the tenant's own
+    /// directories: `tombstones/tenants/<tenant>.json`.
+    fn tenant_tombstone_path(&self, tenant: permguard_core::identifier::Tenant) -> PathBuf {
+        self.root
+            .join(TOMBSTONES_DIRECTORY)
+            .join("tenants")
+            .join(format!("{tenant}.json"))
+    }
+
+    /// The tenant tombstone at `path`, when there is one.
+    fn read_tenant_tombstone(
+        path: &Path,
+    ) -> Result<Option<permguard_core::catalog::TenantTombstone>> {
+        match fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| {
+                CatalogError::backend(format!("{} is not a tombstone: {error}", path.display()))
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(CatalogError::backend(format!(
+                "reading {}: {error}",
+                path.display()
+            ))),
+        }
+    }
+
     /// The tombstone at `path`, when there is one.
     fn read_tombstone(path: Option<PathBuf>) -> Result<Option<Tombstone>> {
         let Some(path) = path else {
@@ -546,6 +571,12 @@ impl Catalog for FileCatalog {
             .lock()
             .map_err(|_| CatalogError::backend("the zone lock is poisoned"))?;
 
+        // A deleted tenant never comes back by a new zone (`tenant_deleted`): read under the zones'
+        // lock, which its deletion takes too.
+        if Self::read_tenant_tombstone(&self.tenant_tombstone_path(tenant))?.is_some() {
+            return Err(CatalogError::TenantDeleted { tenant });
+        }
+
         // Re-read inside the lock: the check and the write have to see the same world.
         let mut index: ZoneIndex = self.read_index(&self.zones_path())?;
 
@@ -736,6 +767,7 @@ impl Catalog for FileCatalog {
             deleted_at: permguard_core::time::unix_now(),
             revision: found.revision,
             operation: write.operation.map(str::to_owned),
+            tenant: found.tenant,
         };
         let path = self
             .zone_tombstone_path(&found.id)
@@ -954,6 +986,7 @@ impl Catalog for FileCatalog {
             deleted_at: permguard_core::time::unix_now(),
             revision: found.revision,
             operation: write.operation.map(str::to_owned),
+            tenant: owner.tenant,
         };
         let path = self
             .ledger_tombstone_path(&owner.id, &found.id)
@@ -1010,6 +1043,60 @@ impl Catalog for FileCatalog {
         self.write_index(&self.ledgers_path(&owner.id), &index)?;
 
         Ok(changed)
+    }
+
+    fn zone_tombstones(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<Vec<Tombstone>> {
+        Ok(self
+            .export()?
+            .tombstones
+            .into_iter()
+            .filter(|tombstone| tombstone.zone_id.is_none() && tombstone.tenant == tenant)
+            .collect())
+    }
+
+    fn tenant_tombstone(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<Option<permguard_core::catalog::TenantTombstone>> {
+        Self::read_tenant_tombstone(&self.tenant_tombstone_path(tenant))
+    }
+
+    fn delete_tenant_with(
+        &self,
+        tombstone: &permguard_core::catalog::TenantTombstone,
+        write: &Write<'_>,
+    ) -> Result<permguard_core::catalog::TenantTombstone> {
+        // The zones' lock: `zones create` and a tenant's deletion are one mutation domain, so a
+        // zone created during the deletion stops it.
+        let _guard = self
+            .zones_lock
+            .lock()
+            .map_err(|_| CatalogError::backend("the zone lock is poisoned"))?;
+        let path = self.tenant_tombstone_path(tombstone.tenant);
+        if let Some(held) = Self::read_tenant_tombstone(&path)? {
+            return Ok(held);
+        }
+        let index: ZoneIndex = self.read_index(&self.zones_path())?;
+        let zones = index
+            .zones
+            .iter()
+            .filter(|zone| zone.tenant == tombstone.tenant)
+            .count();
+        if zones > 0 {
+            return Err(CatalogError::TenantHoldsZones {
+                tenant: tombstone.tenant,
+                zones,
+            });
+        }
+        let kept = permguard_core::catalog::TenantTombstone {
+            operation: write.operation.map(str::to_owned),
+            ..tombstone.clone()
+        };
+        self.write_index(&path, &kept)?;
+        Ok(kept)
     }
 
     fn zone_tombstone(&self, zone_id: &str) -> Result<Option<Tombstone>> {

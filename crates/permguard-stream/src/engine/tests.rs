@@ -19,6 +19,9 @@ use permguard_host::keys::ring::Policy;
 use super::producer::RESERVE_BYTES;
 use super::*;
 
+/// The space the tests' streams are registered in.
+const SPACE: PlaneId = PlaneId::from_bytes([0x5a; 16]);
+
 /// A record of the tests' streams: text.
 struct Text;
 
@@ -134,7 +137,7 @@ impl Host {
 
     fn producer(&self) -> Producer<Text> {
         self.streams()
-            .register_producer(descriptor(), Text)
+            .register_producer(SPACE, descriptor(), Text)
             .expect("registered")
     }
 
@@ -156,9 +159,9 @@ impl Host {
             .key(resource, self.identity.host_id())
             .expect("a key");
         self.root
-            .join("host")
+            .join("spaces")
+            .join(SPACE.to_string())
             .join(STREAMS)
-            .join("data")
             .join("decisions")
             .join("1")
             .join("producer")
@@ -241,23 +244,24 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
 
     let host = Host::new("descriptor");
     host.streams()
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("registered");
     let mut changed = descriptor();
     changed.codec_version = 2;
     assert!(matches!(
-        host.streams().register_producer(changed.clone(), Text),
+        host.streams()
+            .register_producer(SPACE, changed.clone(), Text),
         Err(StreamError::Descriptor(_))
     ));
     changed.version = 2;
     host.streams()
-        .register_producer(changed, Text)
+        .register_producer(SPACE, changed, Text)
         .expect("a new version");
     let mut tuned = descriptor();
     tuned.max_record_bytes = 8192;
     tuned.subscription_required = false;
     host.streams()
-        .register_producer(tuned, Text)
+        .register_producer(SPACE, tuned, Text)
         .expect("a limit is no protected field");
 }
 
@@ -268,17 +272,17 @@ fn a_duplicate_identity_or_handler_is_refused() {
     let host = Host::new("duplicate");
     let streams = host.streams();
     streams
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("the producer");
     assert!(matches!(
-        streams.register_producer(descriptor(), Text),
+        streams.register_producer(SPACE, descriptor(), Text),
         Err(StreamError::Duplicate(_))
     ));
     streams
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("the consumer");
     assert!(matches!(
-        streams.register_consumer(descriptor(), Text),
+        streams.register_consumer(SPACE, descriptor(), Text),
         Err(StreamError::Duplicate(_))
     ));
 }
@@ -329,7 +333,12 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
     assert!(dir.join("STATE").is_file());
     assert!(dir.join("RESERVE").is_file());
     assert!(records_dir(&dir).is_dir());
-    let mut paths = vec![host.root.join("host").join(STREAMS)];
+    let mut paths = vec![
+        host.root
+            .join("spaces")
+            .join(SPACE.to_string())
+            .join(STREAMS),
+    ];
     while let Some(path) = paths.pop() {
         let name = path.to_string_lossy().into_owned();
         assert!(
@@ -344,7 +353,9 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
     }
     assert!(
         host.root
-            .join("host/streams/data/decisions/1/DESCRIPTOR")
+            .join("spaces")
+            .join(SPACE.to_string())
+            .join("streams/decisions/1/DESCRIPTOR")
             .is_file()
     );
 }
@@ -532,7 +543,7 @@ fn one_frame_producer(host: &Host, sealing: bool) -> Producer<Text> {
     let producer = host
         .streams()
         .with_segment_bytes(1)
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("registered");
     if sealing {
         producer
@@ -1787,10 +1798,10 @@ fn a_producer_appends_and_a_consumer_reads_back_through_typed_handles() {
     let host = Host::new("handles");
     let streams = host.streams();
     let producer = streams
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("the producer");
     let consumer = streams
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("the consumer");
     let receipt = producer.append(&ledger(1), &"a".to_owned()).expect("a");
     let remote = [5; 16];
@@ -2020,7 +2031,7 @@ fn a_record_is_taken_only_in_its_canonical_encoding() {
     let host = Host::new("canonical");
     let producer = host
         .streams()
-        .register_producer(descriptor(), Trimmed)
+        .register_producer(SPACE, descriptor(), Trimmed)
         .expect("registered");
     assert!(matches!(
         producer.append_bytes(&ledger(1), b" a ".to_vec()),
@@ -3295,7 +3306,7 @@ thread_local! {
 fn consumer_on(host: &Host) -> Consumer<Text> {
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered");
     if REOPENING.with(std::cell::Cell::get) {
         consumer.reopening()
@@ -3441,13 +3452,13 @@ fn consumer_run_dir(host: &Host, member: &Host, run: &[u8; 16]) -> PathBuf {
         .key(&ledger(1), member.identity.host_id())
         .expect("a key");
     host.root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
-        .join(key.resource_component())
+        .join(key.consumer_component())
         .join(hex(&member.identity.host_id()))
         .join(hex(run))
 }
@@ -4134,17 +4145,31 @@ fn the_answers_carry_the_stable_codes() {
     );
 }
 
-/// C15: a coordinator takes evidence only of zones it created: a batch of a zone its catalog
-/// neither holds nor keeps the tombstone of is answered `gone` and nothing of it is kept; one of
-/// a zone it created is taken (iteration 05, WP-37.3).
+/// SEC-024, SEC-038: a batch the receiving Plane refuses on receipt, `ledger_not_held` for a zone
+/// or a ledger it does not hold or a tenant fenced `deleting`, `tenant_fenced` under `suspended`,
+/// is refused with that code and nothing of it is kept; one it takes is kept (Tenants on the
+/// volume, Filed on receipt).
 #[test]
-fn a_batch_of_a_zone_the_coordinator_never_created_is_gone() {
+fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere() {
     use permguard_host::membership::task::{TaskContext, TaskHandler as _};
-    struct Zones(bool);
-    impl super::ingest::KnownZones for Zones {
-        fn created(&self, zone_id: &str) -> Result<bool, String> {
-            assert_eq!(zone_id, "zone-a", "the lease's zone is asked");
-            Ok(self.0)
+    struct Answering(Option<&'static str>);
+    impl permguard_host::composition::RunReceipt for Answering {
+        fn receives(
+            &self,
+            resource: &permguard_core::authz::Resource,
+        ) -> Result<(), permguard_host::session::Refusal> {
+            assert_eq!(
+                resource.to_string(),
+                ledger(1).to_string(),
+                "the lease's resource"
+            );
+            match self.0 {
+                None => Ok(()),
+                Some(code) => Err(permguard_host::session::Refusal {
+                    code,
+                    reason: "refused".to_owned(),
+                }),
+            }
         }
     }
     struct Pinned(permguard_host::membership::record::RingPin);
@@ -4181,25 +4206,33 @@ fn a_batch_of_a_zone_the_coordinator_never_created_is_gone() {
         channel_binding: [0; 32],
     };
     let consumer = Arc::new(consumer_on(&host));
-    let answered = |created: bool| {
-        let handler = super::ingest::Ingest {
-            zones: Some(Arc::new(Zones(created)) as Arc<dyn super::ingest::KnownZones>),
-            consumer: Arc::clone(&consumer),
-            pins: Arc::new(Pinned(pin_of(&host))),
-        };
-        Answer::decode(
-            &handler
-                .handle(&context, &ship_of(&host, &batches[0]))
-                .expect("answered"),
-        )
-        .expect("decodes")
+    let handler = |refused: Option<&'static str>| super::ingest::Ingest {
+        receipt: Some(
+            Arc::new(Answering(refused)) as Arc<dyn permguard_host::composition::RunReceipt>
+        ),
+        consumer: Arc::clone(&consumer),
+        pins: Arc::new(Pinned(pin_of(&host))),
     };
-    assert_eq!(answered(false), Answer::of(Outcome::Gone, 0));
-    assert!(
-        !consumer_run_dir(&host, &host, &run).exists(),
-        "nothing of a batch answered gone is kept"
-    );
-    assert_eq!(answered(true), Answer::of(Outcome::Ok, 2));
+    for code in [
+        permguard_core::codes::stream::LEDGER_NOT_HELD,
+        permguard_core::codes::iam::TENANT_FENCED,
+    ] {
+        let refusal = handler(Some(code))
+            .handle(&context, &ship_of(&host, &batches[0]))
+            .expect_err("refused on receipt");
+        assert_eq!(refusal.code, code);
+        assert!(
+            !consumer_run_dir(&host, &host, &run).exists(),
+            "nothing of a batch refused {code} is kept"
+        );
+    }
+    let answer = Answer::decode(
+        &handler(None)
+            .handle(&context, &ship_of(&host, &batches[0]))
+            .expect("answered"),
+    )
+    .expect("decodes");
+    assert_eq!(answer, Answer::of(Outcome::Ok, 2));
 }
 
 /// BUG-0399: a coordinator refuses `batch_rejected` a batch carrying more records than the
@@ -4242,7 +4275,7 @@ fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
     };
     let consumer = Arc::new(consumer_on(&host));
     let handler = super::ingest::Ingest {
-        zones: None,
+        receipt: None,
         consumer: Arc::clone(&consumer),
         pins: Arc::new(Pinned(pin_of(&host))),
     };
@@ -4306,7 +4339,7 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
     let host = Host::new("ingest-handler");
     let (_producer, run, batches) = shipped(&host, 4, 2);
     let handler = super::ingest::Ingest {
-        zones: None,
+        receipt: None,
         consumer: Arc::new(consumer_on(&host)),
         pins: Arc::new(Pinned(pin_of(&host))),
     };
@@ -4501,9 +4534,9 @@ fn a_consumer_journal_of_a_later_claim_is_refused() {
                 permguard_host::storage::Dir::open(
                     &host
                         .root
-                        .join("host")
+                        .join("spaces")
+                        .join(SPACE.to_string())
                         .join(STREAMS)
-                        .join("data")
                         .join("decisions")
                         .join("1")
                         .join("consumer"),
@@ -4519,9 +4552,9 @@ fn a_consumer_journal_of_a_later_claim_is_refused() {
     };
     std::fs::create_dir_all(
         host.root
-            .join("host")
+            .join("spaces")
+            .join(SPACE.to_string())
             .join(STREAMS)
-            .join("data")
             .join("decisions")
             .join("1")
             .join("consumer"),
@@ -5717,7 +5750,7 @@ fn a_ship_task_at_its_floor_carries_a_batch_of_one_record_at_the_streams_bound()
     capped.max_record_bytes = u32::try_from(cap).expect("in range");
     let producer = host
         .streams()
-        .register_producer(capped, Text)
+        .register_producer(SPACE, capped, Text)
         .expect("registered")
         .with_signer(Arc::clone(&host.attest))
         .expect("the descriptor's ring");
@@ -6238,7 +6271,7 @@ fn gc(prunable: &dyn super::retention::Prunable) -> Vec<super::retention::Pruned
 fn small_sealer(host: &Host, descriptor: Descriptor) -> Producer<Text> {
     host.streams()
         .with_segment_bytes(256)
-        .register_producer(descriptor, Text)
+        .register_producer(SPACE, descriptor, Text)
         .expect("registered")
         .with_signer(Arc::clone(&host.attest))
         .expect("the descriptor's ring")
@@ -6455,7 +6488,7 @@ fn a_history_stream_is_kept_above_its_floor() {
     let host = Host::new("prune-history");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered");
     let producer = small_sealer(&host, history.clone()).with_retention_floor(Arc::new(Floor(5)));
     acknowledged(&producer, &consumer, &host, 8);
@@ -6468,7 +6501,7 @@ fn a_history_stream_is_kept_above_its_floor() {
     let host = Host::new("prune-history-unbounded");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered");
     let producer = small_sealer(&host, history);
     acknowledged(&producer, &consumer, &host, 8);
@@ -6622,7 +6655,7 @@ fn a_consumer_deletes_what_its_retention_passed() {
     let small = |source: Option<u64>| {
         host.streams()
             .with_segment_bytes(256)
-            .register_consumer(descriptor(), Text)
+            .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_retention_source(Arc::new(Source(source)))
     };
@@ -6662,9 +6695,9 @@ fn a_consumer_deletes_what_its_retention_passed() {
     // The run's journal lost the segments that held only what went.
     let records = host
         .root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
@@ -6672,7 +6705,7 @@ fn a_consumer_deletes_what_its_retention_passed() {
             descriptor()
                 .key(&ledger(1), host.identity.host_id())
                 .expect("a key")
-                .resource_component(),
+                .consumer_component(),
         )
         .join(hex(&host.identity.host_id()))
         .join(hex(&run))
@@ -6857,7 +6890,7 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
     let small = || {
         host.streams()
             .with_segment_bytes(1)
-            .register_consumer(descriptor(), Text)
+            .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_retention_source(Arc::new(Source))
     };
@@ -6880,9 +6913,9 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
     assert_eq!((pruned[0].through, pruned[0].batches), (8, 4));
     let run_dir = host
         .root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
@@ -6890,7 +6923,7 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
             descriptor()
                 .key(&ledger(1), host.identity.host_id())
                 .expect("a key")
-                .resource_component(),
+                .consumer_component(),
         )
         .join(hex(&host.identity.host_id()))
         .join(hex(&run));
@@ -6926,7 +6959,7 @@ fn a_reopened_stream_seals_what_follows_its_base() {
     let tiny = || {
         host.streams()
             .with_segment_bytes(1)
-            .register_producer(descriptor(), Text)
+            .register_producer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_signer(Arc::clone(&host.attest))
             .expect("the descriptor's ring")
@@ -7008,7 +7041,7 @@ fn a_floor_answering_none_keeps_the_run() {
     let host = Host::new("prune-floor-none");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered");
     let producer = small_sealer(&host, history).with_retention_floor(Arc::new(Keep));
     acknowledged(&producer, &consumer, &host, 4);
@@ -7093,7 +7126,7 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
     let small = || {
         host.streams()
             .with_segment_bytes(256)
-            .register_consumer(descriptor(), Text)
+            .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_retention_source(Arc::new(Source))
     };
@@ -7104,9 +7137,9 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
     drop(consumer);
     let run_dir = host
         .root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
@@ -7114,7 +7147,7 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
             descriptor()
                 .key(&ledger(1), host.identity.host_id())
                 .expect("a key")
-                .resource_component(),
+                .consumer_component(),
         )
         .join(hex(&host.identity.host_id()))
         .join(hex(&run));
@@ -7153,9 +7186,9 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
 /// The directory of `run` on the test consumer, as `host`'s member.
 fn run_dir_of(host: &Host, run: [u8; 16]) -> PathBuf {
     host.root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
@@ -7163,7 +7196,7 @@ fn run_dir_of(host: &Host, run: [u8; 16]) -> PathBuf {
             descriptor()
                 .key(&ledger(1), host.identity.host_id())
                 .expect("a key")
-                .resource_component(),
+                .consumer_component(),
         )
         .join(hex(&host.identity.host_id()))
         .join(hex(&run))
@@ -7202,7 +7235,7 @@ fn a_replay_signed_by_another_key_is_gone() {
     let (host, wall, mono) = manual_host("replay-key");
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let (producer, run, batches) = shipped(&host, 4, 2);
@@ -7256,7 +7289,7 @@ fn the_host_api_reads_what_the_engine_holds() {
     let host = Host::new("reads");
     let consumer = Arc::new(
         host.streams()
-            .register_consumer(descriptor(), Text)
+            .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_retention_source(Arc::new(Source)),
     );
@@ -7603,7 +7636,7 @@ fn an_altered_record_fails_the_offline_check() {
     let consumer = host
         .streams()
         .with_segment_bytes(256)
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let producer = small_sealer(&host, descriptor());
@@ -7724,14 +7757,14 @@ fn the_offline_check_finds_each_alteration() {
     let consumer = host
         .streams()
         .with_segment_bytes(1)
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     // One frame a segment: each journal frame is its own file.
     let producer = host
         .streams()
         .with_segment_bytes(1)
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_signer(Arc::clone(&host.attest))
         .expect("the descriptor's ring");
@@ -7879,7 +7912,7 @@ fn a_damaged_view_file_is_a_finding_and_the_check_goes_on() {
     let host = Host::new("verify-views");
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let producer = small_sealer(&host, descriptor());
@@ -7951,7 +7984,7 @@ fn a_batch_signed_after_its_keys_compromise_fails_the_check() {
     let host = Host::new("verify-compromised");
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered");
     let producer = small_sealer(&host, descriptor());
     let run = acknowledged(&producer, &consumer, &host, 6);
@@ -8059,7 +8092,7 @@ fn the_offline_check_refuses_well_signed_lies() {
     let host = Host::new("verify-lies");
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let producer = small_sealer(&host, descriptor());
@@ -8204,7 +8237,7 @@ fn a_producer_reads_back_its_runs_and_their_records() {
     let producer = host
         .streams()
         .with_segment_bytes(256)
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("registered");
     assert!(
         producer.produced_runs(&ledger(1)).expect("runs").is_empty(),
@@ -8280,7 +8313,7 @@ fn a_floor_registered_through_the_composition_bounds_a_history_stream() {
     let host = Host::new("plane-floor");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered");
     let producer =
         small_sealer(&host, history).with_retention_floor(Arc::new(super::retention::KeepWhole));
@@ -8498,7 +8531,7 @@ fn a_consumer_keeps_an_unmeasured_run_and_prunes_a_measured_one_to_its_floor() {
     let host = Host::new("prune-consumer-floor");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let producer = small_sealer(&host, history);
@@ -9269,6 +9302,113 @@ fn acknowledgement_points_survive_a_clock_stepped_back_and_collapse_when_idle() 
 
 // ---- The local ship tasks of a Host running both Planes ----
 
+/// SEC-038, SEC-039: a run its Control Plane refuses `ledger_not_held`, a zone or a ledger it does
+/// not hold or a tenant it fences `deleting`, is dropped and never sent again, so the spool
+/// drains; one refused `tenant_fenced`, a tenant `suspended`, is kept and sent again once the
+/// tenant is `open` (Tenants on the volume, Refused, dropped).
+#[test]
+fn sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fenced_waits() {
+    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+    use std::sync::Mutex;
+
+    struct Fenced(Mutex<Option<&'static str>>);
+    impl permguard_host::composition::RunReceipt for Fenced {
+        fn receives(
+            &self,
+            _: &permguard_core::authz::Resource,
+        ) -> Result<(), permguard_host::session::Refusal> {
+            match *self.0.lock().expect("held") {
+                None => Ok(()),
+                Some(code) => Err(permguard_host::session::Refusal {
+                    code,
+                    reason: "fenced".to_owned(),
+                }),
+            }
+        }
+    }
+    let host = Host::new("local-drop");
+    let consumer = Arc::new(consumer_on(&host));
+    let producer = Arc::new(host.sealer());
+    let receipt = Arc::new(Fenced(Mutex::new(None)));
+    let pins = Arc::new(super::ingest::LocalPins {
+        ring: Arc::clone(&host.attest),
+    });
+    let ingest = || {
+        Arc::new(super::ingest::Ingest {
+            receipt: Some(Arc::clone(&receipt) as Arc<dyn permguard_host::composition::RunReceipt>),
+            consumer: Arc::clone(&consumer),
+            pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
+        })
+    };
+    let local = LocalShipping::new(
+        Arc::clone(&producer) as Arc<dyn StreamShipping>,
+        Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>,
+        ingest(),
+        ingest(),
+        host.identity.host_id(),
+        Arc::clone(&host.attest),
+    );
+    // The first pass fences the stream; then a run whose tenant is suspended.
+    producer
+        .append(&ledger(1), &"before".to_owned())
+        .expect("appended");
+    assert_eq!(local.ship_due().shipped, 1);
+    let run = producer
+        .append(&ledger(1), &"r1".to_owned())
+        .expect("appended")
+        .run_id;
+    let held = |producer: &Arc<super::Producer<Text>>| {
+        producer
+            .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
+            .expect("read")
+            .expect("held")
+            .acked(&run)
+    };
+    // Deleting: refused `ledger_not_held`, the run dropped and never sent again.
+    *receipt.0.lock().expect("held") = Some(permguard_core::codes::stream::LEDGER_NOT_HELD);
+    let round = local.ship_due();
+    assert_eq!(round.shipped, 0);
+    assert_eq!(round.dropped.len(), 1, "the run is dropped");
+    assert_eq!(round.dropped[0].through, 1);
+    assert_eq!(held(&producer), 1, "the dropped run counts as gone");
+    assert!(
+        !consumer_run_dir(&host, &host, &run).exists(),
+        "nothing of a refused run is kept"
+    );
+    let again = local.ship_due();
+    assert_eq!(
+        (again.shipped, again.dropped.len()),
+        (0, 0),
+        "never sent again"
+    );
+    use permguard_host::composition::StreamAppender as _;
+    let application = permguard_core::identifier::Tenant::Application;
+    assert!(
+        !producer.holds_tenant(application).expect("answered"),
+        "the spool holds no run of the tenant once dropped"
+    );
+    // Suspended: refused `tenant_fenced`, kept for a later pass, nothing acknowledged.
+    *receipt.0.lock().expect("held") = Some(permguard_core::codes::iam::TENANT_FENCED);
+    producer
+        .append(&ledger(1), &"r2".to_owned())
+        .expect("appended");
+    let round = local.ship_due();
+    assert_eq!(
+        (round.shipped, round.dropped.len()),
+        (0, 0),
+        "suspended: kept"
+    );
+    assert_eq!(
+        held(&producer),
+        1,
+        "nothing of a suspended tenant's run is acknowledged"
+    );
+    assert!(
+        producer.holds_tenant(application).expect("answered"),
+        "a run of the suspended tenant waits in the spool"
+    );
+}
+
 /// A Host running both Planes ships its own streams to its own consumer, in-process, verified
 /// under its own `data.attest`: a run opened before the first pass carries no fence and is rolled
 /// over, and the local task reads it as every other run (DEC-0034 option A), so its records are
@@ -9291,7 +9431,7 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(&consumer),
             pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
         })
@@ -9305,7 +9445,7 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
         Arc::clone(&host.attest),
     );
     // The first pass fences the stream: the unfenced run ends, and is shipped all the same.
-    assert_eq!(local.ship_due(), 1);
+    assert_eq!(local.ship_due().shipped, 1);
     let fenced = producer
         .append(&ledger(1), &"r1".to_owned())
         .expect("appended")
@@ -9314,7 +9454,7 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
         .append(&ledger(1), &"r2".to_owned())
         .expect("appended");
     assert_ne!(fenced, unfenced, "the stream rolled over to a fenced run");
-    assert!(local.ship_due() > 0);
+    assert!(local.ship_due().shipped > 0);
     let subscription = producer
         .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
         .expect("read")
@@ -9326,7 +9466,7 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
         "the unfenced run's record too"
     );
     // Nothing left: the next pass ships nothing.
-    assert_eq!(local.ship_due(), 0);
+    assert_eq!(local.ship_due().shipped, 0);
     // The local pins are this Host's own set, for the local membership alone.
     assert_eq!(
         pins.verifying_pins(&LOCAL_MEMBERSHIP, DATA_ATTEST, "any", 1),
@@ -9501,7 +9641,7 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(&own),
             pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
         })
@@ -9517,7 +9657,11 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     producer
         .append(&ledger(1), &"before".to_owned())
         .expect("appended");
-    assert_eq!(local.ship_due(), 1, "the local task fences the stream");
+    assert_eq!(
+        local.ship_due().shipped,
+        1,
+        "the local task fences the stream"
+    );
     let local_run = producer
         .append(&ledger(1), &"local".to_owned())
         .expect("appended")
@@ -9567,7 +9711,7 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     );
 
     // The local task keeps reading: its own run, and the membership's.
-    assert!(local.ship_due() >= 2);
+    assert!(local.ship_due().shipped >= 2);
     let to_itself = producer
         .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
         .expect("read")
@@ -9575,7 +9719,7 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     assert_eq!(to_itself.acked(&local_run), 1);
     assert_eq!(to_itself.acked(&shipped_run), 2);
     // A later pass of the local task leaves the membership's run alone.
-    assert_eq!(local.ship_due(), 0);
+    assert_eq!(local.ship_due().shipped, 0);
     assert_eq!(
         producer
             .append(&ledger(1), &"m3".to_owned())
@@ -9610,7 +9754,7 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(&own),
             pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
         })
@@ -9623,12 +9767,12 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
-    assert_eq!(local.ship_due(), 0, "nothing to fence yet");
+    assert_eq!(local.ship_due().shipped, 0, "nothing to fence yet");
     producer
         .append(&ledger(1), &"before".to_owned())
         .expect("appended");
     assert_eq!(
-        local.ship_due(),
+        local.ship_due().shipped,
         1,
         "the local task's run, fenced at its genesis"
     );
@@ -9636,7 +9780,7 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
         .append(&ledger(1), &"local".to_owned())
         .expect("appended")
         .run_id;
-    assert!(local.ship_due() >= 1);
+    assert!(local.ship_due().shipped >= 1);
 
     // The membership's first pass takes the stream from the local task, carries its run and
     // ships the copy.
@@ -9710,7 +9854,7 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
     );
 
     // The local task reads the original and the copy: its Control Plane leaves the copy out.
-    assert!(local.ship_due() >= 1);
+    assert!(local.ship_due().shipped >= 1);
     let to_itself = producer
         .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
         .expect("read")
@@ -9735,7 +9879,7 @@ fn a_host_stuck_on_an_old_cutover_resumes_shipping_to_itself() {
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(&consumer),
             pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
         })
@@ -9748,12 +9892,12 @@ fn a_host_stuck_on_an_old_cutover_resumes_shipping_to_itself() {
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
-    assert_eq!(local.ship_due(), 0);
+    assert_eq!(local.ship_due().shipped, 0);
     let run = producer
         .append(&ledger(1), &"shipped".to_owned())
         .expect("appended")
         .run_id;
-    assert!(local.ship_due() > 0);
+    assert!(local.ship_due().shipped > 0);
     // The release before the fix: the key rotates, the producer records the cutover it waits for
     // and seals nothing more; nobody journals it.
     rotate_attest(&host, &wall, &mono);
@@ -9813,7 +9957,7 @@ fn a_host_keeps_shipping_to_itself_across_key_rotations() {
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(&consumer),
             pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
         })
@@ -9827,7 +9971,7 @@ fn a_host_keeps_shipping_to_itself_across_key_rotations() {
         Arc::clone(&host.attest),
     );
     // The first pass fences the stream.
-    assert_eq!(local.ship_due(), 0);
+    assert_eq!(local.ship_due().shipped, 0);
     let mut appended: Vec<[u8; 16]> = Vec::new();
     let first = host
         .attest
@@ -10478,4 +10622,37 @@ fn an_append_wakes_the_shippers_and_an_ingest_its_readers_and_relays() {
         "heard from elsewhere: not relayed again"
     );
     assert_eq!(count(&read), relayed_before + 1, "but read again");
+}
+
+/// ARCH-010, SEC-023: a consumer files a run under its tenant, read from the resource, with no
+/// directory for the resource profile: `tenants/<tenant>/<sha256(resource)>`, the resource's
+/// canonical text, `profile/native` included, kept only inside its digest.
+#[test]
+fn arch_010_a_consumer_files_by_tenant_and_no_directory_is_a_profile() {
+    let key = descriptor().key(&ledger(1), [1; 16]).expect("a key");
+    assert!(
+        key.resource.contains("/profile/native/"),
+        "{}",
+        key.resource
+    );
+    let component = key.consumer_component();
+    let parts: Vec<&str> = component.split('/').collect();
+    assert_eq!(parts.len(), 3, "{component}");
+    assert_eq!(&parts[..2], ["tenants", "application"]);
+    assert_eq!(parts[2], key.resource_component());
+    assert!(!component.contains("profile") && !component.contains("native"));
+    let other = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000099")
+            .expect("a tenant"),
+        "zone-a",
+        "ledger-1",
+    );
+    let other = descriptor().key(&other, [1; 16]).expect("a key");
+    assert!(
+        other
+            .consumer_component()
+            .starts_with("tenants/0198f2aa-0000-7000-8000-000000000099/"),
+        "another tenant's runs never share a directory"
+    );
 }

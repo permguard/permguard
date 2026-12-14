@@ -10,6 +10,7 @@
 pub mod arrivals;
 pub mod catalog;
 pub mod decisions;
+pub mod deletion;
 pub mod engine;
 pub mod events;
 pub mod evidence;
@@ -22,6 +23,7 @@ pub mod notp;
 pub mod plane;
 pub mod query;
 pub mod readiness;
+pub mod receipt;
 pub mod refusal;
 pub mod store;
 pub mod transfer;

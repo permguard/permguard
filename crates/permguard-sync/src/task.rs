@@ -1111,6 +1111,7 @@ mod tests {
         let root = scratch("round-journal");
         let reported: Reported = Default::default();
         let context = std::sync::Arc::new(super::super::round::Context {
+            cleanup: None,
             expire_after: None,
             data_plane: String::new(),
             plane_id: String::new(),
@@ -1227,6 +1228,7 @@ mod tests {
         let reported: Reported = Default::default();
         let revision = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(5));
         let context = std::sync::Arc::new(super::super::round::Context {
+            cleanup: None,
             expire_after: None,
             data_plane: String::new(),
             plane_id: String::new(),
@@ -1342,6 +1344,7 @@ mod tests {
         answer: &std::sync::Arc<Mutex<Answer>>,
     ) -> std::sync::Arc<super::super::round::Context> {
         std::sync::Arc::new(super::super::round::Context {
+            cleanup: None,
             expire_after: None,
             data_plane: String::new(),
             plane_id: String::new(),

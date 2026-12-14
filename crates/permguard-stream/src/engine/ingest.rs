@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_host::membership::Store;
 use permguard_host::membership::record::RingPin;
@@ -229,42 +230,15 @@ impl StreamPins for LocalPins {
 }
 
 /// The coordinator's handler of a ship task, `decisions.ship` or `events.ship` version 1: the
-/// consumer of the task's descriptor, where the member's pins are read, and the catalog whose
-/// zones it takes evidence of.
+/// consumer of the task's descriptor, where the member's pins are read, and the receipt check of
+/// the Plane that keeps what it receives.
 pub struct Ingest<C> {
     pub consumer: Arc<Consumer<C>>,
     pub pins: Arc<dyn StreamPins>,
-    /// The zones this coordinator created: a batch of any other is answered `gone` (iteration
-    /// 05, C15). `None` takes every zone, as a Host composing no catalog has none to ask.
-    pub zones: Option<Arc<dyn KnownZones>>,
-}
-
-/// Whether a zone is one this coordinator created (iteration 05, C15).
-pub trait KnownZones: Send + Sync {
-    /// `true` for a zone the catalog holds or keeps the tombstone of; an error when the catalog
-    /// cannot say.
-    fn created(&self, zone_id: &str) -> Result<bool, String>;
-}
-
-/// A catalog's zones: held, or deleted and kept as a tombstone. A zone deleted is still one this
-/// coordinator created, and what was decided in it before its Data Planes learned of the delete
-/// is taken.
-pub struct CatalogZones(pub Arc<dyn permguard_core::catalog::Catalog>);
-
-impl KnownZones for CatalogZones {
-    fn created(&self, zone_id: &str) -> Result<bool, String> {
-        use permguard_core::catalog::{CatalogError, Selector};
-
-        match self.0.get_zone(&Selector::Id(zone_id.to_owned())) {
-            Ok(_) => Ok(true),
-            Err(CatalogError::NotFound { .. }) => self
-                .0
-                .zone_tombstone(zone_id)
-                .map(|tombstone| tombstone.is_some())
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
-        }
-    }
+    /// Whether the Plane receiving the run keeps it (Tenants on the volume, Filed on receipt): a
+    /// batch it refuses is refused whole and kept nowhere. `None` keeps every run, as a consumer
+    /// composed with no Plane to ask does.
+    pub receipt: Option<Arc<dyn permguard_host::composition::RunReceipt>>,
 }
 
 impl<C: RecordCodec> Ingest<C> {
@@ -300,17 +274,26 @@ impl<C: RecordCodec> Ingest<C> {
                 reason: format!("the stream cannot keep the batch now: {error}"),
             }
         };
-        if let Some(zone) = self.unknown_zone(&context.resource).map_err(deferred)? {
+        // Filed on receipt (Tenants on the volume): only for a zone and a ledger the Plane holds,
+        // under a fence that takes the run; a refused batch is kept nowhere, so a late batch never
+        // brings back a deleted zone or tenant.
+        if let Some(receipt) = &self.receipt
+            && let Err(refusal) = Resource::parse(&context.resource)
+                .map_err(|error| Refusal {
+                    code: codes::stream::LEDGER_NOT_HELD,
+                    reason: format!("the lease names no resource this Plane holds: {error}"),
+                })
+                .and_then(|resource| receipt.receives(&resource))
+        {
             tracing::warn!(
-                event.name = "stream.ingest_zone_unknown",
+                event.name = "stream.ingest_refused",
                 component = "stream",
                 task = %context.task_id,
-                zone = %zone,
+                code = refusal.code,
                 member = %permguard_core::encoding::hex(&context.member),
-                "a batch of a zone this coordinator never created is answered gone: nothing of it \
-                 is kept"
+                "a shipped batch is refused on receipt: nothing of it is kept"
             );
-            return Answer::of(Outcome::Gone, 0).encode().map_err(deferred);
+            return Err(refusal);
         }
         // The task's signed bound on a batch (BUG-0399), read from what the batch claims: one over
         // it is refused whole, before anything of it is verified or kept.
@@ -351,29 +334,6 @@ impl<C: RecordCodec> Ingest<C> {
             }
         }
         answer.encode().map_err(deferred)
-    }
-}
-
-impl<C> Ingest<C> {
-    /// The zone `resource` names, when it is not one this coordinator created.
-    fn unknown_zone(&self, resource: &str) -> Result<Option<String>, StreamError> {
-        use permguard_core::authz::Resource;
-
-        let Some(zones) = &self.zones else {
-            return Ok(None);
-        };
-        let zone = match Resource::parse(resource) {
-            Ok(Resource::Zone { zone_id, .. } | Resource::Ledger { zone_id, .. }) => zone_id,
-            // A lease names one stream's resource, a ledger; anything wider names no zone to ask.
-            _ => return Ok(None),
-        };
-        match zones.created(&zone) {
-            Ok(true) => Ok(None),
-            Ok(false) => Ok(Some(zone)),
-            Err(error) => Err(StreamError::Invalid(format!(
-                "the catalog could not say whether it created the zone {zone}: {error}"
-            ))),
-        }
     }
 }
 

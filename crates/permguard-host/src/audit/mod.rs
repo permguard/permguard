@@ -607,6 +607,21 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: false,
     },
+    // A run its coordinator refused `ledger_not_held`, dropped and never sent again (Tenants on
+    // the volume, Refused, dropped).
+    ActionSchema {
+        action: "host.stream.dropped",
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("task", FactType::Text(128)),
+            ("stream", FactType::Text(256)),
+            ("run", FactType::Text(32)),
+            ("through", FactType::Uint),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
     ActionSchema {
         action: "host.stream.forked",
         class: Class::Security,
@@ -732,6 +747,9 @@ pub const REGISTRY: &[ActionSchema] = &[
     // A tenant's fence set, a replica excluded from a deletion (`req1-iam-community.md`, Tenants),
     // and a participant replica listed past `tenants.fence.ack_timeout`.
     numbered("tenants.fence.set", CONTROL),
+    // A tenant's deletion on a Control Plane (`gc tenant run`), its tombstone left in the catalog
+    // (Tenants on the volume, step 6).
+    numbered("catalog.tenant.deleted", CONTROL),
     numbered("tenants.fence.excluded", CONTROL),
     // A `stopped` exclusion planned under `operations.dual_control`, and a second principal's
     // approval of it.

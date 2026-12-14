@@ -642,6 +642,22 @@ permguard gc objects run --confirm-file gc.plan
 `plan` changes nothing and prints the candidates, their bytes, and what is kept and why.
 `run` is bounded, serialized with the background pass, and audited even when it removes nothing; it prints what was removed and kept, and the receipt.
 
+`gc tenant` deletes a tenant's data on the Control Plane, the last step of deleting a tenant, under `gc.manage` on `plane/control/tenant/<tenant>/*`.
+
+```sh
+permguard gc tenant plan --tenant <TENANT> --out <FILE>
+permguard gc tenant run --confirm-file <FILE>
+```
+
+```sh
+permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000077 --out tenant.plan
+permguard gc tenant run --confirm-file tenant.plan
+```
+
+Both are refused `deletion_incomplete` unless the tenant is fenced `deleting`, its fence is in force, every participant replica is cleaned or excluded (`tenants fence status`), and the tenant holds no zone and no hold.
+The fixed tenants `administration` and `application` are never deleted.
+`run` checks every condition again in the catalog's own transaction, leaves the tenant's tombstone, a security mutation that keeps the fence's last generation and every participant's record and refuses every zone created under the tenant from then (`tenant_deleted`), then removes what its deleted zones left and the runs it received.
+
 ## reclaim
 
 Reclaims the storage of Data Plane replicas removed from a group, once each is drained: one pass, on Kubernetes.

@@ -89,7 +89,7 @@ impl<C: RecordCodec> Consumer<C> {
         &self,
         resource: &Resource,
     ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
-        let component = self.descriptor.key(resource, [0; 16])?.resource_component();
+        let component = self.descriptor.key(resource, [0; 16])?.consumer_component();
         self.runs_under(Some((&component, resource)))
     }
 
@@ -127,7 +127,7 @@ impl<C: RecordCodec> Consumer<C> {
                         },
                     };
                     let key = self.descriptor.key(&resource, producer_id)?;
-                    if key.resource_component() != component {
+                    if key.consumer_component() != component {
                         return Err(StreamError::Corruption(format!(
                             "the run at `{component}/{producer}/{run}` holds another resource"
                         )));

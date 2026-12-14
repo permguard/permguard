@@ -384,6 +384,8 @@ const SESSION_ENDED_BY_STATE: [&str; 5] = [
 pub struct ShipRound {
     /// The batches the coordinators answered.
     pub shipped: usize,
+    /// The batches refused `ledger_not_held`, whose runs were dropped: never sent again.
+    pub dropped: usize,
     /// Something due was left: a bucket empty, a deferral, a session that failed, a stream in
     /// another round's hands. The shipper comes back soon rather than at the next wake.
     pub behind: bool,
@@ -395,6 +397,7 @@ pub struct ShipRound {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct StreamRound {
     shipped: usize,
+    dropped: usize,
     behind: bool,
 }
 
@@ -413,6 +416,42 @@ pub struct Member<'a> {
     /// The streams this Host ships, as its ship tasks deliver them (WP-5.4); without an engine
     /// it ships none.
     pub shipping: Option<&'a dyn crate::composition::StreamShipping>,
+}
+
+/// The action a run dropped on `ledger_not_held` is recorded under, in the Host's trail.
+pub const AUDIT_STREAM_DROPPED: &str = "host.stream.dropped";
+
+/// Records `AUDIT_STREAM_DROPPED` for the run `run` of `resource`, dropped through `through` under
+/// the task `task_id` of `membership_id`; a record refused is logged.
+pub(crate) fn record_dropped(
+    mutations: &dyn crate::operations::mutation::Engine,
+    membership_id: &[u8; 16],
+    task_id: &str,
+    resource: &str,
+    run: &str,
+    through: u64,
+) {
+    use permguard_core::{AuditEvent, AuditOutcome, Fact, Subject};
+
+    let target = uuid_text(membership_id);
+    let facts = [
+        ("task", Fact::Text(task_id)),
+        ("stream", Fact::Text(resource)),
+        ("run", Fact::Text(run)),
+        ("through", Fact::Uint(through)),
+    ];
+    let event = AuditEvent::new(AUDIT_STREAM_DROPPED, Subject::System("host"))
+        .on(&target)
+        .with_outcome(AuditOutcome::Ok)
+        .with_facts(&facts);
+    if let Err(error) = mutations.project(&event) {
+        tracing::error!(
+            event.name = "host.stream.drop_unrecorded",
+            component = "host",
+            error = %error,
+            "a dropped run could not be recorded in the Host's trail"
+        );
+    }
 }
 
 fn remote(refusal: Refusal) -> MembershipError {
@@ -1322,6 +1361,7 @@ impl Member<'_> {
                     {
                         Ok(stream) => {
                             round.shipped += stream.shipped;
+                            round.dropped += stream.dropped;
                             round.behind |= stream.behind;
                         }
                         Err(error) => {
@@ -1570,8 +1610,23 @@ impl Member<'_> {
                             break;
                         }
                     }
+                    // A zone or a ledger the coordinator does not hold, deleted or never created,
+                    // or a tenant it fences `deleting` (Tenants on the volume, Refused, dropped):
+                    // the run is dropped, recorded and counted, never sent again; what follows of
+                    // it is refused and dropped likewise, so the spool drains.
                     Err(MembershipError::Remote { code, .. })
-                        if code == permguard_core::codes::stream::STORE_UNAVAILABLE =>
+                        if code == permguard_core::codes::stream::LEDGER_NOT_HELD =>
+                    {
+                        let through = engine
+                            .dropped(subscription, resource, &shipment)
+                            .map_err(storage)?;
+                        stream.dropped += 1;
+                        self.record_dropped(subscription, resource, &shipment, through);
+                    }
+                    // Not kept now, or a tenant fenced `suspended`: sent again later.
+                    Err(MembershipError::Remote { code, .. })
+                        if code == permguard_core::codes::stream::STORE_UNAVAILABLE
+                            || code == permguard_core::codes::iam::TENANT_FENCED =>
                     {
                         engine.deferred(subscription, resource).map_err(storage)?;
                         stream.behind = true;
@@ -1600,6 +1655,36 @@ impl Member<'_> {
                 .await;
         }
         shipped.map(|()| (stream, Some(held)))
+    }
+
+    /// Records in the Host's trail a run its coordinator refused `ledger_not_held` and that was
+    /// dropped through `through`: said in the log whatever the trail answers.
+    fn record_dropped(
+        &self,
+        subscription: &crate::composition::Subscribed<'_>,
+        resource: &str,
+        shipment: &crate::composition::Shipment,
+        through: u64,
+    ) {
+        let run = permguard_core::encoding::hex(&shipment.run);
+        tracing::warn!(
+            event.name = "host.stream.dropped",
+            component = "host",
+            code = permguard_core::codes::stream::LEDGER_NOT_HELD,
+            stream = %resource,
+            run = %run,
+            through,
+            "the coordinator holds no zone or ledger of this run: it is dropped and never sent \
+             again"
+        );
+        record_dropped(
+            self.mutations,
+            &subscription.membership_id,
+            subscription.task_id,
+            resource,
+            &run,
+            through,
+        );
     }
 
     /// Reports a marked stream on its ship task's session (WP-5.8, interpretation of

@@ -776,11 +776,8 @@
     "iam.DELETION_INCOMPLETE": {
       "code": "deletion_incomplete",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "conflict"
-      }
+      "kind": "refusal",
+      "class": "conflict"
     },
     "iam.DPOP_PROOF_REPLAYED": {
       "code": "dpop_proof_replayed",
@@ -904,11 +901,8 @@
     "iam.TENANT_DELETED": {
       "code": "tenant_deleted",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "conflict"
-      }
+      "kind": "refusal",
+      "class": "conflict"
     },
     "iam.TENANT_FENCED": {
       "code": "tenant_fenced",

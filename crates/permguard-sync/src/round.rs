@@ -181,6 +181,10 @@ pub struct Context {
     /// reports beside its Host: a fence is acknowledged by replica (`req1-iam-community.md`
     /// Tenants); empty for a Data Plane of a Host with no registry.
     pub plane_id: String,
+    /// What the replica removes of a tenant fenced `deleting` once it mirrors none of its zones:
+    /// its spool drained, every `tenants/<tenant>/` directory of its space (Tenants on the volume,
+    /// step 3). `None` where the Host composes no streams, which hold nothing of a tenant then.
+    pub cleanup: Option<Arc<dyn crate::fenced::Cleanup>>,
     /// How long a task mirror its task no longer lists is kept before it is reaped (WP-7.2d).
     pub reap_grace: Duration,
     /// The Host's holds: a mirror whose ledger or zone a hold in force names is never reaped.

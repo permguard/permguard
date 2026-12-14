@@ -6164,10 +6164,11 @@
             "schema": {
               "type": "string",
               "enum": [
-                "objects"
+                "objects",
+                "tenant"
               ]
             },
-            "description": "The job: `objects`, the Control Plane's object sweep.",
+            "description": "The job: `objects`, the Control Plane's object sweep; `tenant`, the Control Plane's deletion of a tenant's data on `plane/control/tenant/<tenant>`, refused `deletion_incomplete` unless the tenant is fenced `deleting` with its fence in force, every participant replica cleaned or excluded, and no zone or hold left.",
             "x-grpc-field": "job"
           },
           {
@@ -6296,10 +6297,11 @@
             "schema": {
               "type": "string",
               "enum": [
-                "objects"
+                "objects",
+                "tenant"
               ]
             },
-            "description": "The job: `objects`, the Control Plane's object sweep.",
+            "description": "The job: `objects`, the Control Plane's object sweep; `tenant`, the Control Plane's deletion of a tenant's data on `plane/control/tenant/<tenant>`, refused `deletion_incomplete` unless the tenant is fenced `deleting` with its fence in force, every participant replica cleaned or excluded, and no zone or hold left.",
             "x-grpc-field": "job"
           },
           {
@@ -12280,7 +12282,8 @@
               "keys.revoke",
               "membership.revoke",
               "identity.reset",
-              "gc.objects"
+              "gc.objects",
+              "gc.tenant"
             ],
             "description": "What the plan does.",
             "x-grpc-field": "operation"

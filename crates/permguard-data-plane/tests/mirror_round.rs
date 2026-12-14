@@ -72,6 +72,7 @@ fn over_tasks_with(
     stale_after: Option<Duration>,
 ) -> Arc<round::Context> {
     Arc::new(round::Context {
+        cleanup: None,
         expire_after: None,
         data_plane: String::new(),
         plane_id: String::new(),
@@ -391,6 +392,7 @@ async fn the_file_narrows_the_tasks_followed_by_membership_task_and_pattern() {
     .expect("the patterns compile");
 
     let outcome = round::run(Arc::new(round::Context {
+        cleanup: None,
         expire_after: None,
         data_plane: String::new(),
         plane_id: String::new(),
@@ -1030,6 +1032,7 @@ fn ending_round(
     selections: source::TaskSelections,
 ) -> Arc<round::Context> {
     Arc::new(round::Context {
+        cleanup: None,
         expire_after: None,
         data_plane: String::new(),
         plane_id: String::new(),

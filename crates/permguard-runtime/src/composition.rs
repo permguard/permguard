@@ -1233,6 +1233,8 @@ impl Composition {
     fn stream_engine(
         &self,
         volume: &permguard_host::storage::volume::Volume,
+        producing: permguard_host::spaces::PlaneId,
+        consuming: permguard_host::spaces::PlaneId,
         identity: &permguard_host::identity::Identity,
         operations: &Arc<permguard_host::keys::ring::Ring>,
         data_attest: Option<&Arc<permguard_host::keys::ring::Ring>>,
@@ -1248,6 +1250,7 @@ impl Composition {
             Arc::clone(time),
         )?;
         let mut decisions = engine.register_producer(
+            producing,
             permguard_decisions::stream::descriptor(),
             permguard_decisions::stream::Codec,
         )?;
@@ -1255,6 +1258,7 @@ impl Composition {
         // floor its loaded contracts read from (WP-6.2a).
         let mut events = engine
             .register_producer(
+                producing,
                 permguard_events::stream::descriptor(),
                 permguard_events::stream::Codec,
             )?
@@ -1269,10 +1273,12 @@ impl Composition {
         events = events.with_acknowledged_retention(acknowledged_retention);
         let (decision_consumer, event_consumer) = configured_consumers(
             engine.register_consumer(
+                consuming,
                 permguard_decisions::stream::descriptor(),
                 permguard_decisions::stream::Codec,
             )?,
             engine.register_consumer(
+                consuming,
                 permguard_events::stream::descriptor(),
                 permguard_events::stream::Codec,
             )?,
@@ -2303,6 +2309,9 @@ impl Composition {
             Some(shared) => Some(Arc::clone(&shared.catalog)),
             None => self.catalog_for(config)?,
         };
+        // Which stream runs this Host keeps of what it receives: the Plane that receives them, its
+        // Control Plane, decides once it registers (Tenants on the volume, Filed on receipt).
+        let run_receipts = Arc::new(permguard_host::composition::RunReceipts::default());
         // The Host's rings (WP-3.1): laid out under `host/keys`, a legacy `ring.json` directory
         // migrated first, every set bound by the identity and every transition recorded by the
         // audit engine; an operator's rotation or revocation a crash left open resolved now.
@@ -2399,12 +2408,27 @@ impl Composition {
         let mut prunables: Vec<Arc<dyn permguard_stream::engine::retention::Prunable>> = Vec::new();
         // What the Host API reads of the streams (WP-5.7a).
         let mut stream_reads: Option<Arc<dyn permguard_host::api::streams::StreamReads>> = None;
-        let (streams, ingests) = match keys.as_ref() {
+        // On a volume each stream lives in a space (Files on the volume): the producers in the Data
+        // Plane's, the consumers in the Control Plane's, which receives the runs, each in the
+        // other's when the Host runs only one; a Host running neither keeps no stream.
+        let stream_spaces = spaces.as_ref().and_then(|spaces| {
+            let data = spaces
+                .get("data")
+                .map(permguard_host::spaces::Space::plane_id);
+            let control = spaces
+                .get("control")
+                .map(permguard_host::spaces::Space::plane_id);
+            Some((data.or(control)?, control.or(data)?))
+        });
+        let keeps_streams = volume.is_none() || stream_spaces.is_some();
+        let (streams, ingests) = match keys.as_ref().filter(|_| keeps_streams) {
             Some(operations) => {
-                let (served, decisions, events) = match (&volume, &shared) {
-                    (Some(volume), _) => self
+                let (served, decisions, events) = match (&volume, &shared, stream_spaces) {
+                    (Some(volume), _, Some((producing, consuming))) => self
                         .stream_engine(
                             volume,
+                            producing,
+                            consuming,
                             &host_identity,
                             operations,
                             data_signing_keys.as_ref(),
@@ -2415,14 +2439,15 @@ impl Composition {
                         )
                         .map_err(|error| anyhow::anyhow!("{error}"))
                         .context("opening the stream engine")?,
-                    (None, Some(shared)) => shared_stream_parts(
+                    (None, Some(shared), _) => shared_stream_parts(
                         shared,
                         &time,
                         &retention_members,
                         config.decision_ceiling(),
                     )
                     .context("opening the stream consumers")?,
-                    (None, None) => {
+                    (Some(_), _, None) => unreachable!("a volume keeps streams only in a space"),
+                    (None, None, _) => {
                         unreachable!("a process is on a volume or on a shared backend")
                     }
                 };
@@ -2866,10 +2891,8 @@ impl Composition {
                         permguard_host::membership::record::TaskType::DecisionsShip,
                         permguard_stream::engine::ingest::VERSION,
                         Arc::new(permguard_stream::engine::ingest::Ingest {
-                            zones: catalog.clone().map(|catalog| {
-                                Arc::new(permguard_stream::engine::ingest::CatalogZones(catalog))
-                                    as Arc<dyn permguard_stream::engine::ingest::KnownZones>
-                            }),
+                            receipt: Some(Arc::clone(&run_receipts)
+                                as Arc<dyn permguard_host::composition::RunReceipt>),
                             consumer: decisions,
                             pins: Arc::clone(&members)
                                 as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
@@ -2880,12 +2903,8 @@ impl Composition {
                             permguard_host::membership::record::TaskType::EventsShip,
                             permguard_stream::engine::ingest::VERSION,
                             Arc::new(permguard_stream::engine::ingest::Ingest {
-                                zones: catalog.clone().map(|catalog| {
-                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
-                                        catalog,
-                                    ))
-                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
-                                }),
+                                receipt: Some(Arc::clone(&run_receipts)
+                                    as Arc<dyn permguard_host::composition::RunReceipt>),
                                 consumer: events,
                                 pins: Arc::clone(&members)
                                     as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
@@ -3106,23 +3125,15 @@ impl Composition {
                             Arc::clone(engine)
                                 as Arc<dyn permguard_host::composition::StreamCutovers>,
                             Arc::new(permguard_stream::engine::ingest::Ingest {
-                                zones: catalog.clone().map(|catalog| {
-                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
-                                        catalog,
-                                    ))
-                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
-                                }),
+                                receipt: Some(Arc::clone(&run_receipts)
+                                    as Arc<dyn permguard_host::composition::RunReceipt>),
                                 consumer: Arc::clone(decisions),
                                 pins: Arc::clone(&pins)
                                     as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
                             }),
                             Arc::new(permguard_stream::engine::ingest::Ingest {
-                                zones: catalog.clone().map(|catalog| {
-                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
-                                        catalog,
-                                    ))
-                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
-                                }),
+                                receipt: Some(Arc::clone(&run_receipts)
+                                    as Arc<dyn permguard_host::composition::RunReceipt>),
                                 consumer: Arc::clone(events),
                                 pins: pins as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
                             }),
@@ -3524,6 +3535,7 @@ impl Composition {
         if let Some(tasks) = mirror_tasks {
             host = host.mirror_tasks(tasks);
         }
+        host = host.run_receipts(Arc::clone(&run_receipts));
         if let Some(api) = serving {
             host = host
                 // The garbage-collection jobs the Planes provide to the Host API (WP-7.11b).

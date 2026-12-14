@@ -136,6 +136,7 @@ impl PlaneModule for ControlPlaneModule {
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
         self.composition.serve_import(context);
+        self.composition.serve_tenants(context);
         let state = plane_state(context)
             .serving_events(self.composition.event_trust(), context.config())
             .serving_decisions(self.composition.decision_state(), context.config());
@@ -200,6 +201,7 @@ impl PlaneModule for ControlPlaneModule {
 
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Router {
         self.composition.serve_import(context);
+        self.composition.serve_tenants(context);
         let state = plane_state(context)
             .serving_events(self.composition.event_trust(), context.config())
             .serving_decisions(self.composition.decision_state(), context.config());

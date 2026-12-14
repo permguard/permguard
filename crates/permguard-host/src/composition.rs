@@ -212,6 +212,7 @@ pub struct Declaration {
     layouts: Vec<&'static str>,
     reads_holds: bool,
     gc_jobs: Vec<&'static str>,
+    receives_runs: bool,
     feeds_trust: bool,
     presented: Vec<RingId>,
 }
@@ -360,6 +361,13 @@ impl Declaration {
     /// not sweep.
     pub fn reads_holds(mut self) -> Self {
         self.reads_holds = true;
+        self
+    }
+
+    /// Declares that this Plane decides which stream runs the Host keeps of what it receives
+    /// (Tenants on the volume, Filed on receipt): the zones and ledgers it holds, and its fences.
+    pub fn receives_runs(mut self) -> Self {
+        self.receives_runs = true;
         self
     }
 
@@ -530,6 +538,7 @@ pub struct Host {
     presenter: Option<Arc<dyn Presenter>>,
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
+    run_receipts: Option<Arc<RunReceipts>>,
     streams: Option<Arc<dyn StreamEngine>>,
     rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
@@ -566,6 +575,7 @@ pub struct HostBuilder {
     presenter: Option<Arc<dyn Presenter>>,
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
+    run_receipts: Option<Arc<RunReceipts>>,
     streams: Option<Arc<dyn StreamEngine>>,
     rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
@@ -719,6 +729,13 @@ impl HostBuilder {
         self
     }
 
+    /// The receipt check of the stream runs this Host receives (Tenants on the volume): the Plane
+    /// that declared it receives them fills it.
+    pub fn run_receipts(mut self, receipts: Arc<RunReceipts>) -> Self {
+        self.run_receipts = Some(receipts);
+        self
+    }
+
     /// The version in force of every WP-1.9 layout on the volume, as the start left it (WP-6.2d):
     /// a Plane reads those it declared.
     pub fn layouts(mut self, layouts: impl IntoIterator<Item = (String, u16)>) -> Self {
@@ -736,6 +753,7 @@ impl HostBuilder {
             presenter: self.presenter,
             holds: self.holds,
             gc_jobs: self.gc_jobs,
+            run_receipts: self.run_receipts,
             streams: self.streams,
             rings: self.rings,
             recorder: self.recorder,
@@ -1155,6 +1173,10 @@ impl Host {
                 .then(|| self.gc_jobs.clone())
                 .flatten(),
             declared_gc_jobs: declaration.gc_jobs.clone(),
+            run_receipts: declaration
+                .receives_runs
+                .then(|| self.run_receipts.clone())
+                .flatten(),
             authority_trust: declaration
                 .feeds_trust
                 .then(|| self.authority_trust.clone())
@@ -1201,6 +1223,7 @@ pub struct Registration {
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     declared_gc_jobs: Vec<&'static str>,
+    run_receipts: Option<Arc<RunReceipts>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     space: Option<crate::spaces::Space>,
@@ -1760,6 +1783,24 @@ impl Registration {
                 }),
             None => Ok(false),
         }
+    }
+
+    /// Decides from now on which stream runs this Host keeps of what it receives, as this Plane
+    /// declared (Tenants on the volume, Filed on receipt). Answers whether the Host receives
+    /// stream runs at all; one that composes no ingest does not.
+    pub fn receive_runs(&self, receipt: Arc<dyn RunReceipt>) -> Result<bool, CompositionError> {
+        let Some(receipts) = &self.run_receipts else {
+            return Ok(false);
+        };
+        receipts
+            .receive(receipt)
+            .map(|()| true)
+            .map_err(|error| CompositionError::Collision {
+                what: "stream receipt",
+                name: error,
+                first: "an earlier registration".to_owned(),
+                second: self.plane.clone(),
+            })
     }
 
     /// The member side of `policy.mirror` (WP-7.2a): `None` for a Plane that does not consume
@@ -2679,6 +2720,14 @@ pub type Rebase =
 pub trait StreamAppender: Send + Sync {
     fn append(&self, resource: &Resource, record: &[u8]) -> Result<StreamReceipt, String>;
 
+    /// Whether the spool still holds a run of `tenant`'s resources that its subscriptions have
+    /// neither acknowledged nor dropped (`req1-iam-community.md`, Tenants on the volume): a
+    /// replica acknowledges its cleanup of a tenant only once it holds none.
+    fn holds_tenant(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        let _ = tenant;
+        Err("this producer cannot say which tenants its spool holds".to_owned())
+    }
+
     /// Registers how the Plane rewrites its records for another place (BUG-0115): what carries
     /// the records of a run no membership fences into the run the first one fences. Without it,
     /// such records stay where they are, and are said to.
@@ -2898,6 +2947,19 @@ pub trait StreamShipping: Send + Sync {
     /// The coordinator could not keep a batch now: the subscription backs off.
     fn deferred(&self, subscription: &Subscribed<'_>, resource: &str) -> Result<(), String>;
 
+    /// The coordinator refused `shipment` `ledger_not_held` (Tenants on the volume, Refused,
+    /// dropped): its run is dropped, every record of it sealed so far counted as gone for the
+    /// subscription, and never sent again. Answers the last sequence dropped.
+    fn dropped(
+        &self,
+        subscription: &Subscribed<'_>,
+        resource: &str,
+        shipment: &Shipment,
+    ) -> Result<u64, String> {
+        let _ = (subscription, resource, shipment);
+        Err("this engine drops no run".to_owned())
+    }
+
     /// The ship tasks `membership_id`'s manifest still holds: every other subscription of it
     /// is dropped, which only a signed manifest revision does.
     fn retain(&self, membership_id: &[u8; 16], task_ids: &[String]) -> Result<(), String>;
@@ -3009,6 +3071,54 @@ pub struct Unshipped {
     pub resource: String,
     pub tail: u64,
     pub truncate_safe: u64,
+}
+
+/// Whether the Plane receiving a stream run keeps it (`req1-iam-community.md`, Tenants on the
+/// volume, Filed on receipt): a Control or Data Plane files a batch only for a zone and a ledger
+/// its catalog holds, and only while its tenant's fence takes it.
+pub trait RunReceipt: Send + Sync {
+    /// `Ok` when the run of `resource` is kept. Refused `ledger_not_held` for a zone or a ledger
+    /// the Plane does not hold, deleted or never created, and for a tenant fenced `deleting`, so
+    /// its producer drops the run; `tenant_fenced` under `suspended`, sent again once `open`;
+    /// `store_unavailable` when the Plane cannot say now. A refused batch is kept nowhere.
+    fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal>;
+}
+
+/// The receipt check of the Plane that receives this Host's stream runs, filled when that Plane
+/// registers: until one does, every run is refused `store_unavailable`, never kept unchecked.
+#[derive(Default)]
+pub struct RunReceipts(std::sync::RwLock<Option<Arc<dyn RunReceipt>>>);
+
+impl RunReceipts {
+    /// `receipt` decides from now on; one Plane decides for the Host.
+    pub fn receive(&self, receipt: Arc<dyn RunReceipt>) -> Result<(), String> {
+        let mut held = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held.is_some() {
+            return Err("a Plane decides the receipt of stream runs already".to_owned());
+        }
+        *held = Some(receipt);
+        Ok(())
+    }
+}
+
+impl RunReceipt for RunReceipts {
+    fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal> {
+        let held = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match held {
+            Some(receipt) => receipt.receives(resource),
+            None => Err(crate::session::Refusal {
+                code: permguard_core::codes::stream::STORE_UNAVAILABLE,
+                reason: "no Plane of this Host decides yet which stream runs it keeps".to_owned(),
+            }),
+        }
+    }
 }
 
 /// The Host's stream engine as composition reaches it (WP-5.1, interpretation): the engine lives
@@ -3138,6 +3248,14 @@ pub trait StreamConsumerReads: Send + Sync {
 
     /// The resource over which `producer`'s run `run` is held, when it is.
     fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String>;
+
+    /// Removes every run held of `tenant`'s resources, `tenants/<tenant>/` whole, deleting the
+    /// tenant (`req1-iam-community.md`, Tenants on the volume); answers whether any was held. A
+    /// consumer that keeps no run by tenant removes none.
+    fn remove_tenant(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        let _ = tenant;
+        Err("this consumer keeps no run by tenant".to_owned())
+    }
 
     /// At most `limit` records of `producer`'s run `run` over `resource` from `from`.
     fn records(
@@ -3334,6 +3452,14 @@ impl StreamConsumer {
         self.reads.locate(producer, run)
     }
 
+    /// [`StreamConsumerReads::remove_tenant`].
+    pub fn remove_tenant(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<bool, String> {
+        self.reads.remove_tenant(tenant)
+    }
+
     pub fn records(
         &self,
         resource: &Resource,
@@ -3388,6 +3514,11 @@ impl StreamProducer {
     /// Appends `record` to the stream of `resource`; answers once it is durable.
     pub fn append(&self, resource: &Resource, record: &[u8]) -> Result<StreamReceipt, String> {
         self.appender.append(resource, record)
+    }
+
+    /// [`StreamAppender::holds_tenant`].
+    pub fn holds_tenant(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        self.appender.holds_tenant(tenant)
     }
 
     /// Registers how the Plane rewrites its records for another place (BUG-0115).

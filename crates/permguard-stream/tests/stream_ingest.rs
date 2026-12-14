@@ -20,7 +20,7 @@ use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
 use permguard_stream::engine::ingest::{Answer, Outcome, Ship, Shipping};
 use permguard_stream::engine::{Consumer, Fence, Sealing, Streams};
 
-use support::{Host, Text, descriptor, ledger, scratch};
+use support::{Host, SPACE, Text, descriptor, ledger, scratch};
 
 fn pin_of(host: &Host) -> RingPin {
     let statement = host.attest.statement().expect("a statement");
@@ -100,7 +100,7 @@ fn two_producers_interleave_for_an_hour_and_no_record_disappears() {
         Arc::clone(&coordinator.time),
     )
     .expect("the engine opens")
-    .register_consumer(descriptor(), Text)
+    .register_consumer(SPACE, descriptor(), Text)
     .expect("registered");
     let handles: Vec<_> = producers
         .iter()

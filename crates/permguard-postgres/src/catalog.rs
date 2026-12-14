@@ -241,18 +241,20 @@ fn fresh(unit: &Unit) -> Step<String> {
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bury(
     unit: &Unit,
     id: &str,
     zone_id: Option<&str>,
     name: &str,
     revision: u64,
+    tenant: permguard_core::identifier::Tenant,
     write: &Write<'_>,
 ) -> Step<()> {
     unit.execute(
         "INSERT INTO permguard_catalog_tombstones
-             (id, zone_id, name, deleted_at, revision, operation)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+             (id, zone_id, name, deleted_at, revision, operation, tenant)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
         &[
             &id,
             &zone_id,
@@ -260,6 +262,7 @@ fn bury(
             &stored(permguard_core::time::unix_now())?,
             &stored(revision)?,
             &write.operation,
+            &tenant.to_string(),
         ],
     )?;
     Ok(())
@@ -267,7 +270,7 @@ fn bury(
 
 fn tombstone(unit: &Unit, id: &str, zone_id: Option<&str>) -> Step<Option<Tombstone>> {
     unit.query_opt(
-        "SELECT id, zone_id, name, deleted_at, revision, operation
+        "SELECT id, zone_id, name, deleted_at, revision, operation, tenant
          FROM permguard_catalog_tombstones
          WHERE id = $1 AND zone_id IS NOT DISTINCT FROM $2",
         &[&id, &zone_id],
@@ -280,6 +283,34 @@ fn tombstone(unit: &Unit, id: &str, zone_id: Option<&str>) -> Step<Option<Tombst
             deleted_at: number(&row, 3)?,
             revision: number(&row, 4)?,
             operation: row.get(5),
+            tenant: tenant_of(&row.get::<_, String>(6))?,
+        })
+    })
+    .transpose()
+}
+
+/// A tenant as a row stores it.
+fn tenant_of(text: &str) -> Step<permguard_core::identifier::Tenant> {
+    permguard_core::identifier::Tenant::parse(text).ok_or_else(|| unread("a tenant"))
+}
+
+/// The tombstone a deleted tenant left, when there is one.
+fn tenant_tombstone(
+    unit: &Unit,
+    tenant: permguard_core::identifier::Tenant,
+) -> Step<Option<permguard_core::catalog::TenantTombstone>> {
+    unit.query_opt(
+        "SELECT deleted_at, generation, participants, operation
+         FROM permguard_catalog_tenant_tombstones WHERE tenant = $1",
+        &[&tenant.to_string()],
+    )?
+    .map(|row| {
+        Ok(permguard_core::catalog::TenantTombstone {
+            tenant,
+            deleted_at: number(&row, 0)?,
+            generation: number(&row, 1)?,
+            participants: row.get(2),
+            operation: row.get(3),
         })
     })
     .transpose()
@@ -391,8 +422,8 @@ impl PostgresCatalog {
                 for tombstone in &exported.tombstones {
                     unit.execute(
                         "INSERT INTO permguard_catalog_tombstones
-                             (id, zone_id, name, deleted_at, revision, operation)
-                         VALUES ($1, $2, $3, $4, $5, $6)",
+                             (id, zone_id, name, deleted_at, revision, operation, tenant)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7)",
                         &[
                             &tombstone.id,
                             &tombstone.zone_id,
@@ -400,6 +431,7 @@ impl PostgresCatalog {
                             &stored(tombstone.deleted_at)?,
                             &stored(tombstone.revision)?,
                             &tombstone.operation,
+                            &tombstone.tenant.to_string(),
                         ],
                     )?;
                 }
@@ -442,6 +474,11 @@ impl Catalog for PostgresCatalog {
         validate_name(name)?;
         self.unit(|unit| {
             self.fenced(unit, write)?;
+            // A deleted tenant never comes back by a new zone: read in the zone's own
+            // serializable transaction, against the tenant's deletion.
+            if tenant_tombstone(unit, tenant)?.is_some() {
+                return refused(CatalogError::TenantDeleted { tenant });
+            }
             if find_zone(unit, &Selector::Name(name.to_owned()))?.is_some() {
                 return refused(CatalogError::NameTaken {
                     name: name.to_owned(),
@@ -590,7 +627,15 @@ impl Catalog for PostgresCatalog {
                 });
             }
             mark_name(unit, ZONE_NAMES, &found.name, found.revision)?;
-            bury(unit, &found.id, None, &found.name, found.revision, write)?;
+            bury(
+                unit,
+                &found.id,
+                None,
+                &found.name,
+                found.revision,
+                found.tenant,
+                write,
+            )?;
             unit.execute("DELETE FROM permguard_zones WHERE id = $1", &[&found.id])?;
             Ok(found)
         })
@@ -780,10 +825,76 @@ impl Catalog for PostgresCatalog {
                 Some(&owner.id),
                 &found.name,
                 found.revision,
+                owner.tenant,
                 write,
             )?;
             unit.execute("DELETE FROM permguard_ledgers WHERE id = $1", &[&found.id])?;
             Ok(found)
+        })
+    }
+
+    fn zone_tombstones(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<Vec<Tombstone>, CatalogError> {
+        self.unit(|unit| {
+            unit.query(
+                "SELECT id FROM permguard_catalog_tombstones
+                 WHERE zone_id IS NULL AND tenant = $1 ORDER BY id",
+                &[&tenant.to_string()],
+            )?
+            .into_iter()
+            .map(|row| tombstone(unit, row.get(0), None))
+            .filter_map(Result::transpose)
+            .collect()
+        })
+    }
+
+    fn tenant_tombstone(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<Option<permguard_core::catalog::TenantTombstone>, CatalogError> {
+        self.unit(|unit| tenant_tombstone(unit, tenant))
+    }
+
+    fn delete_tenant_with(
+        &self,
+        tombstone: &permguard_core::catalog::TenantTombstone,
+        write: &Write<'_>,
+    ) -> Result<permguard_core::catalog::TenantTombstone, CatalogError> {
+        self.unit(|unit| {
+            if let Some(held) = tenant_tombstone(unit, tombstone.tenant)? {
+                return Ok(held);
+            }
+            let zones: i64 = unit
+                .query_one(
+                    "SELECT COUNT(*) FROM permguard_zones WHERE tenant = $1",
+                    &[&tombstone.tenant.to_string()],
+                )?
+                .get(0);
+            if zones > 0 {
+                return refused(CatalogError::TenantHoldsZones {
+                    tenant: tombstone.tenant,
+                    zones: usize::try_from(zones).unwrap_or(usize::MAX),
+                });
+            }
+            let kept = permguard_core::catalog::TenantTombstone {
+                operation: write.operation.map(str::to_owned),
+                ..tombstone.clone()
+            };
+            unit.execute(
+                "INSERT INTO permguard_catalog_tenant_tombstones
+                     (tenant, deleted_at, generation, participants, operation)
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[
+                    &kept.tenant.to_string(),
+                    &stored(kept.deleted_at)?,
+                    &stored(kept.generation)?,
+                    &kept.participants,
+                    &kept.operation,
+                ],
+            )?;
+            Ok(kept)
         })
     }
 

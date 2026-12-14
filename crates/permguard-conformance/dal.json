@@ -262,7 +262,7 @@
     },
     {
       "path": "crates/permguard-stream/src/engine/mod.rs",
-      "reason": "the stream engine on a volume: `Streams::open` registers producers and file consumers below `host/streams/`; a process on the other backend makes its consumers with `Consumer::over`"
+      "reason": "the stream engine on a volume: `Streams::open` registers producers and file consumers below each space's `spaces/<plane_id>/streams/`; a process on the other backend makes its consumers with `Consumer::over`"
     },
     {
       "path": "crates/permguard-stream/src/engine/producer.rs",

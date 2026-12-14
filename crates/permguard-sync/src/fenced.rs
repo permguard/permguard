@@ -21,6 +21,46 @@ use tracing::warn;
 
 const COMPONENT: &str = "sync";
 
+/// What a replica removes of a tenant being deleted, once none of its zones is mirrored here
+/// (`req1-iam-community.md`, Tenants on the volume, step 3).
+pub trait Cleanup: Send + Sync {
+    /// `true` once this replica holds nothing of `tenant`: its spool holds no run of it, and every
+    /// `tenants/<tenant>/` directory of its space is removed, removing them now when the spool
+    /// is drained; `false` while a run waits; an error when it cannot say.
+    fn clean(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String>;
+}
+
+/// Whether this replica has cleaned up `tenant`, fenced `deleting`, of the coordinator whose
+/// mirrors are `mirrored`: none of its zones mirrored, then what [`Cleanup`] removes. Only then is
+/// the cleanup acknowledged.
+fn cleaned(
+    context: &super::round::Context,
+    mirrored: &[permguard_mirror::held::Mirror],
+    tenant: permguard_core::identifier::Tenant,
+) -> bool {
+    if mirrored
+        .iter()
+        .any(|mirror| mirror.identity.tenant == tenant)
+    {
+        return false;
+    }
+    let Some(cleanup) = &context.cleanup else {
+        return true;
+    };
+    match cleanup.clean(tenant) {
+        Ok(clean) => clean,
+        Err(error) => {
+            warn!(
+                event.name = "sync.cleanup_failed",
+                component = COMPONENT,
+                error = error.as_str(),
+                "the tenant's data could not be removed: its cleanup is not acknowledged"
+            );
+            false
+        }
+    }
+}
+
 /// What this replica reports to the coordinator `authority` in the first listing of a round.
 pub(crate) fn report(context: &super::round::Context, authority: &str) -> permguard_notp::Round {
     let held = permguard_mirror::fences::read(&context.root, authority);
@@ -35,11 +75,10 @@ pub(crate) fn report(context: &super::round::Context, authority: &str) -> permgu
         .map(|fence| permguard_notp::Acknowledged {
             tenant: fence.tenant,
             generation: fence.generation,
-            // Cleaned once nothing of the tenant from this coordinator is mirrored here.
+            // Cleaned once nothing of the tenant from this coordinator is mirrored here, its runs
+            // drained and its directories removed.
             cleaned: fence.state == FenceState::Deleting
-                && !mirrored
-                    .iter()
-                    .any(|mirror| mirror.identity.tenant == fence.tenant),
+                && cleaned(context, &mirrored, fence.tenant),
         })
         .collect();
     fences.sort_by_key(|fence| fence.tenant);
@@ -129,6 +168,55 @@ fn keep(root: &std::path::Path, authority: &str, held: &Held) {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use permguard_core::identifier::Tenant;
+
+    use super::*;
+
+    const AUTHORITY: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A replica's spool and directories: whether a run of the tenant still waits, and how many
+    /// times its directories were removed.
+    #[derive(Default)]
+    struct Spool {
+        waiting: AtomicBool,
+        removed: AtomicUsize,
+    }
+
+    impl Cleanup for Spool {
+        fn clean(&self, _: Tenant) -> Result<bool, String> {
+            if self.waiting.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
+            self.removed.fetch_add(1, Ordering::SeqCst);
+            Ok(true)
+        }
+    }
+
+    fn context(root: &std::path::Path, spool: Arc<Spool>) -> super::super::round::Context {
+        super::super::round::Context {
+            cleanup: Some(spool as Arc<dyn Cleanup>),
+            expire_after: None,
+            data_plane: String::new(),
+            plane_id: String::new(),
+            tasks: None,
+            selections: Default::default(),
+            root: root.to_path_buf(),
+            decider: None,
+            deadline: std::time::Duration::from_secs(30),
+            parallelism: 1,
+            stale_after: None,
+            reap_grace: std::time::Duration::ZERO,
+            holds: Default::default(),
+            permits: Arc::new(tokio::sync::Semaphore::new(1)),
+            metrics: permguard_core::Metrics::none(),
+        }
+    }
+
     /// D-290, Tenants (a fence acknowledged by replica, (`host_id`, `plane_id`)): the report a
     /// round's first listing carries names the replica's space on its Host, the plane id of the
     /// Host's registry, beside the Data Plane and its `expire_after`: what the coordinator records
@@ -147,6 +235,7 @@ mod tests {
             expire_after: Some(std::time::Duration::from_secs(600)),
             data_plane: "permguard://localhost/global/local/data-plane/billing-dp-01".to_owned(),
             plane_id: plane_id.to_owned(),
+            cleanup: None,
             tasks: None,
             selections: Default::default(),
             root: root.clone(),
@@ -171,5 +260,62 @@ mod tests {
             "no fence held of this coordinator"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// SEC-039: under `deleting` a replica acknowledges its cleanup of a tenant only once it
+    /// mirrors none of its zones and its spool holds no run of it, its directories removed then;
+    /// never while a run waits (Tenants on the volume, step 3).
+    #[test]
+    fn sec_039_a_replica_acknowledges_its_cleanup_only_once_its_spool_is_drained() {
+        let root = std::env::temp_dir().join(format!(
+            "permguard-sync-cleanup-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("created");
+        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        permguard_mirror::fences::write(
+            &root,
+            AUTHORITY,
+            &Held::confirmed(
+                vec![HeldFence {
+                    tenant,
+                    state: FenceState::Deleting,
+                    generation: 3,
+                }],
+                1,
+            ),
+        )
+        .expect("kept");
+        let spool = Arc::new(Spool::default());
+        spool.waiting.store(true, Ordering::SeqCst);
+        let context = context(&root, Arc::clone(&spool));
+        let acknowledged = |context: &super::super::round::Context| {
+            report(context, AUTHORITY)
+                .fences
+                .into_iter()
+                .find(|fence| fence.tenant == tenant)
+                .expect("the tenant's fence")
+        };
+        let waiting = acknowledged(&context);
+        assert_eq!(waiting.generation, 3);
+        assert!(
+            !waiting.cleaned,
+            "a run of the tenant still waits in the spool"
+        );
+        assert_eq!(
+            spool.removed.load(Ordering::SeqCst),
+            0,
+            "nothing removed yet"
+        );
+        spool.waiting.store(false, Ordering::SeqCst);
+        assert!(acknowledged(&context).cleaned);
+        assert_eq!(
+            spool.removed.load(Ordering::SeqCst),
+            1,
+            "removed, then acknowledged"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

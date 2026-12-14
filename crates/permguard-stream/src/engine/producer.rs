@@ -1861,6 +1861,20 @@ impl Writer {
 }
 
 impl<C: RecordCodec> permguard_host::composition::StreamAppender for Producer<C> {
+    fn holds_tenant(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        let wrap = |error: StreamError| error.to_string();
+        for physical in self.every().map_err(wrap)? {
+            let of_tenant = Resource::parse(&physical.key.resource)
+                .ok()
+                .and_then(|resource| resource.tenant())
+                == Some(tenant);
+            if of_tenant && self.behind_of(&physical).map_err(wrap)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn carry_with(&self, rebase: permguard_host::composition::Rebase) {
         *self
             .carrier

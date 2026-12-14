@@ -779,6 +779,22 @@ impl Ledgers for FileLedgers {
     fn ledger(&self, zone: &str, ledger: &str) -> Arc<dyn LedgerStore> {
         self.file(zone, ledger)
     }
+
+    fn remove_zone(&self, zone: &str) -> Result<bool> {
+        // The stores held of the zone go first, so nothing writes into what is removed.
+        self.stores
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(held, _), _| held != zone);
+        if !self.zones_root.is_dir() {
+            return Ok(false);
+        }
+        permguard_host::storage::Dir::open(&self.zones_root)
+            .and_then(|root| root.remove_tree(zone))
+            .map_err(|error| StoreError::Backend {
+                detail: format!("removing the zone {zone}: {error}"),
+            })
+    }
 }
 
 /// Which of this store's files are the authority and which can be rebuilt (P4).

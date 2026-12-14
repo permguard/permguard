@@ -83,6 +83,10 @@ pub fn declaration() -> Declaration {
         .reads_holds()
         // The operator's object sweep on the Host API (WP-7.11b).
         .provides_gc_job(permguard_host::gc::OBJECTS)
+        // The deletion of a tenant's data (Tenants on the volume, step 6).
+        .provides_gc_job(permguard_host::gc::TENANT)
+        // Which stream runs the Host keeps of what the Data Planes ship (Tenants on the volume).
+        .receives_runs()
         .handles_task(TaskType::PolicyMirror, 1)
         .handles_task(TaskType::EventsImport, 1)
         .uses_task(TaskType::DecisionsShip, 1)

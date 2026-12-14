@@ -821,6 +821,26 @@ pub const MIGRATIONS: &[Migration] = &[
         );
     ",
     },
+    Migration {
+        version: 29,
+        name: "deleted tenants and the tenant of every tombstone",
+        // `gc tenant run` leaves a tenant's tombstone in the catalog, which refuses every zone
+        // created under it (`tenant_deleted`) and keeps the fence's last generation and every
+        // participant's record; a deleted zone or ledger names its tenant, so the tenant's
+        // deletion finds what it left (`req1-iam-community.md`, Tenants on the volume).
+        statements: "
+        ALTER TABLE permguard_catalog_tombstones
+            ADD COLUMN tenant text NOT NULL DEFAULT 'application';
+        ALTER TABLE permguard_catalog_tombstones ALTER COLUMN tenant DROP DEFAULT;
+        CREATE TABLE permguard_catalog_tenant_tombstones (
+            tenant text PRIMARY KEY,
+            deleted_at bigint NOT NULL,
+            generation bigint NOT NULL CHECK (generation >= 0),
+            participants text NOT NULL,
+            operation text
+        );
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

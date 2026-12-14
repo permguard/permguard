@@ -176,6 +176,36 @@ impl Ledgers for PostgresLedgers {
             ledger: ledger.to_owned(),
         })
     }
+
+    /// The rows first, in one transaction, then the objects: no row names bytes the bucket lacks.
+    fn remove_zone(&self, zone: &str) -> std::result::Result<bool, StoreError> {
+        let removed = self
+            .database
+            .transaction(|unit| {
+                let mut removed = 0;
+                for table in [
+                    "permguard_ledger_refs",
+                    "permguard_ledger_statements",
+                    "permguard_ledger_roots",
+                    "permguard_ledger_transfers",
+                ] {
+                    removed +=
+                        unit.execute(&format!("DELETE FROM {table} WHERE zone = $1"), &[&zone])?;
+                }
+                Ok(removed)
+            })
+            .map_err(database)?
+            .map_err(statement)?;
+        let objects = self
+            .bucket
+            .list(&format!("zones/{zone}/"))
+            .map_err(bucket)?;
+        let held = removed > 0 || !objects.is_empty();
+        for listed in objects {
+            self.bucket.delete(&listed.key).map_err(bucket)?;
+        }
+        Ok(held)
+    }
 }
 
 /// One ledger. It holds nothing of its own: two of one ledger, in one process or in two, are

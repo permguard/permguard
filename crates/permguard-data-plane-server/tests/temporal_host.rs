@@ -113,7 +113,11 @@ impl HostVolume {
                 Arc::clone(&self.time),
             )
             .expect("the engine opens")
-            .register_producer(permguard_events::stream::descriptor(), Codec)
+            .register_producer(
+                permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
+                permguard_events::stream::descriptor(),
+                Codec,
+            )
             .expect("registered")
             .with_signer(Arc::clone(&self.attest))
             .expect("the descriptor's ring")

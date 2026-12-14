@@ -527,6 +527,21 @@ impl permguard_host::operations::mutation::Domain for CatalogDomain {
                     }),
                 Err(error) => return Err(unread(error)),
             },
+            // A tenant's deletion (`gc tenant run`): its tombstone, when this operation wrote it.
+            ["tenant", tenant] => match permguard_core::identifier::Tenant::parse(tenant) {
+                Some(tenant) => self
+                    .catalog
+                    .tenant_tombstone(tenant)
+                    .map_err(unread)?
+                    .and_then(|gone| {
+                        written(
+                            gone.generation,
+                            gone.operation.as_deref(),
+                            target.to_owned(),
+                        )
+                    }),
+                None => None,
+            },
             ["zone-new"] => self
                 .catalog
                 .list_zones()
@@ -1078,6 +1093,20 @@ pub(crate) fn catalog_refusal(error: CatalogError) -> crate::refusal::Refusal {
             ErrorClass::Conflict,
             codes::catalog::NAME_TAKEN,
             format!("the name `{name}` is already taken in {scope}"),
+        ),
+        // A deleted tenant's tombstone refuses every new zone of it (Tenants on the volume).
+        CatalogError::TenantDeleted { tenant } => ApiError::new(
+            ErrorClass::Conflict,
+            codes::iam::TENANT_DELETED,
+            format!(
+                "the tenant `{tenant}` was deleted on this Control Plane: no zone is created \
+                 under it again"
+            ),
+        ),
+        CatalogError::TenantHoldsZones { tenant, zones } => ApiError::new(
+            ErrorClass::Conflict,
+            codes::iam::DELETION_INCOMPLETE,
+            format!("the tenant `{tenant}` still holds {zones} zone(s): delete them first"),
         ),
         CatalogError::NotEmpty { zone, ledgers } => ApiError::new(
             ErrorClass::Conflict,

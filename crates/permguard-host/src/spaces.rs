@@ -54,7 +54,7 @@ impl PlaneId {
     pub const HOST: Self = Self([0; 16]);
 
     /// From its bytes.
-    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
 

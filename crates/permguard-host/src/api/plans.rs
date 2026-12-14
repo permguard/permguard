@@ -275,7 +275,7 @@ fn grant_of(kind: &str) -> Option<&'static str> {
         KEYS_REVOKE => Some(operations::KEYS_ADMIN),
         MEMBERSHIP_REVOKE => Some(operations::MEMBERSHIP_ADMIN),
         IDENTITY_RESET | plan::AUTHORITY_TRUST => Some(operations::IDENTITY_ADMIN),
-        plan::GC_OBJECTS => Some(operations::GC_MANAGE),
+        plan::GC_OBJECTS | plan::GC_TENANT => Some(operations::GC_MANAGE),
         _ => None,
     }
 }

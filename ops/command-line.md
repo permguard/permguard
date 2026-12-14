@@ -282,6 +282,8 @@ A secret key is written once to a new file only its owner reads, and never print
 | -------------------- | -------------- | ------- | --------------------------------------------------------------------------------------------- |
 | `gc objects plan`    | `gc.manage`    | present |                                                                                               |
 | `gc objects run`     | `gc.manage`    | present |                                                                                               |
+| `gc tenant plan`     | `gc.manage`    | present |                                                                                               |
+| `gc tenant run`      | `gc.manage`    | present |                                                                                               |
 | `gc mirrors plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
 | `gc mirrors run`     | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |
 | `gc imports plan`    | `gc.manage`    | blocked | the Host serves no such gc job: its sweep runs in the background only                         |

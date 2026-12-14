@@ -750,31 +750,36 @@ fn roll_over_streams(
 ) -> Result<StreamsReport, Failure> {
     use permguard_stream::engine::{STREAMS, Streams};
 
-    let root = held.root().join("host").join(STREAMS);
+    // Each space's producer spools: `spaces/<plane_id>/streams/<type>/<version>/producer/`.
+    let spaces = held.root().join(permguard_host::spaces::DIRECTORY);
     let mut found = Vec::new();
-    for plane in subdirs(&root)? {
-        for stream_type in subdirs(&root.join(&plane))? {
-            for version in subdirs(&root.join(&plane).join(&stream_type))? {
-                let producers = root
-                    .join(&plane)
-                    .join(&stream_type)
-                    .join(&version)
-                    .join("producer");
+    for space in subdirs(&spaces)? {
+        let root = spaces.join(&space).join(STREAMS);
+        for stream_type in subdirs(&root)? {
+            for version in subdirs(&root.join(&stream_type))? {
+                let producers = root.join(&stream_type).join(&version).join("producer");
                 if subdirs(&producers)?.is_empty() {
                     continue;
                 }
                 let known = rolled_over().iter().any(|descriptor| {
-                    descriptor.plane == plane
-                        && descriptor.stream_type == stream_type
+                    descriptor.stream_type == stream_type
                         && descriptor.version.to_string() == version
                 });
                 if !known {
                     return Err(Failure::unavailable(format!(
-                        "the volume holds producer runs of `{plane}/{stream_type}` version \
-                         {version}, which this restore cannot roll over: nothing was changed"
+                        "the volume holds producer runs of `{stream_type}` version {version} in \
+                         the space {space}, which this restore cannot roll over: nothing was \
+                         changed"
                     )));
                 }
-                found.push(stream_type.clone());
+                let plane_id = permguard_host::secrets::parse_uuid(&space)
+                    .map(permguard_host::spaces::PlaneId::from_bytes)
+                    .ok_or_else(|| {
+                        Failure::unavailable(format!(
+                            "`spaces/{space}` is no space: nothing was changed"
+                        ))
+                    })?;
+                found.push((plane_id, stream_type.clone()));
             }
         }
     }
@@ -791,16 +796,18 @@ fn roll_over_streams(
     let engine = Streams::open(held, opened, Arc::clone(operations), Arc::clone(time))
         .map_err(|error| Failure::unavailable(format!("opening the streams: {error}")))?;
     let mut restored = Vec::new();
-    for stream_type in found {
+    for (space, stream_type) in found {
         let done = match stream_type.as_str() {
             "decisions" => engine
                 .register_producer(
+                    space,
                     permguard_decisions::stream::descriptor(),
                     permguard_decisions::stream::Codec,
                 )
                 .and_then(|producer| producer.succeed_restored()),
             _ => engine
                 .register_producer(
+                    space,
                     permguard_events::stream::descriptor(),
                     permguard_events::stream::Codec,
                 )
