@@ -31,6 +31,13 @@ async fn serve() -> ExitCode {
     PlaneServer::new(identity, build_settings(build::VERSION))
         // The postgresql-s3 backend, when the configuration names it (iteration 03, WP-28.1).
         .with_shared_backend(permguard_s3::backend::open)
+        // The Platform Plane first: it needs no other Plane, and every Host of the process reads
+        // the partition's Authority, Audit and Inventory Plane from it (`req1-iam-community.md`
+        // Platform Plane, Starts alone).
+        .with_plane(
+            permguard_platform_plane_server::module(),
+            addresses_for_plane("platform").expect("platform plane addresses are known"),
+        )
         // The Authority Plane beside the others (`2-security/8` Where it runs): `runtime.planes`
         // selects which of them this process serves.
         .with_plane(

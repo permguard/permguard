@@ -25,7 +25,6 @@ use permguard_host::authz::authority::{AuthorityTrust, DEFAULT_AUDIENCE};
 use permguard_host::authz::{Authorization, PrincipalMapper};
 use permguard_host::composition::Host;
 use permguard_host::storage::volume::Volume;
-use permguard_server::plane::SETTING_AUTHORITY_URL;
 use serde_json::Value;
 
 /// The issuer every token names: where a Host would reach the Authority Plane.
@@ -97,7 +96,9 @@ fn seed_rights(volume: &Volume, root: &Path) {
         table as Arc<_>,
         permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
     );
-    for scheme in ["https", "grpcs"] {
+    // The Authority Plane is reached over https alone.
+    {
+        let scheme = "https";
         let entry: Entry = serde_json::from_value(serde_json::json!({
             "identifier": account_identifier(&format!("billing-{scheme}")),
             "grants": [
@@ -136,27 +137,113 @@ fn scratch(tag: &str) -> PathBuf {
     path
 }
 
-/// A certificate authority, and the certificate of `localhost` it signed: the CA's path, the
-/// certificate's and its key's.
+/// A certificate authority, and the attestation of the Authority Plane for `localhost` it signed,
+/// which its listener serves: the CA's path, the certificate's and its key's. The CA is the
+/// platform anchor a Host and the CLI prove the Authority Plane under, and the authority a DNS
+/// check trusts.
 fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let authority_key = rcgen::KeyPair::generate().expect("a key");
-    let authority = params.self_signed(&authority_key).expect("self-signed");
-    let issuer = rcgen::Issuer::from_params(&params, &authority_key);
-    let server = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).expect("parameters");
-    let server_key = rcgen::KeyPair::generate().expect("a key");
-    let signed = server.signed_by(&server_key, &issuer).expect("signed");
-    let write = |name: &str, text: &str| {
-        let path = dir.join(name);
-        std::fs::write(&path, text).expect("written");
-        path
-    };
-    (
-        write("ca.pem", &authority.pem()),
-        write("server.pem", &signed.pem()),
-        write("server.key", &server_key.serialize_pem()),
+    let ca = permguard_host::x509::testing::Ca::new("the test's platform anchor", None);
+    let (certificate, key) = attested(dir, &ca, AUTHORITY_PLANE, "server");
+    let path = dir.join("ca.pem");
+    std::fs::write(&path, ca.pem()).expect("written");
+    (path, certificate, key)
+}
+
+/// A server attestation of `identifier` for `localhost`, signed by `ca`, written as `<name>.pem`
+/// and `<name>.key` under `dir`.
+fn attested(
+    dir: &Path,
+    ca: &permguard_host::x509::testing::Ca,
+    identifier: &str,
+    name: &str,
+) -> (PathBuf, PathBuf) {
+    use base64::Engine as _;
+    let (der, key) = ca.attest_server(identifier, &["localhost"]);
+    let body = base64::engine::general_purpose::STANDARD.encode(der);
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).expect("base64"))
+        .collect();
+    let (certificate, key_file) = (
+        dir.join(format!("{name}.pem")),
+        dir.join(format!("{name}.key")),
+    );
+    std::fs::write(
+        &certificate,
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            lines.join("\n")
+        ),
     )
+    .expect("written");
+    std::fs::write(&key_file, key.serialize_pem()).expect("written");
+    (certificate, key_file)
+}
+
+/// The Platform Plane alone over TLS on a loopback port, its listener serving `certificate`, its
+/// document naming the Authority Plane at `authority`: the address it bound.
+fn serve_platform(certificate: &Path, key: &Path, authority: u16) -> std::net::SocketAddr {
+    let document = platform_document(authority);
+    let router = axum::Router::new().route(
+        permguard_host::platform::document::WELL_KNOWN_PATH,
+        axum::routing::get(move || {
+            let document = document.clone();
+            async move { document }
+        }),
+    );
+    let settings = TlsSettings::new(certificate, key);
+    let (bound, address) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the plane's runtime starts");
+        runtime.block_on(async move {
+            let surface =
+                permguard_transport::Surface::listener("platform-plane", "127.0.0.1:0", router)
+                    .tls(Some(&settings))
+                    .readable_by_anyone(vec![
+                        permguard_host::platform::document::WELL_KNOWN_PATH.to_owned(),
+                    ])
+                    .start()
+                    .await
+                    .expect("the plane binds");
+            bound.send(surface.address()).expect("the test waits");
+            std::future::pending::<()>().await;
+            drop(surface);
+        });
+    });
+    address.recv().expect("the plane started")
+}
+
+/// The Platform Plane's document naming the Authority Plane at `port`, issuing as [`ISSUER`]:
+/// what the test server serves beside the Authority Plane's routes.
+fn platform_document(port: u16) -> Vec<u8> {
+    use permguard_core::platform::{AuthorityPlane, SharedPlane};
+    let id = |path: &str| {
+        permguard_core::identifier::Identifier::parse(&format!("{AUTHORITY_PLANE_ROOT}/{path}"))
+            .expect("an identifier")
+    };
+    let shared = |path: &str| SharedPlane {
+        identifier: id(path),
+        peer: "https://localhost:5445".to_owned(),
+        url: "https://localhost:9443".to_owned(),
+        history: Vec::new(),
+    };
+    let record = permguard_host::platform::document::sealed(
+        id("platform-plane"),
+        AuthorityPlane {
+            identifier: id("authority-plane"),
+            url: format!("https://localhost:{port}"),
+            issuer: ISSUER.to_owned(),
+        },
+        shared("audit-plane"),
+        shared("inventory-plane"),
+    )
+    .expect("a document");
+    permguard_host::platform::document::encode(&record).expect("encoded")
 }
 
 /// The Authority Plane of a Host over the volume under `dir`, served over TLS on a runtime of its
@@ -233,20 +320,23 @@ fn serve(
                 "2022",
                 "Nitro Agility S.r.l.",
             ),
-            permguard_server::plane::AUTHORITY_SETTINGS
-                .into_iter()
-                .chain([
-                    permguard_server::plane::SETTING_AUTHORITY_HTTP_ADDR,
-                    permguard_core::config::SETTING_ASSURANCE_PROFILE,
-                    keys.cert,
-                    keys.key,
-                ]),
+            [
+                permguard_server::plane::SETTING_AUTHORITY_HTTP_PUBLIC_URL,
+                permguard_server::plane::SETTING_AUTHORITY_HTTP_ADDR,
+                permguard_core::config::SETTING_ASSURANCE_PROFILE,
+                keys.cert,
+                keys.key,
+            ],
             permguard_core::config::Layers::new().with_environment(vec![
                 (
                     SETTING_WORKING_DIR.to_owned(),
                     root.to_string_lossy().into_owned(),
                 ),
-                (SETTING_AUTHORITY_URL.to_owned(), ISSUER.to_owned()),
+                // Where its listener is reached: the issuer it signs as.
+                (
+                    permguard_server::plane::SETTING_AUTHORITY_HTTP_PUBLIC_URL.to_owned(),
+                    ISSUER.to_owned(),
+                ),
                 // `development`: an access key, `admin`'s included, holds no privileged operation
                 // from `production` up (Configure), and this test manages accounts with it.
                 (
@@ -305,12 +395,23 @@ fn serve(
     let context = PlaneContext::new(server, "authority");
     // Behind the admission layer every binary puts in front of a Plane's routes: a route its
     // contract closes is asked only with standing under it, as on a shipped server (BUG-0333).
+    // Beside them, the Platform Plane's document naming this Authority Plane, at the address it
+    // binds: the one place the CLI reads where the Authority Plane is.
+    let document: Arc<std::sync::OnceLock<Vec<u8>>> = Arc::default();
+    let served = Arc::clone(&document);
     let router = permguard_server::plane::admission::admitted(
         module
             .http_routes(&context)
             .merge(module.grpc_routes(&context)),
         "authority",
         Arc::new(Authorization::closed()),
+    )
+    .route(
+        permguard_host::platform::document::WELL_KNOWN_PATH,
+        axum::routing::get(move || {
+            let served = Arc::clone(&served);
+            async move { served.get().cloned().unwrap_or_default() }
+        }),
     );
     let authenticator = Arc::new(TokenAuthenticator {
         dpop: std::sync::Arc::new(permguard_host::authz::dpop::Replica::new(
@@ -323,7 +424,8 @@ fn serve(
         time,
     });
     let token_paths = module.client_authentication_paths();
-    let open_paths = module.open_paths();
+    let mut open_paths = module.open_paths();
+    open_paths.push(permguard_host::platform::document::WELL_KNOWN_PATH.to_owned());
     let client_trust = if asking {
         Some(
             module
@@ -357,6 +459,9 @@ fn serve(
                     .start()
                     .await
                     .expect("the plane binds");
+            document
+                .set(platform_document(surface.address().port()))
+                .expect("set once");
             bound.send(surface.address()).expect("the test waits");
             std::future::pending::<()>().await;
             drop(surface);
@@ -403,7 +508,7 @@ fn printed_a_secret(output: &Output) -> bool {
 }
 
 /// BUG-0487: a Host verifying the tokens in another process fetches the key set with no
-/// certificate and no token, over REST and gRPC, from the Authority Plane's listener, which asks
+/// certificate and no token, from the Authority Plane its platform record names, whose listener asks
 /// for a certificate without requiring one; every other route still refuses such a caller.
 #[test]
 fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificate() {
@@ -414,40 +519,52 @@ fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificat
         .enable_all()
         .build()
         .expect("a runtime");
-    for scheme in ["https", "grpcs"] {
-        let remote = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
-        runtime.block_on(async {
-            let _refreshing = permguard_client::authority_refresh::drive(
-                Arc::clone(&remote),
-                permguard_client::authority_refresh::Source {
-                    url: format!("{scheme}://localhost:{}", address.port()),
-                    ca: Some(ca.clone()),
-                    allow_http: false,
-                    refresh: Duration::from_secs(30),
-                    reach: None,
-                },
-                permguard_client::authority_refresh::Observing {
-                    health: permguard_core::server::Health::default(),
-                    metrics: permguard_core::Metrics::default(),
-                    time: Arc::new(permguard_host::time::TimeGuard::system(
-                        Duration::from_secs(30),
-                    )),
-                },
-            )
-            .expect("the refresh starts");
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while remote.anchor().is_none() && std::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
-        assert!(remote.anchor().is_some(), "{scheme}: the key set is held");
-    }
+    // A Host elsewhere, its platform record naming this Authority Plane, proved under the anchor.
+    let remote = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+    let platform = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
+        permguard_core::identifier::Identifier::parse(&format!(
+            "{AUTHORITY_PLANE_ROOT}/platform-plane"
+        ))
+        .expect("an identifier"),
+    ));
+    platform.offer(
+        permguard_host::platform::document::decode(&platform_document(address.port()))
+            .expect("a document"),
+    );
+    runtime.block_on(async {
+        let _refreshing = permguard_client::authority_refresh::drive(
+            Arc::clone(&remote),
+            permguard_client::authority_refresh::Source {
+                platform,
+                url: format!("https://localhost:{}", address.port()),
+                anchor: Arc::new(
+                    permguard_host::authz::server::PlatformAnchor::read(&ca).expect("the anchor"),
+                ),
+                platform_refresh: Duration::from_secs(300),
+                refresh: Duration::from_secs(30),
+                fetch_authority: true,
+            },
+            permguard_client::authority_refresh::Observing {
+                health: permguard_core::server::Health::default(),
+                metrics: permguard_core::Metrics::default(),
+                time: Arc::new(permguard_host::time::TimeGuard::system(
+                    Duration::from_secs(30),
+                )),
+            },
+        )
+        .expect("the refresh starts");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while remote.anchor().is_none() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    assert!(remote.anchor().is_some(), "the key set is held");
 
     // Anybody without a certificate or a token is refused anything else.
     let output = cli(
         &dir,
         &[
-            "--authority-endpoint",
+            "--platform-endpoint",
             &format!("https://localhost:{}", address.port()),
             "--tls-ca-file",
             ca.to_str().expect("a UTF-8 path"),
@@ -481,14 +598,16 @@ fn the_authority_plane_is_checked_against_its_own_server_name() {
     .join("admin.key");
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     let admin_key = admin_key.to_str().expect("a UTF-8 path").to_owned();
-    for scheme in ["https", "grpcs"] {
+    // The Authority Plane is reached over https alone.
+    {
+        let scheme = "https";
         // The certificate names `localhost`; the address is reached by its IP.
         let endpoint = format!("{scheme}://127.0.0.1:{}", address.port());
         let run = |extra: &[&str]| {
             let mut args = vec![
                 "-o",
                 "json",
-                "--authority-endpoint",
+                "--platform-endpoint",
                 &endpoint,
                 "--tls-ca-file",
                 &ca,
@@ -515,6 +634,154 @@ fn the_authority_plane_is_checked_against_its_own_server_name() {
             );
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SEC-021, the Authority Plane proved before any credential is sent (`req1-iam-community.md` Who
+/// the server is; audit G-3): under `auth.client.platform_anchor` the CLI reads the Platform Plane
+/// only from a server proved to be `auth.client.platform`, and asks its tokens only of a server
+/// proved to be the Authority Plane the document names. One attested as another identifier, under
+/// the same anchor and with the same DNS name, is refused at the handshake, the access key never
+/// sent; a Platform Plane that proves another identifier is refused the same way.
+#[test]
+fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential() {
+    let dir = scratch("anchored");
+    let ca = permguard_host::x509::testing::Ca::new("the test's platform anchor", None);
+    let anchor = dir.join("ca.pem");
+    std::fs::write(&anchor, ca.pem()).expect("written");
+    let anchor = anchor.to_str().expect("a UTF-8 path").to_owned();
+    let platform = format!("{AUTHORITY_PLANE_ROOT}/platform-plane");
+    let (platform_cert, platform_key) = attested(&dir, &ca, &platform, "platform-plane");
+
+    for (identifier, proved) in [
+        (AUTHORITY_PLANE.to_owned(), true),
+        (
+            format!("{AUTHORITY_PLANE_ROOT}/control-plane/billing"),
+            false,
+        ),
+    ] {
+        let at = dir.join(if proved { "proved" } else { "impostor" });
+        std::fs::create_dir_all(&at).expect("a directory");
+        let (certificate, key) = attested(&at, &ca, &identifier, "server");
+        let (address, _) = serve(&at, &certificate, &key, false);
+        let (_, admin_key) = admin_of(&at);
+        let platform_at = serve_platform(&platform_cert, &platform_key, address.port());
+        let output = cli(
+            &at,
+            &[
+                "-o",
+                "json",
+                "--platform-endpoint",
+                &format!("https://localhost:{}", platform_at.port()),
+                "--platform",
+                &platform,
+                "--platform-anchor",
+                &anchor,
+                "--secret-key-file",
+                admin_key.to_str().expect("a UTF-8 path"),
+                "authority",
+                "service-accounts",
+                "list",
+            ],
+        );
+        if proved {
+            assert!(output.status.success(), "{output:?}");
+            continue;
+        }
+        assert_eq!(output.status.code(), Some(64), "{output:?}");
+        let failure: Value = serde_json::from_slice(&output.stderr).expect("a JSON failure");
+        assert_eq!(failure["code"], "tls_handshake_failed", "{failure}");
+        assert!(
+            !at.join("tokens").exists(),
+            "no token was asked of the impostor: {:?}",
+            std::fs::read_dir(&at).map(|entries| entries.count())
+        );
+    }
+
+    // The Platform Plane at the address proves another identifier: refused before anything.
+    let (elsewhere, elsewhere_key) = attested(&dir, &ca, AUTHORITY_PLANE, "elsewhere");
+    let impostor = serve_platform(&elsewhere, &elsewhere_key, 8443);
+    let output = cli(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--platform-endpoint",
+            &format!("https://localhost:{}", impostor.port()),
+            "--platform",
+            &platform,
+            "--platform-anchor",
+            &anchor,
+            "platform",
+            "show",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(64), "{output:?}");
+    let failure: Value = serde_json::from_slice(&output.stderr).expect("a JSON failure");
+    assert_eq!(failure["code"], "tls_handshake_failed", "{failure}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `permguard platform show` prints the Platform Plane's document, as it reads it, under the
+/// anchor: the Authority Plane it names, its issuer, and the Audit and Inventory Planes.
+#[test]
+fn platform_show_prints_the_document_the_platform_plane_publishes() {
+    let dir = scratch("platform-show");
+    let ca = permguard_host::x509::testing::Ca::new("the test's platform anchor", None);
+    let anchor = dir.join("ca.pem");
+    std::fs::write(&anchor, ca.pem()).expect("written");
+    let platform = format!("{AUTHORITY_PLANE_ROOT}/platform-plane");
+    let (certificate, key) = attested(&dir, &ca, &platform, "platform-plane");
+    let at = serve_platform(&certificate, &key, 8443);
+    let output = cli(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--platform-endpoint",
+            &format!("https://localhost:{}", at.port()),
+            "--platform",
+            &platform,
+            "--platform-anchor",
+            anchor.to_str().expect("a UTF-8 path"),
+            "platform",
+            "show",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let shown: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(shown["platform"], platform, "{shown}");
+    assert_eq!(shown["authority"]["identifier"], AUTHORITY_PLANE, "{shown}");
+    assert_eq!(shown["authority"]["issuer"], ISSUER, "{shown}");
+    assert_eq!(
+        shown["audit"]["identifier"],
+        format!("{AUTHORITY_PLANE_ROOT}/audit-plane"),
+        "{shown}"
+    );
+    assert!(
+        shown["digest"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")),
+        "{shown}"
+    );
+    let terminal = cli(
+        &dir,
+        &[
+            "--platform-endpoint",
+            &format!("https://localhost:{}", at.port()),
+            "--platform",
+            &platform,
+            "--platform-anchor",
+            anchor.to_str().expect("a UTF-8 path"),
+            "platform",
+            "show",
+        ],
+    );
+    let printed = String::from_utf8_lossy(&terminal.stdout);
+    assert!(
+        printed.contains(&format!("authority:  {AUTHORITY_PLANE}")),
+        "{printed}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -563,13 +830,15 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
     };
 
     let mut admins = Vec::new();
-    for scheme in ["https", "grpcs"] {
+    // The Authority Plane is reached over https alone.
+    {
+        let scheme = "https";
         let endpoint = format!("{scheme}://localhost:{}", address.port());
         let run = |access_key: &str, secret: &Path, args: &[&str]| {
             let mut full = vec![
                 "-o",
                 "json",
-                "--authority-endpoint",
+                "--platform-endpoint",
                 &endpoint,
                 "--tls-ca-file",
                 &ca,
@@ -744,7 +1013,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             let mut full = vec![
                 "-o",
                 "json",
-                "--authority-endpoint",
+                "--platform-endpoint",
                 &endpoint,
                 "--tls-ca-file",
                 &ca,
@@ -893,7 +1162,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         );
         assert_ne!(toward["kept_in"], kept["kept_in"], "{toward}");
         let mut terminal = vec![
-            "--authority-endpoint",
+            "--platform-endpoint",
             &endpoint,
             "--tls-ca-file",
             &ca,
@@ -1075,15 +1344,6 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         );
         assert!(!gone.status.success(), "{scheme}: {gone:?}");
     }
-    // The administrator reads the same over either transport, its key's last use aside.
-    for admin in &mut admins {
-        if let Some(keys) = admin["keys"].as_array_mut() {
-            for key in keys {
-                key.as_object_mut().map(|key| key.remove("last_used_at"));
-            }
-        }
-    }
-    assert_eq!(admins[0], admins[1]);
     assert_eq!(admins[0]["name"], "admin");
 }
 
@@ -1128,13 +1388,15 @@ fn the_rights_commands_widen_cross_a_barrier_export_and_apply_over_both_transpor
     let native = "evaluator@plane/data/tenant/application/profile/native/*";
     let member =
         format!("data-plane-member@plane/control/tenant/application/profile/native/zone/{zone}/*");
-    for scheme in ["https", "grpcs"] {
+    // The Authority Plane is reached over https alone.
+    {
+        let scheme = "https";
         let endpoint = format!("{scheme}://localhost:{}", address.port());
         let run = |args: &[&str]| {
             let mut full = vec![
                 "-o",
                 "json",
-                "--authority-endpoint",
+                "--platform-endpoint",
                 &endpoint,
                 "--tls-ca-file",
                 &ca,

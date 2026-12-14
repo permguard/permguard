@@ -58,6 +58,8 @@ permguard-client = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+# The client every Host reads its Platform Plane with, as an application composes it.
+permguard-embedded = { path = ".", features = ["authority-refresh"] }
 # A test's own attestations, the Host's and the Data Plane's, which every start needs.
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-data-plane = { workspace = true, features = ["cedar", "dogwood", "rego", "sync", "decision-evidence", "event-evidence"] }

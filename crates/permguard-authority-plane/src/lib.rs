@@ -39,6 +39,7 @@ pub mod revocations;
 pub mod rights;
 pub mod security;
 pub mod state;
+pub mod successions;
 pub mod tenants;
 pub mod tokens;
 

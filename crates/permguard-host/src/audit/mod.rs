@@ -206,6 +206,11 @@ pub const AUDIT_AUTHORITY_FIRST_CONTACT: &str = "host.authority.first_contact";
 /// (`permguard host authority trust`).
 pub const AUDIT_AUTHORITY_TRUST_PLANNED: &str = "host.authority.trust_planned";
 pub const AUDIT_AUTHORITY_TRUSTED: &str = "host.authority.trusted";
+/// A Platform Plane's document the Host follows, its digests before and after
+/// (`req1-iam-community.md` Platform Plane, Refresh).
+pub const AUDIT_PLATFORM_FOLLOWED: &str = "host.platform.followed";
+/// A Platform Plane's document the Host does not follow, `platform_changed`, and why.
+pub const AUDIT_PLATFORM_CHANGED: &str = "host.platform.changed";
 
 /// never the token.
 pub const AUTHZ_TOKEN: &str = "host.authz.token";
@@ -218,6 +223,10 @@ pub const AUDIT_REVOCATION_RECORDED: &str = "authority.revocation.recorded";
 /// A change under `accounts.write`, whole: an account made, described, suspended, resumed or
 /// deleted, an access key made with its verifier or deleted, each a security mutation.
 pub const AUDIT_ACCOUNT_RECORDED: &str = "authority.account.recorded";
+/// A succession of the partition's Audit or Inventory Plane the Authority Plane recorded, whole,
+/// with its T, or a document read after a restore: each a security mutation
+/// (`req1-iam-community.md` Changing the Audit Plane, step 4).
+pub const AUDIT_SUCCESSION_RECORDED: &str = "authority.succession.recorded";
 
 /// A trail the volume's index names, found gone when the Host started (BUG-0156).
 pub const AUDIT_TRAIL_LOST: &str = "host.audit.trail_lost";
@@ -259,6 +268,7 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("authority.token.revoked", AUTHORITY),
     // A Host revoked at the Authority Plane: its tokens end, and it gets none again.
     mutation("authority.host.revoked", AUTHORITY),
+    mutation("authority.platform.followed", AUTHORITY),
     // Every revocation of the Authority Plane, whole, with the space's `security_seq`, in the
     // trail of the tenant it is about, so `restore reconcile` replays it (`req1-iam-community.md`
     // Revocation, Restore and clone).
@@ -281,6 +291,21 @@ pub const REGISTRY: &[ActionSchema] = &[
     // of the account's tenant, so `restore reconcile` rebuilds the accounts and their keys; a
     // key's record carries its verifier, never its secret (`req1-iam-community.md` Restore and
     // clone).
+    ActionSchema {
+        action: AUDIT_SUCCESSION_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("succession", FactType::Text(16)),
+            ("after", FactType::Text(8 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("part", FactType::Uint),
+            ("parts", FactType::Uint),
+        ],
+        max_bytes: 16 * 1024,
+        phases: true,
+    },
     ActionSchema {
         action: AUDIT_ACCOUNT_RECORDED,
         class: Class::Security,
@@ -430,6 +455,32 @@ pub const REGISTRY: &[ActionSchema] = &[
     },
     mutation_with_reason(AUDIT_AUTHORITY_TRUST_PLANNED, HOST),
     numbered(AUDIT_AUTHORITY_TRUSTED, HOST),
+    // The platform record (`req1-iam-community.md` Platform Plane): each document the Host
+    // follows, with the digests before and after, and each it refuses to follow.
+    ActionSchema {
+        action: AUDIT_PLATFORM_FOLLOWED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("before", FactType::Text(80)),
+            ("after", FactType::Text(80)),
+            ("change", FactType::Text(16)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
+    ActionSchema {
+        action: AUDIT_PLATFORM_CHANGED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("held", FactType::Text(80)),
+            ("offered", FactType::Text(80)),
+            ("reason", FactType::Text(1024)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
     // A Host API call an access token allowed: its `jti` and operation.
     ActionSchema {
         action: AUTHZ_TOKEN,

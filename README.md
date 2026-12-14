@@ -527,7 +527,8 @@ permguard -w examples/basics apply -m "lab policies"
 ```
 
 The CLI names every Plane by its identifier, never by its address: `control-plane.identifier` and `data-plane.identifier` (`--control-plane`, `--data-plane`) are required, each token is asked for that identifier, and `--control-endpoint`, `--data-endpoint` or a `permguard config resolve` entry only say where it is reached.
-A workspace remote is a Control Plane's identifier, proved at first contact by its attestation under the authorities the Authority Plane publishes, checked from `auth.client.platform_anchor` (the development volume's `tls/ca.pem`) and `auth.client.authority_endpoint`; without the anchor every remote is refused.
+A workspace remote is a Control Plane's identifier, proved at first contact by its attestation under the authorities the Authority Plane publishes, checked from `auth.client.platform_anchor` (the development volume's `tls/ca.pem`) at the Authority Plane the Platform Plane names (`auth.client.platform`, `auth.client.platform_endpoint`); without the anchor every remote is refused.
+`permguard platform show` prints the document the Platform Plane publishes.
 
 The Data Plane mirrors it, verifies the signed head, compiles each partition once, and serves:
 

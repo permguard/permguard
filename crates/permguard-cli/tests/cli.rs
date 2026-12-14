@@ -720,8 +720,10 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
             vec![
                 "--platform-anchor",
                 &anchor,
-                "--authority-endpoint",
+                "--platform-endpoint",
                 "https://127.0.0.1:1",
+                "--platform",
+                "permguard://localhost/global/local/platform-plane",
                 "remote",
                 "add",
                 "origin",
@@ -732,8 +734,10 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
             vec![
                 "--platform-anchor",
                 &anchor,
-                "--authority-endpoint",
+                "--platform-endpoint",
                 "https://127.0.0.1:1",
+                "--platform",
+                "permguard://localhost/global/local/platform-plane",
                 "clone",
                 reference,
                 "unreachable-clone",
@@ -2523,7 +2527,7 @@ fn a_key_reference_names_a_variable_or_a_file() {
             .env("PERMGUARD_TLS_KEY_REF", reference)
             // A certificate is the credential its tokens are asked with: the key is read before
             // anything is asked of the Authority Plane.
-            .env("PERMGUARD_AUTHORITY_ENDPOINT", "https://127.0.0.1:1")
+            .env("PERMGUARD_PLATFORM_ENDPOINT", "https://127.0.0.1:1")
             .env("NO_COLOR", "1");
         for (name, value) in extra {
             command.env(name, value);
@@ -3181,8 +3185,10 @@ fn every_surface_reads_one_endpoint_grammar() {
             &[
                 "--platform-anchor",
                 anchor.to_str().expect("a path"),
-                "--authority-endpoint",
+                "--platform-endpoint",
                 "https://127.0.0.1:1",
+                "--platform",
+                "permguard://localhost/global/local/platform-plane",
                 "remote",
                 "add",
                 "probe",
@@ -3376,13 +3382,13 @@ fn an_invalid_tls_server_name_is_refused_where_it_is_given() {
     }
 }
 
-/// BUG-0371: `auth.client.authority_endpoint` is an endpoint, read by the parser every command
+/// BUG-0371: `auth.client.platform_endpoint` is an endpoint, read by the parser every command
 /// reads it with: `config set` refuses what a command would refuse, naming the key and leaving
 /// the file as it was, and a bad value already stored is refused naming the key and the file.
 #[test]
-fn an_invalid_authority_endpoint_is_refused_where_it_is_given() {
-    let dir = scratch("authority-endpoint");
-    let key = "auth.client.authority_endpoint";
+fn an_invalid_platform_endpoint_is_refused_where_it_is_given() {
+    let dir = scratch("platform-endpoint");
+    let key = "auth.client.platform_endpoint";
     for value in [
         "ftp://127.0.0.1:41403",
         "https://u:p@127.0.0.1:41403",
@@ -3406,11 +3412,11 @@ fn an_invalid_authority_endpoint_is_refused_where_it_is_given() {
             !dir.join("cli-config.yml").exists()
                 || !std::fs::read_to_string(dir.join("cli-config.yml"))
                     .expect("read")
-                    .contains("authorityEndpoint"),
+                    .contains("platformEndpoint"),
             "{value}: the file is unchanged"
         );
     }
-    for value in ["https://127.0.0.1:41403", "grpcs://authority.internal:9443"] {
+    for value in ["https://127.0.0.1:41403", "https://platform.internal:11443"] {
         let output = run(&dir, &["config", "set", key, value]);
         assert!(output.status.success(), "{value}: {}", stderr(&output));
     }
@@ -3419,14 +3425,14 @@ fn an_invalid_authority_endpoint_is_refused_where_it_is_given() {
     // and the file, before anything is sent.
     std::fs::write(
         dir.join("cli-config.yml"),
-        "auth:\n  client:\n    authorityEndpoint: \"https://u:p@127.0.0.1:1\"\n",
+        "auth:\n  client:\n    platformEndpoint: \"https://u:p@127.0.0.1:1\"\n",
     )
     .expect("written");
-    let output = run(&dir, &["authority", "service-accounts", "list"]);
+    let output = run(&dir, &["platform", "show"]);
     assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
     let said = stderr(&output);
     assert!(
-        said.contains("`auth.client.authority_endpoint` in") && said.contains("cli-config.yml"),
+        said.contains("`auth.client.platform_endpoint` in") && said.contains("cli-config.yml"),
         "{said}"
     );
 }
@@ -3472,15 +3478,15 @@ fn config_reports_the_flags_of_its_invocation() {
     );
     assert_eq!(
         get(
-            &[("PERMGUARD_AUTHORITY_ENDPOINT", "https://127.0.0.1:41499")],
+            &[("PERMGUARD_PLATFORM_ENDPOINT", "https://127.0.0.1:41499")],
             &[
-                "--authority-endpoint",
+                "--platform-endpoint",
                 "https://127.0.0.1:41498",
                 "-o",
                 "json",
                 "config",
                 "get",
-                "auth.client.authority_endpoint"
+                "auth.client.platform_endpoint"
             ]
         ),
         ("https://127.0.0.1:41498".to_owned(), "flag".to_owned())

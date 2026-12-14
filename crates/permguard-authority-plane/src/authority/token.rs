@@ -21,10 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{ATTESTATION, AUTHORIZATION_DETAILS, TENANT, TenantClaim};
-use permguard_core::authz::{AuthorizationDetail, Principal, contained, operations};
+use permguard_core::authz::{AuthorizationDetail, Principal, contained};
 use permguard_core::extension::{AdmissionRequest, Owner, TenantState};
 use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
-use permguard_core::platform::PlatformRecord;
 use permguard_host::authz::dpop;
 use permguard_host::composition::{AccessTokenV1, Jws};
 
@@ -99,39 +98,6 @@ fn destination(own: &Identifier, resource: Option<&str>) -> Result<Identifier, T
         )));
     }
     Ok(identifier)
-}
-
-/// No token toward an Audit or Inventory Plane the platform record does not name
-/// (`req1-iam-community.md` Platform Plane, One partition, one set): the active one, or one in its
-/// `history` for reads only. Without a record, none.
-pub fn shared_plane_allowed(
-    record: Option<&PlatformRecord>,
-    destination: &Identifier,
-    details: &[AuthorizationDetail],
-) -> bool {
-    let reads = |operation: &str| {
-        operations::class(operation) == Some(operations::Class::Read)
-            || operation == operations::AUDIT_READ
-            || operation == operations::INVENTORY_READ
-    };
-    let shared = match destination.kind() {
-        Kind::AuditPlane => record.map(|record| record.audit()),
-        Kind::InventoryPlane => record.map(|record| record.inventory()),
-        _ => return true,
-    };
-    let Some(shared) = shared else {
-        return false;
-    };
-    if shared.identifier == *destination {
-        return true;
-    }
-    shared
-        .history
-        .iter()
-        .any(|before| before.identifier == *destination)
-        && details
-            .iter()
-            .all(|detail| detail.actions.iter().all(|operation| reads(operation)))
 }
 
 /// The elements `granted` gives that the request asks: the operations of `scope`, when it names
@@ -661,11 +627,32 @@ impl Authority {
         if let Some(claim) = tenant {
             self.within_tenant(claim, &details)?;
         }
-        if !shared_plane_allowed(self.platform.as_ref(), resource, &details) {
-            return Err(TokenRefusal::InvalidTarget(format!(
-                "{resource} is not the Audit or Inventory Plane the platform record names"
-            )));
-        }
+        // Toward the partition's Audit or Inventory Plane, only the one its state holds active,
+        // past the cutover barrier for a write, or one before it for reads (Changing the Audit
+        // Plane, step 4), read in this transaction.
+        let held = match &self.successions {
+            Some(successions) => successions
+                .all()
+                .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?,
+            None => Vec::new(),
+        };
+        let record = self.platform_record();
+        crate::successions::check(
+            &crate::successions::Standing {
+                held: &held,
+                record: record.as_ref(),
+                restored: self.restored,
+                now,
+                max_clock_skew: self.max_clock_skew,
+            },
+            resource,
+            &details,
+        )
+        .map_err(TokenRefusal::InvalidTarget)?;
+        // A token that writes to an Audit or Inventory Plane lives no longer than a workload's,
+        // the life the cutover barrier counts.
+        let shared_write = matches!(resource.kind(), Kind::AuditPlane | Kind::InventoryPlane)
+            && !crate::successions::reads_only(&details);
         let principal = Principal::identified(self.issuer.clone(), identifier.clone());
         self.admission
             .admit(&AdmissionRequest {
@@ -681,7 +668,7 @@ impl Authority {
         } else {
             DEFAULT_LIFETIME
         });
-        if workload {
+        if workload || shared_write {
             lifetime = lifetime.min(WORKLOAD_LIFETIME);
         }
         let mut expires_at = now.saturating_add(lifetime);
@@ -872,77 +859,5 @@ mod tests {
                 "{refused}"
             );
         }
-    }
-
-    #[test]
-    fn sec_047_no_token_toward_a_shared_plane_the_platform_record_does_not_name() {
-        let audit = Identifier::parse("permguard://acme.com/global/eu-west-1/audit-plane")
-            .expect("an identifier");
-        let write = vec![detail(&["audit.ship", "members.join"], "plane/audit/*")];
-        assert!(
-            !shared_plane_allowed(None, &audit, &write),
-            "without a record, no token toward an Audit Plane"
-        );
-        let control =
-            Identifier::parse("permguard://acme.com/global/eu-west-1/control-plane/billing")
-                .expect("an identifier");
-        assert!(shared_plane_allowed(None, &control, &write));
-        let id = |text: &str| Identifier::parse(text).expect("an identifier");
-        let record = |history: &[&str], active: &str| {
-            PlatformRecord::new(
-                PlatformRecord::VERSION,
-                id("permguard://acme.com/global/eu-west-1/platform-plane"),
-                permguard_core::platform::AuthorityPlane {
-                    identifier: id("permguard://acme.com/global/eu-west-1/authority-plane"),
-                    url: "https://ap.acme.com:8443".to_owned(),
-                    issuer: "https://ap.acme.com:8443".to_owned(),
-                },
-                permguard_core::platform::SharedPlane {
-                    identifier: id(active),
-                    peer: "https://audit.acme.internal:5445".to_owned(),
-                    url: "https://audit.acme.com:9443".to_owned(),
-                    history: history
-                        .iter()
-                        .map(|before| permguard_core::platform::Predecessor {
-                            identifier: id(before),
-                            url: "https://old.acme.com:9443".to_owned(),
-                        })
-                        .collect(),
-                },
-                permguard_core::platform::SharedPlane {
-                    identifier: id("permguard://acme.com/global/eu-west-1/inventory-plane"),
-                    peer: "https://inventory.acme.internal:5445".to_owned(),
-                    url: "https://inventory.acme.com:10443".to_owned(),
-                    history: Vec::new(),
-                },
-                format!("sha256:{}", "0".repeat(64)),
-            )
-            .expect("a record")
-        };
-        let named = record(&[], "permguard://acme.com/global/eu-west-1/audit-plane");
-        assert!(shared_plane_allowed(Some(&named), &audit, &write));
-        let other = Identifier::parse("permguard://acme.com/global/eu-west-1/audit-plane/2027")
-            .expect("an identifier");
-        assert!(
-            !shared_plane_allowed(Some(&named), &other, &write),
-            "an Audit Plane the record does not name"
-        );
-        let succeeded = record(
-            &["permguard://acme.com/global/eu-west-1/audit-plane"],
-            "permguard://acme.com/global/eu-west-1/audit-plane/2027",
-        );
-        assert!(shared_plane_allowed(Some(&succeeded), &other, &write));
-        assert!(
-            !shared_plane_allowed(Some(&succeeded), &audit, &write),
-            "no write token toward one in history"
-        );
-        assert!(
-            shared_plane_allowed(
-                Some(&succeeded),
-                &audit,
-                &[detail(&["audit.read"], "plane/audit/*")]
-            ),
-            "reads toward one in history"
-        );
     }
 }

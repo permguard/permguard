@@ -63,7 +63,7 @@ pub struct Rules<'a> {
     pub directory: &'a dyn TenantDirectory,
     pub policy: &'a dyn RolePolicy,
     /// The partition's platform record, when the Authority Plane holds one.
-    pub platform: Option<&'a PlatformRecord>,
+    pub platform: Option<PlatformRecord>,
     pub profile: AssuranceProfile,
     /// The authorities in force: who is attested.
     pub authorities: &'a [Trusted],
@@ -180,7 +180,7 @@ impl Rules<'_> {
         if let Key::Identifier(identifier) = resource {
             match identifier.kind() {
                 Kind::PlatformPlane => {
-                    return match self.platform {
+                    return match &self.platform {
                         Some(record) if record.platform() == identifier => Ok(()),
                         _ => mismatch("is not the Platform Plane the platform record names"),
                     };
@@ -188,6 +188,7 @@ impl Rules<'_> {
                 Kind::AuthorityPlane if identifier.principal().is_none() => {
                     let named = self
                         .platform
+                        .as_ref()
                         .is_none_or(|record| record.authority().identifier == *identifier);
                     return if identifier == self.own && named {
                         Ok(())
@@ -926,7 +927,7 @@ mod tests {
                 own: &own,
                 directory: &FixedTenants,
                 policy: &TenantBound,
-                platform: record,
+                platform: record.cloned(),
                 profile: AssuranceProfile::Development,
                 authorities: &[],
                 account: &account,

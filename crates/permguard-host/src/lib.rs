@@ -30,6 +30,7 @@ pub mod jobs;
 pub mod keys;
 pub mod membership;
 pub mod operations;
+pub mod platform;
 pub mod process;
 pub mod restore;
 pub mod secrets;

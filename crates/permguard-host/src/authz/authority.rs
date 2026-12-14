@@ -6,8 +6,8 @@
 //! `req1-iam-community.md` Who the server is).
 //!
 //! Two feeds fill it, through the same checks: a Host beside the Authority Plane, in an
-//! all-in-one or on its own Server, is handed them in-process; any other Host fetches them from
-//! `authority.url`. The key sets, `tokens` and `trust`, are held only bound to the Authority
+//! all-in-one or on its own Server, is handed them in-process; any other Host fetches them from the
+//! Authority Plane its platform record names, proved under `platform.anchor`. The key sets, `tokens` and `trust`, are held only bound to the Authority
 //! Plane's Host identity, each above the epoch held or at it with the same digest
 //! ([`super::published`]); the authorities only signed with `trust`, ordered by (`revision`,
 //! `issued_at`); a list only under the held `tokens` set and the issuer. What is held is kept in
@@ -17,7 +17,7 @@
 //! | The Authority Plane's | Held                                                                     |
 //! | --------------------- | ------------------------------------------------------------------------ |
 //! | Host identity         | the first one seen, recorded in the Host's trail, unless an operator gave one before; a succession it signed followed; any other refused, no key set of it held and so no token of it verified, until an operator confirms its fingerprint ([`AuthorityTrust::trust_identity`], `permguard host authority trust`) |
-//! | identifier            | stored beside every subject a token names, never its issuer URL, so a new URL changes no principal; given by the Authority Plane in this process, or read from the first published document, which every later one must name |
+//! | identifier            | stored beside every subject a token names, never its issuer URL, so a new URL changes no principal; given by the platform record, or the Authority Plane in this process, or read from the first published document, which every later one must name |
 //!
 //! The issuer may change, a new URL for the same Authority Plane: the Host identity, the key
 //! sets bound to it and the order they are held in stay, so a new URL keeps the principals only
@@ -52,9 +52,6 @@ pub enum Contact {
     /// Over a connection whose server proved the Authority Plane's identifier under
     /// `platform.anchor`.
     Attested,
-    /// Over `authority.url`, a connection the system's authorities and `authority.tls.ca` check
-    /// by its DNS name only, until the Platform Plane names the Authority Plane (WP-42).
-    Unattested,
 }
 
 impl Contact {
@@ -63,7 +60,6 @@ impl Contact {
         match self {
             Self::InProcess => "in_process",
             Self::Attested => "attested",
-            Self::Unattested => "unattested",
         }
     }
 }
@@ -101,8 +97,8 @@ impl IdentityRecorder for TrailRecorder {
 
 /// The Authority Plane's key set and lists, as a Host holds them.
 pub struct AuthorityTrust {
-    /// The issuer every token and list must name: `authority.url`, or what the Authority Plane
-    /// in this process announces.
+    /// The issuer every token and list must name: the one the platform record publishes, or what
+    /// the Authority Plane in this process announces.
     issuer: RwLock<Option<String>>,
     /// The Authority Plane's identifier, stored beside every subject its tokens name.
     authority: RwLock<Option<Identifier>>,
@@ -173,8 +169,9 @@ const ASK_LIST_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 const MAX_LISTS_ASKED: usize = 1024;
 
 impl AuthorityTrust {
-    /// A trust held in memory only: a test, or a Host with no volume. `issuer` is the configured
-    /// `authority.url`, none while the Authority Plane in this process has not announced it.
+    /// A trust held in memory only: a test, or a Host with no volume. `issuer` is the one a test
+    /// names, none while the platform record or the Authority Plane in this process has not
+    /// announced it.
     pub fn in_memory(issuer: Option<&str>, audience: &str) -> Self {
         Self {
             issuer: RwLock::new(issuer.map(normalized)),
@@ -996,7 +993,7 @@ mod tests {
         let trust =
             AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
         trust
-            .accept_keys(&jwks(&pair), *NOW, Contact::Unattested)
+            .accept_keys(&jwks(&pair), *NOW, Contact::Attested)
             .expect("held");
         // Another instance of this Host fetched a later list and kept it.
         let later = crate::authz::held::Named {
@@ -1054,7 +1051,7 @@ mod tests {
         );
         assert_eq!(
             trust
-                .accept_keys(&jwks(&pair), *NOW, Contact::Unattested)
+                .accept_keys(&jwks(&pair), *NOW, Contact::Attested)
                 .expect("held"),
             1
         );
@@ -1129,11 +1126,11 @@ mod tests {
         let trust_held =
             AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
         trust_held
-            .accept_keys(&sets((2, &tokens_2), 1), *NOW, Contact::Unattested)
+            .accept_keys(&sets((2, &tokens_2), 1), *NOW, Contact::Attested)
             .expect("the first sets");
         let refused = |trust: &AuthorityTrust, document: &serde_json::Value, why: &str| {
             let refusal = trust
-                .accept_keys(document, *NOW, Contact::Unattested)
+                .accept_keys(document, *NOW, Contact::Attested)
                 .expect_err(why)
                 .to_string();
             assert_eq!(
@@ -1196,12 +1193,12 @@ mod tests {
         // A later epoch is held, the same sets again change nothing, and a restart holds them.
         assert_eq!(
             trust_held
-                .accept_keys(&sets((3, &tokens_3), 2), *NOW, Contact::Unattested)
+                .accept_keys(&sets((3, &tokens_3), 2), *NOW, Contact::Attested)
                 .expect("a later epoch"),
             1
         );
         trust_held
-            .accept_keys(&sets((3, &tokens_3), 2), *NOW, Contact::Unattested)
+            .accept_keys(&sets((3, &tokens_3), 2), *NOW, Contact::Attested)
             .expect("the same again");
         drop(trust_held);
         let restarted = AuthorityTrust::kept_in(store, Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
@@ -1209,7 +1206,7 @@ mod tests {
         assert_eq!((held.tokens.epoch, held.trust.epoch), (3, 2));
         assert!(
             restarted
-                .accept_keys(&sets((2, &tokens_2), 1), *NOW, Contact::Unattested)
+                .accept_keys(&sets((2, &tokens_2), 1), *NOW, Contact::Attested)
                 .is_err(),
             "a restart goes back to nothing older"
         );
@@ -1244,7 +1241,7 @@ mod tests {
             )
         );
         trust
-            .accept_keys(&publisher.key_set(), *NOW, Contact::Unattested)
+            .accept_keys(&publisher.key_set(), *NOW, Contact::Attested)
             .expect("the key sets");
         let acme = vec![authority(
             "acme-ca",
@@ -1522,7 +1519,7 @@ mod tests {
         let fetched =
             AuthorityTrust::in_memory(Some(crate::authz::testing::ISSUER), DEFAULT_AUDIENCE);
         fetched
-            .accept_keys(&publisher.key_set(), *NOW, Contact::Unattested)
+            .accept_keys(&publisher.key_set(), *NOW, Contact::Attested)
             .expect("the key sets");
         assert_eq!(fetched.anchor(), None, "no identifier is known yet");
         assert!(
@@ -1544,7 +1541,7 @@ mod tests {
             AuthorityTrust::in_memory(Some(crate::authz::testing::ISSUER), DEFAULT_AUDIENCE)
                 .authority_plane(other);
         elsewhere
-            .accept_keys(&publisher.key_set(), *NOW, Contact::Unattested)
+            .accept_keys(&publisher.key_set(), *NOW, Contact::Attested)
             .expect("the key sets");
         assert!(matches!(
             elsewhere.accept_authorities(&publisher.published_authorities(), *NOW),
@@ -1576,7 +1573,7 @@ mod tests {
     fn an_unknown_key_waits_for_the_fetch_it_asked_for() {
         let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE);
         trust
-            .accept_keys(&jwks(&pair()), *NOW, Contact::Unattested)
+            .accept_keys(&jwks(&pair()), *NOW, Contact::Attested)
             .expect("held");
         assert!(
             trust.unknown_key("authority.tokens:forged"),
@@ -1588,7 +1585,7 @@ mod tests {
             "the fetch is not in"
         );
         trust
-            .accept_keys(&jwks(&pair()), *NOW, Contact::Unattested)
+            .accept_keys(&jwks(&pair()), *NOW, Contact::Attested)
             .expect("fetched");
         assert!(
             !trust.unknown_key("authority.tokens:forged"),
@@ -1600,7 +1597,7 @@ mod tests {
         assert!(trust.unknown_key("authority.tokens:new"));
         // A fetch that started before the ask, and so did not take it, does not answer it.
         trust
-            .accept_keys(&jwks(&pair()), *NOW, Contact::Unattested)
+            .accept_keys(&jwks(&pair()), *NOW, Contact::Attested)
             .expect("a fetch already under way");
         assert!(
             trust.unknown_key("authority.tokens:new"),
@@ -1611,7 +1608,7 @@ mod tests {
             "the other key does not hold it back"
         );
         trust
-            .accept_keys(&jwks(&pair()), *NOW, Contact::Unattested)
+            .accept_keys(&jwks(&pair()), *NOW, Contact::Attested)
             .expect("the fetch it asked for");
         assert!(!trust.unknown_key("authority.tokens:new"));
     }
@@ -1647,7 +1644,7 @@ mod tests {
         assert!(!trust.take_keys_wanted(), "asked once a minute at most");
         assert!(
             trust
-                .accept_keys(&json!({"keys": [{"kty": "RSA", "kid": "r", "x": "", "alg": "RS256", "use": "sig"}]}), *NOW, Contact::Unattested)
+                .accept_keys(&json!({"keys": [{"kty": "RSA", "kid": "r", "x": "", "alg": "RS256", "use": "sig"}]}), *NOW, Contact::Attested)
                 .is_err()
         );
     }

@@ -296,10 +296,21 @@ pub struct Globals {
     #[arg(long, global = true, value_name = "SPIFFE_ID")]
     pub spiffe_id: Option<String>,
 
-    /// The certificate of the authority that attests the Authority Plane, the root a workspace
-    /// remote's proof is checked from [env: PERMGUARD_PLATFORM_ANCHOR]
+    /// The certificate of the authority that attests the Platform Plane and the Authority Plane:
+    /// both are proved under it, and a workspace remote's proof is checked from it
+    /// [env: PERMGUARD_PLATFORM_ANCHOR]
     #[arg(long, global = true, value_name = "FILE")]
     pub platform_anchor: Option<std::path::PathBuf>,
+
+    /// The Platform Plane's identifier, `…/platform-plane`: what proves itself at its address, and
+    /// what its address is resolved from when no endpoint is given [env: PERMGUARD_PLATFORM]
+    #[arg(long, global = true, value_name = "IDENTIFIER")]
+    pub platform: Option<String>,
+
+    /// Where the Platform Plane is reached, which names the Authority Plane the client's tokens
+    /// are asked of [env: PERMGUARD_PLATFORM_ENDPOINT]
+    #[arg(long, global = true, value_name = "URL")]
+    pub platform_endpoint: Option<String>,
 
     /// Where the Host's Operations API is reached (`admin`, `5444`), for the `host` commands; a
     /// member reaches a coordinator at its Peer API instead [env: PERMGUARD_HOST_ENDPOINT]
@@ -323,11 +334,6 @@ pub struct Globals {
     /// [env: PERMGUARD_SECRET_KEY_FILE]
     #[arg(long, global = true, value_name = "FILE")]
     pub secret_key_file: Option<PathBuf>,
-
-    /// Where the Authority Plane is reached, for the client's tokens and the `authority` commands
-    /// [env: PERMGUARD_AUTHORITY_ENDPOINT]
-    #[arg(long, global = true, value_name = "URL")]
-    pub authority_endpoint: Option<String>,
 
     /// The Host identity to pin on a first contact with a remote that has none, as `permguard host
     /// identity provision` printed its fingerprint: what a run without a terminal names to pin.
@@ -679,6 +685,15 @@ pub enum Command {
     Events {
         #[command(subcommand)]
         action: EventsAction,
+    },
+    /// The partition's Platform Plane: which Authority, Audit and Inventory Plane it names.
+    ///
+    /// Read without a token at `auth.client.platform_endpoint`, or resolved from
+    /// `auth.client.platform`; under `auth.client.platform_anchor`, only from a server proved to
+    /// be that identifier.
+    Platform {
+        #[command(subcommand)]
+        action: PlatformAction,
     },
     /// Walk the discovery chain from one address: the process, each plane, each interface.
     ///
@@ -4033,4 +4048,17 @@ Examples:\n  permguard host grants bootstrap --volume /var/lib/permguard --finge
         #[arg(long)]
         fingerprint: String,
     },
+}
+
+/// `permguard platform …`.
+#[derive(Debug, Subcommand)]
+pub enum PlatformAction {
+    /// The Platform Plane's document: the Authority, Audit and Inventory Plane it names.
+    ///
+    /// Each with where it is reached, the Audit and Inventory Planes before them, read only, and
+    /// the document's digest.
+    #[command(
+        after_help = "Examples:\n  permguard platform show\n  permguard --platform-endpoint https://platform.acme.com:11443 platform show -o json"
+    )]
+    Show,
 }

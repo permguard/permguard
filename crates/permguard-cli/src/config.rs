@@ -306,9 +306,9 @@ fn require(key: &str) -> Result<&'static Setting, Error> {
 /// A configuration file that accepts anything moves the mistake from the command that made it to
 /// whatever command runs next, which is where it is hardest to understand.
 fn validate(setting: &Setting, value: &str) -> Result<(), Error> {
-    // The Authority Plane's endpoint is an endpoint like the planes', read by the same parser
+    // The Platform Plane's endpoint is an endpoint like the planes', read by the same parser
     // (BUG-0371).
-    if setting.key.ends_with(".endpoint") || setting.key == "auth.client.authority_endpoint" {
+    if setting.key.ends_with(".endpoint") || setting.key == "auth.client.platform_endpoint" {
         Endpoint::parse(value).map_err(|error| Error::InvalidValue {
             key: setting.key.to_owned(),
             detail: error.to_string(),
@@ -318,6 +318,7 @@ fn validate(setting: &Setting, value: &str) -> Result<(), Error> {
     if let Some(kind) = match setting.key {
         "control-plane.identifier" => Some(permguard_core::identifier::Kind::ControlPlane),
         "data-plane.identifier" => Some(permguard_core::identifier::Kind::DataPlane),
+        "auth.client.platform" => Some(permguard_core::identifier::Kind::PlatformPlane),
         _ => None,
     } {
         let identifier = permguard_core::identifier::Identifier::parse(value).map_err(|error| {

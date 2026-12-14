@@ -264,3 +264,10 @@ path = "fuzz_targets/access_key_verify.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "platform_document"
+path = "fuzz_targets/platform_document.rs"
+test = false
+doc = false
+bench = false

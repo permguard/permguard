@@ -17,6 +17,8 @@
 
 #![allow(clippy::expect_used)]
 
+mod support;
+
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -138,6 +140,12 @@ fn pki(dir: &Path) -> Pki {
         Vec::new(),
         Some(AUTHORITY_PLANE.to_owned()),
     );
+    // The Platform Plane's, which its listener serves and every Host proves under the anchor.
+    let _ = issue(
+        "platform-plane",
+        Vec::new(),
+        Some(support::PLATFORM_PLANE.to_owned()),
+    );
     let _ = issue("control-plane", Vec::new(), Some(CONTROL_PLANE.to_owned()));
     let _ = issue("data-plane", Vec::new(), Some(DATA_PLANE.to_owned()));
     let workload = format!("{ATTESTED}orders");
@@ -202,8 +210,8 @@ fn configure(dir: &Path) -> Ports {
             "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
              log:\n  level: info\n  format: json\n\
              host:\n  addr: 127.0.0.1:{}\n\
-             runtime:\n  planes: [authority, control, data]\n\
-             authority:\n  url: https://localhost:{}\n\
+             runtime:\n  planes: [platform, authority, control, data]\n\
+             {}\
              authorityPlane:\n  public:\n    {}\n\
              \x20 attestation: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
              operations:\n\
@@ -215,7 +223,7 @@ fn configure(dir: &Path) -> Ports {
              dataPlane:\n  public:\n    {}\n\
              \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
             ports.host,
-            ports.authority,
+            support::platform(free_port(), &format!("https://localhost:{}", ports.authority)),
             public(ports.authority, "none", Some(ports.authority)),
             public(ports.control, "none", Some(ports.front)),
             public(ports.data, "attestation", None),

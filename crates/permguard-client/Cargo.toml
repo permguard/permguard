@@ -43,12 +43,11 @@ temporal = []
 host = ["permguard-contracts?/host-client"]
 authority = ["permguard-contracts?/authority-client"]
 documents = ["permguard-contracts?/authority-client"]
-# The Authority Plane's key set and status lists, fetched into the trust a Host verifies tokens
-# with: one task, never a request. Over REST and over gRPC, the scheme of the source deciding; the
-# Authority Plane the platform record names proved by its attestation under `platform.anchor`.
+# The Platform Plane's document, read into the platform record, and the Authority Plane's key set
+# and status lists it names, fetched into the trust a Host verifies tokens with: tasks, never a
+# request, over https, each server proved by its attestation under `platform.anchor`.
 authority-refresh = [
     "http",
-    "grpc",
     "permguard-contracts?/authority-client",
     "dep:anyhow",
     "dep:hyper",
@@ -57,7 +56,6 @@ authority-refresh = [
     "dep:tokio-rustls",
     "dep:tracing",
     "dep:bytes",
-    "dep:tower",
 ]
 # The peer channel's initiator: how a member Host reaches its coordinators, one TLS 1.3 connection
 # and one session per exchange. A Host that only dials out links this and no listener.

@@ -29,6 +29,7 @@ mod inspect;
 mod narrator;
 mod output;
 mod owner_only;
+mod platform;
 mod proof;
 mod reference;
 mod resolve;

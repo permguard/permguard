@@ -19,6 +19,7 @@
 
 mod attestations;
 mod plans;
+mod platform;
 mod publication;
 mod revocations;
 mod rights;
@@ -43,7 +44,7 @@ pub use rights::{
     OperationRoles, RightsAnswer, RightsChange, RightsDocument, RightsGot, RightsList, RoleList,
     RoleView, SetAnswer, SetGrant,
 };
-pub use token::{DEFAULT_LIFETIME, Method, WORKLOAD_LIFETIME, scope_words, shared_plane_allowed};
+pub use token::{DEFAULT_LIFETIME, Method, WORKLOAD_LIFETIME, scope_words};
 
 use permguard_core::idempotency::Idempotency;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -128,6 +129,11 @@ pub mod actions {
     pub const REVOCATION_RECORDED: &str = permguard_host::audit::AUDIT_REVOCATION_RECORDED;
     /// Every change under `accounts.write`, whole, with its `security_seq`.
     pub const ACCOUNT_RECORDED: &str = permguard_host::audit::AUDIT_ACCOUNT_RECORDED;
+    /// What a platform record declares beyond the state, recorded.
+    pub const PLATFORM_FOLLOWED: &str = "authority.platform.followed";
+    /// Each succession of the partition's Audit or Inventory Plane, whole, with its T and its
+    /// `security_seq`.
+    pub const SUCCESSION_RECORDED: &str = permguard_host::audit::AUDIT_SUCCESSION_RECORDED;
 }
 
 /// How long a status list token is valid and how soon a fresher one is fetched, per profile
@@ -809,7 +815,7 @@ pub struct Parts {
     pub time: Arc<TimeGuard>,
     /// Where the highest `iat` signed of each list is kept (BUG-0278); `None` keeps none.
     pub marks: Option<Arc<dyn MarkStore>>,
-    /// The operations of Planes' own a Plane beside it declared, or `authority.operations`
+    /// The operations of Planes' own a Plane beside it declared, or `authorityPlane.operations`
     /// lists for Planes elsewhere (HX-6): what the metadata says a token may carry.
     pub plane_operations: BTreeSet<String>,
     /// The extension points `/token` and every write ask: Community's, unless composed with
@@ -817,9 +823,15 @@ pub struct Parts {
     pub directory: Arc<dyn TenantDirectory>,
     pub policy: Arc<dyn RolePolicy>,
     pub admission: Arc<dyn Admission>,
-    /// The partition's platform record, when the Authority Plane holds one: none until the
-    /// Platform Plane is read, so no token toward an Audit or Inventory Plane.
-    pub platform: Option<PlatformRecord>,
+    /// The platform record the Authority Plane's Host holds: none on a Host that reads none, a
+    /// test or an offline command, so no token toward an Audit or Inventory Plane.
+    pub platform: Option<Arc<permguard_host::platform::HeldPlatform>>,
+    /// The partition's Audit and Inventory Planes as this Authority Plane recorded them
+    /// (`crate::successions`): none in an offline command, which issues no token.
+    pub successions: Option<Arc<dyn Table<crate::successions::Held>>>,
+    /// The restore generation of the volume, when it was restored: no token toward an Audit or
+    /// Inventory Plane until the document is read again.
+    pub restored: Option<u64>,
     /// `revocation.max_staleness`: what a change's `bounded_at` adds to its commit.
     pub max_staleness: u64,
     /// `time.max_clock_skew`, in seconds: what the `expired` barrier of a move adds.
@@ -865,7 +877,9 @@ pub struct Authority {
     directory: Arc<dyn TenantDirectory>,
     policy: Arc<dyn RolePolicy>,
     admission: Arc<dyn Admission>,
-    platform: Option<PlatformRecord>,
+    platform: Option<Arc<permguard_host::platform::HeldPlatform>>,
+    successions: Option<Arc<dyn Table<crate::successions::Held>>>,
+    restored: Option<u64>,
     max_staleness: u64,
     max_clock_skew: u64,
     dual_control: bool,
@@ -942,6 +956,8 @@ impl Authority {
             policy: parts.policy,
             admission: parts.admission,
             platform: parts.platform,
+            successions: parts.successions,
+            restored: parts.restored,
             max_staleness: parts.max_staleness,
             max_clock_skew: parts.max_clock_skew,
             dual_control: parts.dual_control,
@@ -950,6 +966,13 @@ impl Authority {
             outage: None,
             hashing: Arc::new(tokio::sync::Semaphore::new(CONCURRENT_HASHES)),
         })
+    }
+
+    /// The platform record the Authority Plane's Host holds now.
+    pub(crate) fn platform_record(&self) -> Option<PlatformRecord> {
+        self.platform
+            .as_ref()
+            .and_then(|platform| platform.current())
     }
 
     /// Issues no token while `outage` is held (BUG-0383).

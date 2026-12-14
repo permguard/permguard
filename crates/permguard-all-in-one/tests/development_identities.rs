@@ -17,6 +17,8 @@
 
 #![allow(clippy::expect_used)]
 
+mod support;
+
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -86,8 +88,8 @@ fn configure(dir: &Path) -> (u16, u16) {
              log:\n  level: info\n  format: json\n\
              host:\n  addr: 127.0.0.1:{host}\n\
              public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
-             runtime:\n  planes: [authority, control, data]\n\
-             authority:\n  url: https://localhost:{authority}\n\
+             runtime:\n  planes: [platform, authority, control, data]\n\
+             {}\
              authorityPlane:\n  public:\n    {}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
@@ -95,6 +97,7 @@ fn configure(dir: &Path) -> (u16, u16) {
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
              dataPlane:\n  public:\n    {}\n",
+            support::platform(free_port(), &format!("https://localhost:{authority}")),
             public(authority, "none"),
             public(control, "attestation"),
             public(data, "attestation"),

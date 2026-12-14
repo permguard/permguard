@@ -4489,26 +4489,28 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
 
     // The embedded Host: a volume of its own, a client identity, and no listener anywhere.
     let (certificate, key) = pki.issue("embedded", "embedded.example");
-    let configuration =
-        |tls: &str| {
-            let file = root.join(format!("embedded-{}.yml", tls.len()));
-            std::fs::write(
+    let configuration = |tls: &str| {
+        let file = root.join(format!("embedded-{}.yml", tls.len()));
+        std::fs::write(
             &file,
             format!(
                 "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
                  join:\n    invitation_file: {}\n    pin_fingerprint: {}\n\
-                 attestation:\n  cert: {}\n  key: {}\n{tls}",
+                 attestation:\n  cert: {}\n  key: {}\n\
+                 platform:\n  url: https://localhost:1\n  \
+                 identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n{tls}",
                 root.join(format!("embedded-volume-{}", tls.len()))
                     .display(),
                 invitation.display(),
                 coordinator.host.identity.first_fingerprint(),
                 root.join(format!("embedded-host-{}.pem", tls.len())).display(),
                 root.join(format!("embedded-host-{}.key", tls.len())).display(),
+                pki.authority().display(),
             ),
         )
         .expect("the configuration file");
-            file
-        };
+        file
+    };
     // Every space starts with its attestation: the Data Plane's, stated as the Data Plane's
     // settings, and the Host's, written once its identity is open.
     permguard_host::attestation::testing::write_attestation(
@@ -4562,6 +4564,29 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
                 session,
                 config.host_coordinator_endpoints(),
             )
+        })
+        // The Platform Plane's document, read as every Host reads it: it does not answer here.
+        .with_authority_refresh(|trust, source, observing| {
+            use permguard_server::authority_refresh;
+            let anchor = permguard_host::authz::server::PlatformAnchor::read(&source.anchor)
+                .map_err(anyhow::Error::msg)?;
+            let refreshing = authority_refresh::drive(
+                trust,
+                authority_refresh::Source {
+                    platform: source.platform,
+                    url: source.url,
+                    anchor: Arc::new(anchor),
+                    platform_refresh: source.platform_refresh,
+                    refresh: source.refresh,
+                    fetch_authority: source.fetch_authority,
+                },
+                authority_refresh::Observing {
+                    health: observing.health,
+                    metrics: observing.metrics,
+                    time: observing.time,
+                },
+            )?;
+            Ok(Box::new(refreshing) as Box<dyn std::any::Any + Send>)
         })
         // The rings' upkeep, which gives each its first key, as an embedded Host composes it.
         .with_service(Box::new(permguard_std::keys::KeyService::new()))
@@ -4743,6 +4768,11 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     std::fs::create_dir_all(&secrets).expect("the secrets directory");
     std::fs::write(secrets.join("coordinator-root"), "5a".repeat(32)).expect("the root");
     std::fs::write(secrets.join("audit-pseudonym"), "6b".repeat(32)).expect("the key");
+    // The Platform Plane's document, read before and kept on the volume: the Host works on it
+    // while the Platform Plane does not answer.
+    permguard_host::platform::testing::record("https://localhost:8443")
+        .and_then(|record| permguard_host::platform::testing::keep(&volume, &record))
+        .expect("the platform record");
     let (certificate, key) = pki.issue("embedded", "embedded.example");
     let file = root.join("embedded.yml");
     std::fs::write(
@@ -4757,6 +4787,8 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
              provider: directory\n    coordinator_root_ref: coordinator-root\n  audit:\n    \
              pseudonym:\n      enabled: true\n      key_ref: audit-pseudonym\n      \
              key_version: \"v1\"\nattestation:\n  cert: {host_cert}\n  key: {host_key}\n\
+             platform:\n  url: https://localhost:1\n  \
+             identifier: permguard://localhost/global/local/platform-plane\n  anchor: {anchor}\n\
              dataPlane:\n  attestation:\n    cert: {plane_cert}\n    key: {plane_key}\n  \
              decisions:\n    log:\n      enabled: \"true\"\n",
             host_cert = root.join("embedded-host.pem").display(),
@@ -4768,6 +4800,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
             pin = coordinator.host.identity.first_fingerprint(),
             cert = certificate.display(),
             key = key.display(),
+            anchor = pki.authority().display(),
         ),
     )
     .expect("the configuration file");
@@ -4787,14 +4820,17 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         "permguard://localhost/global/local/data-plane/local",
     )
     .expect("the Data Plane's attestation");
-    let embedded = embedded.with_membership().compose(|composition| {
-        composition
-            .with_service(Box::new(Probe(std::sync::Mutex::new(Some(probe)))))
-            .with_host_attestation_provisioner(|config, host_id| {
-                permguard_host::attestation::testing::provision_host(config, host_id)
-                    .map_err(anyhow::Error::msg)
-            })
-    });
+    let embedded = embedded
+        .with_membership()
+        .with_authority_refresh()
+        .compose(|composition| {
+            composition
+                .with_service(Box::new(Probe(std::sync::Mutex::new(Some(probe)))))
+                .with_host_attestation_provisioner(|config, host_id| {
+                    permguard_host::attestation::testing::provision_host(config, host_id)
+                        .map_err(anyhow::Error::msg)
+                })
+        });
     let config = embedded.config(&file).expect("the server's configuration");
     assert!(config.admin_addr().is_none(), "no listener is configured");
     examples::provision_as(&config.mirrors_directory(), "basics", ZONE_ID, LEDGER_ID);

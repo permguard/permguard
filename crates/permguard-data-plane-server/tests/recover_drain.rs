@@ -46,6 +46,10 @@ admin:
   tls: {{ cert: tls/server.pem, key: tls/server.key }}
 operations: {{ keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }} }}
 shutdown: {{ recover_drain: \"true\" }}
+platform:
+  url: https://localhost:1
+  identifier: permguard://localhost/global/local/platform-plane
+  anchor: tls/ca.pem
 dataPlane:
   public:
     http: {{ addr: 127.0.0.1:0 }}
@@ -139,6 +143,10 @@ autogenerate: true
 assurance: {{ profile: development }}
 telemetry: {{ addr: 127.0.0.1:0 }}
 shutdown: {{ recover_drain: \"true\" }}
+platform:
+  url: https://localhost:1
+  identifier: permguard://localhost/global/local/platform-plane
+  anchor: tls/ca.pem
 dataPlane:
   public:
     http: {{ addr: 127.0.0.1:0 }}

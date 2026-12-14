@@ -53,7 +53,6 @@ fn unset(setting: &settings::Setting, value: &str) -> Result<(), Failure> {
         "control-plane.endpoint" => "--control-endpoint",
         "data-plane.endpoint" => "--data-endpoint",
         "host.endpoint" => "--host-endpoint",
-        "authority.endpoint" => "--authority-endpoint",
         other => other,
     };
     Err(Failure::usage(format!(

@@ -74,7 +74,7 @@ fn the_platform_plane_reads_its_attestation_its_listener_and_the_planes_it_names
     let config = parsed(|text| text);
     assert!(matches!(
         config.attestation(),
-        Attestation::Files { chain: Some(_), .. }
+        Some(Attestation::Files { chain: Some(_), .. })
     ));
     assert_eq!(config.addr(), "0.0.0.0:11443", "the port the kind owns");
     assert_eq!(config.public_url(), "https://0.0.0.0:11443");
@@ -101,7 +101,7 @@ fn the_platform_plane_reads_its_attestation_its_listener_and_the_planes_it_names
 }
 
 #[test]
-fn an_svid_attests_the_platform_plane_and_no_attestation_is_refused() {
+fn an_svid_attests_the_platform_plane_and_no_attestation_is_left_to_the_start() {
     let svid = parsed(|text| {
         let at = text.find("authority:").expect("an authority block");
         format!(
@@ -109,13 +109,14 @@ fn an_svid_attests_the_platform_plane_and_no_attestation_is_refused() {
             &text[at..]
         )
     });
-    assert!(matches!(svid.attestation(), Attestation::Spiffe { .. }));
+    assert!(matches!(
+        svid.attestation(),
+        Some(Attestation::Spiffe { .. })
+    ));
 
-    let said = refused(|text| text[text.find("authority:").expect("authority")..].to_owned());
-    assert!(
-        said.contains("`platformPlane.attestation` is required"),
-        "{said}"
-    );
+    // None stated: the start refuses it, unless `autogenerate` writes the development one.
+    let none = parsed(|text| text[text.find("authority:").expect("authority")..].to_owned());
+    assert!(none.attestation().is_none());
 }
 
 #[test]

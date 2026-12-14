@@ -101,6 +101,8 @@ pub fn run(
         policy: Arc::new(permguard_core::extension::TenantBound),
         admission: Arc::new(permguard_core::extension::AdmitAll),
         platform: None,
+        successions: None,
+        restored: None,
         max_staleness: 0,
         max_clock_skew: 0,
         dual_control: false,

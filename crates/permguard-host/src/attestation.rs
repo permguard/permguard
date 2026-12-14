@@ -11,6 +11,7 @@
 //! | Authority Plane | `authorityPlane.attestation` | `tls/authority-plane.pem`, `…/local/authority-plane`   |
 //! | Control Plane   | `controlPlane.attestation`   | `tls/control-plane.pem`, `…/local/control-plane/local` |
 //! | Data Plane      | `dataPlane.attestation`      | `tls/data-plane.pem`, `…/local/data-plane/local`       |
+//! | Platform Plane  | `platformPlane.attestation`  | `tls/platform-plane.pem`, `…/local/platform-plane`     |
 //!
 //! The development attestation is written by provisioning (`permguard-std` `provision.rs`), signed
 //! by the volume's local authority, only under `autogenerate` and only when none is configured.
@@ -102,6 +103,17 @@ pub const DATA_PLANE: Space = Space {
     development_identifier: Some("permguard://localhost/global/local/data-plane/local"),
 };
 
+/// The Platform Plane's space: its attestation is also the certificate its one listener serves,
+/// which every Host proves under `platform.anchor`.
+pub const PLATFORM_PLANE: Space = Space {
+    what: "the Platform Plane",
+    section: "platformPlane.attestation",
+    keys: permguard_core::planes::settings::PlaneSettingKeys::PLATFORM.attestation(),
+    kind: Kind::PlatformPlane,
+    development: ("tls/platform-plane.pem", "tls/platform-plane.key"),
+    development_identifier: Some("permguard://localhost/global/local/platform-plane"),
+};
+
 /// A person the local authority attests beside the development Authority Plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Person {
@@ -127,10 +139,11 @@ pub const DEVELOPMENT_PEOPLE: [Person; 2] = [
 ];
 
 impl Space {
-    /// The space of the Plane `plane` (`authority`, `control`, `data`); `None` for another, which
-    /// this release gives no identifier.
+    /// The space of the Plane `plane` (`platform`, `authority`, `control`, `data`); `None` for
+    /// another, which this release gives no identifier.
     pub fn of_plane(plane: &str) -> Option<Self> {
         match plane {
+            "platform" => Some(PLATFORM_PLANE),
             "authority" => Some(AUTHORITY_PLANE),
             "control" => Some(CONTROL_PLANE),
             "data" => Some(DATA_PLANE),

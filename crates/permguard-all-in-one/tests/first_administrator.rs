@@ -8,6 +8,8 @@
 
 #![allow(clippy::expect_used)]
 
+mod support;
+
 use std::io::Read as _;
 use std::process::{Child, Command};
 
@@ -128,9 +130,10 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
                 "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
                  log:\n  level: info\n  format: json\n\
                  host:\n  addr: 127.0.0.1:{host_port}\n\
-                 runtime:\n  planes: [authority]\n\
-                 authority:\n  url: http://127.0.0.1:{port}\n\
-                 authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port} }}\n"
+                 runtime:\n  planes: [platform, authority]\n\
+                 {}\
+                 authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://localhost:{port}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",
+                support::platform(free_port(), &format!("https://localhost:{port}")),
             ),
         )
         .expect("the config writes");
@@ -142,7 +145,13 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
             .expect("the space registry")
             .expect("the Authority Plane's space")
             .join("admin.key");
-    let base = format!("http://127.0.0.1:{port}");
+    let base = format!("https://localhost:{port}");
+    // The Authority Plane serves its attestation, under the volume's local authority.
+    let ca = dir
+        .join("tls")
+        .join("ca.pem")
+        .to_string_lossy()
+        .into_owned();
     let outcome = (|| {
         let text = std::fs::read_to_string(&key_file).map_err(|error| error.to_string())?;
         let field = |name: &str| {
@@ -155,6 +164,8 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
             "POST",
             &format!("{base}/authority/v1/token"),
             &[
+                "--cacert",
+                &ca,
                 "-u",
                 &format!("{access_key}:pgsk_wrong"),
                 "--data",
@@ -165,6 +176,8 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
             "POST",
             &format!("{base}/authority/v1/token"),
             &[
+                "--cacert",
+                &ca,
                 "-u",
                 &format!("{access_key}:{secret_key}"),
                 "--data",
@@ -180,9 +193,18 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
         let accounts = curl(
             "GET",
             &format!("{base}/authority/v1/service-accounts"),
-            &["-H", &format!("authorization: Bearer {token}")],
+            &[
+                "--cacert",
+                &ca,
+                "-H",
+                &format!("authorization: Bearer {token}"),
+            ],
         );
-        let anonymous = curl("GET", &format!("{base}/authority/v1/service-accounts"), &[]);
+        let anonymous = curl(
+            "GET",
+            &format!("{base}/authority/v1/service-accounts"),
+            &["--cacert", &ca],
+        );
         // The Server Host verifies the token as every Plane does: a client sending it to
         // discovery is read as itself, and a token that does not verify is refused there too.
         let discovery = format!("http://127.0.0.1:{host_port}/.well-known/server-configuration");

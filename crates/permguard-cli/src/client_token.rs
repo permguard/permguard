@@ -143,29 +143,29 @@ pub fn configured(
     Ok(found.pop())
 }
 
-/// Where the Authority Plane is: `--authority-endpoint` or `auth.client.authority_endpoint`, read
-/// as an endpoint and refused naming where it was given, the flag, the variable or the
-/// configuration file, rather than as a URL whose origin the operator has to guess (BUG-0371).
-pub fn authority_endpoint(globals: &Globals, store: &Store) -> Result<Option<String>, Failure> {
-    let (value, said) = match &globals.authority_endpoint {
-        Some(value) => (value.clone(), "--authority-endpoint".to_owned()),
-        None => match crate::target::setting_value("auth.client.authority_endpoint", store) {
-            Some((value, crate::settings::Origin::Environment)) => {
-                (value, "PERMGUARD_AUTHORITY_ENDPOINT".to_owned())
-            }
-            Some((value, _)) => (
-                value,
-                format!(
-                    "`auth.client.authority_endpoint` in {}",
-                    store.path().display()
-                ),
-            ),
-            None => return Ok(None),
-        },
-    };
-    permguard_client::Endpoint::parse(&value)
-        .map_err(|error| Failure::usage(format!("{said}: {error}")))?;
-    Ok(Some(value))
+/// The Authority Plane the Platform Plane names, and the connection to it: under
+/// `auth.client.platform_anchor` its server proved to be the identifier the document names before
+/// anything is sent, the credential included (`req1-iam-community.md` Who the server is,
+/// Workspace remotes, Resolution); refused when the configuration names no Platform Plane.
+pub fn authority_plane(
+    globals: &Globals,
+    store: &Store,
+    trace: &Trace,
+) -> Result<(permguard_core::platform::PlatformRecord, TlsOptions), Failure> {
+    let (record, anchor) = crate::platform::read(globals, store, trace)?.ok_or_else(|| {
+        Failure::usage(
+            "the Authority Plane is the one the Platform Plane names: reach the Platform Plane at \
+             --platform-endpoint or auth.client.platform_endpoint, or name it with --platform or \
+             auth.client.platform",
+        )
+    })?;
+    let tls = crate::platform::authority_tls(globals, store, trace, &record, anchor.as_ref())?;
+    trace.say(format!(
+        "the Authority Plane {} at {}",
+        record.authority().identifier,
+        record.authority().url
+    ));
+    Ok((record, tls))
 }
 
 /// The scope a command's token asks: `PERMGUARD_CLIENT_SCOPE` or `auth.client.scope`, comma or
@@ -306,6 +306,19 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
                 KeyOf::File(key) => AttestationFiles::new(certificate, key),
                 KeyOf::Pem(pem) => AttestationFiles::with_key_pem(certificate, pem),
             };
+            // The certificate and its key are read before anything is asked of the Platform
+            // Plane or the Authority Plane: a key that does not read is the operator's to fix.
+            let attested = files.current().map_err(Failure::usage)?;
+            if attested.not_after <= permguard_core::time::unix_now() {
+                return Err(Failure::usage(format!(
+                    "the attestation of {} expired at {}: no new token is asked with it; renew \
+                     the certificate",
+                    attested.identifier,
+                    permguard_core::time::to_rfc3339(
+                        i64::try_from(attested.not_after).unwrap_or(0)
+                    )
+                )));
+            }
             (
                 Credentials::Attestation(files),
                 Zeroizing::new(String::new()),
@@ -357,16 +370,11 @@ fn build(
     store: &Store,
     trace: &Trace,
 ) -> Result<Client, Failure> {
-    let authority = authority_endpoint(globals, store)?.ok_or_else(|| {
-        Failure::usage(
-            "the client obtains its tokens at the Authority Plane: --authority-endpoint or \
-             auth.client.authority_endpoint",
-        )
-    })?;
-    let tls = authority_tls(globals, store, trace)?;
+    let (record, tls) = authority_plane(globals, store, trace)?;
+    let authority = record.authority().url.clone();
     let scope = scope(store);
     let source = TokenSource::new(
-        AuthorityPlane::at(&authority),
+        AuthorityPlane::of_record(&record),
         credentials,
         scope.clone(),
         Renewal::Cli,

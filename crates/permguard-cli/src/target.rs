@@ -311,7 +311,7 @@ pub fn host_tls(
     trace: &Trace,
     resource: Option<&permguard_core::identifier::Identifier>,
 ) -> Result<TlsOptions, Failure> {
-    if resource.is_some() && crate::client_token::authority_endpoint(globals, store)?.is_some() {
+    if resource.is_some() && crate::platform::is_named(globals, store)? {
         return tls(globals, store, trace, resource);
     }
     let mut options = base_tls(globals, store, trace)?;
@@ -423,6 +423,7 @@ pub fn base_tls(globals: &Globals, store: &Store, _trace: &Trace) -> Result<TlsO
         key_pem: None,
         token: None,
         authorizer: None,
+        server_trust: None,
     })
 }
 

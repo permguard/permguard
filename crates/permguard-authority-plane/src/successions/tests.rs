@@ -1,0 +1,202 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+#![allow(clippy::expect_used)]
+
+use super::*;
+use permguard_core::platform::{AuthorityPlane, Predecessor, SharedPlane};
+
+const PLANES: &str = "permguard://acme.com/global/eu-west-1";
+const T: u64 = 1_797_096_425;
+const SKEW: u64 = 30;
+
+fn id(path: &str) -> Identifier {
+    Identifier::parse(&format!("{PLANES}/{path}")).expect("an identifier")
+}
+
+fn record(audit: &str, history: &[&str]) -> PlatformRecord {
+    let shared = |active: &str, history: &[&str]| SharedPlane {
+        identifier: id(active),
+        peer: "https://peer.acme.internal:5445".to_owned(),
+        url: "https://read.acme.com".to_owned(),
+        history: history
+            .iter()
+            .map(|before| Predecessor {
+                identifier: id(before),
+                url: "https://old.acme.com".to_owned(),
+            })
+            .collect(),
+    };
+    PlatformRecord::new(
+        PlatformRecord::VERSION,
+        id("platform-plane"),
+        AuthorityPlane {
+            identifier: id("authority-plane"),
+            url: "https://ap.acme.com:8443".to_owned(),
+            issuer: "https://ap.acme.com:8443".to_owned(),
+        },
+        shared(audit, history),
+        shared("inventory-plane", &[]),
+        format!("sha256:{}", "0".repeat(64)),
+    )
+    .expect("a record")
+}
+
+fn detail(actions: &[&str]) -> AuthorizationDetail {
+    AuthorizationDetail {
+        actions: actions.iter().map(|action| (*action).to_owned()).collect(),
+        selector: permguard_core::authz::Selector::parse("plane/audit/*").expect("a selector"),
+    }
+}
+
+fn judge(
+    held: &[Held],
+    record: &PlatformRecord,
+    now: u64,
+    destination: &str,
+    actions: &[&str],
+) -> Result<(), String> {
+    check(
+        &Standing {
+            held,
+            record: Some(record),
+            restored: None,
+            now,
+            max_clock_skew: SKEW,
+        },
+        &id(destination),
+        &[detail(actions)],
+    )
+}
+
+const WRITE: &[&str] = &["audit.ship", "members.join"];
+const READ: &[&str] = &["audit.read"];
+
+/// SEC-047, the succession row and the cutover barrier at the Authority Plane
+/// (`req1-iam-community.md` Changing the Audit Plane, step 4): the first record read names the
+/// active Planes, with no barrier; a succession records one row from the Plane the state holds,
+/// T; no write token toward the old one from T, none toward the new one before the barrier;
+/// reads toward the old one stay; another Audit Plane gets none.
+#[test]
+fn sec_047_one_audit_plane_accepts_writes_through_the_cutover_barrier() {
+    let first = record("audit-plane", &[]);
+    let mut held = plan(&[], &first, T - 3600).expect("the first rows");
+    assert_eq!(held.len(), 2, "one for each kind");
+    assert!(plan(&held, &first, T).expect("nothing new").is_empty());
+    judge(&held, &first, T, "audit-plane", WRITE).expect("the first one: no barrier");
+    assert!(judge(&held, &first, T, "audit-plane/2027", WRITE).is_err());
+
+    let second = record("audit-plane/2027", &["audit-plane"]);
+    let rows = plan(&held, &second, T).expect("a succession");
+    assert_eq!(
+        rows,
+        [Held::Succession(Box::new(Succession {
+            kind: "audit-plane".to_owned(),
+            from: Some(id("audit-plane")),
+            to: id("audit-plane/2027"),
+            at: T,
+        }))]
+    );
+    held.extend(rows);
+    let barrier = barrier(T, SKEW);
+    assert_eq!(barrier, T + 600 + 60 + SKEW);
+    // No write token toward the old one from T, whatever record a replica holds.
+    for record in [&first, &second] {
+        let refused = judge(&held, record, T, "audit-plane", WRITE).expect_err("old, from T");
+        assert!(
+            refused.contains("read only") || refused.contains("not the"),
+            "{refused}"
+        );
+    }
+    judge(&held, &second, T, "audit-plane", READ).expect("reads toward the old one stay");
+    // None toward the new one before the barrier; from it, the new one alone.
+    let refused =
+        judge(&held, &second, barrier - 1, "audit-plane/2027", WRITE).expect_err("before");
+    assert!(refused.contains("cutover barrier"), "{refused}");
+    judge(&held, &second, barrier - 1, "audit-plane/2027", READ).expect("reads at once");
+    judge(&held, &second, barrier, "audit-plane/2027", WRITE).expect("past the barrier");
+    assert!(judge(&held, &second, barrier, "audit-plane/2028", READ).is_err());
+}
+
+/// An Authority Plane that reads a document two successions on records one row from the Plane its
+/// state holds; one whose history does not list it records nothing.
+#[test]
+fn sec_047_a_document_several_successions_on_records_one_row() {
+    let held = plan(&[], &record("audit-plane", &[]), T - 3600).expect("the first rows");
+    let two = record("audit-plane/2028", &["audit-plane/2027", "audit-plane"]);
+    let rows = plan(&held, &two, T).expect("one row");
+    assert_eq!(
+        rows,
+        [Held::Succession(Box::new(Succession {
+            kind: "audit-plane".to_owned(),
+            from: Some(id("audit-plane")),
+            to: id("audit-plane/2028"),
+            at: T,
+        }))]
+    );
+    let mut after = held.clone();
+    after.extend(rows);
+    // The Plane between, which the state never held active, gets no write token ever.
+    assert!(judge(&after, &two, T + 7200, "audit-plane/2027", WRITE).is_err());
+    judge(&after, &two, T + 7200, "audit-plane/2027", READ).expect("read only");
+
+    let next = record(
+        "audit-plane/2029",
+        &["audit-plane/2028", "audit-plane/2027", "audit-plane"],
+    );
+    let mut moved = after.clone();
+    moved.extend(plan(&after, &next, T + 10).expect("the next succession"));
+    let elsewhere = record("audit-plane/2030", &["audit-plane"]);
+    let refused = plan(&moved, &elsewhere, T + 20).expect_err("no succession of this state");
+    assert!(refused.contains("does not list"), "{refused}");
+}
+
+/// A restored Authority Plane issues no token toward an Audit or Inventory Plane until it has read
+/// the document again: a read recorded for an earlier restore does not count.
+#[test]
+fn sec_047_a_restored_authority_plane_waits_for_the_document() {
+    let first = record("audit-plane", &[]);
+    let mut held = plan(&[], &first, T - 3600).expect("the first rows");
+    let judged = |held: &[Held], restored: Option<u64>| {
+        check(
+            &Standing {
+                held,
+                record: Some(&first),
+                restored,
+                now: T,
+                max_clock_skew: SKEW,
+            },
+            &id("audit-plane"),
+            &[detail(READ)],
+        )
+    };
+    judged(&held, None).expect("never restored");
+    held.push(Held::Read {
+        generation: 3,
+        digest: first.digest().to_owned(),
+        at: T,
+    });
+    assert!(judged(&held, Some(4)).is_err(), "restored again since");
+    judged(&held, Some(3)).expect("read after the restore");
+    let control = check(
+        &Standing {
+            held: &[],
+            record: None,
+            restored: Some(9),
+            now: T,
+            max_clock_skew: SKEW,
+        },
+        &id("control-plane/billing"),
+        &[detail(WRITE)],
+    );
+    assert!(control.is_ok(), "no other kind is gated");
+}
+
+#[test]
+fn a_row_reads_back_as_it_was_written() {
+    let held = plan(&[], &record("audit-plane/2027", &["audit-plane"]), T).expect("rows");
+    for row in held {
+        let text = serde_json::to_string(&row).expect("encoded");
+        assert_eq!(serde_json::from_str::<Held>(&text).expect("decoded"), row);
+    }
+}

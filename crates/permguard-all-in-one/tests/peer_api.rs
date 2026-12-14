@@ -8,6 +8,8 @@
 
 #![allow(clippy::expect_used)]
 
+mod support;
+
 use std::io::Read as _;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -55,6 +57,7 @@ fn start(dir: &Path, peer: u16) -> Running {
         )
     };
     let authority = free_port();
+    let platform = support::platform(free_port(), &format!("https://localhost:{authority}"));
     std::fs::write(
         dir.join("config.yml"),
         format!(
@@ -63,8 +66,8 @@ fn start(dir: &Path, peer: u16) -> Running {
              host:\n  addr: 127.0.0.1:{}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n\
              public:\n  {tls}\n\
-             runtime:\n  planes: [authority, control, data]\n\
-             authority:\n  url: https://localhost:{authority}\n\
+             runtime:\n  planes: [platform, authority, control, data]\n\
+             {platform}\
              authorityPlane:\n  public:\n    {}\n\
              controlPlane:\n  public:\n    {}\n\
              dataPlane:\n  public:\n    {}\n",

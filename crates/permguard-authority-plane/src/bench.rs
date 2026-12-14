@@ -425,6 +425,12 @@ fn open_bench(
         Options::default(),
     )
     .expect("revocations");
+    let (successions_table, _) = FileTable::<crate::successions::Held>::open(
+        &dir,
+        crate::successions::DIRECTORY,
+        Options::default(),
+    )
+    .expect("successions");
 
     let registration = Host::builder()
         .ring(AUTHORITY_TOKENS, Arc::clone(&rings.tokens) as Ring)
@@ -505,6 +511,8 @@ fn open_bench(
         policy: extensions.policy,
         admission: extensions.admission,
         platform: None,
+        successions: Some(successions_table),
+        restored: None,
         max_staleness: 300,
         max_clock_skew: 30,
         dual_control: profile == AssuranceProfile::Regulated,
@@ -1296,6 +1304,91 @@ fn sec_047_no_token_toward_a_shared_plane_without_the_platform_record() {
         )),
         Err(TokenRefusal::InvalidTarget(_))
     ));
+}
+
+/// SEC-047: the first record read names the active Audit Plane; a succession is recorded once,
+/// from the Plane the state holds, as one security mutation in the platform's trail, read again
+/// with nothing new; from then no write token toward the Plane before it, and none toward the new
+/// one before its cutover barrier. A record whose history does not list the held one records
+/// nothing.
+#[test]
+fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes() {
+    use permguard_core::platform::{AuthorityPlane, PlatformRecord, Predecessor, SharedPlane};
+
+    let bench = bench("sec-047-succession");
+    let planes = "permguard://acme.com/global/eu-west-1";
+    let audit = format!("{planes}/audit-plane");
+    let successor = format!("{planes}/audit-plane/2027");
+    let shipping: &[&str] = &["audit-member@plane/audit/*"];
+    bench.seed(entry(DP, &[(&audit, shipping), (&successor, shipping)]));
+    let record = |active: &str, history: &[&str]| -> PlatformRecord {
+        let id = |text: &str| identifier(text);
+        let shared = |active: &str, history: &[&str]| SharedPlane {
+            identifier: id(active),
+            peer: "https://peer.acme.internal:5445".to_owned(),
+            url: "https://audit.acme.com".to_owned(),
+            history: history
+                .iter()
+                .map(|before| Predecessor {
+                    identifier: id(before),
+                    url: "https://audit-old.acme.com".to_owned(),
+                })
+                .collect(),
+        };
+        permguard_host::platform::document::sealed(
+            id(&format!("{planes}/platform-plane")),
+            AuthorityPlane {
+                identifier: id(AP),
+                url: "https://authority.example:8443".to_owned(),
+                issuer: "https://authority.example:8443".to_owned(),
+            },
+            shared(active, history),
+            shared(&format!("{planes}/inventory-plane"), &[]),
+        )
+        .expect("a record")
+    };
+    let toward = |plane: &str| bench.issue(&Bench::attested(&bench.ca, DP, Some(plane)));
+    let successions = || {
+        bench.recorded(
+            "plane/authority/tenant/administration",
+            crate::authority::actions::SUCCESSION_RECORDED,
+        )
+    };
+
+    let first = record(&audit, &[]);
+    bench
+        .authority
+        .follow_platform(&first, true)
+        .expect("the first record");
+    toward(&audit).expect("the active Audit Plane, no barrier at the first record");
+    assert_eq!(successions().len(), 2, "its Audit and its Inventory Plane");
+
+    let second = record(&successor, &[&audit]);
+    bench
+        .authority
+        .follow_platform(&second, true)
+        .expect("the succession");
+    bench
+        .authority
+        .follow_platform(&second, true)
+        .expect("read again");
+    let recorded = successions();
+    assert_eq!(recorded.len(), 3, "one row, recorded once");
+    let number = |at: usize| format!("{:?}", recorded[at].facts.get("security_number"));
+    assert_ne!(number(2), number(0), "a security mutation of its own");
+    assert!(
+        matches!(toward(&successor), Err(TokenRefusal::InvalidTarget(why)) if why.contains("cutover barrier")),
+        "no write token toward the new Plane before its barrier"
+    );
+    assert!(
+        matches!(toward(&audit), Err(TokenRefusal::InvalidTarget(why)) if why.contains("read only")),
+        "the Plane before it is read only from T"
+    );
+
+    // A successor of the first that skips the one the state holds.
+    let unlisted = record(&format!("{planes}/audit-plane/2028"), &[&audit]);
+    assert!(bench.authority.follow_platform(&unlisted, true).is_err());
+    assert_eq!(successions().len(), 3, "nothing recorded");
 }
 
 /// ARCH-008 and SEC-048: no token carries a role; its elements are native selectors, and a

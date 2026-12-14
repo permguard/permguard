@@ -66,6 +66,8 @@ required-features = ["crash-points"]
 rcgen.workspace = true
 # The audit handle and the Host API mutations are async (`composition` and `api` tests).
 tokio = { workspace = true, features = ["macros", "rt"] }
+# The Platform Plane's configuration the platform record's tests publish from (`platform`).
+serde_norway.workspace = true
 
 # TS-9: what token verification adds to a decision, against its budget.
 [[bench]]

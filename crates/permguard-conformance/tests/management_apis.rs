@@ -603,7 +603,7 @@ type Row = (&'static str, &'static str, Option<(u16, GrpcCode)>);
 
 #[test]
 fn every_code_of_the_specification_travels_as_its_table_says() {
-    let table: [Row; 28] = [
+    let table: [Row; 29] = [
         (
             "TENANT_FORBIDDEN",
             iam::TENANT_FORBIDDEN,
@@ -706,6 +706,8 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
         ),
         // A refusal at start: the process stops, no API answers it.
         ("SPACES_MISMATCH", iam::SPACES_MISMATCH, None),
+        // Logged by a Host whose platform record changed: no API answers it.
+        ("PLATFORM_CHANGED", iam::PLATFORM_CHANGED, None),
         (
             "DPOP_PROOF_REPLAYED",
             iam::DPOP_PROOF_REPLAYED,

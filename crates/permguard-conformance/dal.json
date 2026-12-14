@@ -141,6 +141,10 @@
       "reason": "the file backend's check that the process and the volume are private"
     },
     {
+      "path": "crates/permguard-host/src/platform.rs",
+      "reason": "the volume's implementation of `platform::PlatformStore`, `host/platform.cbor`, the platform record"
+    },
+    {
       "path": "crates/permguard-host/src/spaces.rs",
       "reason": "the volume's implementation of `spaces::SpaceStore`, `host/spaces.cbor`, and the space directories below the volume a Plane's state opens in"
     },

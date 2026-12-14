@@ -82,6 +82,7 @@ admin:
 
 runtime:
   planes:
+    - platform
     - authority
     - control
     - data
@@ -90,29 +91,61 @@ runtime:
   # optional_planes:
   #   - control
 
-# Where this Server verifies access tokens (`2-security/8`): the Authority Plane's URL, which every
-# token names as its issuer. Beside the Authority Plane in this process, its keys and status lists
-# are handed over in-process; a Server without it fetches them from here.
-authority:
-  url: "https://localhost:8443"
+# The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
+# Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this
+# file. Whoever answers at `url` must prove `identifier` by its attestation under `anchor`; a Host
+# that has never read its document is not ready, and one that holds it keeps working while the
+# Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
+platform:
+  url: "https://localhost:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+  anchor: tls/ca.pem
+
+# The Platform Plane, first of this process's Planes: it names the partition's Authority, Audit and
+# Inventory Plane, publishes them read only at `/.well-known/permguard-platform` and `/platform/v1`,
+# needs no other Plane to start, and serves its listener with its own attestation (the development
+# one under `autogenerate`). No Audit or Inventory Plane runs yet: what it names of them is where
+# they will be.
+platformPlane:
+  public:
+    http:
+      addr: 127.0.0.1:11443
+      public_url: "https://localhost:11443"
+  authority:
+    identifier: "permguard://localhost/global/local/authority-plane"
+    url: "https://localhost:8443"
+  audit:
+    identifier: "permguard://localhost/global/local/audit-plane"
+    peer: "https://localhost:5445"
+    url: "https://localhost:9443"
+    history: []
+  inventory:
+    identifier: "permguard://localhost/global/local/inventory-plane"
+    peer: "https://localhost:5445"
+    url: "https://localhost:10443"
+    history: []
 
 # The Authority Plane: service accounts, their access keys and scopes, and the token endpoint.
 # Its first start makes `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on
 # the volume, readable by the volume's owner alone: move them somewhere safe and delete the file.
 authorityPlane:
+  # Its listener serves its attestation, `…/authority-plane`, which a Host and the CLI prove under
+  # the platform anchor; `public_url` is the issuer it signs as, the `url` the Platform Plane
+  # publishes.
   public:
     http:
       enabled: true
       addr: 0.0.0.0:8443
+      public_url: "https://localhost:8443"
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/authority-plane.pem
+        key: tls/authority-plane.key
     grpc:
       enabled: true
       addr: 0.0.0.0:8443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/authority-plane.pem
+        key: tls/authority-plane.key
 
 controlPlane:
   public:

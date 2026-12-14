@@ -526,6 +526,22 @@ fn authority_plane(
         .map_err(said)
         .context("importing the moves")?;
     imported.carried("moves", moves.items.len());
+    let (successions, _) = FileTable::<permguard_authority_plane::successions::Held>::open(
+        &dir,
+        permguard_authority_plane::successions::DIRECTORY,
+        options,
+    )
+    .map_err(said)
+    .context("opening the successions")?;
+    let successions = successions.export();
+    PostgresTable::<permguard_authority_plane::successions::Held>::new(
+        database.clone(),
+        permguard_authority_plane::successions::STORE,
+    )
+    .import(&successions)
+    .map_err(said)
+    .context("importing the successions")?;
+    imported.carried("successions", successions.items.len());
     // The space's `security_seq` is the Host's row on a volume: the shared backend's counter
     // continues from the last number a committed mutation took.
     let space = permguard_host::spaces::space_at(

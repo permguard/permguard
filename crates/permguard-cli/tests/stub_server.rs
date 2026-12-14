@@ -592,8 +592,10 @@ fn remote_add_proves_the_identifier_before_remembering() {
         &[
             "--platform-anchor",
             anchor.to_str().unwrap(),
-            "--authority-endpoint",
+            "--platform-endpoint",
             "https://127.0.0.1:1",
+            "--platform",
+            "permguard://localhost/global/local/platform-plane",
             "remote",
             "add",
             "origin",

@@ -836,6 +836,11 @@
       "kind": "denial",
       "status": 403
     },
+    "iam.PLATFORM_CHANGED": {
+      "code": "platform_changed",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
     "iam.REGISTRATION_CLONE": {
       "code": "registration_clone",
       "contract": "req1-iam-community.md",

@@ -85,6 +85,17 @@ pub trait PlaneModule: Send + Sync + 'static {
         None
     }
 
+    /// The settings its section gives, as the file wrote it: its listeners, their TLS and its
+    /// attestation under `keys`, read by the generic reader unless the section is a shape of its
+    /// own, as the Platform Plane's is.
+    fn section_settings(
+        &self,
+        value: &permguard_core::Value,
+        keys: PlaneSettingKeys,
+    ) -> Result<Vec<(String, String)>> {
+        plane_settings(value, keys)
+    }
+
     /// Applies what its section holds that a flat setting cannot: a list, a structure. Runs once
     /// the layers are resolved, with the section as the file wrote it; the default changes
     /// nothing.
@@ -695,7 +706,6 @@ impl PlaneServer {
             })
             .with_declared_settings(declared_settings_for(&self.planes))
             .with_section_settings("runtime", runtime_settings)
-            .with_section_settings("authority", settings::authority_settings)
             .with_service(Box::new(
                 TelemetryService::new()
                     .with_configuration(server_configuration_document)
@@ -711,9 +721,10 @@ impl PlaneServer {
         // can say — the data plane's `mirrors` lists, say — attached once the layers are
         // resolved, its shape checked while somebody is watching.
         for (section, module) in sections_of(&self.planes) {
+            let reader = Arc::clone(&module);
             app = app
                 .with_section_settings(section.name, move |value| {
-                    plane_settings(value, section.keys)
+                    reader.section_settings(value, section.keys)
                 })
                 .with_structured_section(section.name, move |config, value| {
                     module.structured(config, value)

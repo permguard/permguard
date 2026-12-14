@@ -35,23 +35,37 @@ runtime:
   planes:
     - authority
 
-# The issuer every token names (`2-security/8`): this listener's URL, as every Server of the
-# cluster reaches it and states it in its own `authority.url`. The Server verifies the tokens
-# its closed routes take under the keys and status lists handed over in-process.
-authority:
-  url: "http://127.0.0.1:8443"
+# The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
+# Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this
+# file. Whoever answers at `url` must prove `identifier` by its attestation under `anchor`; a Host
+# that has never read its document is not ready, and one that holds it keeps working while the
+# Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
+platform:
+  url: "https://localhost:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+  anchor: tls/ca.pem
 
 # The Authority Plane: service accounts, their access keys and scopes, and the token endpoint.
 # Its first start makes `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on
 # the volume, readable by the volume's owner alone: move them somewhere safe and delete the file.
 authorityPlane:
+  # Its listener serves its attestation, `…/authority-plane`, which a Host and the CLI prove under
+  # the platform anchor; `public_url` is the issuer it signs as, the `url` the Platform Plane
+  # publishes.
   public:
     http:
       enabled: true
       addr: 127.0.0.1:8443
+      public_url: "https://localhost:8443"
+      tls:
+        cert: tls/authority-plane.pem
+        key: tls/authority-plane.key
     grpc:
       enabled: true
       addr: 127.0.0.1:8443
+      tls:
+        cert: tls/authority-plane.pem
+        key: tls/authority-plane.key
 
 operations:
   keys:

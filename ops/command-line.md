@@ -152,7 +152,7 @@ Under `operations.dual_control` a `stopped` barrier takes a second principal: `e
 
 ## Service accounts and access tokens (`authority`)
 
-The Authority Plane's service accounts of each tenant and their access keys, the tokens it issued, the authorities it trusts, its rights table and its built-in roles, over REST or gRPC as `--authority-endpoint` says; the client a command line acts as obtains its tokens as `2-security/7` says.
+The Authority Plane's service accounts of each tenant and their access keys, the tokens it issued, the authorities it trusts, its rights table and its built-in roles, at the address the Platform Plane publishes for it (`--platform-endpoint`, `--platform`); the client a command line acts as obtains its tokens as `2-security/7` says.
 A secret key is written once to a new file only its owner reads, and never printed.
 
 | Command                              | Grant                       | State   | Why |
@@ -232,6 +232,7 @@ A secret key is written once to a new file only its owner reads, and never print
 | ----------------------- | ------------- | ------- | --- |
 | `inspect`               | transport     | present |     |
 | `discover`              | transport     | present |     |
+| `platform show`         | transport     | present |     |
 | `host config show`      | `config.read` | present |     |
 | `config show`           | local         | present |     |
 | `config get`            | local         | present |     |

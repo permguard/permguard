@@ -11,7 +11,7 @@
 //! | 2    | the proof's signature, under the end entity of the attestation it carries                |
 //! | 3    | the challenge it names is this run's, the identifier it names is the one named, the key ring's digest is the statement's, the Host identity's fingerprint is the presentation's |
 //! | 4    | the attestation chains to the authority the Authority Plane publishes for that identifier, the longest prefix, `active`, under a document in force, signed with its `trust` set |
-//! | 5    | the Authority Plane is reached proving its own attestation under `auth.client.platform_anchor`: an Authority Plane of the identifier's org and partition |
+//! | 5    | the Authority Plane the Platform Plane names, its document read under `auth.client.platform_anchor`, is reached proving that identifier under the anchor |
 //!
 //! Without `auth.client.platform_anchor` no proof can be checked, so every workspace remote is
 //! refused. An entry, a DNS answer or a gateway can make the CLI fail, never trust another Plane:
@@ -21,7 +21,8 @@ use std::sync::Arc;
 
 use permguard_client::AnyRemote;
 use permguard_client::tls::TlsOptions;
-use permguard_core::identifier::{Identifier, Kind, Org, Partition};
+use permguard_core::identifier::Identifier;
+use permguard_host::authz::server::UnderAnchor;
 use permguard_host::first_contact;
 
 use crate::args::Globals;
@@ -52,20 +53,13 @@ pub fn prove(
     store: &Store,
     trace: &Trace,
 ) -> Result<Proved, Failure> {
-    let anchor = anchor(globals, store)?.ok_or_else(|| {
-        Failure::usage(format!(
+    if crate::platform::anchor(globals, store)?.is_none() {
+        return Err(Failure::usage(format!(
             "the remote {expected} is refused: auth.client.platform_anchor is not configured, \
              and without it no proof can be checked; set it (--platform-anchor) to the \
-             certificate of the authority that attests the Authority Plane"
-        ))
-    })?;
-    let authority = crate::client_token::authority_endpoint(globals, store)?.ok_or_else(|| {
-        Failure::usage(format!(
-            "the remote {expected} is refused: its proof is checked under the authorities the \
-             Authority Plane publishes, reached at --authority-endpoint or \
-             auth.client.authority_endpoint"
-        ))
-    })?;
+             certificate of the authority that attests the Platform Plane and the Authority Plane"
+        )));
+    }
     let remote = AnyRemote::connect(
         address,
         &tls.showing_only(),
@@ -139,17 +133,29 @@ pub fn prove(
             "the proof binds another Host identity than the one presented",
         ));
     }
+    // The Authority Plane is asked only once the remote's own proof checks out: what answered at
+    // the remote's address is said first.
+    let (record, anchor) = crate::platform::read(globals, store, trace)?
+        .and_then(|(record, anchor)| anchor.map(|anchor| (record, anchor)))
+        .ok_or_else(|| {
+            Failure::usage(format!(
+                "the remote {expected} is refused: its proof is checked under the authorities the \
+                 Authority Plane publishes, which the Platform Plane names: reach it at \
+                 --platform-endpoint or auth.client.platform_endpoint, or name it with \
+                 --platform or auth.client.platform"
+            ))
+        })?;
+    let authority = record.authority();
     trace.say(format!(
-        "the published authorities of the Authority Plane at {authority}, proved under {}",
-        anchor.file
+        "the published authorities of the Authority Plane {} at {}, proved under {}",
+        authority.identifier, authority.url, anchor.file
     ));
     let document = permguard_client::authority_refresh::published(
-        &authority,
-        Arc::new(AuthorityOf {
-            anchors: anchor.certificates,
-            org: expected.org().clone(),
-            partition: expected.partition(),
-        }),
+        &authority.url,
+        Arc::new(UnderAnchor::new(
+            Arc::clone(&anchor.anchor),
+            authority.identifier.clone(),
+        )),
         now,
     )
     .map_err(|why| refused(expected, &why))?;
@@ -169,84 +175,4 @@ fn refused(expected: &Identifier, why: &str) -> Failure {
         "validation",
         permguard_core::codes::client::IDENTITY_MISMATCH,
     )
-}
-
-/// The anchor a proof is checked from: the file it was read from, and its CA certificates in DER.
-struct Anchor {
-    file: String,
-    certificates: Vec<Vec<u8>>,
-}
-
-/// `auth.client.platform_anchor`, `--platform-anchor` first: where it was read, and its CA
-/// certificates.
-fn anchor(globals: &Globals, store: &Store) -> Result<Option<Anchor>, Failure> {
-    let path = match &globals.platform_anchor {
-        Some(flag) => Some(crate::target::rooted_at(&globals.workdir, flag)),
-        None => crate::target::configured("auth.client.platform_anchor", store, globals),
-    };
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let pem = std::fs::read_to_string(&path).map_err(|error| {
-        Failure::usage(format!(
-            "auth.client.platform_anchor `{}`: {error}",
-            path.display()
-        ))
-    })?;
-    let anchors = permguard_host::x509::pem_certificates(&pem)
-        .and_then(|anchors| {
-            for anchor in &anchors {
-                permguard_host::x509::check_anchor(anchor)?;
-            }
-            Ok(anchors)
-        })
-        .map_err(|why| {
-            Failure::usage(format!(
-                "auth.client.platform_anchor `{}`: {why}",
-                path.display()
-            ))
-        })?;
-    if anchors.is_empty() {
-        return Err(Failure::usage(format!(
-            "auth.client.platform_anchor `{}` holds no certificate",
-            path.display()
-        )));
-    }
-    Ok(Some(Anchor {
-        file: path.display().to_string(),
-        certificates: anchors,
-    }))
-}
-
-/// The Authority Plane of an org and partition, proved by its attestation under the anchor: one
-/// per partition, so its kind, org and partition name it, never the address it is reached at.
-struct AuthorityOf {
-    anchors: Vec<Vec<u8>>,
-    org: Org,
-    partition: Partition,
-}
-
-impl permguard_core::tls::ServerTrust for AuthorityOf {
-    fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String> {
-        let proved = permguard_host::x509::verify_server(chain, &self.anchors, None, now).map_err(
-            |refused| {
-                format!(
-                    "the Authority Plane does not chain to auth.client.platform_anchor: {refused}"
-                )
-            },
-        )?;
-        let identifier = &proved.identifier;
-        if identifier.kind() != Kind::AuthorityPlane
-            || identifier.tenant().is_some()
-            || *identifier.org() != self.org
-            || identifier.partition() != self.partition
-        {
-            return Err(format!(
-                "the server is attested as `{identifier}`, not the Authority Plane of \
-                 permguard://{}/{}",
-                self.org, self.partition
-            ));
-        }
-        Ok(())
-    }
 }

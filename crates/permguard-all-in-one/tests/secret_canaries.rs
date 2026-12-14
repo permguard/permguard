@@ -16,6 +16,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+mod support;
+
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -194,8 +196,8 @@ host:
   authz:
     public:
       - {{ operations: [decision.evaluate], selector: \"plane/data/*\" }}
-runtime: {{ planes: [control, data] }}
-controlPlane:
+runtime: {{ planes: [platform, control, data] }}
+{platform}controlPlane:
   public:
     http: {{ enabled: true, addr: 127.0.0.1:{control} }}
     grpc: {{ enabled: true, addr: 127.0.0.1:{control} }}
@@ -219,6 +221,7 @@ operations:
 ",
                 volume = self.volume.display(),
                 host = self.host,
+                platform = support::platform(free_port(), "https://localhost:8443"),
             ),
         )
         .expect("the configuration writes");

@@ -85,6 +85,21 @@ pub struct TlsOptions {
     /// The client's credential, when the client gets its own tokens: what each connection shows
     /// and each request carries (`credentials.rs`). Never beside `token`.
     pub authorizer: Option<std::sync::Arc<dyn crate::credentials::Authorizer>>,
+    /// Who the server must prove to be by its attestation, in place of its DNS name: the
+    /// Platform Plane and the Authority Plane under `auth.client.platform_anchor`
+    /// (`req1-iam-community.md` Who the server is). Neither `ca_file` nor `skip_verify` then
+    /// changes what is checked.
+    pub server_trust: Option<ServerTrusted>,
+}
+
+/// A server proved by its attestation, as [`TlsOptions::server_trust`] holds it.
+#[derive(Clone)]
+pub struct ServerTrusted(pub Arc<dyn permguard_core::tls::ServerTrust>);
+
+impl fmt::Debug for ServerTrusted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServerTrusted")
+    }
 }
 
 impl TlsOptions {
@@ -142,7 +157,11 @@ impl TlsOptions {
                 detail: error.to_string(),
             })?;
 
-        let builder = if self.skip_verify {
+        let builder = if let Some(trusted) = &self.server_trust {
+            builder.dangerous().with_custom_certificate_verifier(
+                permguard_tls::AttestedServer::new(Arc::clone(&trusted.0)),
+            )
+        } else if self.skip_verify {
             builder
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(AcceptAnyServer { provider }))

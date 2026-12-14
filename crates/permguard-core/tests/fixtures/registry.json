@@ -339,6 +339,7 @@
     "iam.TENANT_DELETED": "tenant_deleted",
     "iam.DELETION_INCOMPLETE": "deletion_incomplete",
     "iam.SPACES_MISMATCH": "spaces_mismatch",
+    "iam.PLATFORM_CHANGED": "platform_changed",
     "iam.DPOP_PROOF_REPLAYED": "dpop_proof_replayed",
     "iam.USE_DPOP_NONCE": "use_dpop_nonce",
     "iam.INVALID_DPOP_PROOF": "invalid_dpop_proof",

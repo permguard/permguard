@@ -2513,6 +2513,7 @@ dependencies = [
  "permguard-data-plane-server",
  "permguard-host",
  "permguard-languages",
+ "permguard-platform-plane-server",
  "permguard-s3",
  "permguard-server",
  "rcgen",
@@ -2902,6 +2903,7 @@ dependencies = [
  "permguard-client",
  "permguard-core",
  "permguard-data-plane",
+ "permguard-embedded",
  "permguard-events",
  "permguard-host",
  "permguard-languages",
@@ -2983,6 +2985,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "serde_norway",
  "sha2",
  "tokio",
  "tracing",
@@ -3140,6 +3143,33 @@ name = "permguard-owner-only"
 version = "0.1.0"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "permguard-platform-plane"
+version = "0.1.0"
+dependencies = [
+ "permguard-core",
+ "permguard-host",
+ "serde_norway",
+]
+
+[[package]]
+name = "permguard-platform-plane-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "http-body-util",
+ "permguard-core",
+ "permguard-host",
+ "permguard-platform-plane",
+ "permguard-server",
+ "serde_json",
+ "serde_norway",
+ "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]

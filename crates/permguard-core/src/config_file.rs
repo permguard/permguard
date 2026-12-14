@@ -1387,6 +1387,16 @@ impl ConfigFile {
     /// Parses configuration-file text.
     pub fn parse(text: &str) -> Result<Self> {
         let value: Value = serde_norway::from_str(text)?;
+        // No Host names its Authority Plane (`req1-iam-community.md` Run a Plane with its
+        // attestation): the Platform Plane names it for every space.
+        if value.get("authority").is_some() {
+            anyhow::bail!(
+                "`authority` is no setting of a Host: the Platform Plane names the partition's \
+                 Authority Plane for every space, so name the Platform Plane in `platform` \
+                 (`url`, `identifier`, `anchor`); the Authority Plane's own operations list is \
+                 `authorityPlane.operations`"
+            );
+        }
         refuse_advertised_url(&value, "")?;
         refuse_retired_listener_settings(&value, "")?;
         let file: Self = serde_norway::from_str(text)?;

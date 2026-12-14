@@ -770,6 +770,12 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                         permguard_authority_plane::revocations::STORE,
                     ),
                 ),
+                successions: Arc::new(
+                    permguard_authority_plane::state::postgres::PostgresTable::new(
+                        database.clone(),
+                        permguard_authority_plane::successions::STORE,
+                    ),
+                ),
                 database: database.clone(),
                 outage: outage.clone(),
             }),

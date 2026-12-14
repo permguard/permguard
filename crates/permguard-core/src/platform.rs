@@ -29,7 +29,6 @@
 //! [`PlatformPlaneConfig::check_own`]). Every address is `https`: whoever answers there is checked
 //! by its attestation, which only TLS carries.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -42,7 +41,10 @@ use crate::identifier::{Identifier, Kind};
 
 mod record;
 
-pub use record::{AuthorityPlane, PlatformError, PlatformRecord, Predecessor, SharedPlane};
+use record::Misnamed;
+pub use record::{
+    AuthorityPlane, Followed, PlatformError, PlatformRecord, Predecessor, SharedPlane, Unfollowed,
+};
 
 /// How often a Host reads the Platform Plane's document again: 5 minutes.
 pub const DEFAULT_PLATFORM_REFRESH: Duration = Duration::from_secs(5 * 60);
@@ -103,7 +105,7 @@ impl Platform {
 /// it publishes is this, and a change is a deployment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformPlaneConfig {
-    attestation: Attestation,
+    attestation: Option<Attestation>,
     addr: String,
     public_url: Option<String>,
     authority: PublishedPlane,
@@ -165,13 +167,11 @@ impl PlatformPlaneConfig {
         let section: PlatformPlaneSection =
             serde_norway::from_value(section.clone()).context("parsing `platformPlane`")?;
 
+        // Required, as every space's: the Platform Plane's start refuses it absent, unless
+        // `autogenerate` writes the development one.
         let attestation = section
             .attestation
-            .attestation("platformPlane.attestation")?
-            .context(
-                "`platformPlane.attestation` is required: the Platform Plane proves who it is by \
-                 it, under every Host's `platform.anchor`",
-            )?;
+            .attestation("platformPlane.attestation")?;
 
         let http = section.public.http.unwrap_or_default();
         let addr = match http.addr {
@@ -234,9 +234,10 @@ impl PlatformPlaneConfig {
         Ok(())
     }
 
-    /// Who the Platform Plane is, and how it proves it.
-    pub fn attestation(&self) -> &Attestation {
-        &self.attestation
+    /// Who the Platform Plane is, and how it proves it: `None` when the section states none, which
+    /// only `autogenerate` makes good with the development attestation.
+    pub fn attestation(&self) -> Option<&Attestation> {
+        self.attestation.as_ref()
     }
 
     /// Where its one public listener binds: port `11443` unless stated.
@@ -251,6 +252,11 @@ impl PlatformPlaneConfig {
             .unwrap_or_else(|| format!("https://{}", self.addr))
     }
 
+    /// The public URL, when the configuration states one.
+    pub fn stated_public_url(&self) -> Option<&str> {
+        self.public_url.as_deref()
+    }
+
     pub fn authority(&self) -> &PublishedPlane {
         &self.authority
     }
@@ -261,6 +267,35 @@ impl PlatformPlaneConfig {
 
     pub fn inventory(&self) -> &SuccessivePlane {
         &self.inventory
+    }
+
+    /// The Planes the document publishes, as a record holds them: the Authority Plane, whose
+    /// issuer is the URL its listener is reached at, and the Audit and Inventory Planes with their
+    /// `history`. A document is built from them as a [`PlatformRecord`], whose check is the one a
+    /// Host makes of what it reads.
+    pub fn planes(&self) -> (AuthorityPlane, SharedPlane, SharedPlane) {
+        let shared = |plane: &SuccessivePlane| SharedPlane {
+            identifier: plane.identifier.clone(),
+            peer: plane.peer.clone(),
+            url: plane.url.clone(),
+            history: plane
+                .history
+                .iter()
+                .map(|former| Predecessor {
+                    identifier: former.identifier.clone(),
+                    url: former.url.clone(),
+                })
+                .collect(),
+        };
+        (
+            AuthorityPlane {
+                identifier: self.authority.identifier.clone(),
+                url: self.authority.url.clone(),
+                issuer: self.authority.url.trim_end_matches('/').to_owned(),
+            },
+            shared(&self.audit),
+            shared(&self.inventory),
+        )
     }
 
     /// Every identifier the configuration names, with the member that names it.
@@ -368,55 +403,40 @@ impl SuccessiveSection {
     }
 }
 
-/// The names of one succession, newest first: the partition's first Audit or Inventory Plane
-/// takes no name, and every one after it a name of its own, so the active Plane is named exactly
-/// when `history` holds the ones before it, whose last is the first and the only one unnamed; no
-/// identifier comes twice.
+/// The names of one succession, newest first, judged by the record's own check
+/// ([`record::check_succession`]): the partition's first Audit or Inventory Plane takes no name,
+/// and every one after it a name of its own, so the active Plane is named exactly when `history`
+/// holds the ones before it, whose last is the first and the only one unnamed; no identifier comes
+/// twice.
 fn check_succession(field: &str, active: &Identifier, history: &[PublishedPlane]) -> Result<()> {
-    let mut seen = BTreeSet::from([active]);
-    for (at, former) in history.iter().enumerate() {
-        if !seen.insert(&former.identifier) {
-            bail!(
-                "{field}.history[{at}] names `{}` again: a Plane is in a succession once, and the \
-                 active one never in its history",
-                former.identifier
-            );
-        }
-    }
-    let Some((first, successors)) = history.split_last() else {
-        if active.name().is_some() {
-            bail!(
-                "{field}.identifier names a successor, `{active}`, and {field}.history names no \
-                 Plane before it: the partition's first takes no name"
-            );
-        }
-        return Ok(());
-    };
-    if active.name().is_none() {
-        bail!(
+    let identifiers: Vec<&Identifier> = history.iter().map(|former| &former.identifier).collect();
+    match record::check_succession(active, &identifiers) {
+        Ok(()) => Ok(()),
+        Err(Misnamed::Again { at }) => bail!(
+            "{field}.history[{at}] names `{}` again: a Plane is in a succession once, and the \
+             active one never in its history",
+            identifiers[at]
+        ),
+        Err(Misnamed::NamedFirst) => bail!(
+            "{field}.identifier names a successor, `{active}`, and {field}.history names no \
+             Plane before it: the partition's first takes no name"
+        ),
+        Err(Misnamed::UnnamedSuccessor) => bail!(
             "{field}.identifier, `{active}`, takes no name but succeeds the Planes of \
              {field}.history: a successor has a name of its own, `…/{}/<name>`",
             active.kind()
-        );
-    }
-    if first.identifier.name().is_some() {
-        bail!(
+        ),
+        Err(Misnamed::NamedLast) => bail!(
             "{field}.history ends with `{}`: its last entry is the partition's first Plane, which \
              takes no name",
-            first.identifier
-        );
-    }
-    if let Some(at) = successors
-        .iter()
-        .position(|former| former.identifier.name().is_none())
-    {
-        bail!(
+            identifiers[identifiers.len() - 1]
+        ),
+        Err(Misnamed::UnnamedBetween { at }) => bail!(
             "{field}.history[{at}], `{}`, takes no name: only the partition's first Plane, the \
              last entry, has none",
-            successors[at].identifier
-        );
+            identifiers[at]
+        ),
     }
-    Ok(())
 }
 
 /// An identifier of `kind`, or why `text` is not one.

@@ -184,6 +184,66 @@ fn serve_with(
     address.recv().expect("the plane started")
 }
 
+/// A Platform Plane over TLS whose document names the Authority Plane at `authority`: what a
+/// command that asks a token reads first.
+fn serve_platform(pki: &Pki, authority: &str) -> SocketAddr {
+    use permguard_core::platform::{AuthorityPlane, SharedPlane};
+    use permguard_host::platform::document;
+    let id = |path: &str| {
+        permguard_core::identifier::Identifier::parse(&format!(
+            "permguard://localhost/global/local/{path}"
+        ))
+        .expect("an identifier")
+    };
+    let shared = |path: &str| SharedPlane {
+        identifier: id(path),
+        peer: "https://localhost:5445".to_owned(),
+        url: "https://localhost:9443".to_owned(),
+        history: Vec::new(),
+    };
+    let record = document::sealed(
+        id("platform-plane"),
+        AuthorityPlane {
+            identifier: id("authority-plane"),
+            url: authority.to_owned(),
+            issuer: authority.to_owned(),
+        },
+        shared("audit-plane"),
+        shared("inventory-plane"),
+    )
+    .expect("a document");
+    let published = document::encode(&record).expect("encoded");
+    let router = Router::new().route(
+        document::WELL_KNOWN_PATH,
+        get(move || {
+            let published = published.clone();
+            async move { published }
+        }),
+    );
+    let settings = TlsSettings::new(&pki.certificate, &pki.key);
+    let (bound, address) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the plane's runtime starts");
+        runtime.block_on(async move {
+            let surface =
+                permguard_transport::Surface::listener("platform-plane", "127.0.0.1:0", router)
+                    .tls(Some(&settings))
+                    .readable_by_anyone(vec![document::WELL_KNOWN_PATH.to_owned()])
+                    .start()
+                    .await
+                    .expect("the plane binds");
+            bound.send(surface.address()).expect("the test waits");
+            std::future::pending::<()>().await;
+            drop(surface);
+        });
+    });
+    address.recv().expect("the plane started")
+}
+
 /// The fake plane: the same answers over REST and over gRPC.
 #[derive(Clone, Default)]
 struct Plane;
@@ -2052,8 +2112,10 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 token.to_str().unwrap(),
                 "--platform-anchor",
                 pki.authority.to_str().unwrap(),
-                "--authority-endpoint",
+                "--platform-endpoint",
                 &endpoint,
+                "--platform",
+                "permguard://localhost/global/local/platform-plane",
                 "remote",
                 "add",
                 &format!("r{scheme}"),
@@ -2441,7 +2503,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         expired,
         "--tls-key-file",
         key,
-        "--authority-endpoint",
+        "--platform-endpoint",
         &authority,
     ];
     let workspace = dir.join("workspace");
@@ -2601,9 +2663,15 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         for command in commands {
             let mut args = vec!["-o", "json"];
             args.extend(flags.iter().copied());
-            // The Authority Plane a remote's proof is checked under, named once.
-            if !flags.contains(&"--authority-endpoint") {
-                args.extend(["--authority-endpoint", authority.as_str()]);
+            // The Platform Plane that names the Authority Plane a remote's proof is checked under,
+            // named once.
+            if !flags.contains(&"--platform-endpoint") {
+                args.extend([
+                    "--platform-endpoint",
+                    authority.as_str(),
+                    "--platform",
+                    "permguard://localhost/global/local/platform-plane",
+                ]);
             }
             args.extend(command.iter().map(String::as_str));
             let output = cli(&dir, &args);
@@ -2640,9 +2708,9 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         }
     }
 
-    // An Authority Plane endpoint pointed at a plain listener is the operator's to fix on both
-    // transports, the whole URL named (BUG-0369); a Plane whose listener asks for a client
-    // certificate is never sent an access key's token (`req1-iam-community.md` Example 4).
+    // A Platform Plane endpoint pointed at a plain listener is the operator's to fix, the whole URL
+    // named (BUG-0369); a Plane whose listener asks for a client certificate is never sent an
+    // access key's token (`req1-iam-community.md` Example 4), the Platform Plane read first.
     let secret = dir.join("client-secret.key");
     std::fs::write(&secret, "pgsk_not-a-real-secret\n").unwrap();
     #[cfg(unix)]
@@ -2650,72 +2718,77 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    for scheme in ["https", "grpcs"] {
-        let authority = format!("{scheme}://localhost:{}", plain.port());
-        for command in [
+    let in_the_clear = format!("https://localhost:{}", plain.port());
+    let platform = format!(
+        "https://localhost:{}",
+        serve_platform(&pki, &format!("https://localhost:{closed}")).port()
+    );
+    for (platform, command) in [
+        (
+            &in_the_clear,
             &["authority", "service-accounts", "list"][..],
+        ),
+        (
+            &platform,
             &[
                 "zones",
                 "list",
                 "--control-endpoint",
                 &format!("https://localhost:{}", mutual.port()),
             ][..],
-        ] {
-            let mut args = vec![
-                "-o",
-                "json",
-                "--tls-ca-file",
-                ca,
-                "--authority-endpoint",
-                &authority,
-                "--access-key",
-                "pgak_not-a-real-key",
-                "--secret-key-file",
-                secret.to_str().unwrap(),
-            ];
-            args.extend_from_slice(command);
-            let output = cli(&dir, &args);
-            let failure: Value = serde_json::from_slice(&output.stderr)
-                .unwrap_or_else(|_| panic!("{scheme} {command:?}: {output:?}"));
-            let message = failure["message"].as_str().unwrap_or_default();
-            if command[0] == "zones" {
-                assert_eq!(
-                    (
-                        output.status.code(),
-                        failure["class"].as_str(),
-                        failure["code"].as_str()
-                    ),
-                    (
-                        Some(64),
-                        Some("validation"),
-                        Some("tls_client_certificate_required")
-                    ),
-                    "{scheme} {command:?}: {failure}"
-                );
-                let listener = format!("localhost:{}", mutual.port());
-                assert!(
-                    message.starts_with(&format!(
-                        "{listener} asks for a client certificate, and this client signs in \
-                         with an access key"
-                    )) && message.contains("tls.cert_file, tls.key_file"),
-                    "{scheme} {command:?}: {message}"
-                );
-                continue;
-            }
+        ),
+    ] {
+        let mut args = vec![
+            "-o",
+            "json",
+            "--tls-ca-file",
+            ca,
+            "--platform-endpoint",
+            platform,
+            "--access-key",
+            "pgak_not-a-real-key",
+            "--secret-key-file",
+            secret.to_str().unwrap(),
+        ];
+        args.extend_from_slice(command);
+        let output = cli(&dir, &args);
+        let failure: Value = serde_json::from_slice(&output.stderr)
+            .unwrap_or_else(|_| panic!("{command:?}: {output:?}"));
+        let message = failure["message"].as_str().unwrap_or_default();
+        if command[0] == "zones" {
             assert_eq!(
                 (
                     output.status.code(),
                     failure["class"].as_str(),
                     failure["code"].as_str()
                 ),
-                (Some(64), Some("validation"), Some("plaintext_expected")),
-                "{scheme} {command:?}: {failure}"
+                (
+                    Some(64),
+                    Some("validation"),
+                    Some("tls_client_certificate_required")
+                ),
+                "{command:?}: {failure}"
             );
+            let listener = format!("localhost:{}", mutual.port());
             assert!(
-                message.contains(&authority),
-                "{scheme} {command:?}: {message}"
+                message.starts_with(&format!(
+                    "{listener} asks for a client certificate, and this client signs in with an \
+                     access key"
+                )) && message.contains("tls.cert_file, tls.key_file"),
+                "{command:?}: {message}"
             );
+            continue;
         }
+        assert_eq!(
+            (
+                output.status.code(),
+                failure["class"].as_str(),
+                failure["code"].as_str()
+            ),
+            (Some(64), Some("validation"), Some("plaintext_expected")),
+            "{command:?}: {failure}"
+        );
+        assert!(message.contains(platform), "{command:?}: {message}");
     }
 
     // An attestation that cannot be used is named on both transports, with one code, never a
@@ -2735,7 +2808,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                     "json",
                     "--tls-ca-file",
                     ca,
-                    "--authority-endpoint",
+                    "--platform-endpoint",
                     &authority,
                     "--tls-cert-file",
                     certificate,

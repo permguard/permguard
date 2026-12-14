@@ -410,6 +410,24 @@ fn a_host_naming_its_audit_or_inventory_plane_is_refused_naming_platform() {
     assert!(said.contains("unknown field `hosts`"), "{said}");
 }
 
+/// SEC-047: no Host names its Authority Plane either: an `authority` section, whatever it holds,
+/// is refused at start naming `platform`.
+#[test]
+fn sec_047_a_host_naming_its_authority_plane_is_refused_naming_platform() {
+    for file in [
+        "authority:\n  url: https://ap.acme.com:8443\n",
+        "authority:\n  external: true\n",
+        "authority:\n  operations: [reme.rules.write]\n",
+        "authority: {}\n",
+    ] {
+        let said = refused(file, &[]);
+        assert!(
+            said.contains("`authority` is no setting of a Host") && said.contains("`platform`"),
+            "{file}: {said}"
+        );
+    }
+}
+
 #[test]
 fn every_new_setting_is_listed_in_force_with_its_class() {
     let config = read(&format!("{PLATFORM_BLOCK}peer:\n  addr: 0.0.0.0:5445\n"));

@@ -45,8 +45,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use permguard_core::planes::settings::{
-    AUTHORITY_SETTINGS, PlaneSettingKeys, SETTING_RUNTIME_OPTIONAL_PLANES, SETTING_RUNTIME_PLANES,
-    authority_settings, check_plane_settings, plane_settings, runtime_settings,
+    PlaneSettingKeys, SETTING_RUNTIME_OPTIONAL_PLANES, SETTING_RUNTIME_PLANES,
+    check_plane_settings, plane_settings, runtime_settings,
 };
 use permguard_core::{BoxFuture, BuildSettings, Config, Metrics, ProductIdentity};
 use permguard_data_plane::embedded::Hosted;
@@ -118,7 +118,6 @@ impl Builder {
         let binary_name = self.identity.binary_name();
         let version = self.build_settings.version();
         let mut declared = vec![SETTING_RUNTIME_PLANES, SETTING_RUNTIME_OPTIONAL_PLANES];
-        declared.extend(AUTHORITY_SETTINGS);
         declared.extend(PlaneSettingKeys::DATA.settings());
 
         let composition = Composition::new(
@@ -138,7 +137,6 @@ impl Builder {
         // The configuration a server's Data Plane reads, read the same way.
         .with_declared_settings(declared)
         .with_section_settings("runtime", runtime_settings)
-        .with_section_settings("authority", authority_settings)
         .with_section_settings(SECTION, |value| {
             plane_settings(value, PlaneSettingKeys::DATA)
         })
@@ -203,26 +201,26 @@ impl Embedded {
         self
     }
 
-    /// Fetches the Authority Plane's key set and status lists with the client library, over the
-    /// transport the scheme of `authority.url` or `authority.endpoint` names: for an application
-    /// whose callers present access tokens issued elsewhere. Without it, a configuration naming
-    /// an Authority Plane elsewhere refuses the start.
+    /// Reads the Platform Plane's document into the platform record, and fetches the Authority
+    /// Plane's key set and status lists it names with the client library, over https, each server
+    /// proved under `platform.anchor`: every Host reads them, so without it the start is refused.
     #[cfg(feature = "authority-refresh")]
     pub fn with_authority_refresh(self) -> Self {
         use permguard_client::authority_refresh;
 
         self.compose(|composition| {
             composition.with_authority_refresh(|trust, source, observing| {
+                let anchor = permguard_host::authz::server::PlatformAnchor::read(&source.anchor)
+                    .map_err(anyhow::Error::msg)?;
                 let refreshing = authority_refresh::drive(
                     trust,
                     authority_refresh::Source {
+                        platform: source.platform,
                         url: source.url,
-                        ca: source.ca,
-                        allow_http: source.allow_http,
+                        anchor: std::sync::Arc::new(anchor),
+                        platform_refresh: source.platform_refresh,
                         refresh: source.refresh,
-                        // `authority.url` names no identifier to prove under `platform.anchor`:
-                        // the Platform Plane's record does, once a Host holds it (WP-42).
-                        reach: None,
+                        fetch_authority: source.fetch_authority,
                     },
                     authority_refresh::Observing {
                         health: observing.health,

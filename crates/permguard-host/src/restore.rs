@@ -173,6 +173,12 @@ impl Marker {
     }
 }
 
+/// The generation of the restore the volume's marker records, as the Host hands it to its Planes:
+/// a restored Authority Plane issues no token toward an Audit or Inventory Plane until it has read
+/// the Platform Plane's document again (`req1-iam-community.md` Changing the Audit Plane).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restored(pub u64);
+
 /// The marker `volume` holds, if it was restored.
 pub fn marked(volume: &Volume) -> Result<Option<Marker>, StorageError> {
     write::read_view(volume.host(), MARKER, format::VIEW)?

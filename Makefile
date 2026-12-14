@@ -74,8 +74,11 @@ cp-dogwood: ## Copy the dogwood-session-access example into the current director
 lint: ## Run clippy over every crate and target.
 	cargo clippy $(scope) --all-targets --all-features $(ARGS) -- -D warnings
 
-plane-run: ## Run a plane. PLANE is control or data.
+plane-run: ## Run a plane. PLANE is platform, authority, control or data.
 	cargo run $(profile) -p permguard-$(PLANE)-plane-server --bin permguard-$(PLANE)-plane -- crates/permguard-$(PLANE)-plane/$(CONFIG) $(ARGS)
+
+run-platform: ## Run the platform plane locally.
+	$(MAKE) plane-run PLANE=platform CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
 run-authority: ## Run the authority plane locally.
 	$(MAKE) plane-run PLANE=authority CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
@@ -87,7 +90,7 @@ run-data: ## Run the data plane locally.
 	$(MAKE) plane-run PLANE=data CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
 run-all: ## Run the all-in-one runtime locally.
-	PERMGUARD_RUNTIME_PLANES=$${PERMGUARD_RUNTIME_PLANES:-control,data} cargo run $(profile) -p permguard-all-in-one --bin permguard-all-in-one -- crates/permguard-all-in-one/$(CONFIG) $(ARGS)
+	PERMGUARD_RUNTIME_PLANES=$${PERMGUARD_RUNTIME_PLANES:-platform,authority,control,data} cargo run $(profile) -p permguard-all-in-one --bin permguard-all-in-one -- crates/permguard-all-in-one/$(CONFIG) $(ARGS)
 
 run-experimental-control: ## Run the control plane with the event store on.
 	$(MAKE) plane-run PLANE=control CONFIG=config.local-experimental.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)

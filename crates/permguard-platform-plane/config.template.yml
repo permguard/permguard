@@ -1,0 +1,60 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Platform Plane (`req1-iam-community.md` Platform Plane): one per partition,
+# `permguard://{org}/{partition}/{region}/platform-plane`, the installation's entry point for
+# discovery. It names, from this file, the partition's one Authority Plane, one Audit Plane and one
+# Inventory Plane, and publishes them read only, without a token, at
+# `GET /.well-known/permguard-platform` and `GET /platform/v1`, the same document at both. It is
+# no orchestrator: it registers, starts and deletes no Plane, holds no tenant and decides nothing.
+development_mode: false
+autogenerate: false
+
+working_dir: /var/lib/permguard
+
+host:
+  addr: 0.0.0.0:5443
+
+runtime:
+  planes:
+    - platform
+
+# Every Host names its Platform Plane, this one's Host included.
+platform:
+  url: "https://platform.acme.com:11443"
+  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  # The certificate of the authority that attests the Platform Plane and the Authority Plane.
+  anchor: /etc/permguard/attestation/chain.pem
+
+# The Host's own attestation.
+attestation:
+  cert: /etc/permguard/attestation/host.pem
+  key: /etc/permguard/attestation/host.key
+  chain: /etc/permguard/attestation/chain.pem
+
+platformPlane:
+  # Its own attestation: its identifier, which gives the org and partition every Plane it names
+  # must be of, and the certificate its one listener serves.
+  attestation:
+    cert: /etc/permguard/attestation/platform-plane.pem
+    key: /etc/permguard/attestation/platform-plane.key
+    chain: /etc/permguard/attestation/chain.pem
+  public:
+    # One HTTPS listener, port 11443 unless stated; no gRPC.
+    http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
+  authority:
+    identifier: "permguard://acme.com/global/eu-west-1/authority-plane"
+    # Its public listener, the issuer its tokens name.
+    url: "https://ap.acme.com:8443"
+  audit:
+    identifier: "permguard://acme.com/global/eu-west-1/audit-plane"
+    # Its Peer API, where Hosts ship, and its public listener, where readers read.
+    peer: "https://audit.acme.internal:5445"
+    url: "https://audit.acme.com:9443"
+    # After a change of Audit Plane, the ones before it, newest first, read only.
+    history: []
+  inventory:
+    identifier: "permguard://acme.com/global/eu-west-1/inventory-plane"
+    peer: "https://inventory.acme.internal:5445"
+    url: "https://inventory.acme.com:10443"
+    history: []

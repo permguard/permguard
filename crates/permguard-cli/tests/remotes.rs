@@ -28,6 +28,7 @@ use permguard_host::x509::testing::Ca;
 use serde_json::Value;
 
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";
 const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
 const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
 
@@ -254,6 +255,44 @@ impl Prover {
     }
 }
 
+/// The Platform Plane, attested as [`PLATFORM_PLANE`] by `ca`, its document naming the Authority
+/// Plane at `authority`: where the CLI reads which Authority Plane a proof is checked under.
+fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
+    use permguard_core::platform::{AuthorityPlane, SharedPlane};
+    let id =
+        |text: &str| permguard_core::identifier::Identifier::parse(text).expect("an identifier");
+    let shared = |text: &str| SharedPlane {
+        identifier: id(text),
+        peer: "https://localhost:5445".to_owned(),
+        url: "https://localhost:9443".to_owned(),
+        history: Vec::new(),
+    };
+    let record = permguard_host::platform::document::sealed(
+        id(PLATFORM_PLANE),
+        AuthorityPlane {
+            identifier: id(AUTHORITY_PLANE),
+            url: authority.to_owned(),
+            issuer: authority.to_owned(),
+        },
+        shared("permguard://localhost/global/local/audit-plane"),
+        shared("permguard://localhost/global/local/inventory-plane"),
+    )
+    .expect("a document");
+    let document = permguard_host::platform::document::encode(&record).expect("encoded");
+    let router = Router::new().route(
+        permguard_host::platform::document::WELL_KNOWN_PATH,
+        get(move || {
+            let document = document.clone();
+            async move { document }
+        }),
+    );
+    let (certificate, key) = attestation(ca, dir, "platform-plane", PLATFORM_PLANE);
+    format!(
+        "https://localhost:{}",
+        serve(router, &certificate, &key).port()
+    )
+}
+
 /// A Control Plane served under a certificate `ca` issued, whose first-contact proof is signed by
 /// the attestation of `proves` `attesting` issued: its address, and the fingerprint of the Host
 /// identity it presents.
@@ -302,15 +341,16 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// A workspace in `dir`, and the CA, its anchor file, and the Authority Plane.
+/// A workspace in `dir`, and the CA, its anchor file, and the Platform Plane naming the Authority
+/// Plane.
 struct Lab {
     dir: PathBuf,
     workspace: PathBuf,
     ca: Ca,
     anchor: PathBuf,
-    authority: String,
     /// What the Authority Plane received.
     log: Log,
+    platform: String,
 }
 
 impl Lab {
@@ -321,6 +361,7 @@ impl Lab {
         std::fs::write(&anchor, ca.pem()).expect("the anchor");
         let log = Log::default();
         let authority = authority_plane(&ca, &dir, Arc::clone(&log));
+        let platform = platform_plane(&ca, &dir, &authority);
         let workspace = dir.join("workspace");
         std::fs::create_dir_all(&workspace).expect("created");
         let lab = Self {
@@ -328,8 +369,8 @@ impl Lab {
             workspace,
             ca,
             anchor,
-            authority,
             log,
+            platform,
         };
         let init = lab.run(&["init", "remotes"]);
         assert!(init.status.success(), "{}", stderr(&init));
@@ -340,13 +381,16 @@ impl Lab {
         cli(&self.workspace, &self.anchor, args)
     }
 
-    /// `args`, with the anchor and the Authority Plane the proof is checked under.
+    /// `args`, with the anchor and the Platform Plane that names the Authority Plane the proof is
+    /// checked under.
     fn proving(&self, args: &[&str]) -> Output {
         let mut full = vec![
             "--platform-anchor",
             self.anchor.to_str().unwrap(),
-            "--authority-endpoint",
-            &self.authority,
+            "--platform-endpoint",
+            &self.platform,
+            "--platform",
+            PLATFORM_PLANE,
         ];
         full.extend_from_slice(args);
         self.run(&full)
@@ -482,8 +526,8 @@ fn sec_021_a_proof_outside_the_published_authorities_or_without_the_anchor_is_re
 
     let (url, fingerprint) = control_plane(&lab.ca, &lab.ca, &lab.dir, BILLING);
     let unanchored = lab.run(&[
-        "--authority-endpoint",
-        &lab.authority,
+        "--platform-endpoint",
+        &lab.platform,
         "remote",
         "add",
         "origin",

@@ -290,7 +290,7 @@ tasks:
         --all-targets --all-features {{.ARGS}} -- -D warnings
 
   plane:run:
-    desc: Run one plane locally. PLANE is control or data.
+    desc: Run one plane locally. PLANE is platform, authority, control or data.
     vars:
       PLANE: '{{.PLANE | default .DEFAULT_PLANE}}'
       CONFIG: '{{.CONFIG | default "config.local.yml"}}'
@@ -302,6 +302,12 @@ tasks:
         -p permguard-{{.PLANE}}-plane-server
         --bin permguard-{{.PLANE}}-plane
         -- crates/permguard-{{.PLANE}}-plane/{{.CONFIG}} {{.ARGS}}
+
+  run:platform:
+    desc: Run the platform plane locally, which every other plane reads the partition's planes from.
+    cmds:
+      - task: plane:run
+        vars: { PLANE: platform, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run:authority:
     desc: Run the authority plane locally.
@@ -325,7 +331,7 @@ tasks:
     desc: Run the all-in-one Permguard runtime locally.
     vars:
       CONFIG: '{{.CONFIG | default "config.local.yml"}}'
-      PLANES: '{{.PLANES | default "control,data"}}'
+      PLANES: '{{.PLANES | default "platform,authority,control,data"}}'
       RELEASE: '{{.RELEASE | default ""}}'
       ARGS: '{{.ARGS | default ""}}'
     cmds:

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `permguard authority …` (`req1-iam-community.md` Authority Plane): the Authority Plane's
-//! service accounts by tenant and their access keys, its tokens and its trusted authorities, over
-//! REST or gRPC as `--authority-endpoint`'s scheme says; offline, a new key for `admin` on a
+//! service accounts by tenant and their access keys, its tokens and its trusted authorities, at the
+//! address the Platform Plane publishes for it; offline, a new key for `admin` on a
 //! stopped server's volume. A secret key is written once to a new file only its owner reads, and
 //! never printed.
 
@@ -47,7 +47,7 @@ fn authority(
         }
         None => {}
     }
-    authority_over(globals, &store, tls)
+    authority_over(globals, &store, tls, trace)
 }
 
 /// The Authority Plane over its own connection, presenting `bearer`, a token a file gave.
@@ -61,30 +61,36 @@ fn authority_as(
         token: bearer,
         ..crate::client_token::authority_tls(globals, store, trace)?
     };
-    authority_over(globals, store, tls)
+    authority_over(globals, store, tls, trace)
 }
 
+/// The Authority Plane the Platform Plane names, over `tls`, its server proved as the Platform
+/// Plane's anchor says.
 fn authority_over(
     globals: &Globals,
     store: &crate::settings::Store,
     tls: permguard_client::tls::TlsOptions,
+    trace: &Trace,
 ) -> Result<Box<dyn Authority + Send + Sync>, Failure> {
-    let url = crate::client_token::authority_endpoint(globals, store)?.ok_or_else(|| {
-        Failure::usage(
-            "the Authority Plane is reached at --authority-endpoint or \
-             auth.client.authority_endpoint",
-        )
-    })?;
-    permguard_client::authority::client(&url, &tls, crate::narrator::for_run(globals.verbose))
-        .map_err(Failure::usage)
+    let (record, anchored) = crate::client_token::authority_plane(globals, store, trace)?;
+    let tls = permguard_client::tls::TlsOptions {
+        server_trust: anchored.server_trust,
+        ..tls
+    };
+    permguard_client::authority::client(
+        &record.authority().url,
+        &tls,
+        crate::narrator::for_run(globals.verbose),
+    )
+    .map_err(Failure::usage)
 }
 
 /// Without a credential and without `--token-file`, there is no token in use.
 fn no_client() -> Failure {
     Failure::usage(
         "no credential is configured: a certificate (--tls-cert-file and --tls-key-file), an \
-         SVID (--spiffe-socket) or an access key (--secret-key-file), with \
-         --authority-endpoint or auth.client.authority_endpoint; or --token-file",
+         SVID (--spiffe-socket) or an access key (--secret-key-file), with the Platform Plane \
+         (--platform-endpoint or auth.client.platform_endpoint); or --token-file",
     )
 }
 
@@ -569,20 +575,13 @@ fn token(
 ) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let resource = destination(resource)?;
-    let url = crate::client_token::authority_endpoint(globals, &store)?
-        .ok_or_else(|| Failure::usage("the Authority Plane is reached at --authority-endpoint"))?;
     let reserved;
     let answer = match crate::client_token::configured(globals, &store, trace)? {
         // An access key asks with the scope given here, as before.
         Some(crate::client_token::Configured::AccessKey { access_key, secret }) => {
             let tls = crate::client_token::authority_tls(globals, &store, trace)?;
             reserved = Reserved::claim(&rooted_file(globals, out))?;
-            let authority = permguard_client::authority::client(
-                &url,
-                &tls,
-                crate::narrator::for_run(globals.verbose),
-            )
-            .map_err(Failure::usage)?;
+            let authority = authority_over(globals, &store, tls, trace)?;
             let answer = authority
                 .issue_token(&TokenAsk {
                     client_id: access_key,

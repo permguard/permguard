@@ -151,6 +151,8 @@ fn instance_feeding(
         policy: Arc::new(permguard_core::extension::TenantBound),
         admission: Arc::new(permguard_core::extension::AdmitAll),
         platform: None,
+        successions: None,
+        restored: None,
         max_clock_skew: 30,
         dual_control: false,
         max_staleness: 300,

@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::Result;
 use permguard_core::identifier::Identifier;
 use permguard_core::planes::discovery::{PlaneId, plane_http_base};
-use permguard_core::planes::settings::{SETTING_AUTHORITY_GRPC_ADDR, SETTING_AUTHORITY_URL};
+use permguard_core::planes::settings::SETTING_AUTHORITY_GRPC_ADDR;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{
     AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, AuthoritiesV1, Declaration, StatusListTokenV1,
@@ -71,15 +71,11 @@ impl Composition {
     }
 }
 
-/// The issuer the Authority Plane signs as: `authority.url`, or where its HTTP listener is
-/// advertised.
+/// The issuer the Authority Plane signs as: where its HTTP listener is reached, its `public_url`,
+/// the `url` the Platform Plane publishes for it (`req1-iam-community.md` Every caller has an
+/// identifier: `iss` stays the Authority Plane's issuer URL).
 pub fn issuer_of(config: &permguard_core::Config) -> Option<String> {
-    config
-        .setting(SETTING_AUTHORITY_URL)
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        .map(str::to_owned)
-        .or_else(|| plane_http_base(config, PlaneId::AUTHORITY))
+    plane_http_base(config, PlaneId::AUTHORITY)
         .map(|url| permguard_host::authz::authority::normalized(&url))
 }
 
@@ -107,6 +103,8 @@ pub struct AuthorityStores {
     /// The plans of the changes under `operations.dual_control`.
     pub plans: Arc<dyn Table<crate::authority::HeldPlan>>,
     pub revocations: Arc<dyn Table<crate::revocations::Revoked>>,
+    /// The partition's Audit and Inventory Planes as this Authority Plane recorded them.
+    pub successions: Arc<dyn Table<crate::successions::Held>>,
     /// The database the three are kept in: what a start completes of the tokens reads the
     /// accounts and writes the tokens in one of its units, so an instance that changes them
     /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
@@ -140,7 +138,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     let Some(issuer) = issuer_of(config) else {
         fail(
             "it has no issuer",
-            &"set authority.url, or give the Authority Plane an HTTP listener",
+            &"give the Authority Plane an HTTP listener (authorityPlane.public.http)",
         );
         return None;
     };
@@ -206,6 +204,11 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         .ok()
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
+    let succession_mutations = registration
+        .mutations(crate::successions::DOMAIN)
+        .ok()
+        .flatten()
+        .map(|handle| handle.in_subsystem(crate::PLANE));
     type Stores = (
         Arc<dyn accounts::AccountStore>,
         Arc<dyn tokens::TokenStore>,
@@ -216,93 +219,110 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         Arc<dyn Table<crate::authority::Published>>,
         Arc<dyn Table<crate::authority::HeldPlan>>,
         Arc<dyn Table<crate::revocations::Revoked>>,
+        Arc<dyn Table<crate::successions::Held>>,
     );
-    let (accounts, registry, rights_table, trusted, moves, security, published, plans, revocations): Stores =
-        match &shared {
-            Some(stores) => (
-                Arc::clone(&stores.accounts),
-                Arc::clone(&stores.tokens),
-                Arc::clone(&stores.rights),
-                Arc::clone(&stores.authorities),
-                Arc::clone(&stores.moves),
-                crate::security::Counter::Table(Arc::clone(&stores.security)),
-                Arc::clone(&stores.published),
-                Arc::clone(&stores.plans),
-                Arc::clone(&stores.revocations),
-            ),
-            None => {
-                let opened = (|| {
-                    let accounts = accounts::files::FileAccounts::open(&dir, options)
-                        .map_err(|error| format!("its accounts do not open: {error}"))?
+    let (
+        accounts,
+        registry,
+        rights_table,
+        trusted,
+        moves,
+        security,
+        published,
+        plans,
+        revocations,
+        successions,
+    ): Stores = match &shared {
+        Some(stores) => (
+            Arc::clone(&stores.accounts),
+            Arc::clone(&stores.tokens),
+            Arc::clone(&stores.rights),
+            Arc::clone(&stores.authorities),
+            Arc::clone(&stores.moves),
+            crate::security::Counter::Table(Arc::clone(&stores.security)),
+            Arc::clone(&stores.published),
+            Arc::clone(&stores.plans),
+            Arc::clone(&stores.revocations),
+            Arc::clone(&stores.successions),
+        ),
+        None => {
+            let opened = (|| {
+                let accounts = accounts::files::FileAccounts::open(&dir, options)
+                    .map_err(|error| format!("its accounts do not open: {error}"))?
+                    .0;
+                let registry = tokens::files::FileTokens::open(&dir, options)
+                    .map_err(|error| format!("its tokens do not open: {error}"))?
+                    .0;
+                let rights =
+                    state::files::FileTable::<Entry>::open(&dir, rights::DIRECTORY, options)
+                        .map_err(|error| format!("its rights do not open: {error}"))?
                         .0;
-                    let registry = tokens::files::FileTokens::open(&dir, options)
-                        .map_err(|error| format!("its tokens do not open: {error}"))?
+                let trusted =
+                    state::files::FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, options)
+                        .map_err(|error| format!("its authorities do not open: {error}"))?
                         .0;
-                    let rights =
-                        state::files::FileTable::<Entry>::open(&dir, rights::DIRECTORY, options)
-                            .map_err(|error| format!("its rights do not open: {error}"))?
-                            .0;
-                    let trusted = state::files::FileTable::<Trusted>::open(
-                        &dir,
-                        authorities::DIRECTORY,
-                        options,
-                    )
-                    .map_err(|error| format!("its authorities do not open: {error}"))?
-                    .0;
-                    let moves = state::files::FileTable::<crate::rights::Move>::open(
-                        &dir,
-                        rights::MOVES_DIRECTORY,
-                        options,
-                    )
-                    .map_err(|error| format!("its moves do not open: {error}"))?
-                    .0;
-                    // The space's `security_seq` is the Host's row on a volume.
-                    let security = registration
-                        .security_seq()
-                        .map(crate::security::Counter::Space)
-                        .ok_or("its space keeps no security_seq")?;
-                    let published = state::files::FileTable::<crate::authority::Published>::open(
-                        &dir,
-                        crate::authority::PUBLISHED_DIRECTORY,
-                        options,
-                    )
-                    .map_err(|error| format!("its published authorities do not open: {error}"))?
-                    .0;
-                    let plans = state::files::FileTable::<crate::authority::HeldPlan>::open(
-                        &dir,
-                        crate::authority::PLANS_DIRECTORY,
-                        options,
-                    )
-                    .map_err(|error| format!("its plans do not open: {error}"))?
-                    .0;
-                    let revocations = state::files::FileTable::<crate::revocations::Revoked>::open(
-                        &dir,
-                        crate::revocations::DIRECTORY,
-                        options,
-                    )
-                    .map_err(|error| format!("its revocations do not open: {error}"))?
-                    .0;
-                    Ok::<Stores, String>((
-                        accounts as _,
-                        registry as _,
-                        rights as _,
-                        trusted as _,
-                        moves as _,
-                        security,
-                        published as _,
-                        plans as _,
-                        revocations as _,
-                    ))
-                })();
-                match opened {
-                    Ok(opened) => opened,
-                    Err(error) => {
-                        fail("its state does not open", &error);
-                        return None;
-                    }
+                let moves = state::files::FileTable::<crate::rights::Move>::open(
+                    &dir,
+                    rights::MOVES_DIRECTORY,
+                    options,
+                )
+                .map_err(|error| format!("its moves do not open: {error}"))?
+                .0;
+                // The space's `security_seq` is the Host's row on a volume.
+                let security = registration
+                    .security_seq()
+                    .map(crate::security::Counter::Space)
+                    .ok_or("its space keeps no security_seq")?;
+                let published = state::files::FileTable::<crate::authority::Published>::open(
+                    &dir,
+                    crate::authority::PUBLISHED_DIRECTORY,
+                    options,
+                )
+                .map_err(|error| format!("its published authorities do not open: {error}"))?
+                .0;
+                let plans = state::files::FileTable::<crate::authority::HeldPlan>::open(
+                    &dir,
+                    crate::authority::PLANS_DIRECTORY,
+                    options,
+                )
+                .map_err(|error| format!("its plans do not open: {error}"))?
+                .0;
+                let revocations = state::files::FileTable::<crate::revocations::Revoked>::open(
+                    &dir,
+                    crate::revocations::DIRECTORY,
+                    options,
+                )
+                .map_err(|error| format!("its revocations do not open: {error}"))?
+                .0;
+                let successions = state::files::FileTable::<crate::successions::Held>::open(
+                    &dir,
+                    crate::successions::DIRECTORY,
+                    options,
+                )
+                .map_err(|error| format!("its successions do not open: {error}"))?
+                .0;
+                Ok::<Stores, String>((
+                    accounts as _,
+                    registry as _,
+                    rights as _,
+                    trusted as _,
+                    moves as _,
+                    security,
+                    published as _,
+                    plans as _,
+                    revocations as _,
+                    successions as _,
+                ))
+            })();
+            match opened {
+                Ok(opened) => opened,
+                Err(error) => {
+                    fail("its state does not open", &error);
+                    return None;
                 }
             }
-        };
+        }
+    };
     // A change a crash left open is committed or failed before anything reads the state.
     if let Some(handle) = &accounts_mutations
         && let Err(error) = handle.recover(&accounts::Recovering(&*accounts))
@@ -362,6 +382,15 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         })
     {
         fail("the revocations a crash left open do not resolve", &error);
+        return None;
+    }
+    if let Some(handle) = &succession_mutations
+        && let Err(error) = handle.recover(&state::Recovering {
+            domain: crate::successions::DOMAIN,
+            table: &*successions,
+        })
+    {
+        fail("the successions a crash left open do not resolve", &error);
         return None;
     }
     let time = Arc::new(permguard_host::time::TimeGuard::system(
@@ -441,7 +470,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         );
     };
     // The operations of Planes' own a scope may name: those the Planes beside it declared, and
-    // those `authority.operations` lists for Planes elsewhere (HX-6).
+    // those `authorityPlane.operations` lists for Planes elsewhere (HX-6).
     let mut plane_operations: std::collections::BTreeSet<String> = context
         .extension::<permguard_core::authz::operations::Known>()
         .map(|known| {
@@ -455,7 +484,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     match permguard_core::planes::settings::authority_operations(config) {
         Ok(listed) => plane_operations.extend(listed),
         Err(error) => {
-            fail("authority.operations does not read", &error);
+            fail("authorityPlane.operations does not read", &error);
             return None;
         }
     }
@@ -542,7 +571,12 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         directory: Arc::new(permguard_core::extension::FixedTenants),
         policy: Arc::new(permguard_core::extension::TenantBound),
         admission: Arc::new(permguard_core::extension::AdmitAll),
-        platform: None,
+        // The platform record its Host holds, and the restore its volume records.
+        platform: context.extension::<permguard_host::platform::HeldPlatform>(),
+        successions: Some(successions),
+        restored: context
+            .extension::<permguard_host::restore::Restored>()
+            .map(|restored| restored.0),
         max_staleness: config.revocation_max_staleness().as_secs(),
         max_clock_skew: config.time_max_clock_skew().as_secs(),
         dual_control: config
@@ -561,6 +595,26 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     authority.feed_trust();
     // Its token listener asks a client certificate of the authorities it holds from the start.
     authority.follow_authorities();
+    // Each platform record its Host holds, recorded as the succession it declares (Changing the
+    // Audit Plane, step 4): at once from the record held, then at every document read.
+    if let Some(platform) = context.extension::<permguard_host::platform::HeldPlatform>() {
+        let following = Arc::downgrade(&authority);
+        let reading = Arc::downgrade(&platform);
+        platform.follow(Box::new(move |record| {
+            let (Some(authority), Some(platform)) = (following.upgrade(), reading.upgrade()) else {
+                return;
+            };
+            if let Err(error) = authority.follow_platform(record, platform.fetched()) {
+                tracing::warn!(
+                    event.name = "authority.platform_unrecorded",
+                    component = crate::COMPONENT,
+                    error = ?error,
+                    "what the platform record declares is not recorded: no token toward a new \
+                     Audit or Inventory Plane until it is"
+                );
+            }
+        }));
+    }
     // What the start changed of the tokens is in the trail, beside the log line.
     if let (Some(completed), Some(audit)) = (completed, audit.clone()) {
         tokio::spawn(async move {
@@ -695,16 +749,13 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
         .mutates(rights::DOMAIN)
         .mutates(crate::authority::PLANS_DOMAIN)
         .mutates(crate::revocations::DOMAIN)
+        .mutates(crate::successions::DOMAIN)
         .feeds_token_trust()
 }
 
 /// Whether the Authority Plane, though selected, has nothing to serve under `config`.
 pub fn dormant(config: &permguard_core::Config) -> bool {
-    // An Authority Plane trusted elsewhere (HX-4): this one serves and signs nothing, whatever
-    // its listeners say. A value that is not a boolean is refused by the start itself.
-    let elsewhere = permguard_core::planes::settings::authority_external(config).unwrap_or(false);
-
-    elsewhere || !listening(config)
+    !listening(config)
 }
 
 /// What the Authority Plane requires of a configuration before the process starts: an issuer, its
@@ -717,8 +768,8 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
 
     if issuer_of(config).is_none() {
         anyhow::bail!(
-            "the Authority Plane has no issuer: set authority.url, or give it an HTTP listener \
-             (authorityPlane.public.http)"
+            "the Authority Plane has no issuer: give it an HTTP listener \
+             (authorityPlane.public.http), reached at the `url` the Platform Plane publishes"
         );
     }
     // Who it is, from its attestation: provisioning writes it after this check in development.
@@ -881,23 +932,18 @@ impl PlaneTask for ListsService {
     }
 }
 
-/// When the Authority Plane of this process serves, and when it leaves the issuing to another
-/// (HX-4).
+/// When the Authority Plane of this process serves.
 #[cfg(test)]
 mod dormancy_tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_core::planes::settings::{
-        AUTHORITY_SETTINGS, PlaneSettingKeys, SETTING_AUTHORITY_EXTERNAL,
-        SETTING_AUTHORITY_HTTP_ADDR, SETTING_AUTHORITY_URL,
-    };
+    use permguard_core::planes::settings::{PlaneSettingKeys, SETTING_AUTHORITY_HTTP_ADDR};
     use permguard_core::{BuildSettings, Config};
 
     use super::dormant;
 
     pub(super) fn config_with(pairs: &[(&str, &str)]) -> Config {
-        let mut declared: Vec<&str> = AUTHORITY_SETTINGS.to_vec();
-        declared.extend(PlaneSettingKeys::AUTHORITY.settings());
+        let declared = PlaneSettingKeys::AUTHORITY.settings();
         Config::from_layers(
             BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
             declared,
@@ -923,22 +969,6 @@ mod dormancy_tests {
     #[test]
     fn an_authority_plane_with_no_listener_is_dormant() {
         assert!(dormant(&config_with(&[])));
-    }
-
-    #[test]
-    fn an_authority_plane_trusted_elsewhere_is_dormant_whatever_its_listeners() {
-        let elsewhere = config_with(&[
-            (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
-            (SETTING_AUTHORITY_URL, "https://sts.example"),
-            (SETTING_AUTHORITY_EXTERNAL, "true"),
-        ]);
-        assert!(dormant(&elsewhere));
-
-        let here = config_with(&[
-            (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
-            (SETTING_AUTHORITY_EXTERNAL, "false"),
-        ]);
-        assert!(!dormant(&here));
     }
 }
 

@@ -425,7 +425,7 @@ impl Authority {
             own: &self.own,
             directory: &*self.directory,
             policy: &*self.policy,
-            platform: self.platform.as_ref(),
+            platform: self.platform_record(),
             profile: self.profile,
             authorities,
             account,

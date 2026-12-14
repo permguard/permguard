@@ -228,20 +228,28 @@ pub const SETTINGS: &[Setting] = &[
         write: |file, value| file.auth.client.spiffe.id = value,
     },
     Setting {
+        key: "auth.client.platform",
+        description: "The Platform Plane's identifier: what proves itself at its address, which is resolved from it when no endpoint is given",
+        env: "PERMGUARD_PLATFORM",
+        default: "",
+        read: |file| file.auth.client.platform.as_deref(),
+        write: |file, value| file.auth.client.platform = value,
+    },
+    Setting {
+        key: "auth.client.platform_endpoint",
+        description: "Where the Platform Plane is reached (https://), which names the Authority Plane tokens are asked of",
+        env: "PERMGUARD_PLATFORM_ENDPOINT",
+        default: "",
+        read: |file| file.auth.client.platform_endpoint.as_deref(),
+        write: |file, value| file.auth.client.platform_endpoint = value,
+    },
+    Setting {
         key: "auth.client.platform_anchor",
-        description: "The certificate of the authority that attests the Authority Plane: the root a workspace remote's proof is checked from (PEM)",
+        description: "The certificate of the authority that attests the Platform Plane and the Authority Plane: both are proved under it, and a workspace remote's proof is checked from it (PEM)",
         env: "PERMGUARD_PLATFORM_ANCHOR",
         default: "",
         read: |file| file.auth.client.platform_anchor.as_deref(),
         write: |file, value| file.auth.client.platform_anchor = value,
-    },
-    Setting {
-        key: "auth.client.authority_endpoint",
-        description: "Where the Authority Plane is reached: https:// or grpcs://",
-        env: "PERMGUARD_AUTHORITY_ENDPOINT",
-        default: "",
-        read: |file| file.auth.client.authority_endpoint.as_deref(),
-        write: |file, value| file.auth.client.authority_endpoint = value,
     },
     Setting {
         key: "auth.client.tls_ca_file",
@@ -424,7 +432,9 @@ struct ClientSection {
     #[serde(skip_serializing_if = "Option::is_none")]
     secret_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    authority_endpoint: Option<String>,
+    platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform_endpoint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls_ca_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -459,7 +469,8 @@ impl ClientSection {
             && self.platform_anchor.is_none()
             && self.access_key.is_none()
             && self.secret_file.is_none()
-            && self.authority_endpoint.is_none()
+            && self.platform.is_none()
+            && self.platform_endpoint.is_none()
             && self.tls_ca_file.is_none()
             && self.tls_server_name.is_none()
             && self.scope.is_none()

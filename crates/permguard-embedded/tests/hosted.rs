@@ -46,15 +46,28 @@ fn fixture() -> (PathBuf, PathBuf) {
              authz:\n    public:\n      - operations: [decision.evaluate]\n        selector: \
              \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
              attestation:\n  cert: {}\n  key: {}\n\
+             platform:\n  url: https://localhost:1\n  \
+             identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n\
              dataPlane:\n  attestation:\n    cert: {}\n    key: {}\n",
             volume.to_str().expect("a UTF-8 path"),
             dir.join("host.pem").to_str().expect("a UTF-8 path"),
             dir.join("host.key").to_str().expect("a UTF-8 path"),
+            dir.join("anchor.pem").to_str().expect("a UTF-8 path"),
             dir.join("data-plane.pem").to_str().expect("a UTF-8 path"),
             dir.join("data-plane.key").to_str().expect("a UTF-8 path"),
         ),
     )
     .expect("the configuration file");
+    // The Platform Plane names the partition's Planes: its document read before, kept on the
+    // volume, which the Host works on while the Platform Plane does not answer.
+    std::fs::write(
+        dir.join("anchor.pem"),
+        permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+    )
+    .expect("the anchor");
+    permguard_host::platform::testing::record("https://localhost:8443")
+        .and_then(|record| permguard_host::platform::testing::keep(&volume, &record))
+        .expect("the platform record");
     // Every space starts with its attestation: the Data Plane's here, the Host's once its
     // identity is open.
     permguard_host::attestation::testing::write_attestation(
@@ -75,8 +88,9 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
     )
     .build()
     .expect("the build's languages are registered once");
-    // The Host's attestation, written once its identity is open.
-    let embedded = embedded.compose(|composition| {
+    // The Host's attestation, written once its identity is open, and the client it reads its
+    // Platform Plane with.
+    let embedded = embedded.with_authority_refresh().compose(|composition| {
         composition.with_host_attestation_provisioner(|config, host_id| {
             permguard_host::attestation::testing::provision_host(config, host_id)
                 .map_err(anyhow::Error::msg)

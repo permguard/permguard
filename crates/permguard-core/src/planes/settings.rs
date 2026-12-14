@@ -143,51 +143,13 @@ pub const AUTHORITY_ATTESTATION: AttestationKeys = AttestationKeys {
 /// ever fetched.
 pub const SETTING_AUTHORITY_EGRESS_ALLOW: &str = "PERMGUARD_AUTHORITY_EGRESS_ALLOW";
 
-/// Where a Host reaches the Authority Plane whose tokens it verifies (`2-security/8` Where it
-/// runs): its public URL, which every token names as `iss`. Set on the Authority Plane's Server
-/// too, it is the issuer it signs as.
-pub const SETTING_AUTHORITY_URL: &str = "PERMGUARD_AUTHORITY_URL";
-/// Where a Host fetches the Authority Plane's keys and lists, when not at `authority.url`:
-/// `https://` for its REST routes, `grpcs://` for its `TokenService` over gRPC (owner decision of
-/// 2026-11-15). The issuer stays `authority.url`: a name, whichever transport serves it.
-pub const SETTING_AUTHORITY_ENDPOINT: &str = "PERMGUARD_AUTHORITY_ENDPOINT";
-/// The audience every token names: one value per cluster, `permguard` unless stated.
-pub const SETTING_AUTHORITY_AUDIENCE: &str = "PERMGUARD_AUTHORITY_AUDIENCE";
-/// The authority the Authority Plane's certificate is checked against, beside the system's.
-pub const SETTING_AUTHORITY_TLS_CA: &str = "PERMGUARD_AUTHORITY_TLS_CA";
-/// Whether the Authority Plane this Server trusts runs elsewhere, at `authority.url`, even when
-/// this binary registers one (HX-4): its own stays dormant, and the key set and status lists are
-/// fetched from there. `false` unless stated.
-pub const SETTING_AUTHORITY_EXTERNAL: &str = "PERMGUARD_AUTHORITY_EXTERNAL";
-/// The operations of Planes that run in other processes, which the Authority Plane of this one
-/// lets an account's scopes name beside its own Planes' (HX-6): comma-separated, each
-/// `<plane>.<verb>`. Read by the Authority Plane alone.
+/// The operations of Planes that run in other processes, which the Authority Plane's metadata
+/// lists beside its own Planes' (HX-6): comma-separated, each `<plane>.<verb>`, from
+/// `authorityPlane.operations`. Read by the Authority Plane alone.
 pub const SETTING_AUTHORITY_OPERATIONS: &str = "PERMGUARD_AUTHORITY_OPERATIONS";
 
-/// Every setting of the `authority` section: read by every Server, whatever Planes it runs.
-pub const AUTHORITY_SETTINGS: [&str; 6] = [
-    SETTING_AUTHORITY_URL,
-    SETTING_AUTHORITY_ENDPOINT,
-    SETTING_AUTHORITY_AUDIENCE,
-    SETTING_AUTHORITY_TLS_CA,
-    SETTING_AUTHORITY_EXTERNAL,
-    SETTING_AUTHORITY_OPERATIONS,
-];
-
-/// Whether `authority.external` says the Authority Plane runs elsewhere; a value that is not a
-/// boolean is refused.
-pub fn authority_external(config: &Config) -> Result<bool> {
-    config
-        .setting(SETTING_AUTHORITY_EXTERNAL)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map_or(Ok(false), |value| {
-            parse_bool(value).with_context(|| format!("reading {SETTING_AUTHORITY_EXTERNAL}"))
-        })
-}
-
-/// The operations `authority.operations` lists, each an operation of a Plane's own; one that is
-/// not is refused by name.
+/// The operations `authorityPlane.operations` lists, each an operation of a Plane's own; one that
+/// is not is refused by name.
 pub fn authority_operations(config: &Config) -> Result<Vec<String>> {
     let Some(listed) = config.setting(SETTING_AUTHORITY_OPERATIONS) else {
         return Ok(Vec::new());
@@ -397,6 +359,10 @@ impl PlaneSettingKeys {
         attestation: AUTHORITY_ATTESTATION,
     };
 
+    /// The Platform Plane's (target): one HTTP listener, served with its attestation, and no
+    /// gRPC; its section is read whole by [`platform_plane_settings`].
+    pub const PLATFORM: Self = crate::plane_setting_keys!("platform", "PERMGUARD_PLATFORM_PLANE");
+
     pub const fn addresses(self) -> PlaneAddresses {
         PlaneAddresses::settings(self.http, self.grpc)
     }
@@ -408,9 +374,10 @@ impl PlaneSettingKeys {
             settings.extend([enabled, directory]);
         }
         settings.extend(self.attestation.settings());
-        // The trust fetcher is the Authority Plane's alone.
+        // The trust fetcher, and the operations its metadata lists, are the Authority Plane's
+        // alone.
         if self.id == "authority" {
-            settings.push(SETTING_AUTHORITY_EGRESS_ALLOW);
+            settings.extend([SETTING_AUTHORITY_EGRESS_ALLOW, SETTING_AUTHORITY_OPERATIONS]);
         }
         // Where each transport is reached: the documents' links, and the registry's
         // `grpc_endpoint`.
@@ -495,8 +462,70 @@ pub const fn addresses_for_plane(id: &str) -> Option<PlaneAddresses> {
         b"control" => Some(PlaneSettingKeys::CONTROL.addresses()),
         b"data" => Some(PlaneSettingKeys::DATA.addresses()),
         b"authority" => Some(PlaneSettingKeys::AUTHORITY.addresses()),
+        b"platform" => Some(PlaneSettingKeys::PLATFORM.addresses()),
         _ => None,
     }
+}
+
+/// The `platformPlane` section, read whole and checked ([`PlatformPlaneConfig::parse`]): the
+/// settings of its one public listener, HTTP only, served over TLS with its own attestation, which
+/// proves who it is to every Host under `platform.anchor` (`req1-iam-community.md` Platform Plane,
+/// Public, and proved). What it publishes is no setting: the Plane reads the section itself.
+///
+/// [`PlatformPlaneConfig::parse`]: crate::platform::PlatformPlaneConfig::parse
+pub fn platform_plane_settings(value: &Value) -> Result<Vec<(String, String)>> {
+    use crate::attestation::Attestation;
+
+    let platform = crate::platform::PlatformPlaneConfig::parse(value)?;
+    let keys = PlaneSettingKeys::PLATFORM;
+    let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    // The listener serves the attestation: the one stated, or the development one `autogenerate`
+    // writes, below the volume as every TLS path, when none is (the start refuses it otherwise).
+    let (cert, key, chain) = match platform.attestation() {
+        Some(Attestation::Files { cert, key, chain }) => {
+            let Some(key) = key.file() else {
+                anyhow::bail!(
+                    "platformPlane.attestation.key names a key the Host's custody holds: the \
+                     Platform Plane's listener serves its attestation with a key file"
+                );
+            };
+            (path(cert), path(key), chain.as_deref().map(path))
+        }
+        Some(Attestation::Spiffe { .. }) => anyhow::bail!(
+            "platformPlane.attestation is an SVID: the Platform Plane's listener serves its \
+             attestation, so it is a certificate and its key (platformPlane.attestation.cert and \
+             .key)"
+        ),
+        None => (
+            "tls/platform-plane.pem".to_owned(),
+            "tls/platform-plane.key".to_owned(),
+            None,
+        ),
+    };
+    let mut settings = vec![
+        (keys.http.enabled, "true".to_owned()),
+        (keys.http.addr, platform.addr().to_owned()),
+        (keys.http.tls.enabled, "true".to_owned()),
+        (keys.http.tls.cert, cert.clone()),
+        (keys.http.tls.key, key.clone()),
+        (keys.grpc.enabled, "false".to_owned()),
+    ];
+    if platform.attestation().is_some() {
+        settings.extend([(keys.attestation.cert, cert), (keys.attestation.key, key)]);
+    }
+    if let Some(chain) = chain {
+        settings.push((keys.attestation.chain, chain));
+    }
+    if let Some(public_url) = platform.stated_public_url() {
+        settings.push((
+            keys.http.public_url.unwrap_or_default(),
+            public_url.to_owned(),
+        ));
+    }
+    Ok(settings
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect())
 }
 
 pub fn runtime_settings(value: &Value) -> Result<Vec<(String, String)>> {
@@ -518,52 +547,6 @@ pub fn runtime_settings(value: &Value) -> Result<Vec<(String, String)>> {
     }
 
     Ok(settings)
-}
-
-/// The `authority` section: where this Server reaches the Authority Plane, and the audience.
-pub fn authority_settings(value: &Value) -> Result<Vec<(String, String)>> {
-    #[derive(Debug, Default, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct AuthoritySection {
-        #[serde(default)]
-        url: Option<String>,
-        #[serde(default)]
-        endpoint: Option<String>,
-        #[serde(default)]
-        audience: Option<String>,
-        #[serde(default)]
-        tls: AuthorityTls,
-        #[serde(default)]
-        external: Option<bool>,
-        #[serde(default)]
-        operations: Option<Vec<String>>,
-    }
-    #[derive(Debug, Default, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct AuthorityTls {
-        #[serde(default)]
-        ca: Option<String>,
-    }
-
-    let section: AuthoritySection =
-        serde_norway::from_value(value.clone()).context("parsing the authority section")?;
-    Ok([
-        (SETTING_AUTHORITY_URL, section.url),
-        (SETTING_AUTHORITY_ENDPOINT, section.endpoint),
-        (SETTING_AUTHORITY_AUDIENCE, section.audience),
-        (SETTING_AUTHORITY_TLS_CA, section.tls.ca),
-        (
-            SETTING_AUTHORITY_EXTERNAL,
-            section.external.map(|external| external.to_string()),
-        ),
-        (
-            SETTING_AUTHORITY_OPERATIONS,
-            section.operations.map(|operations| operations.join(",")),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value)))
-    .collect())
 }
 
 pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(String, String)>> {
@@ -693,6 +676,20 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
             egress_networks(&joined).context("authorityPlane.egress.allow")?;
             settings.push((SETTING_AUTHORITY_EGRESS_ALLOW.to_owned(), joined));
         }
+    }
+
+    if let Some(operations) = &section.operations {
+        if keys.id != "authority" {
+            anyhow::bail!(
+                "`operations` belongs to the Authority Plane: it names the operations of Planes \
+                 in other processes its metadata lists, and the `{}` plane issues no token",
+                keys.id
+            );
+        }
+        settings.push((
+            SETTING_AUTHORITY_OPERATIONS.to_owned(),
+            operations.join(","),
+        ));
     }
 
     if let Some(signing) = section.keys {
@@ -1143,6 +1140,9 @@ pub struct PlaneSectionConfig {
     /// What the Authority Plane's trust fetcher may reach beyond the public network (target).
     #[serde(default)]
     egress: Option<EgressSection>,
+    /// The operations of Planes in other processes the Authority Plane's metadata lists (HX-6).
+    #[serde(default)]
+    operations: Option<Vec<String>>,
     /// Retired before it was written: rights are runtime state, read only so a file that names
     /// them is refused saying where they live.
     #[serde(default)]
@@ -1374,39 +1374,30 @@ mod tests {
         serde_norway::from_str(text).expect("the YAML parses")
     }
 
-    /// HX-4: `authority.external` travels as a setting, `false` unless stated.
+    /// HX-6: `authorityPlane.operations` travels as one setting, and names Planes' own operations
+    /// alone; another Plane's section refuses it.
     #[test]
-    fn the_authority_section_says_whether_the_authority_plane_runs_elsewhere() {
-        let settings = authority_settings(&value("url: https://sts.example\nexternal: true\n"))
-            .expect("the section reads");
-        assert!(settings.contains(&(SETTING_AUTHORITY_EXTERNAL.to_owned(), "true".to_owned())));
-
-        let settings =
-            authority_settings(&value("url: https://sts.example\n")).expect("the section reads");
-        assert!(
-            settings
-                .iter()
-                .all(|(key, _)| key != SETTING_AUTHORITY_EXTERNAL)
-        );
-
-        assert!(authority_settings(&value("external: perhaps\n")).is_err());
-    }
-
-    /// HX-6: `authority.operations` travels as one setting, and names Planes' own operations
-    /// alone.
-    #[test]
-    fn the_authority_section_lists_the_operations_of_planes_elsewhere() {
-        let settings =
-            authority_settings(&value("operations: [reme.rules.write, reme.events.read]\n"))
-                .expect("the section reads");
+    fn the_authority_plane_lists_the_operations_of_planes_elsewhere() {
+        let settings = plane_settings(
+            &value("operations: [reme.rules.write, reme.events.read]\n"),
+            PlaneSettingKeys::AUTHORITY,
+        )
+        .expect("the section reads");
         assert!(settings.contains(&(
             SETTING_AUTHORITY_OPERATIONS.to_owned(),
             "reme.rules.write,reme.events.read".to_owned()
         )));
+        assert!(
+            plane_settings(
+                &value("operations: [reme.rules.write]\n"),
+                PlaneSettingKeys::CONTROL
+            )
+            .is_err()
+        );
         let config = |listed: &str| {
             crate::Config::from_layers(
                 crate::config::BuildSettings::new("0.0.0-test", "2022", "Nitro Agility S.r.l."),
-                AUTHORITY_SETTINGS,
+                [SETTING_AUTHORITY_OPERATIONS],
                 crate::config::Layers::new()
                     .with_file([(SETTING_AUTHORITY_OPERATIONS.to_owned(), listed.to_owned())]),
             )

@@ -1,0 +1,23 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-platform-plane"
+description = "The Permguard platform plane: the document that names a partition's Authority, Audit and Inventory Plane, from its configuration."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag.
+publish = false
+
+[dependencies]
+permguard-core.workspace = true
+# The Platform Plane's space and its attestation, and the document a Host reads (`platform`).
+permguard-host.workspace = true
+
+[dev-dependencies]
+permguard-host = { workspace = true, features = ["test-support"] }
+serde_norway.workspace = true

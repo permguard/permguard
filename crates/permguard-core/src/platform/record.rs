@@ -8,8 +8,13 @@
 //! A record is checked as a Host checks the document at start: its version, the Planes it names of
 //! the Platform Plane's org and partition, each of its kind, with no name but an Audit or Inventory
 //! Plane's successor's, and each `history` of the same kind as the Plane it came before, none of
-//! them the active one, none twice. Reading it, keeping it and following a succession are the
-//! Host's.
+//! them the active one, none twice. The same check reads the Platform Plane's own configuration
+//! ([`check_succession`]), so the document it publishes and the record a Host holds are judged
+//! alike.
+//!
+//! Which record a Host follows from the one it holds is [`PlatformRecord::follow`] (Platform
+//! Plane, Refresh): a new address of the same Plane at once, a new Audit or Inventory Plane only as
+//! the succession its `history` declares, a new Authority Plane never.
 
 use std::fmt;
 
@@ -103,6 +108,111 @@ impl fmt::Display for PlatformError {
 
 impl std::error::Error for PlatformError {}
 
+/// Why the identifiers of one succession, the active Plane then its `history` newest first, are not
+/// a succession: the partition's first Audit or Inventory Plane takes no name, every one after it a
+/// name of its own, and none comes twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Misnamed {
+    /// `history[at]` names a Plane named before it, the active one included.
+    Again { at: usize },
+    /// The active Plane takes a name, and no Plane came before it.
+    NamedFirst,
+    /// The active Plane takes no name, and Planes came before it.
+    UnnamedSuccessor,
+    /// The last entry of `history`, the partition's first Plane, takes a name.
+    NamedLast,
+    /// `history[at]`, before the last, takes no name.
+    UnnamedBetween { at: usize },
+}
+
+/// The one check of a succession's names, for the configuration and the record alike.
+pub(crate) fn check_succession(
+    active: &Identifier,
+    history: &[&Identifier],
+) -> Result<(), Misnamed> {
+    let mut seen = vec![active];
+    for (at, former) in history.iter().enumerate() {
+        if seen.contains(former) {
+            return Err(Misnamed::Again { at });
+        }
+        seen.push(former);
+    }
+    let Some((first, successors)) = history.split_last() else {
+        return match active.name() {
+            Some(_) => Err(Misnamed::NamedFirst),
+            None => Ok(()),
+        };
+    };
+    if active.name().is_none() {
+        return Err(Misnamed::UnnamedSuccessor);
+    }
+    if first.name().is_some() {
+        return Err(Misnamed::NamedLast);
+    }
+    match successors.iter().position(|former| former.name().is_none()) {
+        Some(at) => Err(Misnamed::UnnamedBetween { at }),
+        None => Ok(()),
+    }
+}
+
+/// What following a record from the one held changes (Platform Plane, Refresh).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Followed {
+    /// The same document: a refresh.
+    Same,
+    /// The same Planes, at new addresses: applied at once.
+    Moved,
+    /// A new Audit or Inventory Plane, as the succession the document declares: the kinds whose
+    /// active Plane changed.
+    Succeeded(Vec<Kind>),
+}
+
+/// Why a record is never followed from the one held: another installation, or a `history` that is
+/// no succession of the held one. The Host keeps the held record and reports `platform_changed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfollowed {
+    /// Another Platform Plane than the one held.
+    Platform { held: String, offered: String },
+    /// Another Authority Plane: another installation, never followed.
+    Authority { held: String, offered: String },
+    /// Another active Audit or Inventory Plane that is no succession of the held one, or the same
+    /// one with another `history`.
+    Succession {
+        kind: Kind,
+        held: String,
+        offered: String,
+    },
+}
+
+impl fmt::Display for Unfollowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Platform { held, offered } => write!(
+                f,
+                "the document is published by `{offered}`, not by `{held}`, the Platform Plane \
+                 this Host follows"
+            ),
+            Self::Authority { held, offered } => write!(
+                f,
+                "the document names the Authority Plane `{offered}`, not `{held}`: a new \
+                 Authority Plane is another installation, never followed"
+            ),
+            Self::Succession {
+                kind,
+                held,
+                offered,
+            } => write!(
+                f,
+                "the document names the {kind} `{offered}` with a history that is no succession \
+                 of `{held}` and the history held: a new one is followed only as the succession \
+                 its history declares, and a history is never changed"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Unfollowed {}
+
 impl PlatformRecord {
     /// The document's format this release reads.
     pub const VERSION: u64 = 1;
@@ -145,19 +255,30 @@ impl PlatformRecord {
             Kind::InventoryPlane,
         )?;
         for (field, plane) in [("audit.history", &audit), ("inventory.history", &inventory)] {
-            let mut seen = vec![&plane.identifier];
-            for before in &plane.history {
-                let refused = || PlatformError::History {
+            if let Some(before) = plane.history.iter().find(|before| {
+                before.identifier.kind() != plane.identifier.kind()
+                    || !of_partition(&before.identifier)
+            }) {
+                return Err(PlatformError::History {
                     field,
                     identifier: before.identifier.to_string(),
+                });
+            }
+            let history: Vec<&Identifier> = plane
+                .history
+                .iter()
+                .map(|before| &before.identifier)
+                .collect();
+            if let Err(misnamed) = check_succession(&plane.identifier, &history) {
+                let identifier = match misnamed {
+                    Misnamed::Again { at } | Misnamed::UnnamedBetween { at } => history[at],
+                    Misnamed::NamedLast => history[history.len() - 1],
+                    Misnamed::NamedFirst | Misnamed::UnnamedSuccessor => &plane.identifier,
                 };
-                if before.identifier.kind() != plane.identifier.kind()
-                    || !of_partition(&before.identifier)
-                    || seen.contains(&&before.identifier)
-                {
-                    return Err(refused());
-                }
-                seen.push(&before.identifier);
+                return Err(PlatformError::History {
+                    field,
+                    identifier: identifier.to_string(),
+                });
             }
         }
         let hex = digest.strip_prefix("sha256:").is_some_and(|hex| {
@@ -202,6 +323,66 @@ impl PlatformRecord {
     /// from a refresh.
     pub fn digest(&self) -> &str {
         &self.digest
+    }
+
+    /// Whether a Host holding this record follows `offered`, and what it changes: the same Planes
+    /// at new addresses at once; a new Audit or Inventory Plane only as a succession `offered`
+    /// declares, its `history` the held active Plane then the held `history`, unchanged, after the
+    /// Planes named since, newest first, however many successions were missed; never another
+    /// Platform Plane, another Authority Plane, or a changed `history` (Platform Plane, Refresh).
+    pub fn follow(&self, offered: &PlatformRecord) -> Result<Followed, Unfollowed> {
+        if offered.platform != self.platform {
+            return Err(Unfollowed::Platform {
+                held: self.platform.to_string(),
+                offered: offered.platform.to_string(),
+            });
+        }
+        if offered.authority.identifier != self.authority.identifier {
+            return Err(Unfollowed::Authority {
+                held: self.authority.identifier.to_string(),
+                offered: offered.authority.identifier.to_string(),
+            });
+        }
+        let mut succeeded = Vec::new();
+        for (held, offered) in [
+            (&self.audit, &offered.audit),
+            (&self.inventory, &offered.inventory),
+        ] {
+            let identifiers = |plane: &SharedPlane| -> Vec<Identifier> {
+                plane
+                    .history
+                    .iter()
+                    .map(|before| before.identifier.clone())
+                    .collect()
+            };
+            let (was, is) = (identifiers(held), identifiers(offered));
+            let followed = if offered.identifier == held.identifier {
+                is == was
+            } else {
+                // The held active Plane, then the held history, at the end of the offered one,
+                // after the Planes named between, when successions were missed.
+                let mut tail = vec![held.identifier.clone()];
+                tail.extend(was);
+                is.ends_with(&tail)
+            };
+            if !followed {
+                return Err(Unfollowed::Succession {
+                    kind: held.identifier.kind(),
+                    held: held.identifier.to_string(),
+                    offered: offered.identifier.to_string(),
+                });
+            }
+            if offered.identifier != held.identifier {
+                succeeded.push(held.identifier.kind());
+            }
+        }
+        Ok(if !succeeded.is_empty() {
+            Followed::Succeeded(succeeded)
+        } else if offered.digest == self.digest {
+            Followed::Same
+        } else {
+            Followed::Moved
+        })
     }
 }
 
@@ -306,6 +487,126 @@ mod tests {
                 format!("sha256:{}", "0".repeat(64)),
             ),
             Err(PlatformError::Version(2))
+        ));
+    }
+
+    #[test]
+    fn a_record_names_a_successor_and_its_first_plane_as_the_configuration_does() {
+        for (audit, refused) in [
+            (shared("audit-plane/2027", &[]), "audit-plane/2027"),
+            (shared("audit-plane", &["audit-plane/2027"]), "audit-plane"),
+            (
+                shared("audit-plane/2028", &["audit-plane/2027"]),
+                "audit-plane/2027",
+            ),
+            (
+                shared("audit-plane/2028", &["audit-plane", "audit-plane"]),
+                "audit-plane",
+            ),
+        ] {
+            assert_eq!(
+                record(audit, shared("inventory-plane", &[])),
+                Err(PlatformError::History {
+                    field: "audit.history",
+                    identifier: id(refused).to_string(),
+                })
+            );
+        }
+    }
+
+    fn named(audit: SharedPlane, inventory: SharedPlane, digest: char) -> PlatformRecord {
+        let mut held = record(audit, inventory).expect("a record");
+        held.digest = format!("sha256:{}", digest.to_string().repeat(64));
+        held
+    }
+
+    /// SEC-047, its follow at the Host: a new address applies at once, a new Audit or Inventory
+    /// Plane only as the succession `history` declares, one or several missed; another Authority
+    /// Plane, a successor `history` does not declare and a changed `history` never.
+    #[test]
+    fn sec_047_a_host_follows_only_the_succession_a_record_declares() {
+        let held = named(
+            shared("audit-plane", &[]),
+            shared("inventory-plane", &[]),
+            '0',
+        );
+        assert_eq!(held.follow(&held), Ok(Followed::Same));
+        let mut moved = held.clone();
+        moved.audit.peer = "https://audit-2.acme.internal:5445".to_owned();
+        moved.digest = format!("sha256:{}", "1".repeat(64));
+        assert_eq!(held.follow(&moved), Ok(Followed::Moved));
+
+        let one = named(
+            shared("audit-plane/2027", &["audit-plane"]),
+            shared("inventory-plane", &[]),
+            '2',
+        );
+        assert_eq!(
+            held.follow(&one),
+            Ok(Followed::Succeeded(vec![Kind::AuditPlane]))
+        );
+        let two = named(
+            shared("audit-plane/2028", &["audit-plane/2027", "audit-plane"]),
+            shared("inventory-plane/2027", &["inventory-plane"]),
+            '3',
+        );
+        assert_eq!(
+            held.follow(&two),
+            Ok(Followed::Succeeded(vec![
+                Kind::AuditPlane,
+                Kind::InventoryPlane
+            ])),
+            "two successions missed, followed to the head of the chain"
+        );
+        assert_eq!(one.follow(&two).map(|_| ()), Ok(()));
+
+        // Never followed: back to a Plane in `history`, a successor whose history does not name
+        // the held one, a history reordered or dropped, another Authority Plane.
+        for offered in [
+            named(
+                shared("audit-plane", &[]),
+                shared("inventory-plane", &[]),
+                '4',
+            ),
+            named(
+                shared("audit-plane/2029", &["audit-plane/2028", "audit-plane"]),
+                shared("inventory-plane", &[]),
+                '5',
+            ),
+        ] {
+            assert!(
+                matches!(one.follow(&offered), Err(Unfollowed::Succession { .. })),
+                "{offered:?}"
+            );
+        }
+        let reordered = named(
+            shared(
+                "audit-plane/2029",
+                &["audit-plane/2027", "audit-plane/2028", "audit-plane"],
+            ),
+            shared("inventory-plane/2027", &["inventory-plane"]),
+            '6',
+        );
+        assert!(matches!(
+            two.follow(&reordered),
+            Err(Unfollowed::Succession { .. })
+        ));
+        let dropped = named(
+            shared("audit-plane/2028", &["audit-plane"]),
+            shared("inventory-plane/2027", &["inventory-plane"]),
+            '7',
+        );
+        assert!(matches!(
+            two.follow(&dropped),
+            Err(Unfollowed::Succession { .. })
+        ));
+        let mut elsewhere = held.clone();
+        elsewhere.authority.identifier =
+            Identifier::parse("permguard://acme.com/global/us-east-1/authority-plane")
+                .expect("an identifier");
+        assert!(matches!(
+            held.follow(&elsewhere),
+            Err(Unfollowed::Authority { .. })
         ));
     }
 }

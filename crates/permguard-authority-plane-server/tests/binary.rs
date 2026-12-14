@@ -86,6 +86,11 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the scratch directory is created");
         let (port, host_port) = (free_port(), free_port());
+        // The Platform Plane runs elsewhere and does not answer: the record it published, naming
+        // this Authority Plane, was read before and is kept on the volume.
+        permguard_host::platform::testing::record(&format!("https://localhost:{port}"))
+            .and_then(|record| permguard_host::platform::testing::keep(&dir, &record))
+            .expect("the platform record");
         std::fs::write(
             dir.join("config.yml"),
             format!(
@@ -93,8 +98,12 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
                  log:\n  level: info\n  format: json\n\
                  host:\n  addr: 127.0.0.1:{host_port}\n\
                  runtime:\n  planes: [authority]\n\
-                 authority:\n  url: http://127.0.0.1:{port}\n\
-                 authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port} }}\n"
+                 platform:\n  url: https://localhost:{}\n  \
+                 identifier: permguard://localhost/global/local/platform-plane\n  anchor: tls/ca.pem\n\
+                 authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, \
+                 public_url: \"https://localhost:{port}\", \
+                 tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",
+                free_port(),
             ),
         )
         .expect("the config writes");
@@ -139,21 +148,42 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
                 .ok_or(format!("no {name} in the key file"))
         };
         let (access_key, secret_key) = (field("access_key:")?, field("secret_key:")?);
+        // The listener serves the Authority Plane's attestation, under the volume's authority.
+        let ca = dir.join("tls").join("ca.pem");
         let issued = Command::new("curl")
-            .args(["-sS", "--max-time", "10", "-w", "\n%{http_code}", "-u"])
+            .args([
+                "-sS",
+                "--max-time",
+                "10",
+                "-w",
+                "\n%{http_code}",
+                "--cacert",
+            ])
+            .arg(&ca)
+            .arg("-u")
             .arg(format!("{access_key}:{secret_key}"))
             .args(["--data", "grant_type=client_credentials"])
-            .arg(format!("http://127.0.0.1:{port}/authority/v1/token"))
+            .arg(format!("https://localhost:{port}/authority/v1/token"))
             .output()
             .expect("curl runs");
         let issued = String::from_utf8_lossy(&issued.stdout).into_owned();
         // With a proof of a key the client holds: refused first for the nonce, which the answer
         // gives, then bound to the key.
-        let url = format!("http://127.0.0.1:{port}/authority/v1/token");
+        let url = format!("https://localhost:{port}/authority/v1/token");
         let client = Prover::new();
         let ask = |proof: &str| {
             let answered = Command::new("curl")
-                .args(["-sS", "--max-time", "10", "-D", "-", "-u"])
+                .args([
+                    "-sS",
+                    "--http1.1",
+                    "--max-time",
+                    "10",
+                    "-D",
+                    "-",
+                    "--cacert",
+                ])
+                .arg(&ca)
+                .arg("-u")
                 .arg(format!("{access_key}:{secret_key}"))
                 .args(["--data", "grant_type=client_credentials", "-H"])
                 .arg(format!("DPoP: {proof}"))
@@ -173,9 +203,10 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
             .ok_or(format!("no DPoP-Nonce: {challenged}"))?;
         let bound = ask(&client.proof(&url, Some(&nonce)));
         let discovery = Command::new("curl")
-            .args(["-sS", "--max-time", "10"])
+            .args(["-sS", "--max-time", "10", "--cacert"])
+            .arg(&ca)
             .arg(format!(
-                "http://127.0.0.1:{port}/.well-known/server-configuration"
+                "https://localhost:{port}/.well-known/server-configuration"
             ))
             .output()
             .expect("curl runs");

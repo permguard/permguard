@@ -658,6 +658,10 @@ pub mod iam {
     /// At start, an instance whose configuration names other spaces than the Host's registry,
     /// without the lease or with a space removed or changed: the process stops, no API answers it.
     pub const SPACES_MISMATCH: &str = "spaces_mismatch";
+    /// A Host whose Platform Plane publishes a document it does not follow, another Authority
+    /// Plane or no succession of the record it holds: it keeps that record and reports this in its
+    /// health and to the Inventory; no API answers it.
+    pub const PLATFORM_CHANGED: &str = "platform_changed";
     /// A DPoP proof whose `jti` this replica has seen while its nonce is valid. `401`.
     pub const DPOP_PROOF_REPLAYED: &str = "dpop_proof_replayed";
     /// A DPoP proof without the replica's current nonce (RFC 9449, section 8): answered with
@@ -1065,6 +1069,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         iam::TENANT_DELETED,
         iam::DELETION_INCOMPLETE,
         iam::SPACES_MISMATCH,
+        iam::PLATFORM_CHANGED,
         iam::DPOP_PROOF_REPLAYED,
         iam::USE_DPOP_NONCE,
         iam::INVALID_DPOP_PROOF,

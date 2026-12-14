@@ -163,6 +163,23 @@ fn config_file(name: &str, contents: &str) -> std::path::PathBuf {
             volume.to_str().expect("a UTF-8 path")
         )
     };
+    // The Platform Plane every Host reads its Planes from, under an anchor of the test's own:
+    // nobody answers there, and a Host that holds no record yet starts all the same.
+    let contents = if contents.contains("\nplatform:") || contents.starts_with("platform:") {
+        contents
+    } else {
+        let anchor = dir.join(format!("{name}-platform-anchor.pem"));
+        fs::write(
+            &anchor,
+            permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+        )
+        .expect("writing the platform anchor");
+        format!(
+            "platform:\n  url: https://localhost:1\n  identifier: \
+             permguard://localhost/global/local/platform-plane\n  anchor: {}\n{contents}",
+            anchor.to_str().expect("a UTF-8 path")
+        )
+    };
     // The Host's attestation, which every start needs, beside the file.
     let contents = if contents.contains("\nattestation:") || contents.starts_with("attestation:") {
         contents

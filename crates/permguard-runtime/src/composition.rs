@@ -14,7 +14,7 @@
 //! | Adapter                                 | Without it                                           |
 //! | --------------------------------------- | ---------------------------------------------------- |
 //! | [`Composition::with_peer_connector`]    | this Host reaches no coordinator: a join is refused  |
-//! | [`Composition::with_authority_refresh`] | an Authority Plane named elsewhere refuses the start |
+//! | [`Composition::with_authority_refresh`] | the Platform Plane is never read: the start is refused |
 //! | [`Composition::with_process_shutdown`]  | the start needs a composed shutdown signal           |
 //! | [`Composition::with_hangup_listener`]   | no reload is heard                                   |
 //! | [`Composition::with_listeners`]         | the Host publishes no listener                       |
@@ -58,17 +58,24 @@ type PeerConnectorFactory = Box<
         + Sync,
 >;
 
-/// Where the Authority Plane's key set and status lists are fetched from.
+/// Where the platform record is read from, and through it the Authority Plane's key sets and
+/// status lists (`req1-iam-community.md` Platform Plane, Who the server is).
 #[derive(Debug, Clone)]
 pub struct AuthoritySource {
-    /// `authority.endpoint`, else `authority.url`, without a trailing slash.
+    /// The record the Host holds, which the fetch offers every document it reads.
+    pub platform: Arc<permguard_host::platform::HeldPlatform>,
+    /// `platform.url`, without a trailing slash.
     pub url: String,
-    /// `authority.tls.ca`, beside the system's authorities.
-    pub ca: Option<std::path::PathBuf>,
-    /// Whether a clear transport is accepted: under `development` alone.
-    pub allow_http: bool,
+    /// `platform.anchor`, below the working directory: what attests the Platform Plane and the
+    /// Authority Plane.
+    pub anchor: std::path::PathBuf,
+    /// `platform.refresh`: how often the document is read again.
+    pub platform_refresh: std::time::Duration,
     /// `revocation.refresh`: how often the key set and the status lists are read.
     pub refresh: std::time::Duration,
+    /// Whether the Authority Plane's key sets and lists are fetched: not when it runs in this
+    /// process, which hands them over.
+    pub fetch_authority: bool,
 }
 
 /// Where the standing of what was fetched is reported.
@@ -766,8 +773,10 @@ impl Composition {
         self
     }
 
-    /// Supplies the fetch of the Authority Plane's key set and status lists, for a Host whose
-    /// Authority Plane runs in another process.
+    /// Supplies the client that reads the Platform Plane's document into the platform record, and
+    /// the Authority Plane's key set and status lists it names, for a Host whose Authority Plane
+    /// runs in another process: every Host reads the document, so a composition without it does
+    /// not start.
     pub fn with_authority_refresh<F>(mut self, refresh: F) -> Self
     where
         F: Fn(
@@ -1502,36 +1511,17 @@ impl Composition {
                 "the configuration declares public grants: what they name needs no credential"
             );
         }
-        // The Authority Plane this Host verifies tokens for: its URL, and the audience every
-        // token names. Without a URL, the Authority Plane of this process announces itself; with
-        // none in it either, every token is refused.
-        let issuer = config
-            .setting(permguard_core::planes::settings::SETTING_AUTHORITY_URL)
-            .map(str::trim)
-            .filter(|url| !url.is_empty());
-        let development = config.assurance().profile()
-            == permguard_core::assurance::AssuranceProfile::Development;
-        if let Some(url) = issuer {
-            permguard_core::authz::check_service_url(url, development)
-                .map_err(|error| anyhow::anyhow!("authority.url: {error}"))?;
-        }
-        check_external_authority(config, issuer.is_some())?;
-        // Where the keys and lists are fetched, when not at the issuer: either transport.
-        if let Some(endpoint) = config
-            .setting(permguard_core::planes::settings::SETTING_AUTHORITY_ENDPOINT)
-            .map(str::trim)
-            .filter(|endpoint| !endpoint.is_empty())
-        {
-            permguard_core::authz::check_authority_endpoint(endpoint, development)
-                .map_err(|error| anyhow::anyhow!("authority.endpoint: {error}"))?;
-        }
-        let audience = config
-            .setting(permguard_core::planes::settings::SETTING_AUTHORITY_AUDIENCE)
-            .map(str::trim)
-            .filter(|audience| !audience.is_empty())
-            .unwrap_or(permguard_host::authz::authority::DEFAULT_AUDIENCE);
+        // `authorityPlane.operations` is checked whatever Planes this process runs: a malformed
+        // entry stops the start where it is written, not only where an Authority Plane reads it
+        // (BUG-0464).
+        permguard_core::planes::settings::authority_operations(config)?;
+        // The Authority Plane this Host verifies tokens for: the one the platform record names, or
+        // the one in this process, which announces itself; until either, every token is refused.
+        // The audience a membership records is the cluster's until memberships are rebuilt on
+        // tokens (WP-24).
+        let audience = permguard_host::authz::authority::DEFAULT_AUDIENCE;
         let trust = Arc::new(
-            AuthorityTrust::kept_in(kept, issuer, audience, time.now_secs())
+            AuthorityTrust::kept_in(kept, None, audience, time.now_secs())
                 // The Authority Plane's Host identity trusted at first contact, in the Host's
                 // trail before it is held (`req1-iam-community.md` Who the server is).
                 .recording(Arc::new(permguard_host::authz::authority::TrailRecorder(
@@ -1546,7 +1536,6 @@ impl Composition {
         tracing::info!(
             event.name = "authz.opened",
             component = "server",
-            issuer = issuer.unwrap_or("this process"),
             audience,
             keys = trust.keys().len(),
             bootstrap = held.is_some(),
@@ -1597,7 +1586,7 @@ impl Composition {
             provisioner(config, host_id).context("preparing the Host's development attestation")?;
         }
         let mut spaces = vec![(permguard_core::server::HOST_IDENTIFIER, HOST)];
-        for plane in ["authority", "control", "data"] {
+        for plane in ["platform", "authority", "control", "data"] {
             if let Some(space) = Space::of_plane(plane)
                 && self.runs_plane(config, plane)
                 && permguard_core::planes::discovery::plane_enabled(config, plane)
@@ -1629,10 +1618,14 @@ impl Composition {
             }
             // The Platform Plane of the Host's own org and partition, and the authority that
             // attests it and the Authority Plane, read now so a wrong one stops the start
-            // (`req1-iam-community.md` Run a Plane with its attestation, Who the server is).
-            if space.kind == permguard_core::identifier::Kind::Host
-                && let Some(platform) = config.platform()
-            {
+            // (`req1-iam-community.md` Run a Plane with its attestation, Who the server is): every
+            // Host names it, the only Plane its configuration names.
+            if space.kind == permguard_core::identifier::Kind::Host {
+                let platform = config.platform().context(
+                    "`platform` names no Platform Plane: every Host reads the partition's \
+                     Authority, Audit and Inventory Plane from its Platform Plane, named by its \
+                     `url`, its `identifier` and the `anchor` its attestation chains to",
+                )?;
                 platform.check_host(&identifier)?;
                 permguard_host::authz::server::PlatformAnchor::read(
                     &config.resolve(platform.anchor()),
@@ -1662,7 +1655,7 @@ impl Composition {
         use permguard_host::attestation::{HOST, Space, certificate_of};
 
         let mut spaces = vec![HOST];
-        for plane in ["authority", "control", "data"] {
+        for plane in ["platform", "authority", "control", "data"] {
             if let Some(space) = Space::of_plane(plane)
                 && self.runs_plane(config, plane)
                 && permguard_core::planes::discovery::plane_enabled(config, plane)
@@ -2698,6 +2691,44 @@ impl Composition {
             &mutations,
         )?;
         context = context.with_authenticator(authenticator);
+        // The platform record (`req1-iam-community.md` Platform Plane): every space reads the
+        // partition's Authority, Audit and Inventory Plane there, never from the configuration.
+        let platform = Arc::new(self.platform_record(config, volume.as_ref(), &audit_engine)?);
+        {
+            let trust = Arc::clone(&trust);
+            platform.follow(Box::new(move |record| {
+                let named = record.authority();
+                match trust.authority() {
+                    // The Authority Plane in this process is the partition's, or it is not this
+                    // Host's to trust: a record never names another (Platform Plane, Refresh).
+                    Some(held) if authority_host && held != named.identifier => {
+                        tracing::error!(
+                            event.name = "host.platform_authority_mismatch",
+                            component = "server",
+                            named = %named.identifier,
+                            in_process = %held,
+                            "the Authority Plane of this process is not the one the platform \
+                             record names: tokens are verified for the one in this process"
+                        );
+                    }
+                    _ if authority_host => {}
+                    _ => trust.announce(&named.issuer, &named.identifier),
+                }
+            }));
+        }
+        context =
+            context.with_extension(Arc::clone(&platform) as Arc<dyn std::any::Any + Send + Sync>);
+        // A restored volume: its Authority Plane issues no token toward an Audit or Inventory Plane
+        // until it has read the Platform Plane's document again (Changing the Audit Plane).
+        if let Some(volume) = &volume
+            && let Some(restored) = permguard_host::restore::marked(volume).with_context(|| {
+                format!("reading the restore of {}", config.working_dir().display())
+            })?
+        {
+            context = context.with_extension(Arc::new(permguard_host::restore::Restored(
+                restored.generation,
+            )));
+        }
         // Who this Host and each Plane it runs are, from their attestations: what a token's `aud`
         // must name for their listeners to admit it (One audience a Plane).
         for (key, identifier) in &attested {
@@ -3243,66 +3274,36 @@ impl Composition {
             Arc::clone(&time),
             jobs.clone(),
         );
-        // The Authority Plane's key set and lists, fetched from `authority.endpoint`, else from
-        // `authority.url`, off the request path, when the Authority Plane runs in another process
-        // (`2-security/8` Keys and lists on a Plane), over the transport its scheme names. Beside
-        // it, the Authority Plane hands them over in-process.
-        let _authority = (!authority_host)
-            .then(|| {
-                [
-                    permguard_core::planes::settings::SETTING_AUTHORITY_ENDPOINT,
-                    permguard_core::planes::settings::SETTING_AUTHORITY_URL,
-                ]
-                .into_iter()
-                .find_map(|setting| {
-                    config
-                        .setting(setting)
-                        .map(str::trim)
-                        .filter(|url| !url.is_empty())
-                        .map(|url| url.trim_end_matches('/').to_owned())
-                })
-            })
-            .flatten()
-            .map(|url| {
-                // The fetch is an adapter's: a composition that names an Authority Plane elsewhere
-                // and has no client to fetch its keys with would refuse every token, silently.
-                let refresh = self.authority_refresh.as_ref().context(
-                    "the configuration names an Authority Plane elsewhere, and this composition \
-                     has no client to fetch its key set and status lists with",
-                )?;
-                refresh(
-                    Arc::clone(&trust),
-                    AuthoritySource {
-                        url,
-                        // Relative to the volume, as every TLS path of the configuration is.
-                        ca: config
-                            .setting(permguard_core::planes::settings::SETTING_AUTHORITY_TLS_CA)
-                            .map(|path| config.resolve(path)),
-                        allow_http: config.assurance().profile()
-                            == permguard_core::assurance::AssuranceProfile::Development,
-                        refresh: config.revocation_refresh(),
-                    },
-                    AuthorityObserving {
-                        health: context.health().clone(),
-                        metrics: context.metrics().clone(),
-                        time: Arc::clone(&time),
-                    },
-                )
-            })
-            .transpose()?;
-        if !authority_host
-            && config
-                .setting(permguard_core::planes::settings::SETTING_AUTHORITY_URL)
-                .is_none()
-        {
-            tracing::warn!(
-                event.name = "authz.authority_unset",
-                component = "server",
-                "no Authority Plane runs in this process and authority.url names none elsewhere: \
-                 every access token is refused, and only public grants and the bootstrap \
-                 principal act here"
-            );
-        }
+        // The Platform Plane's document, read into the platform record at once and every
+        // `platform.refresh`, and the Authority Plane's key set and lists it names, fetched off
+        // the request path when the Authority Plane runs in another process (`2-security/8` Keys
+        // and lists on a Plane). Beside it, the Authority Plane hands them over in-process.
+        let _platform_client = {
+            let refresh = self.authority_refresh.as_ref().context(
+                "this composition has no client to read the Platform Plane's document with: \
+                 every Host reads it",
+            )?;
+            let named = config
+                .platform()
+                .context("`platform` names no Platform Plane")?;
+            refresh(
+                Arc::clone(&trust),
+                AuthoritySource {
+                    platform: Arc::clone(&platform),
+                    url: named.url().trim_end_matches('/').to_owned(),
+                    // Relative to the volume, as every TLS path of the configuration is.
+                    anchor: config.resolve(named.anchor()),
+                    platform_refresh: config.platform_refresh(),
+                    refresh: config.revocation_refresh(),
+                    fetch_authority: !authority_host,
+                },
+                AuthorityObserving {
+                    health: context.health().clone(),
+                    metrics: context.metrics().clone(),
+                    time: Arc::clone(&time),
+                },
+            )?
+        };
         // Members silent past their thresholds suspended, then revoked (WP-4.6).
         let _dormancy = repinning_coordinator
             .as_ref()
@@ -4281,47 +4282,30 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
     (!ledgers.is_empty()).then_some(ledgers)
 }
 
-/// What `authority.external` asks of the rest of the configuration (HX-4): an issuer to trust
-/// elsewhere, and no selection of this process's own Authority Plane beside it.
-///
-/// `authority.operations` is checked first, whatever Planes this process runs: the `authority`
-/// section is every Server's, and a malformed entry stops the start where it is written, not only
-/// where an Authority Plane reads it (BUG-0464).
-fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
-    use permguard_core::planes::settings::{
-        SETTING_RUNTIME_PLANES, authority_external, authority_operations,
-    };
-
-    authority_operations(config)?;
-    if !authority_external(config)? {
-        return Ok(());
+impl Composition {
+    /// The platform record the Host holds (`req1-iam-community.md` Platform Plane, Held): on a
+    /// volume `host/platform.cbor`; on the shared backend, held in memory and read again at every
+    /// start until its row of the Host's shared state (WP-17). Each document it follows, and each
+    /// it refuses, is in the Host's trail.
+    fn platform_record(
+        &self,
+        config: &Config,
+        volume: Option<&permguard_host::storage::volume::Volume>,
+        trail: &Arc<permguard_host::audit::Engine>,
+    ) -> Result<permguard_host::platform::HeldPlatform> {
+        use permguard_host::platform::{HeldPlatform, TrailRecorder, VolumePlatform};
+        let named = config
+            .platform()
+            .context("`platform` names no Platform Plane")?;
+        let held = match volume {
+            Some(volume) => HeldPlatform::kept_in(
+                named.identifier().clone(),
+                Arc::new(VolumePlatform::new(volume.root())),
+            ),
+            None => HeldPlatform::in_memory(named.identifier().clone()),
+        };
+        Ok(held.recording(Arc::new(TrailRecorder(Arc::clone(trail)))))
     }
-    if !issuer {
-        anyhow::bail!(
-            "authority.external is true and authority.url names no Authority Plane: set \
-             authority.url to the issuer this Server trusts, or leave authority.external out to \
-             run this binary's own"
-        );
-    }
-    // Named in `runtime.planes`, this process's own Authority Plane is refused; left out, it is
-    // not selected by default, as `plane_enabled` answers (BUG-0463).
-    let selects_its_own = config
-        .setting(SETTING_RUNTIME_PLANES)
-        .is_some_and(|planes| {
-            planes
-                .split(',')
-                .map(str::trim)
-                .any(|plane| plane == permguard_host::composition::AUTHORITY_PLANE)
-        });
-    if selects_its_own {
-        anyhow::bail!(
-            "authority.external is true and runtime.planes selects this process's own Authority \
-             Plane: one issuer is trusted, so leave `authority` out of runtime.planes or \
-             authority.external out of the configuration"
-        );
-    }
-
-    Ok(())
 }
 
 /// A refusal that names settings the configuration file set, said by the file and the key the

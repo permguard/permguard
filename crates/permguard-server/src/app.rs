@@ -162,23 +162,25 @@ impl App {
         self
     }
 
-    /// The Authority Plane's key set and lists, fetched by the client library's Authority surface
-    /// over the transport the source's scheme names (RD-11).
+    /// The Platform Plane's document, read into the platform record, and the Authority Plane's key
+    /// set and lists it names, fetched by the client library over https, each server proved under
+    /// `platform.anchor` (RD-11; `req1-iam-community.md` Platform Plane): every Host reads them.
     #[cfg(feature = "authority-refresh")]
     pub fn with_authority_client(mut self) -> Self {
         self.composition = self
             .composition
             .with_authority_refresh(|trust, source, observing| {
+                let anchor = permguard_host::authz::server::PlatformAnchor::read(&source.anchor)
+                    .map_err(anyhow::Error::msg)?;
                 let refreshing = crate::authority_refresh::drive(
                     trust,
                     crate::authority_refresh::Source {
+                        platform: source.platform,
                         url: source.url,
-                        ca: source.ca,
-                        allow_http: source.allow_http,
+                        anchor: std::sync::Arc::new(anchor),
+                        platform_refresh: source.platform_refresh,
                         refresh: source.refresh,
-                        // `authority.url` names no identifier to prove under `platform.anchor`:
-                        // the Platform Plane's record does, once a Host holds it (WP-42).
-                        reach: None,
+                        fetch_authority: source.fetch_authority,
                     },
                     crate::authority_refresh::Observing {
                         health: observing.health,
@@ -192,8 +194,8 @@ impl App {
         self
     }
 
-    /// The server a Permguard binary is: the kit, the process's signals and the Authority Plane's
-    /// client.
+    /// The server a Permguard binary is: the kit, the process's signals and the Platform Plane's and
+    /// the Authority Plane's client.
     #[cfg(all(feature = "signals", feature = "authority-refresh"))]
     pub fn new(
         identity: ProductIdentity,

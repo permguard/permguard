@@ -14,6 +14,8 @@
 
 #![allow(clippy::expect_used)]
 
+mod support;
+
 use std::io::Read as _;
 use std::process::{Child, Command};
 
@@ -107,9 +109,20 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
             "http: {{ enabled: false }}\n    grpc: {{ enabled: true, addr: 127.0.0.1:{port}, tls: {{ cert: tls/server.pem, key: tls/server.key }} }}"
         ),
     };
-    // The issuer every token names: a name, the same whichever transport serves the Authority
-    // Plane; in one process its keys and lists are handed over in memory, never fetched.
-    let authority_url = format!("http://127.0.0.1:{authority}");
+    // The Authority Plane serves its attestation on whichever transport it serves, at the address
+    // the Platform Plane publishes; in one process its keys and lists are handed over in memory,
+    // never fetched.
+    let attested = "tls: { cert: tls/authority-plane.pem, key: tls/authority-plane.key }";
+    let authority_url = format!("https://localhost:{authority}");
+    let authority_public = match served {
+        Served::Both | Served::GrpcOnly => format!(
+            "http: {{ enabled: true, addr: 127.0.0.1:{authority}, public_url: \"{authority_url}\", {attested} }}\n    grpc: {{ enabled: true, addr: 127.0.0.1:{authority}, {attested} }}"
+        ),
+        Served::HttpOnly => format!(
+            "http: {{ enabled: true, addr: 127.0.0.1:{authority}, public_url: \"{authority_url}\", {attested} }}\n    grpc: {{ enabled: false }}"
+        ),
+    };
+    let platform = support::platform(free_port(), &authority_url);
     // The Host listener over TLS names the material `autogenerate` writes, the authority and the
     // server's certificate, which the planes' gRPC listeners then serve with.
     let admin = match served {
@@ -127,9 +140,9 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
              experimental:\n  dogwood: {{ enabled: true }}\n\
              host:\n  addr: 127.0.0.1:{host}\n\
              {admin}\
-             runtime:\n  planes: [authority, control, data]\n\
-             authority:\n  url: {authority_url}\n\
-             authorityPlane:\n  public:\n    {}\n\
+             runtime:\n  planes: [platform, authority, control, data]\n\
+             {platform}\
+             authorityPlane:\n  public:\n    {authority_public}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
@@ -140,7 +153,6 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
              dataPlane:\n  public:\n    {}\n\
              \x20 decisions:\n    log: {{ enabled: \"true\" }}\n\
              \x20 events:\n    enabled: \"true\"\n    directory: data/events\n",
-            public(authority),
             public(control),
             public(data),
         ),
@@ -173,7 +185,38 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
     }
     // Drained from here on, so a full pipe never blocks the runtime.
     std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
-    Ok(Running { child, dir, host })
+    let running = Running { child, dir, host };
+    // Ready once the Host holds the platform record, read from its own Platform Plane once that
+    // listens: what every plane reports is compared from then on.
+    while std::time::Instant::now() < deadline && !ready(&running) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Ok(running)
+}
+
+/// Whether the Host answers ready on its listener.
+fn ready(running: &Running) -> bool {
+    Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "5",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+        ])
+        .arg(format!("http://127.0.0.1:{}/readyz", running.host))
+        .output()
+        .is_ok_and(|output| output.stdout == b"200")
+}
+
+/// The authority the runtime generated its certificates and attestations under.
+fn verified(running: &Running) -> TlsOptions {
+    TlsOptions {
+        ca_file: Some(running.dir.join("tls/ca.pem")),
+        ..TlsOptions::default()
+    }
 }
 
 /// The process registry: REST on the Server Host listener.
@@ -286,11 +329,12 @@ fn every_document(plane: Plane, url: &str, tls: &TlsOptions) -> Vec<(String, Val
 #[test]
 fn every_document_of_every_plane_is_the_same_over_rest_and_grpc() {
     let running = start("both", Served::Both);
+    let verified = verified(&running);
     for (plane, rest, grpc) in planes(&registry(&running)) {
         let rest = rest.unwrap_or_else(|| panic!("{} names its document", plane.name()));
         let grpc = grpc.unwrap_or_else(|| panic!("{} names its gRPC endpoint", plane.name()));
-        let over_rest = every_document(plane, &rest, &TlsOptions::default());
-        let over_grpc = every_document(plane, &grpc, &TlsOptions::default());
+        let over_rest = every_document(plane, &rest, &verified);
+        let over_grpc = every_document(plane, &grpc, &verified);
         assert_eq!(
             over_rest.iter().map(|(name, _)| name).collect::<Vec<_>>(),
             over_grpc.iter().map(|(name, _)| name).collect::<Vec<_>>(),
@@ -311,14 +355,15 @@ fn every_document_of_every_plane_is_the_same_over_rest_and_grpc() {
 #[test]
 fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     let running = start("grpc-only", Served::GrpcOnly);
-    // The authority the runtime generated its certificate under.
-    let verified = TlsOptions {
-        ca_file: Some(running.dir.join("tls/ca.pem")),
-        ..TlsOptions::default()
-    };
+    let verified = verified(&running);
     let mut endpoints = std::collections::BTreeMap::new();
     for (plane, rest, grpc) in planes(&registry(&running)) {
-        assert!(rest.is_none(), "{} serves no HTTP document", plane.name());
+        // The Authority Plane keeps its HTTP listener, where every Host reads its keys and lists.
+        assert!(
+            rest.is_none() || plane == Plane::Authority,
+            "{} serves no HTTP document",
+            plane.name()
+        );
         let grpc = grpc.unwrap_or_else(|| panic!("{} names its gRPC endpoint", plane.name()));
         assert!(grpc.starts_with("grpcs://"), "{grpc}");
         let read = every_document(plane, &grpc, &verified);
@@ -391,10 +436,11 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
 #[test]
 fn with_grpc_off_every_plane_is_found_and_read_over_rest() {
     let running = start("http-only", Served::HttpOnly);
+    let verified = verified(&running);
     for (plane, rest, grpc) in planes(&registry(&running)) {
         assert!(grpc.is_none(), "{} names no gRPC endpoint", plane.name());
         let rest = rest.unwrap_or_else(|| panic!("{} names its document", plane.name()));
-        let read = every_document(plane, &rest, &TlsOptions::default());
+        let read = every_document(plane, &rest, &verified);
         assert!(read.len() >= 3, "{}: {read:?}", plane.name());
     }
 }
