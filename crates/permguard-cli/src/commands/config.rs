@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::args::{ConfigAction, Globals};
+use crate::args::{ConfigAction, Globals, ResolveAction};
 use crate::config;
 use crate::failure::{EXIT_READY, Failure};
 use crate::session::{open_store, render};
@@ -51,6 +51,17 @@ pub fn config_command(
 
             render(&report, globals.output, trace)?;
         }
+        ConfigAction::Resolve { action } => match action {
+            ResolveAction::Add { key, url } => {
+                let report = config::resolve_add(&mut store, &key, &url).map_err(Failure::usage)?;
+                render(&report, globals.output, trace)?;
+            }
+            ResolveAction::List => render(&config::resolve_list(&store), globals.output, trace)?,
+            ResolveAction::Remove { key } => {
+                let report = config::resolve_remove(&mut store, &key).map_err(Failure::usage)?;
+                render(&report, globals.output, trace)?;
+            }
+        },
     }
 
     Ok(ExitCode::from(EXIT_READY))
@@ -83,6 +94,11 @@ fn flag_of(globals: &Globals, key: &str) -> Option<String> {
         "tls.ca_file" => unless_environment(&globals.tls_ca_file),
         "tls.cert_file" => unless_environment(&globals.tls_cert_file),
         "tls.key_file" => unless_environment(&globals.tls_key_file),
+        "control-plane.identifier" => globals.control_plane.clone(),
+        "data-plane.identifier" => globals.data_plane.clone(),
+        "auth.client.spiffe.socket" => globals.spiffe_socket.clone(),
+        "auth.client.spiffe.id" => globals.spiffe_id.clone(),
+        "auth.client.platform_anchor" => path(&globals.platform_anchor),
         _ => None,
     }
 }

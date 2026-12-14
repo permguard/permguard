@@ -140,18 +140,38 @@ async fn get_ref(
 /// presentation and the statement of `control.attest`, each the canonical CBOR `GetRingStatement`
 /// carries, base64url without padding in a JSON document. Never cached: a rotation is followed
 /// on the next read.
-async fn ring_statement(State(facade): State<NotpFacade>) -> Response {
+///
+/// With `?challenge=`, a workspace's first contact (`req1-iam-community.md` Workspace remotes): the
+/// same document and `proof`, which binds it to this Control Plane's identifier for that challenge.
+async fn ring_statement(
+    State(facade): State<NotpFacade>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
     use base64::Engine as _;
     let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-    match facade.ring_statement() {
-        Ok(presented) => (
-            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-            axum::Json(serde_json::json!({
+    let answered = crate::query::parse(query.as_deref(), &["challenge"], &[]).and_then(|query| {
+        match query.value("challenge") {
+            Some(challenge) => facade
+                .first_contact(&challenge)
+                .map(|(presented, proof)| (presented, Some(proof))),
+            None => facade.ring_statement().map(|presented| (presented, None)),
+        }
+    });
+    match answered {
+        Ok((presented, proof)) => {
+            let mut document = serde_json::json!({
                 "presentation": encode(&presented.presentation),
                 "statement": encode(&presented.statement),
-            })),
-        )
-            .into_response(),
+            });
+            if let Some(proof) = proof {
+                document["proof"] = proof.into();
+            }
+            (
+                [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+                axum::Json(document),
+            )
+                .into_response()
+        }
         Err(error) => wire::http_error(&error, facade.disclosure),
     }
 }
@@ -1116,7 +1136,9 @@ mod tests {
 
         let answered = GitLikeStore::get_ring_statement(
             &crate::served::Served(facade),
-            tonic::Request::new(crate::v1::GetRingStatementRequest {}),
+            tonic::Request::new(crate::v1::GetRingStatementRequest {
+                challenge: String::new(),
+            }),
         )
         .await
         .expect("the gRPC method answers")
@@ -1146,11 +1168,130 @@ mod tests {
         );
         let refused = GitLikeStore::get_ring_statement(
             &crate::served::Served(facade),
-            tonic::Request::new(crate::v1::GetRingStatementRequest {}),
+            tonic::Request::new(crate::v1::GetRingStatementRequest {
+                challenge: String::new(),
+            }),
         )
         .await
         .expect_err("nothing is presented");
         assert_eq!(refused.code(), tonic::Code::Unavailable);
+    }
+
+    /// `req1-iam-community.md` Workspace remotes, CL Memberships ("Serve the first-contact proof on
+    /// a Control Plane's public listener"): with a challenge, both transports answer the
+    /// presentation, the statement and a proof that verifies under the Control Plane's
+    /// attestation and binds the challenge, its identifier, the Host identity's fingerprint and
+    /// the statement's digest; a malformed challenge is the caller's, and a Control Plane without
+    /// an attestation proves nothing.
+    #[tokio::test]
+    async fn test_both_transports_answer_the_first_contact_proof() {
+        use crate::v1::git_like_store_server::GitLikeStore;
+        use base64::Engine as _;
+        use permguard_host::first_contact;
+
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        let dir = std::env::temp_dir().join(format!("pg-first-contact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let ca = permguard_host::x509::testing::Ca::new("acme", None);
+        let (der, key) = ca.attest_server(BILLING, &["localhost"]);
+        let pem = {
+            let body = base64::engine::general_purpose::STANDARD.encode(&der);
+            let lines: Vec<&str> = body
+                .as_bytes()
+                .chunks(64)
+                .map(|line| std::str::from_utf8(line).expect("ASCII"))
+                .collect();
+            format!(
+                "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                lines.join("\n")
+            )
+        };
+        let (certificate, key_file) = (dir.join("cp.pem"), dir.join("cp.key"));
+        std::fs::write(&certificate, pem).expect("written");
+        std::fs::write(&key_file, key.serialize_pem()).expect("written");
+
+        let (presentation, _) = golden_presentation();
+        let (facade, _, _) = testing_facade_with(None, None);
+        let unattested = facade.clone().with_presentation(Some(presentation.clone()));
+        let facade =
+            unattested
+                .clone()
+                .with_attesting(Some(permguard_host::first_contact::Attesting::at(
+                    certificate,
+                    key_file,
+                )));
+        let challenge = first_contact::challenge().expect("a challenge");
+
+        let answer = routes(facade.clone())
+            .oneshot(
+                HttpRequest::get(format!(
+                    "/control-plane/v1/ring-statement?challenge={challenge}"
+                ))
+                .body(Body::empty())
+                .expect("a request"),
+            )
+            .await
+            .expect("the route answers");
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .expect("a body");
+        let rest: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+        let decode = |text: &serde_json::Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(text.as_str().expect("text"))
+                .expect("base64url")
+        };
+        let grpc = GitLikeStore::get_ring_statement(
+            &crate::served::Served(facade.clone()),
+            tonic::Request::new(crate::v1::GetRingStatementRequest {
+                challenge: challenge.clone(),
+            }),
+        )
+        .await
+        .expect("the gRPC method answers")
+        .into_inner();
+        for (statement, presented, proof) in [
+            (
+                decode(&rest["statement"]),
+                decode(&rest["presentation"]),
+                rest["proof"].as_str().expect("a proof").to_owned(),
+            ),
+            (grpc.statement, grpc.presentation, grpc.proof),
+        ] {
+            let (claims, chain) = first_contact::verify(&proof).expect("the proof verifies");
+            assert_eq!(chain[0], der);
+            assert_eq!(claims.challenge, challenge);
+            assert_eq!(claims.identifier, BILLING);
+            assert_eq!(claims.key_ring, first_contact::ring_digest(&statement));
+            let presented = permguard_host::session::record::Presentation::decode(&presented)
+                .expect("a presentation");
+            let identity = permguard_host::identity::verify_published(
+                &presented.document,
+                &presented.successions,
+                &presented.first_public_key,
+            )
+            .expect("the identity");
+            assert_eq!(claims.host_identity, identity.first_fingerprint());
+        }
+
+        let malformed = routes(facade.clone())
+            .oneshot(
+                HttpRequest::get("/control-plane/v1/ring-statement?challenge=short")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("the route answers");
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        let refused = GitLikeStore::get_ring_statement(
+            &crate::served::Served(unattested),
+            tonic::Request::new(crate::v1::GetRingStatementRequest { challenge }),
+        )
+        .await
+        .expect_err("no attestation proves nothing");
+        assert_eq!(refused.code(), tonic::Code::Unavailable);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// WP-7.12: the other direction: negotiated and uploaded over gRPC, committed over REST.

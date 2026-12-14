@@ -148,6 +148,16 @@ fn run(workdir: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("PERMGUARD_CONFIG", workdir.join("cli-config.yml"))
         .env("NO_COLOR", "1")
+        // The Planes every command toward one names, by identifier (`req1-iam-community.md` CLI):
+        // the development ones; each test reaches them at the endpoint it gives.
+        .env(
+            "PERMGUARD_CONTROL_PLANE",
+            "permguard://localhost/global/local/control-plane/local",
+        )
+        .env(
+            "PERMGUARD_DATA_PLANE",
+            "permguard://localhost/global/local/data-plane/local",
+        )
         .output()
         .expect("the binary runs")
 }
@@ -544,8 +554,11 @@ fn the_cli_archives_and_restores_with_the_revision_it_read() {
     );
 }
 
+/// `req1-iam-community.md` Workspace remotes: today's `remote add <name> <url>` is refused with
+/// the target form; a remote is remembered only once whatever answers at its address proves the
+/// identifier, and a plane that answers no first-contact proof is refused and nothing is kept.
 #[test]
-fn remote_add_verifies_discovery_before_remembering() {
+fn remote_add_proves_the_identifier_before_remembering() {
     let mut routes = HashMap::new();
     routes.insert(
         ("GET", "/.well-known/server-configuration"),
@@ -560,41 +573,46 @@ fn remote_add_verifies_discovery_before_remembering() {
     std::fs::write(dir.join("manifest.yml"), "metadata:\n  kind: policy\n  name: x\nruntimes:\n  cedar:\n    language: { name: cedar, constraint: \">=4.0.0\" }\n    engine: { name: permguard, constraint: \">=0.1.0\" }\npartitions:\n  app: { runtime: cedar, schema: false }\nprofiles:\n  default: { type: permguard.api.pdp.native.v1, partitions: [app] }\n").unwrap();
     assert!(run(&dir, &["init", "x"]).status.success());
 
-    let add = run(&dir, &["remote", "add", "origin", &endpoint]);
-    assert!(add.status.success(), "{}", stderr(&add));
+    let today = run(&dir, &["remote", "add", "origin", &endpoint]);
+    assert_eq!(today.status.code(), Some(64), "{}", stderr(&today));
     assert!(
-        stdout(&add).contains("discovery verified"),
-        "{}",
-        stdout(&add)
+        stderr(&today).contains("permguard remote add origin <identifier> [--url <url>]"),
+        "the target form is named: {}",
+        stderr(&today)
     );
 
-    let list = run(&dir, &["-o", "json", "remote", "list"]);
-    assert!(stdout(&list).contains(&endpoint), "{}", stdout(&list));
-
-    let remove = run(&dir, &["remote", "remove", "origin"]);
-    assert!(remove.status.success(), "{}", stderr(&remove));
-
-    // A URL that answers, but is not a Permguard plane: refused.
-    let mut routes = HashMap::new();
-    routes.insert(
-        ("GET", "/.well-known/server-configuration"),
-        (200, r#"{"hello":"world"}"#.to_owned()),
-    );
-    let imposter = serve(routes);
+    let anchor = dir.join("anchor.pem");
+    std::fs::write(
+        &anchor,
+        permguard_host::x509::testing::Ca::new("acme", None).pem(),
+    )
+    .unwrap();
     let add = run(
         &dir,
         &[
+            "--platform-anchor",
+            anchor.to_str().unwrap(),
+            "--authority-endpoint",
+            "https://127.0.0.1:1",
             "remote",
             "add",
             "origin",
-            &format!("http://{}", imposter.address),
+            "permguard://localhost/global/local/control-plane/local",
+            "--url",
+            &endpoint,
         ],
     );
-    assert_eq!(add.status.code(), Some(64));
+    assert_ne!(add.status.code(), Some(0), "{}", stderr(&add));
     assert!(
-        stderr(&add).contains("not with a Permguard plane"),
+        stderr(&add).contains("gave no first-contact proof"),
         "{}",
         stderr(&add)
+    );
+    let list = run(&dir, &["-o", "json", "remote", "list"]);
+    assert!(
+        !stdout(&list).contains("origin"),
+        "nothing is remembered: {}",
+        stdout(&list)
     );
 }
 
@@ -2031,4 +2049,332 @@ fn stopping_workspace(dir: &Path, semantic: &str, expect: &str) {
     .expect("the cases are written");
 
     run(dir, &["init", "stop-cases"]);
+}
+
+/// A fence answer of `tenant` in `state`, one replica participating.
+fn fence_json(tenant: &str, state: &str, cleanup: Option<&str>) -> String {
+    let cleanup = cleanup.map_or(String::new(), |cleanup| {
+        format!(r#","cleanup":"{cleanup}""#)
+    });
+    format!(
+        r#"{{"tenant":"{tenant}","state":"{state}","generation":2,"in_force":false,"participants":[{{"data_plane":"permguard://localhost/global/local/data-plane/local","host_id":"01a264374af87cdfa8629ef8d58f9abf","plane_id":"0198f2aa-0000-7000-8000-000000000002","acknowledged_generation":1{cleanup}}}]}}"#
+    )
+}
+
+fn fence_answer(tenant: &str, state: &str, cleanup: Option<&str>) -> String {
+    format!(
+        r#"{{"answer":{{"operation_id":"0198f2b0-0000-7000-8000-000000000042","state":"committed","revision":2,"tokens_revoked":0,"propagation":"pending","witnessed":false}},"fence":{}}}"#,
+        fence_json(tenant, state, cleanup)
+    )
+}
+
+/// `req1-iam-community.md` CL CLI (`zones …`, `ledgers …` with `--tenant`): the zone and ledger
+/// commands name their tenant to the Control Plane `control-plane.identifier` names, reached at
+/// `--control-endpoint`; `application` when left out, which the Control Plane reads a call naming
+/// none as; `administration` is refused where a zone is created.
+#[test]
+fn zones_and_ledgers_name_their_tenant() {
+    const TENANT: &str = "0198f2aa-0000-7000-8000-0000000000aa";
+    let ledger = r#"{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}"#;
+    let mut routes = HashMap::new();
+    routes.insert(
+        ("GET", "/catalog/v1/zones"),
+        (200, format!("[{}]", zone_json("z-1", "acme"))),
+    );
+    routes.insert(
+        ("POST", "/catalog/v1/zones"),
+        (200, zone_json("z-3", "gamma")),
+    );
+    routes.insert(
+        ("GET", "/catalog/v1/zones/acme/ledgers"),
+        (200, format!("[{ledger}]")),
+    );
+    routes.insert(
+        ("POST", "/catalog/v1/zones/acme/ledgers"),
+        (200, ledger.to_owned()),
+    );
+    let stub = serve(routes);
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("tenants-named");
+    for args in [
+        vec!["zones", "create", "gamma", "--tenant", TENANT],
+        vec!["zones", "list", "--tenant", TENANT],
+        vec!["zones", "list"],
+        vec!["ledgers", "list", "--zone", "acme", "--tenant", TENANT],
+        vec![
+            "ledgers",
+            "create",
+            "--zone",
+            "acme",
+            "main-ledger",
+            "--tenant",
+            TENANT,
+        ],
+    ] {
+        let mut full = vec!["--control-endpoint", endpoint.as_str(), "-o", "json"];
+        full.extend(args.iter().copied());
+        let output = run(&dir, &full);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+    }
+    let requests = stub.requests.lock().unwrap().clone();
+    let first_line = |index: usize| {
+        requests[index]
+            .split(' ')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        first_line(0),
+        format!("POST /catalog/v1/zones?tenant={TENANT}"),
+        "{requests:?}"
+    );
+    assert_eq!(
+        first_line(1),
+        format!("GET /catalog/v1/zones?tenant={TENANT}"),
+        "{requests:?}"
+    );
+    assert_eq!(first_line(2), "GET /catalog/v1/zones", "{requests:?}");
+    assert_eq!(
+        first_line(3),
+        format!("GET /catalog/v1/zones/acme/ledgers?tenant={TENANT}"),
+        "{requests:?}"
+    );
+    assert_eq!(
+        first_line(4),
+        format!("POST /catalog/v1/zones/acme/ledgers?tenant={TENANT}"),
+        "{requests:?}"
+    );
+    // Every one toward the Control Plane named, never another.
+    let refused = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "--control-plane",
+            "permguard://localhost/global/local/data-plane/local",
+            "zones",
+            "list",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("not a `control-plane` identifier"),
+        "{}",
+        stderr(&refused)
+    );
+}
+
+/// `req1-iam-community.md` Tenants, CL CLI (`tenants fence`, `status`, `exclude`): the fence is
+/// set, read and a replica excluded through `/catalog/v1/tenants/{tenant}/fence`, each change with
+/// its idempotency key, the answer printed with its participants.
+#[test]
+fn tenants_fence_sets_reads_and_excludes() {
+    const TENANT: &str = "0198f2aa-0000-7000-8000-0000000000aa";
+    let fence = format!("/catalog/v1/tenants/{TENANT}/fence");
+    let exclusions = format!("{fence}/exclusions");
+    let mut routes: HashMap<(String, String), (u16, String)> = HashMap::new();
+    routes.insert(
+        ("PUT".into(), fence.clone()),
+        (200, fence_answer(TENANT, "deleting", Some("pending"))),
+    );
+    routes.insert(
+        ("GET".into(), fence.clone()),
+        (
+            200,
+            format!(
+                r#"{{"fence":{}}}"#,
+                fence_json(TENANT, "deleting", Some("pending"))
+            ),
+        ),
+    );
+    routes.insert(
+        ("POST".into(), exclusions.clone()),
+        (200, fence_answer(TENANT, "deleting", Some("excluded"))),
+    );
+    let stub = serve_owned(routes);
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("tenants-fence");
+    let fenced = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            TENANT,
+            "--state",
+            "deleting",
+            "--expected-revision",
+            "1",
+        ],
+    );
+    assert!(fenced.status.success(), "{}", stderr(&fenced));
+    let fenced: serde_json::Value = serde_json::from_slice(&fenced.stdout).expect("JSON");
+    assert_eq!(fenced["fence"]["state"], "deleting", "{fenced}");
+    let status = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            "status",
+            TENANT,
+        ],
+    );
+    assert!(status.status.success(), "{}", stderr(&status));
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).expect("JSON");
+    let participants = status
+        .get("participants")
+        .or_else(|| status["fence"].get("participants"))
+        .expect("the participants");
+    assert_eq!(participants[0]["cleanup"], "pending", "{status}");
+    let excluded = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            "exclude",
+            TENANT,
+            "--data-plane",
+            "permguard://localhost/global/local/data-plane/local",
+            "--host",
+            "01a264374af87cdfa8629ef8d58f9abf",
+            "--barrier",
+            "expired",
+        ],
+    );
+    assert!(excluded.status.success(), "{}", stderr(&excluded));
+    let excluded: serde_json::Value = serde_json::from_slice(&excluded.stdout).expect("JSON");
+    assert_eq!(
+        excluded["fence"]["participants"][0]["cleanup"], "excluded",
+        "{excluded}"
+    );
+
+    let requests = stub.requests.lock().unwrap().clone();
+    assert!(
+        requests[0].starts_with(&format!("PUT {fence} ")),
+        "{requests:?}"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(requests[0].splitn(3, ' ').nth(2).unwrap()).expect("a body");
+    assert_eq!(
+        body,
+        serde_json::json!({"state": "deleting", "expected_revision": 1})
+    );
+    assert!(
+        requests[1].starts_with(&format!("GET {fence} ")),
+        "{requests:?}"
+    );
+    assert!(
+        requests[2].starts_with(&format!("POST {exclusions} ")),
+        "{requests:?}"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(requests[2].splitn(3, ' ').nth(2).unwrap()).expect("a body");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "data_plane": "permguard://localhost/global/local/data-plane/local",
+            "host_id": "01a264374af87cdfa8629ef8d58f9abf",
+            "barrier": "expired",
+        })
+    );
+    let keys = stub.keys.lock().unwrap().clone();
+    assert!(
+        keys[0].is_some() && keys[2].is_some(),
+        "every change carries its key: {keys:?}"
+    );
+}
+
+/// `req1-iam-community.md` Who the server is, CL CLI (`host authority trust`): the plan and the
+/// run name the Host by its identifier; another kind of identifier is refused before anything is
+/// sent, and a Host that answers with another `host_id` is told apart.
+#[test]
+fn host_authority_trust_names_the_host_by_its_identifier() {
+    const HOST_ID: &str = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    let mut routes: HashMap<(String, String), (u16, String)> = HashMap::new();
+    routes.insert(
+        ("GET".into(), "/host/v1/identity".into()),
+        (
+            200,
+            format!(
+                r#"{{"host_id":"{HOST_ID}","epoch":1,"fingerprint":"sha256:00","first_fingerprint":"sha256:00","document":"AA","successions":[],"first_public_key":"AA","protocol_versions":[]}}"#
+            ),
+        ),
+    );
+    let stub = serve_owned(routes);
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("host-authority-trust");
+    let fingerprint = format!("sha256:{}", "a".repeat(64));
+    let plan = dir.join("trust.json");
+    let not_a_host = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &endpoint,
+            "host",
+            "authority",
+            "trust",
+            "plan",
+            "--host",
+            "permguard://localhost/global/local/data-plane/local",
+            "--identity",
+            &fingerprint,
+            "--out",
+            plan.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        not_a_host.status.code(),
+        Some(64),
+        "{}",
+        stderr(&not_a_host)
+    );
+    assert!(
+        stderr(&not_a_host).contains("is not a Host's identifier"),
+        "{}",
+        stderr(&not_a_host)
+    );
+    assert!(stub.requests.lock().unwrap().is_empty(), "nothing is sent");
+
+    let another = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &endpoint,
+            "host",
+            "authority",
+            "trust",
+            "plan",
+            "--host",
+            "permguard://localhost/global/local/host/0198f2aa-0000-7000-8000-0000000000bb",
+            "--identity",
+            &fingerprint,
+            "--out",
+            plan.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(another.status.code(), Some(64), "{}", stderr(&another));
+    assert!(
+        stderr(&another).contains("nothing was sent"),
+        "{}",
+        stderr(&another)
+    );
+    let requests = stub.requests.lock().unwrap().clone();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with("GET /host/v1/identity")),
+        "only the Host's identity is read: {requests:?}"
+    );
 }

@@ -87,6 +87,112 @@ pub fn show(store: &Store, flag: &dyn Fn(&str) -> Option<String>) -> ShowReport 
         config_file: store.path().display().to_string(),
         config_file_exists: store.exists(),
         settings,
+        resolve: resolve_list(store).entries,
+    }
+}
+
+/// The resolution entries, longest key first (`req1-iam-community.md` Resolution).
+pub fn resolve_list(store: &Store) -> ResolveReport {
+    let mut entries: Vec<ResolveEntry> = store
+        .file()
+        .resolve_entries()
+        .iter()
+        .map(|(key, url)| ResolveEntry {
+            key: key.clone(),
+            url: url.clone(),
+        })
+        .collect();
+    // An identifier is longer than every prefix that covers it.
+    let length = |key: &str| {
+        key.split('/').filter(|segment| !segment.is_empty()).count() * 2
+            + usize::from(!key.ends_with('/'))
+    };
+    entries.sort_by(|left, right| {
+        length(&right.key)
+            .cmp(&length(&left.key))
+            .then_with(|| left.key.cmp(&right.key))
+    });
+    ResolveReport { entries }
+}
+
+/// Adds a resolution entry, replacing one with the same key: the key an identifier or a prefix
+/// ending with `/`, canonical, no `*`; the address one this CLI reaches.
+pub fn resolve_add(store: &mut Store, key: &str, url: &str) -> Result<ChangeReport, Error> {
+    let invalid = |detail: String| Error::InvalidValue {
+        key: format!("resolve {key}"),
+        detail,
+    };
+    crate::resolve::check_key(key).map_err(invalid)?;
+    crate::resolve::check_address(url).map_err(invalid)?;
+    let previous = store
+        .file_mut()
+        .resolve_entries_mut()
+        .insert(key.to_owned(), url.to_owned());
+    store.save()?;
+    Ok(ChangeReport {
+        action: "set",
+        config_file: store.path().display().to_string(),
+        changes: vec![Change {
+            key: "resolve",
+            previous: previous.map(|previous| format!("{key} {previous}")),
+            value: Some(format!("{key} {url}")),
+            effective: Effective {
+                value: url.to_owned(),
+                origin: Origin::File,
+            },
+        }],
+    })
+}
+
+/// Removes a resolution entry.
+pub fn resolve_remove(store: &mut Store, key: &str) -> Result<ChangeReport, Error> {
+    let Some(previous) = store.file_mut().resolve_entries_mut().remove(key) else {
+        return Err(Error::InvalidValue {
+            key: format!("resolve {key}"),
+            detail: "no resolution entry has this key: `permguard config resolve list`".to_owned(),
+        });
+    };
+    store.save()?;
+    Ok(ChangeReport {
+        action: "reset",
+        config_file: store.path().display().to_string(),
+        changes: vec![Change {
+            key: "resolve",
+            previous: Some(format!("{key} {previous}")),
+            value: None,
+            effective: Effective {
+                value: String::new(),
+                origin: Origin::Default,
+            },
+        }],
+    })
+}
+
+/// One resolution entry.
+#[derive(Debug, Serialize)]
+pub struct ResolveEntry {
+    pub key: String,
+    pub url: String,
+}
+
+/// The resolution entries, longest key first.
+#[derive(Debug, Serialize)]
+pub struct ResolveReport {
+    pub entries: Vec<ResolveEntry>,
+}
+
+impl Report for ResolveReport {
+    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        let width = self
+            .entries
+            .iter()
+            .map(|entry| entry.key.len())
+            .max()
+            .unwrap_or_default();
+        for entry in &self.entries {
+            writeln!(out, "{:width$}  {}", entry.key, entry.url)?;
+        }
+        Ok(())
     }
 }
 
@@ -208,6 +314,42 @@ fn validate(setting: &Setting, value: &str) -> Result<(), Error> {
             detail: error.to_string(),
         })?;
     }
+    // A Plane's identifier, of the kind the setting names, in canonical form.
+    if let Some(kind) = match setting.key {
+        "control-plane.identifier" => Some(permguard_core::identifier::Kind::ControlPlane),
+        "data-plane.identifier" => Some(permguard_core::identifier::Kind::DataPlane),
+        _ => None,
+    } {
+        let identifier = permguard_core::identifier::Identifier::parse(value).map_err(|error| {
+            Error::InvalidValue {
+                key: setting.key.to_owned(),
+                detail: error.to_string(),
+            }
+        })?;
+        if identifier.kind() != kind {
+            return Err(Error::InvalidValue {
+                key: setting.key.to_owned(),
+                detail: format!("`{value}` is not a `{kind}` identifier"),
+            });
+        }
+    }
+    // The Workload API and the SVID, as the SPIFFE standards write them.
+    if setting.key == "auth.client.spiffe.socket" {
+        permguard_core::attestation::check_workload_socket(value).map_err(|detail| {
+            Error::InvalidValue {
+                key: setting.key.to_owned(),
+                detail,
+            }
+        })?;
+    }
+    if setting.key == "auth.client.spiffe.id" {
+        permguard_core::attestation::check_spiffe_id(value).map_err(|detail| {
+            Error::InvalidValue {
+                key: setting.key.to_owned(),
+                detail,
+            }
+        })?;
+    }
     // A key reference is one of two shapes; anything else is refused when it is written (TC-1).
     if setting.key == "tls.key_ref"
         && !matches!(
@@ -264,6 +406,8 @@ pub struct ShowReport {
     pub config_file: String,
     pub config_file_exists: bool,
     pub settings: Vec<SettingReport>,
+    /// The resolution entries, longest key first.
+    pub resolve: Vec<ResolveEntry>,
 }
 
 impl Report for ShowReport {
@@ -296,6 +440,19 @@ impl Report for ShowReport {
                 setting.value,
                 setting.origin.as_str()
             )?;
+        }
+        if !self.resolve.is_empty() {
+            writeln!(out)?;
+            writeln!(out, "  resolve")?;
+            let width = self
+                .resolve
+                .iter()
+                .map(|entry| entry.key.len())
+                .max()
+                .unwrap_or_default();
+            for entry in &self.resolve {
+                writeln!(out, "  {:width$}  {}", entry.key, entry.url)?;
+            }
         }
 
         Ok(())

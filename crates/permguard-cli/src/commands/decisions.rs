@@ -986,8 +986,7 @@ fn connect(
     // records, resolved the way every other command resolves a store.
     if let (Some(pdp_id), Some(instance)) = (&query.pdp, &instance) {
         let target = target::resolve(
-            "control-plane.endpoint",
-            globals.control_endpoint.as_deref(),
+            crate::target::Plane::Control,
             &Asked {
                 zone: None,
                 ledger: None,
@@ -1003,7 +1002,7 @@ fn connect(
         ));
         let reader = decisions::client(
             &target.endpoint,
-            &target::tls(globals, &store, trace)?,
+            &target::tls(globals, &store, trace, Some(&target.identifier))?,
             crate::narrator::for_run(globals.verbose),
         )
         .map_err(Failure::usage)?;
@@ -1018,8 +1017,7 @@ fn connect(
     }
 
     let target = target::resolve(
-        "control-plane.endpoint",
-        globals.control_endpoint.as_deref(),
+        crate::target::Plane::Control,
         &Asked {
             zone: query.zone.clone(),
             ledger: query.ledger.clone(),
@@ -1038,7 +1036,7 @@ fn connect(
     trace.say(format!("reading {zone}/{ledger} from {}", target.endpoint));
     let reader = decisions::client(
         &target.endpoint,
-        &target::tls(globals, &store, trace)?,
+        &target::tls(globals, &store, trace, Some(&target.identifier))?,
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)?;
@@ -1700,8 +1698,13 @@ mod archive_verify {
             verbose: false,
             workdir: workdir.to_path_buf(),
             config: None,
+            control_plane: None,
             control_endpoint: None,
+            data_plane: None,
             data_endpoint: None,
+            spiffe_socket: None,
+            spiffe_id: None,
+            platform_anchor: None,
             host_endpoint: None,
             volume: None,
             token_file: None,

@@ -854,7 +854,25 @@ pub(super) fn online_host(
         &store,
         trace,
     )?;
-    online_host_with_store(globals, trace, &url, &store, invitation_token)
+    online_host_with_store(globals, trace, &url, &store, invitation_token, None)
+}
+
+/// The Host listener, its token asked for `resource`, the Host or a space a call is about
+/// (`req1-iam-community.md` APIs: a call to the Operations API carries a token for what it is
+/// about).
+pub(super) fn online_host_toward(
+    globals: &Globals,
+    trace: &Trace,
+    resource: &permguard_core::identifier::Identifier,
+) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
+    let store = crate::session::open_store(globals, trace)?;
+    let url = crate::session::resolve_endpoint_url(
+        "host.endpoint",
+        globals.host_endpoint.as_deref(),
+        &store,
+        trace,
+    )?;
+    online_host_with_store(globals, trace, &url, &store, false, Some(resource))
 }
 
 fn online_host_at(
@@ -864,7 +882,7 @@ fn online_host_at(
     invitation_token: bool,
 ) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
     let store = crate::session::open_store(globals, trace)?;
-    online_host_with_store(globals, trace, url, &store, invitation_token)
+    online_host_with_store(globals, trace, url, &store, invitation_token, None)
 }
 
 fn online_host_with_store(
@@ -873,12 +891,13 @@ fn online_host_with_store(
     url: &str,
     store: &crate::settings::Store,
     invitation_token: bool,
+    resource: Option<&permguard_core::identifier::Identifier>,
 ) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
     let mut effective = globals.clone();
     if invitation_token {
         effective.token_file = None;
     }
-    let tls = crate::target::tls(&effective, store, trace)?;
+    let tls = crate::target::host_tls(&effective, store, trace, resource)?;
     permguard_client::host::client(url, &tls, crate::narrator::for_run(globals.verbose))
         .map_err(Failure::usage)
 }
@@ -1186,7 +1205,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                     handoff.coordinator.fingerprint
                 )));
             }
-            let answer = online_host_with_store(globals, trace, &member_url, &store, true)?
+            let answer = online_host_with_store(globals, trace, &member_url, &store, true, None)?
                 .join(&JoinMembership {
                     idempotency: idempotency(),
                     coordinator: handoff.coordinator,
@@ -1240,20 +1259,21 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                         handoff.coordinator.fingerprint
                     )));
                 }
-                let answer = online_host_with_store(globals, trace, &member_url, &store, true)?
-                    .replace_control(&ReplaceControl {
-                        idempotency: idempotency(),
-                        reason,
-                        coordinator: handoff.coordinator,
-                        invite_id: handoff.invite_id,
-                        token: handoff.token,
-                        requested: handoff.requested,
-                        name,
-                        groups: (!groups.is_empty()).then_some(groups),
-                        drain_timeout_seconds: drain_timeout,
-                        abandon_unshipped,
-                    })
-                    .map_err(|failure| Failure::from_client(&failure))?;
+                let answer =
+                    online_host_with_store(globals, trace, &member_url, &store, true, None)?
+                        .replace_control(&ReplaceControl {
+                            idempotency: idempotency(),
+                            reason,
+                            coordinator: handoff.coordinator,
+                            invite_id: handoff.invite_id,
+                            token: handoff.token,
+                            requested: handoff.requested,
+                            name,
+                            groups: (!groups.is_empty()).then_some(groups),
+                            drain_timeout_seconds: drain_timeout,
+                            abandon_unshipped,
+                        })
+                        .map_err(|failure| Failure::from_client(&failure))?;
                 render_json(&answer, globals, trace)?;
             }
             MemberControlAction::Release { reason } => {

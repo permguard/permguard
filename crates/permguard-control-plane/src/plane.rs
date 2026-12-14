@@ -703,6 +703,24 @@ fn notp_facade(
     let domain = crate::store::RefDomain {
         ledgers: std::sync::Arc::clone(&ledgers),
     };
+    // The attestation that proves this Control Plane's identifier at a workspace's first
+    // contact; without one, a remote is refused by every client that checks the proof.
+    let attesting = match permguard_host::first_contact::Attesting::of(
+        config,
+        &permguard_host::attestation::CONTROL_PLANE,
+    ) {
+        Ok(attesting) => attesting,
+        Err(error) => {
+            tracing::warn!(
+                event.name = "notp.unattested",
+                component = COMPONENT,
+                error = %error,
+                "the Control Plane's attestation does not read: it proves no identifier at first \
+                 contact"
+            );
+            None
+        }
+    };
     if let Err(error) = mutations.recover(&domain) {
         tracing::error!(
             event.name = "notp.disabled",
@@ -757,7 +775,8 @@ fn notp_facade(
             context.metrics().clone(),
             crate::handles::authorization(context),
         )
-        .with_presentation(crate::handles::ring_presentation(context)),
+        .with_presentation(crate::handles::ring_presentation(context))
+        .with_attesting(attesting),
     )
 }
 

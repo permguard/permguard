@@ -295,7 +295,7 @@ impl AttestationSection {
 
 /// Checks the address of the SPIFFE Workload API: `unix://` and an absolute path, or `tcp://` and
 /// an IP address with its port (SPIFFE Workload Endpoint, section 4).
-fn check_workload_socket(socket: &str) -> Result<(), String> {
+pub fn check_workload_socket(socket: &str) -> Result<(), String> {
     if let Some(path) = socket.strip_prefix("unix://") {
         if path.starts_with('/') && path.len() > 1 {
             return Ok(());
@@ -318,7 +318,7 @@ fn check_workload_socket(socket: &str) -> Result<(), String> {
 /// Checks a SPIFFE ID as the SPIFFE ID standard writes one, with the path a workload's always
 /// has: `spiffe://` and a trust domain of `[a-z0-9.-_]`, then segments of `[A-Za-z0-9.-_]`, none
 /// empty, `.` or `..`, no trailing `/`, no query or fragment, at most 2048 bytes.
-fn check_spiffe_id(id: &str) -> Result<(), String> {
+pub fn check_spiffe_id(id: &str) -> Result<(), String> {
     if id.len() > SPIFFE_ID_MAX_BYTES {
         return Err(format!(
             "a SPIFFE ID holds at most {SPIFFE_ID_MAX_BYTES} bytes"

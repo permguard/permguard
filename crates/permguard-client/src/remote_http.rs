@@ -44,6 +44,9 @@ pub struct HttpRemote {
     compression: RefCell<Option<String>>,
     /// The last failure, with the class and code a string loses (BUG-0002, BUG-0087).
     failed: RefCell<Option<crate::failure::Failure>>,
+    /// The tenant the ledger's zone belongs to, `application` when none is named: what the
+    /// catalog builds the call's resource from before it reads the zone.
+    tenant: RefCell<Option<String>>,
 }
 
 /// What a checkout reads of a ledger's record: its id and its zone's, and the heads a re-home
@@ -87,6 +90,44 @@ impl HttpRemote {
             imported: RefCell::new(Vec::new()),
             compression: RefCell::new(None),
             failed: RefCell::new(None),
+            tenant: RefCell::new(None),
+        })
+    }
+
+    /// Names the tenant of the ledger [`Remote::resolve`] reads (`req1-iam-community.md`
+    /// Workspace remotes): the reference's.
+    pub fn set_tenant(&self, tenant: &str) {
+        *self.tenant.borrow_mut() = Some(tenant.to_owned());
+    }
+
+    /// A workspace's first contact (`req1-iam-community.md` Workspace remotes): the Host's
+    /// presentation, its ring statement and the proof that binds them to the Control Plane's
+    /// identifier for `challenge`.
+    pub fn first_contact(&self, challenge: &str) -> Result<crate::connect::FirstContact, String> {
+        use base64::Engine as _;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Answer {
+            presentation: String,
+            statement: String,
+            proof: String,
+        }
+        let body = self.get_json(&format!(
+            "{}/control-plane/v1/ring-statement?challenge={}",
+            self.prefix,
+            crate::encode::value(challenge)
+        ))?;
+        let answer = serde_json::from_slice::<Answer>(&body)
+            .map_err(|error| format!("the first-contact answer does not parse: {error}"))?;
+        let decode = |text: &str, what: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(text)
+                .map_err(|error| format!("the {what} is not base64url: {error}"))
+        };
+        Ok(crate::connect::FirstContact {
+            presentation: decode(&answer.presentation, "Host presentation")?,
+            statement: decode(&answer.statement, "ring statement")?,
+            proof: answer.proof,
         })
     }
 
@@ -250,8 +291,14 @@ impl Remote for HttpRemote {
         // The ledger alone, its zone named as given: the ledger names its zone's id, and a grant
         // on the one ledger, the scope a pull is authorized under, need not read the zone's own
         // record (BUG-0485).
+        let tenant = self
+            .tenant
+            .borrow()
+            .as_deref()
+            .map(|tenant| format!("?tenant={}", crate::encode::value(tenant)))
+            .unwrap_or_default();
         let ledger_body = self.get_json(&format!(
-            "{}/catalog/v1/zones/{}/ledgers/{}",
+            "{}/catalog/v1/zones/{}/ledgers/{}{tenant}",
             self.prefix,
             crate::encode::value(zone),
             crate::encode::value(ledger)

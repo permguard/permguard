@@ -661,7 +661,12 @@ impl GrpcChannel {
         drop(session);
         authorizer
             .prepare(listener, attested.as_ref())
-            .map_err(|failure| status_of_failure(&failure))
+            .map_err(|failure| {
+                status_of_failure(&crate::credentials::at_address(
+                    failure,
+                    &self.endpoint.authority(),
+                ))
+            })
     }
 
     /// The listener's profile, told by a handshake that shows `attested`: whether the server asks
@@ -1878,6 +1883,8 @@ pub struct GrpcRemote {
     compression: RefCell<Option<String>>,
     /// The last failure, with the class and code a string loses (BUG-0002, BUG-0087).
     failed: RefCell<Option<CatalogFailure>>,
+    /// The tenant of the ledger `resolve` reads, empty for `application`.
+    tenant: RefCell<String>,
 }
 
 #[cfg(feature = "notp")]
@@ -1893,6 +1900,37 @@ impl GrpcRemote {
             imported: RefCell::new(Vec::new()),
             compression: RefCell::new(None),
             failed: RefCell::new(None),
+            tenant: RefCell::new(String::new()),
+        })
+    }
+
+    /// Names the tenant of the ledger [`Remote::resolve`] reads (`req1-iam-community.md`
+    /// Workspace remotes): the reference's.
+    pub fn set_tenant(&self, tenant: &str) {
+        *self.tenant.borrow_mut() = tenant.to_owned();
+    }
+
+    /// A workspace's first contact (`req1-iam-community.md` Workspace remotes): the Host's
+    /// presentation, its ring statement and the proof that binds them to the Control Plane's
+    /// identifier for `challenge`.
+    pub fn first_contact(&self, challenge: &str) -> Result<crate::connect::FirstContact, String> {
+        let mut client = self.store();
+        let answer = self
+            .channel
+            .call(
+                "GetRingStatement",
+                client.get_ring_statement(proto::GetRingStatementRequest {
+                    challenge: challenge.to_owned(),
+                }),
+            )
+            .map_err(|status| self.refused(status))?;
+        if answer.proof.is_empty() {
+            return Err("the remote answered no first-contact proof".to_owned());
+        }
+        Ok(crate::connect::FirstContact {
+            presentation: answer.presentation,
+            statement: answer.statement,
+            proof: answer.proof,
         })
     }
 
@@ -2005,7 +2043,7 @@ impl Remote for GrpcRemote {
                 client.get_ledger(proto::GetLedgerRequest {
                     zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
-                    tenant: String::new(),
+                    tenant: self.tenant.borrow().clone(),
                 }),
             )
             .map_err(|status| self.refused(status))?
@@ -2046,7 +2084,9 @@ impl Remote for GrpcRemote {
             .channel
             .call(
                 "GetRingStatement",
-                client.get_ring_statement(proto::GetRingStatementRequest {}),
+                client.get_ring_statement(proto::GetRingStatementRequest {
+                    challenge: String::new(),
+                }),
             )
             .map_err(|status| self.refused(status))?;
         Ok((answer.presentation, answer.statement))

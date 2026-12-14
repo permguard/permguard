@@ -736,6 +736,77 @@ fn connector(source: &Source, alpn: &[&[u8]]) -> Result<tokio_rustls::TlsConnect
     Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
 }
 
+/// The Authority Plane's published authorities, read once by a client that names no Authority
+/// Plane of its own but proves who answers at `url` with `trust` (`req1-iam-community.md`
+/// Workspace remotes, Resolution): the key sets, bound to the Host identity they present, then the
+/// authorities verified under their `trust` set at `now`, over REST at `https://` or the
+/// `TokenService` at `grpcs://`, with the bounds of every fetch here. On a runtime of its own:
+/// what a command line calls, outside any.
+pub fn published(
+    url: &str,
+    trust: Arc<dyn permguard_core::tls::ServerTrust>,
+    now: u64,
+) -> Result<permguard_host::authz::published::PublishedDocument, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("starting the runtime: {error}"))?
+        .block_on(fetch_published(url, trust, now))
+}
+
+async fn fetch_published(
+    url: &str,
+    trust: Arc<dyn permguard_core::tls::ServerTrust>,
+    now: u64,
+) -> Result<permguard_host::authz::published::PublishedDocument, String> {
+    use permguard_host::authz::published::{verify_document, verify_key_sets};
+    let source = Source {
+        url: url.trim_end_matches('/').to_owned(),
+        ca: None,
+        allow_http: false,
+        refresh: FIRST_RETRY,
+        reach: None,
+    };
+    let attested = |alpn: &[&[u8]]| -> Result<tokio_rustls::TlsConnector, String> {
+        // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+        #[allow(deprecated)]
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| format!("the TLS versions: {error}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(Arc::clone(&trust)))
+        .with_no_client_auth();
+        config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
+        Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
+    };
+    let fetcher = if source.url.starts_with("grpcs://") {
+        Fetcher::Grpc(attested(&[b"h2"])?)
+    } else if source.url.starts_with("https://") {
+        Fetcher::Rest(attested(&[])?)
+    } else {
+        return Err(format!(
+            "`{url}`: the Authority Plane is reached over https or grpcs, where its attestation \
+             proves who answers"
+        ));
+    };
+    let at = fetcher.at(&source, KEYS_PATH, "GetKeys");
+    let keys: serde_json::Value = serde_json::from_slice(&fetcher.keys(&source).await?)
+        .map_err(|error| format!("the key set at {at} is not JSON: {error}"))?;
+    let keys =
+        verify_key_sets(&keys, now).map_err(|reason| format!("the key set at {at}: {reason}"))?;
+    let at = fetcher.at(&source, AUTHORITIES_PATH, "GetAuthorities");
+    let document = String::from_utf8(fetcher.authorities(&source).await?)
+        .map_err(|_| format!("the authorities at {at} are not text"))?;
+    let document = verify_document(document.trim(), &keys.trust.keys, now)
+        .map_err(|refusal| format!("the authorities at {at}: {refusal}"))?;
+    if !document.in_force(now) {
+        return Err(format!("the authorities at {at} are past their expiry"));
+    }
+    Ok(document)
+}
+
 /// The system's authorities, and `ca`'s certificates beside them.
 fn roots(ca: Option<&std::path::Path>) -> Result<rustls::RootCertStore, String> {
     let mut roots = rustls::RootCertStore::empty();

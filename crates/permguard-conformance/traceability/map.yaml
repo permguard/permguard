@@ -3682,7 +3682,7 @@ sections:
       - crates/permguard-cli/tests/cli.rs::test_runs_the_cases_of_a_workspace_offline
       - crates/permguard-cli/tests/cli.rs::objects_list_and_every_cat_view_answer
       - crates/permguard-cli/src/engine/workspace/prune.rs::a_dry_run_removes_nothing_and_says_what_it_would_take
-      - crates/permguard-cli/tests/stub_server.rs::remote_add_verifies_discovery_before_remembering
+      - crates/permguard-cli/tests/stub_server.rs::remote_add_proves_the_identifier_before_remembering
   "6-command-line/2-command-line-commands.md#catalog":
     paths:
       - crates/permguard-cli/src/commands/catalog.rs

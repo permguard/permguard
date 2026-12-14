@@ -584,8 +584,14 @@ pub(super) fn authority(
     use crate::args::{AuthorityTrustAction, HostAuthorityAction};
     use permguard_host::api::authority::{PlanAuthorityTrust, RunAuthorityTrust};
 
-    let host = online_host(globals, trace, false)?;
     let HostAuthorityAction::Trust { action } = action;
+    // The token is asked for the Host `--host` names, the destination whose trust changes.
+    let named = match &action {
+        AuthorityTrustAction::Plan { host, .. } | AuthorityTrustAction::Run { host, .. } => {
+            host_identifier(host)?
+        }
+    };
+    let host = super::host::online_host_toward(globals, trace, &named)?;
     match action {
         AuthorityTrustAction::Plan {
             host: named,
@@ -628,11 +634,10 @@ pub(super) fn authority(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Refuses to go on unless `host` is the Host `named`: a `host` identifier whose name, its
-/// `host_id`, is the one the Host reached answers with.
-fn the_host_named(host: &dyn permguard_client::host::Host, named: &str) -> Result<(), Failure> {
+/// `--host`, a `host` identifier, or refused.
+fn host_identifier(named: &str) -> Result<permguard_core::identifier::Identifier, Failure> {
     use permguard_core::identifier::{Identifier, Kind};
-    let identifier = Identifier::parse(named)
+    Identifier::parse(named)
         .ok()
         .filter(|identifier| identifier.kind() == Kind::Host)
         .ok_or_else(|| {
@@ -640,7 +645,13 @@ fn the_host_named(host: &dyn permguard_client::host::Host, named: &str) -> Resul
                 "--host `{named}` is not a Host's identifier: permguard://<org>/<partition>/\
                  <region>/host/<host_id>"
             ))
-        })?;
+        })
+}
+
+/// Refuses to go on unless `host` is the Host `named`: a `host` identifier whose name, its
+/// `host_id`, is the one the Host reached answers with.
+fn the_host_named(host: &dyn permguard_client::host::Host, named: &str) -> Result<(), Failure> {
+    let identifier = host_identifier(named)?;
     let reached = host.identity().map_err(failed)?.host_id;
     if identifier.name().map(|name| name.as_str()) != Some(reached.as_str()) {
         return Err(Failure::usage(format!(

@@ -245,6 +245,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "first_contact_proof"
+path = "fuzz_targets/first_contact_proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "status_list_decode"
 path = "fuzz_targets/status_list_decode.rs"
 test = false

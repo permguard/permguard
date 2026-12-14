@@ -423,6 +423,7 @@ impl GitLikeStore for FakePlane {
         Ok(Response::new(proto::GetRingStatementResponse {
             presentation: b"presentation".to_vec(),
             statement: b"statement".to_vec(),
+            proof: String::new(),
         }))
     }
 }

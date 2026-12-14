@@ -297,7 +297,14 @@ pub struct RemoteListReport {
 #[derive(Debug, Serialize)]
 pub struct RemoteLine {
     pub name: String,
-    pub url: String,
+    /// The Control Plane's identifier.
+    pub identifier: String,
+    /// Its own address, `--url`, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The Host identity it is pinned to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
 }
 
 impl Report for RemoteListReport {
@@ -305,7 +312,7 @@ impl Report for RemoteListReport {
         if self.remotes.is_empty() {
             return writeln!(
                 out,
-                "no remotes: add one with `permguard remote add <name> <url>`"
+                "no remotes: add one with `permguard remote add <name> <identifier>`"
             );
         }
         let widest = self
@@ -315,7 +322,14 @@ impl Report for RemoteListReport {
             .max()
             .unwrap_or(0);
         for remote in &self.remotes {
-            writeln!(out, "{:widest$}  {}", remote.name, style::id(&remote.url))?;
+            writeln!(
+                out,
+                "{:widest$}  {}  {}  {}",
+                remote.name,
+                style::id(&remote.identifier),
+                remote.url.as_deref().unwrap_or("(resolved)"),
+                style::id(remote.identity.as_deref().unwrap_or("(not pinned)"))
+            )?;
         }
         Ok(())
     }
@@ -326,6 +340,10 @@ impl Report for RemoteListReport {
 pub struct RemoteChangedReport {
     pub action: &'static str,
     pub name: String,
+    /// The Control Plane's identifier, for a remote added.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    /// Where it is reached, its own `--url` or the address its identifier resolved to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// The Host identity the remote is pinned to, its first key's fingerprint (iteration 06, D8).
@@ -346,9 +364,10 @@ impl Report for RemoteChangedReport {
             (_, Some(url)) => {
                 writeln!(
                     out,
-                    "{} `{}` -> {} (discovery verified)",
+                    "{} `{}` -> {} at {} (its proof verified)",
                     style::ok(&style::bold("Remote added.")),
                     self.name,
+                    style::id(self.identifier.as_deref().unwrap_or_default()),
                     style::id(url)
                 )?;
                 match &self.identity {
@@ -656,13 +675,18 @@ pub struct StatusReport {
     pub languages: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
-    /// The URL the next `pull` or `apply` would go to: the tracked remote's when the workspace
-    /// names one, the CLI's configured endpoint otherwise — the same fallback `apply` takes.
+    /// The tracked ledger's full reference, its tenant included, when its remote is recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Where the next `pull` or `apply` reaches the remote: its own `--url`, or the address its
+    /// identifier resolves to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_url: Option<String>,
-    /// Whether `remote_url` is a remote this workspace configured. `false` with a URL present is
-    /// the fallback: the tracked remote was never added, or was removed.
+    /// Whether the tracked ledger's remote is recorded: without it the workspace names no Control
+    /// Plane, and `pull` and `apply` are refused.
     pub remote_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -687,28 +711,29 @@ impl Report for StatusReport {
             style::bold(&self.workspace),
             self.languages.join(", ")
         )?;
-        match (&self.remote, &self.zone, &self.ledger) {
-            (Some(remote), Some(zone), Some(ledger)) => {
-                // The path `apply` would take, said the way `apply` takes it. "url unknown" for
-                // a remote that had been removed, while `apply` went ahead through the CLI's
-                // fallback, was two commands describing one workspace differently.
+        match (&self.remote, &self.tenant, &self.zone, &self.ledger) {
+            (Some(remote), Some(tenant), Some(zone), Some(ledger)) => {
+                // The path `apply` would take, said the way `apply` takes it.
                 let where_to = match (self.remote_url.as_deref(), self.remote_configured) {
                     (Some(url), true) => format!("({url})"),
-                    (Some(url), false) => format!(
-                        "({url} — remote `{remote}` is not configured; the CLI's endpoint stands in)"
+                    (_, false) => format!(
+                        "(remote `{remote}` is not configured: add it with `permguard remote add`)"
                     ),
-                    (None, _) => "(url unknown)".to_owned(),
+                    (None, true) => "(its address does not resolve)".to_owned(),
                 };
                 writeln!(
                     out,
-                    "{} {remote}/{zone}/{ledger} {}",
+                    "{} {remote}/tenants/{tenant}/profile/native/zones/{zone}/ledgers/{ledger} {}",
                     style::dim("Tracking: "),
                     style::dim(&where_to)
                 )?;
+                if let Some(reference) = &self.reference {
+                    writeln!(out, "{} {}", style::dim("Reference:"), style::id(reference))?;
+                }
             }
             _ => writeln!(
                 out,
-                "{} nothing — run `permguard checkout <remote>/<zone>/<ledger>`",
+                "{} nothing — run `permguard checkout <remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>`",
                 style::dim("Tracking: ")
             )?,
         }
@@ -1583,7 +1608,9 @@ mod tests {
         let text = terminal(&RemoteListReport {
             remotes: vec![RemoteLine {
                 name: "origin".into(),
-                url: "https://permguard.acme.com".into(),
+                identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing".into(),
+                url: Some("https://permguard.acme.com".into()),
+                identity: None,
             }],
         });
         assert!(text.contains("origin"), "{text}");
@@ -1592,14 +1619,16 @@ mod tests {
         let added = terminal(&RemoteChangedReport {
             action: "added",
             name: "origin".into(),
+            identifier: Some("permguard://acme.com/global/eu-west-1/control-plane/billing".into()),
             url: Some("https://x".into()),
             identity: Some("sha256:21fe".into()),
         });
-        assert!(added.contains("discovery verified"), "{added}");
+        assert!(added.contains("proof verified"), "{added}");
         assert!(added.contains("pinned to sha256:21fe"), "{added}");
         let trusted = terminal(&RemoteChangedReport {
             action: "trusted",
             name: "origin".into(),
+            identifier: None,
             url: None,
             identity: Some("sha256:21fe".into()),
         });
@@ -1607,6 +1636,7 @@ mod tests {
         let removed = terminal(&RemoteChangedReport {
             action: "removed",
             name: "origin".into(),
+            identifier: None,
             url: None,
             identity: None,
         });
@@ -1758,8 +1788,13 @@ mod tests {
             workspace: "lab".into(),
             languages: vec!["cedar".into()],
             remote: Some("origin".into()),
+            reference: Some(
+                "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/acme/ledgers/main-ledger@main"
+                    .into(),
+            ),
             remote_url: Some("https://x".into()),
             remote_configured: true,
+            tenant: Some("application".into()),
             zone: Some("acme".into()),
             ledger: Some("main-ledger".into()),
             r#ref: "main".into(),
@@ -1771,16 +1806,22 @@ mod tests {
             sources_valid: true,
         });
         assert!(clean.contains("Clean."), "{clean}");
-        assert!(clean.contains("origin/acme/main-ledger"), "{clean}");
-        assert!(!clean.contains("stands in"), "{clean}");
+        assert!(
+            clean.contains(
+                "origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger"
+            ),
+            "the tracked reference names its tenant: {clean}"
+        );
 
-        // The remote was removed: the URL the fallback takes is shown, and named as the fallback.
-        let fallback = terminal(&StatusReport {
+        // The remote was removed: the workspace names no Control Plane, and says so.
+        let removed = terminal(&StatusReport {
             workspace: "lab".into(),
             languages: vec!["cedar".into()],
             remote: Some("origin".into()),
-            remote_url: Some("http://127.0.0.1:6443".into()),
+            reference: None,
+            remote_url: None,
             remote_configured: false,
+            tenant: Some("application".into()),
             zone: Some("acme".into()),
             ledger: Some("main-ledger".into()),
             r#ref: "main".into(),
@@ -1791,18 +1832,16 @@ mod tests {
             pending_delete: 0,
             sources_valid: true,
         });
-        assert!(fallback.contains("http://127.0.0.1:6443"), "{fallback}");
-        assert!(
-            fallback.contains("is not configured"),
-            "a fallback URL says it is one: {fallback}"
-        );
+        assert!(removed.contains("is not configured"), "{removed}");
 
         let pending = terminal(&StatusReport {
             workspace: "lab".into(),
             languages: vec![],
             remote: None,
+            reference: None,
             remote_url: None,
             remote_configured: false,
+            tenant: None,
             zone: None,
             ledger: None,
             r#ref: "main".into(),
@@ -1822,8 +1861,10 @@ mod tests {
                 workspace: "lab".into(),
                 languages: vec![],
                 remote: None,
+                reference: None,
                 remote_url: None,
                 remote_configured: false,
+                tenant: None,
                 zone: None,
                 ledger: None,
                 r#ref: "main".into(),

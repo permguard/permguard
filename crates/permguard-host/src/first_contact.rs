@@ -1,0 +1,421 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The first-contact proof a Control Plane gives a workspace remote (`req1-iam-community.md`
+//! Workspace remotes, Resolution; CL Memberships, "Serve the first-contact proof on a Control
+//! Plane's public listener").
+//!
+//! A caller names the Control Plane before any contact, by its identifier, and sends a challenge
+//! of its own. The Control Plane answers with its Host identity and signed key ring, as before,
+//! and with one proof that binds them to who it is: its attestation, and a signature by the
+//! attestation's key over the challenge, the identifier, the Host identity's fingerprint and the
+//! key ring's digest.
+//!
+//! | Member          | What it binds                                                         |
+//! | --------------- | --------------------------------------------------------------------- |
+//! | `challenge`     | the caller's, single use: a proof is never replayed to another caller |
+//! | `identifier`    | the Control Plane the attestation names: the one the caller expects   |
+//! | `host_identity` | the fingerprint of the Host identity's epoch-1 key, what a pin names  |
+//! | `key_ring`      | `sha256:` and the hex of the ring statement presented beside it       |
+//!
+//! On the wire the proof is a compact JWS whose header names its own type, [`PROOF_TYPE`], and
+//! carries the attestation's chain in `x5c` (RFC 7515, section 4.1.6): the signature is never
+//! valid as a token, a DPoP proof or anything else. The caller checks the chain against the
+//! authorities the Authority Plane publishes for the identifier it expects, the signature under
+//! the chain's end entity, and every member against what it sent and what it was presented.
+
+use std::path::PathBuf;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use permguard_core::Config;
+use permguard_core::attestation::Attestation;
+use ring::rand::SystemRandom;
+use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
+use serde::{Deserialize, Serialize};
+use x509_parser::prelude::{FromDer as _, X509Certificate};
+
+use crate::attestation::Space;
+
+/// The `typ` of a first-contact proof.
+pub const PROOF_TYPE: &str = "permguard-first-contact+jwt";
+
+/// The fewest and the most bytes a challenge holds.
+pub const CHALLENGE_BYTES: std::ops::RangeInclusive<usize> = 16..=64;
+
+/// The most bytes a proof takes on the wire: a chain of a few certificates and a signature.
+pub const MAX_PROOF_BYTES: usize = 64 * 1024;
+
+/// The OID of an Ed25519 public key (RFC 8410).
+const ED25519: &str = "1.3.101.112";
+
+/// What a proof binds, as its payload states it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claims {
+    /// The caller's challenge, unpadded base64url.
+    pub challenge: String,
+    /// The identifier the attestation names.
+    pub identifier: String,
+    /// The fingerprint of the Host identity's epoch-1 key.
+    pub host_identity: String,
+    /// The digest of the ring statement presented beside the proof.
+    pub key_ring: String,
+}
+
+/// The digest a proof names for a ring statement: `sha256:` and the hex of its bytes.
+pub fn ring_digest(statement: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, statement);
+    let hex: String = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
+/// Checks a challenge as it travels: unpadded base64url of 16 to 64 bytes.
+pub fn check_challenge(challenge: &str) -> Result<(), String> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(challenge)
+        .map_err(|_| "the challenge is not unpadded base64url".to_owned())?;
+    if !CHALLENGE_BYTES.contains(&bytes.len()) {
+        return Err(format!(
+            "the challenge holds {} bytes: a challenge holds {} to {}",
+            bytes.len(),
+            CHALLENGE_BYTES.start(),
+            CHALLENGE_BYTES.end()
+        ));
+    }
+    Ok(())
+}
+
+/// A new challenge of 32 random bytes, unpadded base64url.
+pub fn challenge() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    ring::rand::SecureRandom::fill(&SystemRandom::new(), &mut bytes)
+        .map_err(|_| "the system's random source refused a challenge".to_owned())?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Signs `claims` with the attestation `chain_pem` names and its key `key_pem`: a compact JWS of
+/// [`PROOF_TYPE`] whose `x5c` carries the chain. Refused when the key is not the certificate's.
+pub fn sign(chain_pem: &[u8], key_pem: &[u8], claims: &Claims) -> Result<String, String> {
+    check_challenge(&claims.challenge)?;
+    let chain = crate::x509::pem_certificates(
+        std::str::from_utf8(chain_pem).map_err(|_| "the attestation is not PEM text".to_owned())?,
+    )?;
+    let leaf = chain
+        .first()
+        .ok_or_else(|| "the attestation holds no certificate".to_owned())?;
+    let signer = Signer::of(leaf, key_pem)?;
+    let header = serde_json::json!({
+        "typ": PROOF_TYPE,
+        "alg": signer.alg(),
+        "x5c": chain.iter().map(|der| STANDARD.encode(der)).collect::<Vec<_>>(),
+    });
+    let payload =
+        serde_json::to_vec(claims).map_err(|error| format!("the proof's claims: {error}"))?;
+    let signing = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(payload)
+    );
+    let signature = signer.sign(signing.as_bytes())?;
+    Ok(format!("{signing}.{}", URL_SAFE_NO_PAD.encode(signature)))
+}
+
+/// A proof verified under the end entity of the chain it carries: its claims and the chain, in
+/// DER, end entity first, for the caller to check against the authorities it trusts. Only the
+/// signature is checked here: who the chain proves, and every claim, are the caller's.
+pub fn verify(proof: &str) -> Result<(Claims, Vec<Vec<u8>>), String> {
+    if proof.len() > MAX_PROOF_BYTES {
+        return Err(format!(
+            "the proof takes {} bytes, over the {MAX_PROOF_BYTES} allowed",
+            proof.len()
+        ));
+    }
+    let mut parts = proof.split('.');
+    let (Some(header), Some(payload), Some(signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("the proof is not a compact JWS".to_owned());
+    };
+    let decode = |part: &str, what: &str| {
+        URL_SAFE_NO_PAD
+            .decode(part)
+            .map_err(|_| format!("the proof's {what} is not unpadded base64url"))
+    };
+    let header: serde_json::Value = serde_json::from_slice(&decode(header, "header")?)
+        .map_err(|_| "the proof's header is not JSON".to_owned())?;
+    if header["typ"].as_str() != Some(PROOF_TYPE) {
+        return Err(format!("the proof is not of the type `{PROOF_TYPE}`"));
+    }
+    let alg = header["alg"]
+        .as_str()
+        .ok_or_else(|| "the proof names no algorithm".to_owned())?;
+    let chain = header["x5c"]
+        .as_array()
+        .filter(|chain| !chain.is_empty())
+        .ok_or_else(|| "the proof carries no attestation (`x5c`)".to_owned())?
+        .iter()
+        .map(|certificate| {
+            certificate
+                .as_str()
+                .and_then(|text| STANDARD.decode(text).ok())
+                .ok_or_else(|| "a certificate of the proof's `x5c` is not base64".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (_, leaf) = X509Certificate::from_der(&chain[0])
+        .map_err(|error| format!("the proof's attestation does not read: {error}"))?;
+    let public = leaf.public_key().subject_public_key.data.as_ref();
+    let algorithm: &dyn signature::VerificationAlgorithm = match alg {
+        "ES256" => &signature::ECDSA_P256_SHA256_FIXED,
+        "ES384" => &signature::ECDSA_P384_SHA384_FIXED,
+        "EdDSA" => &signature::ED25519,
+        "PS256" => &signature::RSA_PSS_2048_8192_SHA256,
+        other => {
+            return Err(format!(
+                "the proof is signed with `{other}`, which is not read"
+            ));
+        }
+    };
+    let signed = proof
+        .rsplit_once('.')
+        .map(|(signed, _)| signed)
+        .unwrap_or_default();
+    signature::UnparsedPublicKey::new(algorithm, public)
+        .verify(signed.as_bytes(), &decode(signature, "signature")?)
+        .map_err(|_| "the proof's signature does not verify under its attestation".to_owned())?;
+    let claims: Claims = serde_json::from_slice(&decode(payload, "payload")?)
+        .map_err(|error| format!("the proof's claims do not read: {error}"))?;
+    Ok((claims, chain))
+}
+
+/// A space that proves who it is at first contact: its attestation's files, read again for every
+/// proof, so a certificate replaced on disk is the one the next proof carries.
+#[derive(Debug, Clone)]
+pub struct Attesting {
+    certificate: PathBuf,
+    key: PathBuf,
+}
+
+impl Attesting {
+    /// The attestation of `space` in `config`: the configured files, or under `autogenerate` the
+    /// ones provisioning wrote. `None` for a space without one, or whose attestation is an SVID,
+    /// whose certificate the Host reads from the Workload API: it proves no identifier here.
+    pub fn of(config: &Config, space: &Space) -> Result<Option<Self>, String> {
+        let stated = Attestation::stated(space.keys, |key| config.setting(key))
+            .map_err(|error| format!("{error:#}"))?;
+        let (certificate, key) = match stated {
+            Some(Attestation::Files { cert, key, .. }) => {
+                (config.resolve(&cert), config.resolve(&key))
+            }
+            Some(Attestation::Spiffe { .. }) => return Ok(None),
+            None => {
+                let (certificate, key) =
+                    crate::attestation::development_files(config.working_dir(), space.development);
+                if !config.autogenerate() || !certificate.exists() {
+                    return Ok(None);
+                }
+                (certificate, key)
+            }
+        };
+        Ok(Some(Self { certificate, key }))
+    }
+
+    /// The attestation at `certificate` and `key`.
+    pub fn at(certificate: PathBuf, key: PathBuf) -> Self {
+        Self { certificate, key }
+    }
+
+    /// The proof of the Host `presentation` and the ring `statement` presented beside it, for the
+    /// caller's `challenge`: the identifier the attestation names, the fingerprint of the Host
+    /// identity's epoch-1 key, as a pin names it, and the statement's digest.
+    pub fn prove(
+        &self,
+        challenge: &str,
+        presentation: &[u8],
+        statement: &[u8],
+    ) -> Result<String, String> {
+        use crate::session::record::Presentation;
+        let presented = Presentation::decode(presentation)
+            .map_err(|error| format!("the Host presentation does not parse: {error}"))?;
+        let identity = crate::identity::verify_published(
+            &presented.document,
+            &presented.successions,
+            &presented.first_public_key,
+        )
+        .map_err(|error| format!("the Host identity does not verify: {error}"))?;
+        let identifier = crate::attestation::identifier_of(&self.certificate)?;
+        let chain = std::fs::read(&self.certificate)
+            .map_err(|error| format!("reading {}: {error}", self.certificate.display()))?;
+        let key = zeroize::Zeroizing::new(
+            std::fs::read(&self.key)
+                .map_err(|error| format!("reading {}: {error}", self.key.display()))?,
+        );
+        sign(
+            &chain,
+            &key,
+            &Claims {
+                challenge: challenge.to_owned(),
+                identifier: identifier.to_string(),
+                host_identity: identity.first_fingerprint().to_owned(),
+                key_ring: ring_digest(statement),
+            },
+        )
+    }
+}
+
+/// The key a proof is signed with: the attestation's, checked against its certificate.
+enum Signer {
+    Ecdsa(EcdsaKeyPair, &'static str),
+    Ed25519(Ed25519KeyPair),
+    Rsa(RsaKeyPair),
+}
+
+impl Signer {
+    /// The key `key_pem` holds, PKCS#8 or, for RSA, PKCS#1, refused unless it is the key of the
+    /// certificate `leaf`.
+    fn of(leaf: &[u8], key_pem: &[u8]) -> Result<Self, String> {
+        let (_, certificate) = X509Certificate::from_der(leaf)
+            .map_err(|error| format!("the attestation does not read: {error}"))?;
+        let spki = certificate.public_key();
+        let public = spki.subject_public_key.data.as_ref();
+        let mismatch = || "the attestation's key is not the key of its certificate".to_owned();
+        let block = x509_parser::pem::Pem::iter_from_buffer(key_pem)
+            .next()
+            .ok_or_else(|| "the attestation's key file holds no PEM".to_owned())?
+            .map_err(|_| "the attestation's key is not PEM".to_owned())?;
+        let random = SystemRandom::new();
+        let signer = match block.label.as_str() {
+            "PRIVATE KEY" if spki.algorithm.algorithm.to_id_string() == ED25519 => Self::Ed25519(
+                Ed25519KeyPair::from_pkcs8_maybe_unchecked(&block.contents)
+                    .map_err(|error| format!("the Ed25519 key does not read: {error}"))?,
+            ),
+            "PRIVATE KEY" => {
+                if let Ok(pair) = EcdsaKeyPair::from_pkcs8(
+                    &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+                    &block.contents,
+                    &random,
+                ) {
+                    Self::Ecdsa(pair, "ES256")
+                } else if let Ok(pair) = EcdsaKeyPair::from_pkcs8(
+                    &signature::ECDSA_P384_SHA384_FIXED_SIGNING,
+                    &block.contents,
+                    &random,
+                ) {
+                    Self::Ecdsa(pair, "ES384")
+                } else {
+                    Self::Rsa(RsaKeyPair::from_pkcs8(&block.contents).map_err(|error| {
+                        format!(
+                            "the attestation's key is none a proof is signed with (EC P-256, \
+                             P-384, Ed25519 or RSA): {error}"
+                        )
+                    })?)
+                }
+            }
+            "RSA PRIVATE KEY" => Self::Rsa(
+                RsaKeyPair::from_der(&block.contents)
+                    .map_err(|error| format!("the RSA key does not read: {error}"))?,
+            ),
+            other => {
+                return Err(format!(
+                    "the attestation's key is a `{other}` block: write it as PKCS#8 (`openssl \
+                     pkcs8 -topk8 -nocrypt`)"
+                ));
+            }
+        };
+        let held = match &signer {
+            Self::Ecdsa(pair, _) => pair.public_key().as_ref().to_vec(),
+            Self::Ed25519(pair) => pair.public_key().as_ref().to_vec(),
+            Self::Rsa(pair) => pair.public_key().as_ref().to_vec(),
+        };
+        if held != public {
+            return Err(mismatch());
+        }
+        Ok(signer)
+    }
+
+    fn alg(&self) -> &'static str {
+        match self {
+            Self::Ecdsa(_, alg) => alg,
+            Self::Ed25519(_) => "EdDSA",
+            Self::Rsa(_) => "PS256",
+        }
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+        let random = SystemRandom::new();
+        match self {
+            Self::Ecdsa(pair, _) => pair
+                .sign(&random, message)
+                .map(|signature| signature.as_ref().to_vec()),
+            Self::Ed25519(pair) => Ok(pair.sign(message).as_ref().to_vec()),
+            Self::Rsa(pair) => {
+                let mut signature = vec![0; pair.public().modulus_len()];
+                pair.sign(&signature::RSA_PSS_SHA256, &random, message, &mut signature)
+                    .map(|()| signature)
+            }
+        }
+        .map_err(|_| "the proof could not be signed".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+
+    fn claims() -> Claims {
+        Claims {
+            challenge: challenge().expect("a challenge"),
+            identifier: CONTROL_PLANE.to_owned(),
+            host_identity: "sha256:21fe".to_owned(),
+            key_ring: ring_digest(b"statement"),
+        }
+    }
+
+    /// An attestation of `identifier` with a key of its own, the PEM of its certificate and key.
+    fn attestation(identifier: &str) -> (String, String) {
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+        params.subject_alt_names = vec![rcgen::SanType::URI(identifier.try_into().expect("a URI"))];
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let certificate = params.self_signed(&key).expect("signed");
+        (certificate.pem(), key.serialize_pem())
+    }
+
+    /// A proof verifies under its own attestation, and gives back what it binds and the chain.
+    #[test]
+    fn a_proof_verifies_under_the_attestation_it_carries() {
+        let (certificate, key) = attestation(CONTROL_PLANE);
+        let claims = claims();
+        let proof = sign(certificate.as_bytes(), key.as_bytes(), &claims).expect("signed");
+        let (verified, chain) = verify(&proof).expect("verified");
+        assert_eq!(verified, claims);
+        assert_eq!(chain.len(), 1);
+    }
+
+    /// A proof whose claims or signature changed, or another key than the certificate's, is
+    /// refused.
+    #[test]
+    fn an_altered_proof_or_another_key_is_refused() {
+        let (certificate, key) = attestation(CONTROL_PLANE);
+        let proof = sign(certificate.as_bytes(), key.as_bytes(), &claims()).expect("signed");
+        let (signed, signature) = proof.rsplit_once('.').expect("three parts");
+        let (header, _) = signed.split_once('.').expect("a header");
+        let mut forged = claims();
+        forged.identifier = "permguard://acme.com/global/eu-west-1/control-plane/payments".into();
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&forged).expect("claims"));
+        assert!(verify(&format!("{header}.{payload}.{signature}")).is_err());
+        let (_, other_key) = attestation(CONTROL_PLANE);
+        assert!(sign(certificate.as_bytes(), other_key.as_bytes(), &claims()).is_err());
+        let mut short = claims();
+        short.challenge = URL_SAFE_NO_PAD.encode([0u8; 4]);
+        assert!(sign(certificate.as_bytes(), key.as_bytes(), &short).is_err());
+        assert!(verify("a.b").is_err());
+    }
+}

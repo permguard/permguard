@@ -86,7 +86,7 @@ impl Attested {
     /// Reads the attestation at `certificate` and `key`: the certificate's one URI SAN, its end of
     /// validity, its thumbprint, and the key, refused unless it is the certificate's.
     pub fn read(certificate: &Path, key: &Path) -> Result<Self, String> {
-        let (chain_pem, key_pem) = read_files(certificate, key)?;
+        let (chain_pem, key_pem) = read_files(certificate, &KeyAt::File(key.to_path_buf()))?;
         Self::of(chain_pem, key_pem).map_err(|error| format!("{}: {error}", certificate.display()))
     }
 
@@ -229,57 +229,127 @@ pub fn held_signing_key(
     )
 }
 
-/// An attestation kept in files, its key a file or held by the Host's custody: read again whenever
-/// a connection needs it, a new [`Attested`] only when the files changed.
+/// An attestation kept in files, its key a file or held by the Host's custody, or read from the
+/// SPIFFE Workload API: read again whenever a connection needs it, a new [`Attested`] only when
+/// what it reads changed.
 #[derive(Debug)]
 pub struct AttestationFiles {
-    certificate: PathBuf,
-    key: KeyAt,
+    source: Source,
     held: std::sync::Mutex<Option<Arc<Attested>>>,
 }
 
-/// Where an [`AttestationFiles`]' key is.
-#[derive(Debug)]
+/// Where an attestation is read from.
+enum Source {
+    /// A certificate file, and its key in a file or held as PEM (a key given by reference).
+    Files { certificate: PathBuf, key: KeyAt },
+    /// A certificate file whose key the Host's custody holds, matched to the certificate it
+    /// opened with.
+    Held {
+        certificate: PathBuf,
+        key: Arc<permguard_host::attestation::HeldKey>,
+    },
+    /// The X.509-SVID the Workload API gives (`req1-iam-community.md` CLI, SDKs).
+    #[cfg(feature = "grpc")]
+    Workload(crate::workload_api::WorkloadApi),
+}
+
+/// Where an attestation's key, read as PEM, is.
 enum KeyAt {
     File(PathBuf),
-    Held(Arc<permguard_host::attestation::HeldKey>),
+    Pem(Zeroizing<Vec<u8>>),
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Files { certificate, key } => f
+                .debug_struct("Files")
+                .field("certificate", certificate)
+                .field(
+                    "key",
+                    &match key {
+                        KeyAt::File(path) => path.display().to_string(),
+                        KeyAt::Pem(_) => crate::tls::Credential::MASK.to_owned(),
+                    },
+                )
+                .finish(),
+            Self::Held { certificate, key } => f
+                .debug_struct("Held")
+                .field("certificate", certificate)
+                .field("key", key)
+                .finish(),
+            #[cfg(feature = "grpc")]
+            Self::Workload(api) => f.debug_tuple("Workload").field(api).finish(),
+        }
+    }
 }
 
 impl AttestationFiles {
     /// The attestation at `certificate` and `key`.
     pub fn new(certificate: PathBuf, key: PathBuf) -> Self {
-        Self {
+        Self::of(Source::Files {
             certificate,
             key: KeyAt::File(key),
-            held: std::sync::Mutex::new(None),
-        }
+        })
+    }
+
+    /// The attestation at `certificate`, its key the PEM `key_pem` holds: a key given by
+    /// reference rather than in a file.
+    pub fn with_key_pem(certificate: PathBuf, key_pem: Zeroizing<Vec<u8>>) -> Self {
+        Self::of(Source::Files {
+            certificate,
+            key: KeyAt::Pem(key_pem),
+        })
     }
 
     /// The attestation at `certificate`, whose key the Host's custody holds: `key`, matched to
     /// the certificate it opened with. A certificate replaced on disk must be of the same key.
     pub fn held(certificate: PathBuf, key: Arc<permguard_host::attestation::HeldKey>) -> Self {
+        Self::of(Source::Held { certificate, key })
+    }
+
+    /// The X.509-SVID the Workload API at `socket` gives, the one of `id` when it gives several.
+    #[cfg(feature = "grpc")]
+    pub fn svid(socket: &str, id: Option<&str>) -> Result<Self, String> {
+        crate::workload_api::WorkloadApi::new(socket, id).map(|api| Self::of(Source::Workload(api)))
+    }
+
+    fn of(source: Source) -> Self {
         Self {
-            certificate,
-            key: KeyAt::Held(key),
+            source,
             held: std::sync::Mutex::new(None),
         }
     }
 
-    /// The attestation as the files hold it now: the one held while they are unchanged, else the
-    /// new one, so a certificate replaced on disk is what the next connection shows.
+    /// The attestation as its source holds it now: the one held while it is unchanged, else the
+    /// new one, so a certificate replaced on disk, or an SVID the Workload API rotated, is what
+    /// the next connection shows.
     pub fn current(&self) -> Result<Arc<Attested>, String> {
-        let chain_pem = std::fs::read(&self.certificate)
-            .map_err(|error| format!("reading {}: {error}", self.certificate.display()))?;
-        let (key_pem, digest) = match &self.key {
-            KeyAt::File(path) => {
-                let key_pem = Zeroizing::new(
-                    std::fs::read(path)
-                        .map_err(|error| format!("reading {}: {error}", path.display()))?,
-                );
+        // The chain, the key's PEM when it is read (none for a key the custody holds), the digest
+        // that tells a change, and what the source is named in an error.
+        let (chain_pem, key_pem, digest, named) = match &self.source {
+            Source::Files { certificate, key } => {
+                let (chain_pem, key_pem) = read_files(certificate, key)?;
                 let digest = digest_of(&chain_pem, &key_pem);
-                (Some(key_pem), digest)
+                (
+                    chain_pem,
+                    Some(key_pem),
+                    digest,
+                    certificate.display().to_string(),
+                )
             }
-            KeyAt::Held(key) => (None, digest_of(&chain_pem, format!("{key:?}").as_bytes())),
+            Source::Held { certificate, key } => {
+                let chain_pem = std::fs::read(certificate)
+                    .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
+                let digest = digest_of(&chain_pem, format!("{key:?}").as_bytes());
+                (chain_pem, None, digest, certificate.display().to_string())
+            }
+            #[cfg(feature = "grpc")]
+            Source::Workload(api) => {
+                let (chain_pem, key_pem) = api.fetch()?;
+                let digest = digest_of(&chain_pem, &key_pem);
+                (chain_pem, Some(key_pem), digest, api.to_string())
+            }
         };
         let mut held = self
             .held
@@ -290,15 +360,15 @@ impl AttestationFiles {
         {
             return Ok(Arc::clone(kept));
         }
-        let read = match (&self.key, key_pem) {
+        let read = match (&self.source, key_pem) {
             (_, Some(key_pem)) => Attested::of(chain_pem, key_pem),
-            (KeyAt::Held(key), None) => {
-                held_matches(&self.certificate, key)?;
+            (Source::Held { certificate, key }, None) => {
+                held_matches(certificate, key)?;
                 Attested::held(chain_pem, Arc::clone(key))
             }
-            (KeyAt::File(_), None) => unreachable!("a key file is read above"),
+            (_, None) => unreachable!("only a key the custody holds is not read"),
         }
-        .map_err(|error| format!("{}: {error}", self.certificate.display()))?;
+        .map_err(|error| format!("{named}: {error}"))?;
         let read = Arc::new(read);
         *held = Some(Arc::clone(&read));
         Ok(read)
@@ -321,13 +391,16 @@ fn held_matches(
     Ok(())
 }
 
-/// The certificate and key files' bytes, the key's wiped once dropped.
-fn read_files(certificate: &Path, key: &Path) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String> {
+/// The certificate's bytes and the key's, the key's wiped once dropped.
+fn read_files(certificate: &Path, key: &KeyAt) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String> {
     let chain_pem = std::fs::read(certificate)
         .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
-    let key_pem = Zeroizing::new(
-        std::fs::read(key).map_err(|error| format!("reading {}: {error}", key.display()))?,
-    );
+    let key_pem = match key {
+        KeyAt::File(key) => Zeroizing::new(
+            std::fs::read(key).map_err(|error| format!("reading {}: {error}", key.display()))?,
+        ),
+        KeyAt::Pem(pem) => pem.clone(),
+    };
     Ok((chain_pem, key_pem))
 }
 
@@ -339,6 +412,19 @@ fn digest_of(chain_pem: &[u8], key_pem: &[u8]) -> [u8; 32] {
     let mut digest = [0u8; 32];
     digest.copy_from_slice(context.finish().as_ref());
     digest
+}
+
+/// `failure`, a refusal of the client's own credential toward the listener at `address`: when it
+/// is that the listener asks for a certificate an access key does not have, the sentence starts
+/// with the address, which is the listener's (`req1-iam-community.md` Example 4).
+pub fn at_address(failure: Failure, address: &str) -> Failure {
+    if failure.reason == permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED {
+        return Failure {
+            detail: format!("{address} {}", failure.detail),
+            ..failure
+        };
+    }
+    failure
 }
 
 /// What a client sends to authenticate: asked by the transports for every connection and every

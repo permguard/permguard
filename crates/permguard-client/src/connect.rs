@@ -21,6 +21,17 @@ use crate::remote::{RefAnswer, Remote};
 use crate::remote_http::HttpRemote;
 use crate::tls::TlsOptions;
 
+/// What a Control Plane answers a workspace's first contact (`req1-iam-community.md` Workspace
+/// remotes): its Host's presentation and ring statement, as `GetRingStatement` gives them, and the
+/// proof (`permguard_host::first_contact`) that binds them to its identifier for the caller's
+/// challenge. The caller verifies all three; nothing here is trusted yet.
+#[derive(Debug, Clone)]
+pub struct FirstContact {
+    pub presentation: Vec<u8>,
+    pub statement: Vec<u8>,
+    pub proof: String,
+}
+
 /// everything downstream blind to it — the same [`Remote`] contract either way.
 pub enum AnyRemote {
     #[cfg(feature = "http")]
@@ -55,6 +66,26 @@ impl AnyRemote {
             Self::Http(remote) => remote.bind(zone_id, ledger_id),
             #[cfg(feature = "grpc")]
             Self::Grpc(remote) => remote.bind(zone_id, ledger_id),
+        }
+    }
+
+    /// Names the tenant of the ledger [`Remote::resolve`] reads: the reference's.
+    pub fn set_tenant(&self, tenant: &str) {
+        match self {
+            #[cfg(feature = "http")]
+            Self::Http(remote) => remote.set_tenant(tenant),
+            #[cfg(feature = "grpc")]
+            Self::Grpc(remote) => remote.set_tenant(tenant),
+        }
+    }
+
+    /// A workspace's first contact: what the Control Plane answers `challenge` with.
+    pub fn first_contact(&self, challenge: &str) -> Result<FirstContact, String> {
+        match self {
+            #[cfg(feature = "http")]
+            Self::Http(remote) => remote.first_contact(challenge),
+            #[cfg(feature = "grpc")]
+            Self::Grpc(remote) => remote.first_contact(challenge),
         }
     }
 

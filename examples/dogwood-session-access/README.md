@@ -111,10 +111,10 @@ task cli -- ledgers create --zone acme agent-governance
 task cli -- -w examples/dogwood-session-access \
   init agent-governance --language dogwood
 task cli -- -w examples/dogwood-session-access \
-  remote add origin http://127.0.0.1:6443
+  remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
 task cli -- -w examples/dogwood-session-access validate
 task cli -- -w examples/dogwood-session-access \
-  checkout origin/acme/agent-governance
+  checkout origin/tenants/application/profile/native/zones/acme/ledgers/agent-governance
 task cli -- -w examples/dogwood-session-access plan
 task cli -- -w examples/dogwood-session-access \
   apply -m "Dogwood session access policy"

@@ -228,17 +228,20 @@ A secret key is written once to a new file only its owner reads, and never print
 
 ## Configuration and discovery
 
-| Command            | Grant         | State   | Why |
-| ------------------ | ------------- | ------- | --- |
-| `inspect`          | transport     | present |     |
-| `discover`         | transport     | present |     |
-| `host config show` | `config.read` | present |     |
-| `config show`      | local         | present |     |
-| `config get`       | local         | present |     |
-| `config set`       | local         | present |     |
-| `config reset`     | local         | present |     |
-| `version`          | local         | present |     |
-| `completion`       | local         | present |     |
+| Command                 | Grant         | State   | Why |
+| ----------------------- | ------------- | ------- | --- |
+| `inspect`               | transport     | present |     |
+| `discover`              | transport     | present |     |
+| `host config show`      | `config.read` | present |     |
+| `config show`           | local         | present |     |
+| `config get`            | local         | present |     |
+| `config set`            | local         | present |     |
+| `config reset`          | local         | present |     |
+| `config resolve add`    | local         | present |     |
+| `config resolve list`   | local         | present |     |
+| `config resolve remove` | local         | present |     |
+| `version`               | local         | present |     |
+| `completion`            | local         | present |     |
 
 ## Lifecycle
 

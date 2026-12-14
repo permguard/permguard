@@ -90,9 +90,9 @@ task cli -- ledgers create main-ledger --zone acme --endpoint http://127.0.0.1:6
 
 ```bash
 permguard -w examples/basics init basics --language cedar,rego    # adopts the existing manifest.yml
-permguard -w examples/basics remote add origin http://127.0.0.1:6443
+permguard -w examples/basics remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
 permguard -w examples/basics validate                              # Cedar + Rego parse, schema, identities
-permguard -w examples/basics checkout origin/acme/main-ledger      # bind + resolve GUIDs
+permguard -w examples/basics checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger      # bind + resolve GUIDs
 permguard -w examples/basics plan
 permguard -w examples/basics apply -m "lab policies"               # negotiate → upload → signed commit
 ```
@@ -102,9 +102,9 @@ permguard -w examples/basics apply -m "lab policies"               # negotiate �
 
 ```bash
 task cli -- -w examples/basics init basics --language cedar,rego    # adopts the existing manifest.yml
-task cli -- -w examples/basics remote add origin http://127.0.0.1:6443
+task cli -- -w examples/basics remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
 task cli -- -w examples/basics validate                              # Cedar + Rego parse, schema, identities
-task cli -- -w examples/basics checkout origin/acme/main-ledger      # bind + resolve GUIDs
+task cli -- -w examples/basics checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger      # bind + resolve GUIDs
 task cli -- -w examples/basics plan
 task cli -- -w examples/basics apply -m "lab policies"               # negotiate → upload → signed commit
 ```
@@ -424,14 +424,14 @@ Two ways — pick either.
 **Clone** (one command, fetches everything into a fresh directory):
 
 ```bash
-permguard -w /tmp clone http://127.0.0.1:6443/acme/main-ledger lab-clone
+permguard -w /tmp clone permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger lab-clone --url http://127.0.0.1:6443
 ```
 
 <details>
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-task cli -- -w /tmp clone http://127.0.0.1:6443/acme/main-ledger lab-clone
+task cli -- -w /tmp clone permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger lab-clone --url http://127.0.0.1:6443
 ```
 
 </details>
@@ -442,8 +442,8 @@ task cli -- -w /tmp clone http://127.0.0.1:6443/acme/main-ledger lab-clone
 mkdir -p /tmp/lab-b
 permguard -w /tmp/lab-b init lab-b --language cedar,rego
 rm /tmp/lab-b/manifest.yml                    # the manifest arrives from the ledger
-permguard -w /tmp/lab-b remote add origin http://127.0.0.1:6443
-permguard -w /tmp/lab-b checkout origin/acme/main-ledger
+permguard -w /tmp/lab-b remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
+permguard -w /tmp/lab-b checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 ls /tmp/lab-b/cedar /tmp/lab-b/rego           # policies and schema, materialized by alias
 ```
 
@@ -454,8 +454,8 @@ ls /tmp/lab-b/cedar /tmp/lab-b/rego           # policies and schema, materialize
 mkdir -p /tmp/lab-b
 task cli -- -w /tmp/lab-b init lab-b --language cedar,rego
 rm /tmp/lab-b/manifest.yml                    # the manifest arrives from the ledger
-task cli -- -w /tmp/lab-b remote add origin http://127.0.0.1:6443
-task cli -- -w /tmp/lab-b checkout origin/acme/main-ledger
+task cli -- -w /tmp/lab-b remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
+task cli -- -w /tmp/lab-b checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 ls /tmp/lab-b/cedar /tmp/lab-b/rego           # policies and schema, materialized by alias
 ```
 

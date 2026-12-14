@@ -276,14 +276,25 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
         }
     }
 
+    /// With a `challenge`, a workspace's first contact: the same answer and the proof that binds
+    /// it to this Control Plane's identifier (`req1-iam-community.md` Workspace remotes).
     async fn get_ring_statement(
         &self,
-        _request: Request<GetRingStatementRequest>,
+        request: Request<GetRingStatementRequest>,
     ) -> Result<Response<GetRingStatementResponse>, Status> {
-        match self.0.ring_statement() {
-            Ok(presented) => Ok(Response::new(GetRingStatementResponse {
+        let challenge = request.into_inner().challenge;
+        let answered = if challenge.is_empty() {
+            self.0
+                .ring_statement()
+                .map(|presented| (presented, String::new()))
+        } else {
+            self.0.first_contact(&challenge)
+        };
+        match answered {
+            Ok((presented, proof)) => Ok(Response::new(GetRingStatementResponse {
                 presentation: presented.presentation,
                 statement: presented.statement,
+                proof,
             })),
             Err(error) => Err(wire::grpc_error(&error, self.0.disclosure)),
         }

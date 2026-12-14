@@ -266,13 +266,40 @@ pub struct Globals {
     // from, and a value clap resolved would arrive indistinguishable from a flag. `settings` reads
     // the variable itself — so the help has to say so by hand, in the same `[env: NAME]` that
     // `one_help` makes clap render for the variables clap does read.
-    /// Where the control plane is reached [env: PERMGUARD_CONTROL_PLANE_ENDPOINT]
+    /// The Control Plane a command talks to, by identifier: its token's resource, proved by the
+    /// Plane; required, no default [env: PERMGUARD_CONTROL_PLANE]
+    #[arg(long, global = true, value_name = "IDENTIFIER")]
+    pub control_plane: Option<String>,
+
+    /// Where the Control Plane is reached, overriding the address its identifier resolves to
+    /// [env: PERMGUARD_CONTROL_PLANE_ENDPOINT]
     #[arg(long, global = true, alias = "endpoint", value_name = "URL")]
     pub control_endpoint: Option<String>,
 
-    /// Where the data plane is reached [env: PERMGUARD_DATA_PLANE_ENDPOINT]
+    /// The Data Plane a command talks to, by identifier: its token's resource, proved by the
+    /// Plane; required, no default [env: PERMGUARD_DATA_PLANE]
+    #[arg(long, global = true, value_name = "IDENTIFIER")]
+    pub data_plane: Option<String>,
+
+    /// Where the Data Plane is reached, overriding the address its identifier resolves to
+    /// [env: PERMGUARD_DATA_PLANE_ENDPOINT]
     #[arg(long, global = true, value_name = "URL")]
     pub data_endpoint: Option<String>,
+
+    /// The SPIFFE Workload API whose X.509-SVID is the credential, used only when named
+    /// [env: PERMGUARD_SPIFFE_SOCKET]
+    #[arg(long, global = true, value_name = "SOCKET")]
+    pub spiffe_socket: Option<String>,
+
+    /// The SPIFFE ID of the SVID taken, when the socket gives more than one
+    /// [env: PERMGUARD_SPIFFE_ID]
+    #[arg(long, global = true, value_name = "SPIFFE_ID")]
+    pub spiffe_id: Option<String>,
+
+    /// The certificate of the authority that attests the Authority Plane, the root a workspace
+    /// remote's proof is checked from [env: PERMGUARD_PLATFORM_ANCHOR]
+    #[arg(long, global = true, value_name = "FILE")]
+    pub platform_anchor: Option<std::path::PathBuf>,
 
     /// Where the Host listener is reached, for the `host` commands [env: PERMGUARD_HOST_ENDPOINT]
     #[arg(long, global = true, value_name = "URL")]
@@ -503,20 +530,25 @@ pub enum Command {
     },
     /// Clone a remote ledger into a fresh workspace directory.
     #[command(
-        after_help = "Examples:\n  permguard clone https://permguard.internal:6443/delivery/release-pipeline\n  permguard clone https://permguard.internal:6443/delivery/release-pipeline ./release-pipeline"
+        after_help = "Examples:\n  permguard clone permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline\n  permguard clone permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline ./release-pipeline --url https://localhost:6443"
     )]
     Clone {
-        /// The ledger to clone, as `https://host[:port][/prefix]/<zone>/<ledger>`.
-        url: String,
+        /// The ledger to clone, by its reference:
+        /// `permguard://…/control-plane/<name>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`.
+        reference: String,
         /// Where to clone; defaults to the ledger name.
         directory: Option<std::path::PathBuf>,
+        /// Where the Control Plane is reached, `https://host[:port][/prefix]`, instead of
+        /// resolving its identifier; kept as `origin`'s.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
     },
     /// Bind this workspace to a remote ledger and materialize it.
     #[command(
-        after_help = "Examples:\n  permguard checkout origin/delivery/release-pipeline\n  permguard checkout origin/delivery/release-pipeline@main"
+        after_help = "Examples:\n  permguard checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline\n  permguard checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@main"
     )]
     Checkout {
-        /// The ledger to bind to, as `<remote>/<zone>/<ledger>[@<ref>]`.
+        /// The ledger to bind to: `<remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`, or its full reference.
         reference: String,
     },
     /// Fetch the latest changes, verify them, and land them in the working tree.
@@ -1027,15 +1059,18 @@ pub struct SignersQuery {
 
 #[derive(Debug, Subcommand)]
 pub enum RemoteAction {
-    /// Add (or replace) a named remote.
+    /// Add a named remote: a Control Plane, by its identifier.
     #[command(
-        after_help = "Examples:\n  permguard remote add origin https://permguard.internal:6443 --identity sha256:21fe…\n  permguard remote add origin https://permguard.internal:6443 -o json"
+        after_help = "Where it is reached is its `--url`, else resolved from the identifier (`permguard config resolve`); whatever answers must prove the identifier.\n\nExamples:\n  permguard remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing --url https://gw.acme.com/billing-cp --identity sha256:21fe…"
     )]
     Add {
         /// The name this remote is known by.
         name: String,
-        /// Where it is reached, as `https://host[:port][/prefix]`.
-        url: String,
+        /// The Control Plane's identifier: `permguard://<org>/<partition>/<region>/control-plane/<name>`.
+        identifier: String,
+        /// Where it is reached, `https://host[:port][/prefix]`, instead of resolving the identifier.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
         /// The fingerprint of the Host identity to pin, as `permguard host identity provision`
         /// printed it: the remote is added only if it presents that identity. Left out, the first
         /// pull shows the fingerprint and asks.
@@ -1148,11 +1183,43 @@ pub enum ConfigAction {
         /// The setting to reset. Every setting, when left out.
         key: Option<String>,
     },
+    /// Where the Planes an identifier or a prefix covers are reached: the resolution entries.
+    Resolve {
+        #[command(subcommand)]
+        action: ResolveAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ResolveAction {
+    /// Add an entry, replacing one with the same key.
+    #[command(
+        after_help = "The key is an identifier, or a prefix ending with `/`, matched segment by segment; the longest that covers a Plane wins, and an address with no port takes the kind's.\n\nExamples:\n  permguard config resolve add permguard://acme.com/global/eu-west-1/control-plane/billing https://localhost:6443\n  permguard config resolve add permguard://acme.com/global/ https://permguard.acme.internal"
+    )]
+    Add {
+        /// An identifier, or a prefix ending with `/`.
+        key: String,
+        /// Where what it covers is reached.
+        url: String,
+    },
+    /// List the entries, longest key first.
+    #[command(
+        after_help = "Examples:\n  permguard config resolve list\n  permguard config resolve list -o json"
+    )]
+    List,
+    /// Remove an entry.
+    #[command(
+        after_help = "Examples:\n  permguard config resolve remove permguard://acme.com/global/\n  permguard config resolve remove permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
+    )]
+    Remove {
+        /// The entry's key, as `add` was given it.
+        key: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum TenantsAction {
-    /// Fence a tenant on the Control Plane `control-plane.endpoint` reaches.
+    /// Fence a tenant on the Control Plane `control-plane.identifier` names.
     #[command(
         args_conflicts_with_subcommands = true,
         after_help = "`open` and `suspended` go to each other, either to `deleting`, which is final. The generation rises; each Data Plane replica acknowledges it in its next mirror round. `status` reads the fence, `exclude` takes a replica out of a deletion.
@@ -1856,9 +1923,23 @@ mod tests {
                 command.get_name()
             );
 
+            // A command's own flag of the same name stands in for the global one there:
+            // `tenants fence exclude --data-plane` names the replica excluded, never a target.
+            let own: Vec<&str> = command
+                .get_arguments()
+                .filter(|arg| arg.get_help_heading() != Some(GLOBAL_HEADING))
+                .filter_map(|arg| arg.get_long())
+                .collect();
             match &expected {
                 None => expected = Some(names),
-                Some(first) => assert_eq!(first, &names, "{}", command.get_name()),
+                Some(first) => {
+                    let first: Vec<String> = first
+                        .iter()
+                        .filter(|name| !own.contains(&name.as_str()))
+                        .cloned()
+                        .collect();
+                    assert_eq!(first, names, "{}", command.get_name());
+                }
             }
 
             checked += 1;
@@ -3340,11 +3421,15 @@ pub enum AuthorityAction {
         #[command(subcommand)]
         action: KeysOfAccountAction,
     },
-    /// The token in use and the scopes of the caller's own entry, never the token.
+    /// Who the token toward a destination names, and the roles of the caller's own entry behind it.
     #[command(
-        after_help = "Examples:\n  permguard authority whoami\n  permguard authority whoami -o json"
+        after_help = "Examples:\n  permguard authority whoami\n  permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
     )]
-    Whoami,
+    Whoami {
+        /// The destination's identifier, a Plane's or a Host's; the Authority Plane when absent.
+        #[arg(long, value_name = "IDENTIFIER")]
+        resource: Option<String>,
+    },
     /// The rights table at runtime, and the first administrator given offline.
     Rights {
         #[command(subcommand)]

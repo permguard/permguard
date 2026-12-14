@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::args::Globals;
 use crate::failure::Failure;
 use crate::inspect;
-use crate::session::{open_store, render, resolve_endpoint};
+use crate::session::{open_store, render};
 use crate::trace::{self, Trace};
 use crate::{EXIT_NOT_READY, EXIT_READY, EXIT_UNREACHABLE, EXIT_USAGE};
 use permguard_client::http::Client;
@@ -21,35 +21,63 @@ pub fn inspect_command(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let store = open_store(globals, trace)?;
-    let control = resolve_endpoint(
-        "control-plane.endpoint",
-        globals.control_endpoint.as_deref(),
-        &store,
-        trace,
-    )?;
-    let data = resolve_endpoint(
-        "data-plane.endpoint",
-        globals.data_endpoint.as_deref(),
-        &store,
-        trace,
-    )?;
+    // Each configured Plane, by its identifier and the address it resolves to: a Plane whose
+    // identifier is not configured is not probed, and at least one is.
+    let configured = |plane: crate::target::Plane, key: &str| -> Result<_, Failure> {
+        let named = match plane {
+            crate::target::Plane::Control => globals.control_plane.is_some(),
+            crate::target::Plane::Data => globals.data_plane.is_some(),
+        } || crate::target::setting_value(key, &store).is_some();
+        named
+            .then(|| crate::target::plane(plane, globals, &store, trace))
+            .transpose()
+    };
+    let mut planes = Vec::new();
+    if let Some(reached) = configured(crate::target::Plane::Control, "control-plane.identifier")? {
+        planes.push(("control", reached));
+    }
+    if let Some(reached) = configured(crate::target::Plane::Data, "data-plane.identifier")? {
+        planes.push(("data", reached));
+    }
+    if planes.is_empty() {
+        return Err(Failure::usage(
+            "no Plane is configured: inspect probes each Plane named by its identifier, \
+             control-plane.identifier (--control-plane) and data-plane.identifier (--data-plane)",
+        ));
+    }
+    let endpoints = planes
+        .iter()
+        .map(|(plane, reached)| {
+            permguard_client::Endpoint::parse(&reached.endpoint)
+                .map(|endpoint| (*plane, endpoint))
+                .map_err(|error| Failure::usage(error.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let tls = crate::target::tls(globals, &store, trace)?;
+    // The probes read what every Plane serves: a token given in a file is sent as it is, as
+    // before; a credential that asks its own tokens asks none here, one token never serving two
+    // Planes (`req1-iam-community.md` After the token, One audience a Plane).
+    let mut tls = crate::target::base_tls(globals, &store, trace)?;
+    if let Some(crate::client_token::Configured::TokenFile(path)) =
+        crate::client_token::configured(globals, &store, trace)?
+    {
+        tls.token = Some(crate::target::read_token(&path)?);
+    }
+    // A token goes to no plane unless each is verified TLS (TC-1).
+    for (_, endpoint) in &endpoints {
+        tls.token_allowed(endpoint.is_tls())
+            .map_err(Failure::usage)?;
+    }
     // gRPC verifies or refuses: skipping verification over grpcs is a usage error, said here
     // rather than reported as a plane that could not be reached.
     // Over `grpcs://` only: a plain `grpc://` plane has no certificate to verify (BUG-0331).
     let grpcs = |endpoint: &permguard_client::Endpoint| endpoint.is_grpc() && endpoint.is_tls();
-    if tls.skip_verify && (grpcs(&control) || grpcs(&data)) {
+    if tls.skip_verify && endpoints.iter().any(|(_, endpoint)| grpcs(endpoint)) {
         return Err(Failure::usage(
             "--tls-skip-verify is not supported over grpcs: trust the CA with --tls-ca-file",
         ));
     }
-    // A token goes to neither plane unless each is verified TLS (TC-1).
-    for endpoint in [&control, &data] {
-        tls.token_allowed(endpoint.is_tls())
-            .map_err(Failure::usage)?;
-    }
-    let needs_tls = control.is_tls() || data.is_tls();
+    let needs_tls = endpoints.iter().any(|(_, endpoint)| endpoint.is_tls());
 
     if needs_tls {
         if tls.skip_verify {
@@ -81,7 +109,34 @@ pub fn inspect_command(
         tls: &tls,
         timeout: within,
     };
-    let report = inspect::inspect(&prober, &control, &data, trace);
+    let mut report = inspect::inspect(&prober, &endpoints, trace);
+    // The identifier each proves: a Control Plane by its first-contact proof, checked as a
+    // workspace remote's; a Data Plane serves none.
+    for (inspected, (_, reached)) in report.planes.iter_mut().zip(&planes) {
+        inspected.identifier = Some(reached.identifier.to_string());
+        if inspected.plane != "control" {
+            inspected.unproved = Some("a Data Plane serves no first-contact proof".to_owned());
+            continue;
+        }
+        let proved = permguard_client::AnyRemote::connect(
+            &reached.endpoint,
+            &tls,
+            crate::narrator::for_run(globals.verbose),
+        )
+        .map_err(Failure::usage)
+        .and_then(|remote| {
+            crate::proof::prove(&remote, &reached.identifier, globals, &store, trace)
+        });
+        match proved {
+            Ok(proved) => inspected.proves = Some(proved.identifier.to_string()),
+            Err(failure) => {
+                if failure.code == permguard_core::codes::client::IDENTITY_MISMATCH {
+                    report.refused += 1;
+                }
+                inspected.unproved = Some(failure.message);
+            }
+        }
+    }
 
     render(&report, globals.output, trace)?;
 

@@ -21,6 +21,7 @@ pub mod authz;
 pub mod backend;
 pub mod composition;
 pub mod exports;
+pub mod first_contact;
 pub mod gc;
 pub mod hardening;
 pub mod holds;

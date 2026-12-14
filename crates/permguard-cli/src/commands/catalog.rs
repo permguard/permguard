@@ -18,7 +18,7 @@ use permguard_client::catalog;
 
 use crate::args::{FenceAction, Globals, LedgersAction, TenantsAction, ZonesAction};
 use crate::failure::{EXIT_READY, Failure};
-use crate::session::{open_store, render, resolve_endpoint_url};
+use crate::session::{open_store, render};
 use crate::trace::{self, Trace};
 use crate::workspace_out;
 
@@ -42,13 +42,9 @@ pub fn catalog_command(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let store = open_store(globals, trace)?;
-    let url = resolve_endpoint_url(
-        "control-plane.endpoint",
-        globals.control_endpoint.as_deref(),
-        &store,
-        trace,
-    )?;
-    let tls = crate::target::tls(globals, &store, trace)?;
+    let reached = crate::target::plane(crate::target::Plane::Control, globals, &store, trace)?;
+    let url = reached.endpoint;
+    let tls = crate::target::tls(globals, &store, trace, Some(&reached.identifier))?;
 
     // One catalog, whichever transport the scheme named: the client crate owns
     // that choice, so this file is about commands and nothing else.

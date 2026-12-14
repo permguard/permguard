@@ -33,12 +33,13 @@ const IGNORE_FILE: &str = ".permguardignore";
 /// there, only the entries a clone writes are removed, never anything else.
 pub fn clone(
     target: &Path,
-    base: &str,
+    origin: RemoteConfig,
+    tenant: &str,
     zone: &str,
     ledger: &str,
     remote: &dyn Remote,
 ) -> Result<PullOutcome> {
-    clone_on(target, base, zone, ledger, remote, cfg!(windows))
+    clone_on(target, origin, tenant, zone, ledger, remote, cfg!(windows))
 }
 
 /// [`clone`], writing files as a clone on Windows does when `windows`, whatever the platform it
@@ -46,7 +47,8 @@ pub fn clone(
 #[doc(hidden)]
 pub fn clone_on(
     target: &Path,
-    base: &str,
+    origin: RemoteConfig,
+    tenant: &str,
     zone: &str,
     ledger: &str,
     remote: &dyn Remote,
@@ -76,7 +78,7 @@ pub fn clone_on(
     // The outermost folder this clone creates: a nested destination creates its missing parents
     // too, and a failure removes them all, not the last one alone (BUG-0068).
     let created = outermost_missing(target);
-    let cloned = clone_into(target, base, zone, ledger, remote, windows);
+    let cloned = clone_into(target, origin, tenant, zone, ledger, remote, windows);
     if cloned.is_err() {
         undo(target, existed, created.as_deref());
     }
@@ -130,7 +132,8 @@ fn default_language() -> Option<&'static str> {
 /// The clone itself, into a destination known to be absent or empty.
 fn clone_into(
     target: &Path,
-    base: &str,
+    origin: RemoteConfig,
+    tenant: &str,
     zone: &str,
     ledger: &str,
     remote: &dyn Remote,
@@ -142,14 +145,7 @@ fn clone_into(
     store.write(CLONING, b"").map_err(err)?;
     let workspace = Workspace::open(&store).on_windows(windows);
     let mut config = WorkspaceConfig::new();
-    config.remotes.insert(
-        ORIGIN.to_owned(),
-        RemoteConfig {
-            url: base.to_owned(),
-            tls_ca_file: None,
-            identity: None,
-        },
-    );
+    config.remotes.insert(ORIGIN.to_owned(), origin);
     workspace.save_config(&config)?;
     // The same neighbours `init` excuses, so a clone that grows a README or a `tests/` folder is
     // not dirty from its first commit.
@@ -158,7 +154,7 @@ fn clone_into(
             .write(IGNORE_FILE, DEFAULT_IGNORES.as_bytes())
             .map_err(err)?;
     }
-    let pulled = workspace.checkout(remote, ORIGIN, zone, ledger, DEFAULT_REF)?;
+    let pulled = workspace.checkout(remote, ORIGIN, tenant, zone, ledger, DEFAULT_REF)?;
     if pulled.counter == 0 && !store.exists("manifest.yml") && !store.exists("manifest.yaml") {
         let language = default_language()
             .ok_or_else(|| err("this build carries no policy language to author in"))?;
@@ -173,9 +169,9 @@ fn clone_into(
 pub struct Tracked {
     /// The name of its remote in the workspace.
     pub remote: String,
-    /// The URL the workspace records for that remote; `None` when it records none, and the caller
-    /// decides where the remote is.
-    pub url: Option<String>,
+    /// The remote the workspace records under that name; `None` when it records none.
+    pub origin: Option<RemoteConfig>,
+    pub tenant: String,
     pub zone_id: String,
     pub ledger_id: String,
 }
@@ -197,13 +193,11 @@ impl Workspace<'_> {
         let ledger = config
             .ledger
             .ok_or_else(|| err("no tracked ledger: run `permguard checkout` first"))?;
-        let url = config
-            .remotes
-            .get(&ledger.remote)
-            .map(|remote| remote.url.clone());
+        let origin = config.remotes.get(&ledger.remote).cloned();
         Ok(Tracked {
             remote: ledger.remote,
-            url,
+            origin,
+            tenant: ledger.tenant,
             zone_id: ledger.zone_id,
             ledger_id: ledger.ledger_id,
         })
@@ -236,20 +230,20 @@ mod tests {
     }
 
     #[test]
-    fn the_tracked_ledger_names_its_remote_and_its_url() {
+    fn the_tracked_ledger_names_its_remote_and_its_tenant() {
         let store = FsStore::new(scratch("tracked"));
         let workspace = Workspace::open(&store);
         let mut config = WorkspaceConfig::new();
-        config.remotes.insert(
-            ORIGIN.to_owned(),
-            RemoteConfig {
-                url: "https://plane.example:9443".to_owned(),
-                tls_ca_file: None,
-                identity: None,
-            },
-        );
+        let origin = RemoteConfig {
+            identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
+            url: Some("https://plane.example:9443".to_owned()),
+            tls_ca_file: None,
+            identity: None,
+        };
+        config.remotes.insert(ORIGIN.to_owned(), origin.clone());
         config.ledger = Some(super::super::config::LedgerConfig {
             remote: ORIGIN.to_owned(),
+            tenant: "application".to_owned(),
             zone: "commerce".to_owned(),
             ledger: "orders".to_owned(),
             zone_id: "z-1".to_owned(),
@@ -260,7 +254,8 @@ mod tests {
             workspace.tracked().expect("tracked"),
             Tracked {
                 remote: ORIGIN.to_owned(),
-                url: Some("https://plane.example:9443".to_owned()),
+                origin: Some(origin),
+                tenant: "application".to_owned(),
                 zone_id: "z-1".to_owned(),
                 ledger_id: "l-1".to_owned(),
             }
@@ -268,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ledger_without_a_remote_url_leaves_the_url_to_the_caller() {
+    fn a_ledger_without_its_remote_names_none() {
         let store = FsStore::new(scratch("no-url"));
         let workspace = Workspace::open(&store);
         let mut config = WorkspaceConfig::new();
@@ -280,7 +275,7 @@ mod tests {
         });
         workspace.save_config(&config).expect("saved");
         let tracked = workspace.tracked().expect("tracked");
-        assert_eq!(tracked.url, None);
+        assert_eq!(tracked.origin, None);
         assert_eq!(tracked.remote, "elsewhere");
     }
 }

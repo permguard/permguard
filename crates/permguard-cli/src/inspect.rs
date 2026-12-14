@@ -106,6 +106,15 @@ pub struct PlaneInspection {
     /// The commit it was built from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The identifier the plane was asked for (`req1-iam-community.md` CL CLI, `inspect`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    /// The identifier its first-contact proof proved, when it proved one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proves: Option<String>,
+    /// Why it proved none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unproved: Option<String>,
 }
 
 /// One capability a plane serves without, and why (BUG-0426).
@@ -153,14 +162,13 @@ pub struct Prober<'a> {
 /// Probes every plane and reports what each one is.
 pub fn inspect(
     prober: &Prober<'_>,
-    control_endpoint: &Endpoint,
-    data_endpoint: &Endpoint,
+    asked: &[(&'static str, Endpoint)],
     trace: &Trace,
 ) -> InspectReport {
-    let planes = vec![
-        probe(prober, "control", control_endpoint, trace),
-        probe(prober, "data", data_endpoint, trace),
-    ];
+    let planes: Vec<PlaneInspection> = asked
+        .iter()
+        .map(|(plane, endpoint)| probe(prober, plane, endpoint, trace))
+        .collect();
     let reachable = planes
         .iter()
         .filter(|plane| plane.status.is_reachable())
@@ -233,6 +241,9 @@ fn probe(
             product: None,
             version: None,
             commit: None,
+            identifier: None,
+            proves: None,
+            unproved: None,
         },
         Ok(answered) => {
             let (status, reason, detail) = classify(&answered.health);
@@ -253,6 +264,9 @@ fn probe(
                 product: Some(answered.info.product),
                 version: Some(answered.info.version),
                 commit: Some(answered.info.commit),
+                identifier: None,
+                proves: None,
+                unproved: None,
             }
         }
     }
@@ -627,6 +641,14 @@ impl Report for InspectReport {
 
         for plane in &self.planes {
             writeln!(out, "{} plane", plane.plane)?;
+            if let Some(identifier) = plane.identifier.as_deref() {
+                writeln!(out, "  identifier: {identifier}")?;
+            }
+            match (plane.proves.as_deref(), plane.unproved.as_deref()) {
+                (Some(proved), _) => writeln!(out, "  proves:   {proved}")?,
+                (None, Some(why)) => writeln!(out, "  proves:   nothing: {}", printable(why))?,
+                (None, None) => {}
+            }
             writeln!(out, "  endpoint: {}", plane.endpoint)?;
             writeln!(out, "  status:   {}", plane.status.as_str())?;
 
@@ -794,6 +816,9 @@ mod tests {
                 product: None,
                 version: None,
                 commit: None,
+                identifier: None,
+                proves: None,
+                unproved: None,
             }],
         };
         let mut out = Vec::new();

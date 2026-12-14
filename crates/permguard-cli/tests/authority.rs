@@ -844,6 +844,73 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         );
         let kept_jti = kept["jti"].as_str().expect("a jti").to_owned();
 
+        // `req1-iam-community.md` CLI, Roles (Who reads the role): `whoami --resource` asks the
+        // token toward that destination and prints its subject, tenant, attestation, destination,
+        // elements and operations, and, from its own entry, the roles that give them; a token
+        // toward one destination is kept apart from the Authority Plane's.
+        let toward = alone(&secret, &["authority", "whoami", "--resource", DATA_PLANE]);
+        assert!(toward.status.success(), "{scheme}: {toward:?}");
+        let toward: Value = serde_json::from_slice(&toward.stdout).expect("JSON");
+        assert_eq!(
+            toward["subject"],
+            account_identifier(&account).as_str(),
+            "{toward}"
+        );
+        assert_eq!(toward["tenant"]["type"], "administration", "{toward}");
+        assert_eq!(toward["resource"], DATA_PLANE, "{toward}");
+        assert_eq!(
+            toward["authorization_details"],
+            serde_json::json!([{
+                "type": "https://permguard.com/authorization-details/scope",
+                "selector": "plane/data/*",
+                "actions": ["decision.evaluate"],
+            }]),
+            "{toward}"
+        );
+        assert_eq!(
+            toward["operations"],
+            serde_json::json!(["decision.evaluate"]),
+            "{toward}"
+        );
+        assert_eq!(
+            toward["scopes"],
+            serde_json::json!(["evaluator@plane/data/*"]),
+            "{toward}"
+        );
+        assert_ne!(toward["kept_in"], kept["kept_in"], "{toward}");
+        let mut terminal = vec![
+            "--authority-endpoint",
+            &endpoint,
+            "--tls-ca-file",
+            &ca,
+            "--secret-key-file",
+            secret.to_str().expect("a UTF-8 path"),
+            "authority",
+            "whoami",
+            "--resource",
+            DATA_PLANE,
+        ];
+        let printed = cli(&dir, &terminal);
+        let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
+        for line in [
+            format!("sub:        {}", account_identifier(&account)),
+            "tenant:     administration, type administration".to_owned(),
+            format!("attested:   an access key, {access_key}"),
+            format!("resource:   {DATA_PLANE}"),
+            "scopes:     evaluator@plane/data/*".to_owned(),
+            "operations: decision.evaluate".to_owned(),
+        ] {
+            assert!(printed.contains(&line), "{scheme}: `{line}` in {printed}");
+        }
+        terminal.truncate(terminal.len() - 2);
+        let printed = cli(&dir, &terminal);
+        let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
+        assert!(
+            printed.contains(&format!("resource:   {AUTHORITY_PLANE}"))
+                && printed.contains("scopes:     auditor@plane/authority"),
+            "{scheme}: {printed}"
+        );
+
         // Its own bearer revokes it, without `tokens.revoke`, and it is kept no more.
         let revoked = alone(&secret, &["authority", "token", "revoke"]);
         assert!(revoked.status.success(), "{scheme}: {revoked:?}");
@@ -890,8 +957,9 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         assert_ne!(whoami(&secret)["jti"], again_jti.as_str());
 
         // Listed by its account, never shown; revoked by its `jti`, and the Host refuses it.
-        // Five: the one written to the file, the one the refused call obtained and its own bearer
-        // revoked, the one forgotten, the one revoked elsewhere and the one obtained after.
+        // Six: the one written to the file, the one the refused call obtained and its own bearer
+        // revoked, the one `whoami --resource` asked toward the Data Plane, the one forgotten,
+        // the one revoked elsewhere and the one obtained after.
         let listed = as_admin(&[
             "authority",
             "tokens",
@@ -902,7 +970,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             &account,
         ]);
         let tokens = listed.as_array().expect("a list of tokens");
-        assert_eq!(tokens.len(), 5, "{listed}");
+        assert_eq!(tokens.len(), 6, "{listed}");
         let jti = jti_of(token.trim());
         assert!(
             tokens.iter().any(|listed| listed["jti"] == jti.as_str()),

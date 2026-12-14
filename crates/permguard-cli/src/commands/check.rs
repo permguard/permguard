@@ -70,14 +70,7 @@ pub fn check(globals: &Globals, args: &CheckArgs) -> Result<ExitCode, Failure> {
         ledger: args.ledger.clone(),
         ignore_workspace: args.ignore_workspace,
     };
-    let target = target::resolve(
-        "data-plane.endpoint",
-        globals.data_endpoint.as_deref(),
-        &asked,
-        globals,
-        &store,
-        &trace,
-    )?;
+    let target = target::resolve(crate::target::Plane::Data, &asked, globals, &store, &trace)?;
 
     apply_store(&mut payload, &target)?;
     trace.say(format!(
@@ -88,7 +81,7 @@ pub fn check(globals: &Globals, args: &CheckArgs) -> Result<ExitCode, Failure> {
 
     let client = pdp::client(
         &target.endpoint,
-        &crate::target::tls(globals, &store, &trace)?,
+        &crate::target::tls(globals, &store, &trace, Some(&target.identifier))?,
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)?;
@@ -298,8 +291,13 @@ mod tests {
             verbose: false,
             workdir: std::path::PathBuf::from("."),
             config: None,
+            control_plane: None,
             control_endpoint: None,
+            data_plane: None,
             data_endpoint: None,
+            spiffe_socket: None,
+            spiffe_id: None,
+            platform_anchor: None,
             host_endpoint: None,
             volume: None,
             token_file: None,
@@ -371,6 +369,10 @@ mod tests {
         });
         let workspace = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
+            identifier: permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/data-plane/local",
+            )
+            .expect("an identifier"),
             zone: Some("acme".to_owned()),
             ledger: Some("main-ledger".to_owned()),
             ids: None,
@@ -385,6 +387,10 @@ mod tests {
         let mut untouched = serde_json::json!({"zone": "from-file", "ledger": "from-file"});
         let ignored = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
+            identifier: permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/data-plane/local",
+            )
+            .expect("an identifier"),
             zone: None,
             ledger: None,
             ids: None,
@@ -403,6 +409,10 @@ mod tests {
         let mut payload = serde_json::json!({"subject": {"type": "user", "id": "alice"}});
         let workspace = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
+            identifier: permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/data-plane/local",
+            )
+            .expect("an identifier"),
             zone: Some("wsz".to_owned()),
             ledger: Some("ren1".to_owned()),
             ids: Some(("zone-guid".to_owned(), "ledger-guid".to_owned())),
@@ -420,6 +430,10 @@ mod tests {
         let mut payload = serde_json::json!({"subject": {"type": "user", "id": "alice"}});
         let nothing = target::Target {
             endpoint: "http://127.0.0.1:7443".to_owned(),
+            identifier: permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/data-plane/local",
+            )
+            .expect("an identifier"),
             zone: None,
             ledger: None,
             ids: None,

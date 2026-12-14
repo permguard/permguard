@@ -452,7 +452,9 @@ impl Client {
             if let Some(authorizer) = authorizer {
                 for (name, value) in authorizer
                     .headers(listener, attested.as_ref(), method, &url, nonce.as_deref())
-                    .map_err(|failure| Error::Credential { failure })?
+                    .map_err(|failure| Error::Credential {
+                        failure: crate::credentials::at_address(failure, &address),
+                    })?
                 {
                     if value.is_empty() || !value.bytes().all(|byte| (0x20..0x7f).contains(&byte)) {
                         return Err(Error::Tls {

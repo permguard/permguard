@@ -126,6 +126,8 @@ pub mod remote_http;
 pub mod temporal;
 #[cfg(feature = "authority")]
 pub mod token_source;
+#[cfg(feature = "grpc")]
+pub mod workload_api;
 
 // The verified local mirror is `permguard-mirror`'s; its modules stay reachable from here, where the
 // command line and Permguard Admin already name them.

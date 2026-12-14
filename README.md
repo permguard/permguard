@@ -520,11 +520,14 @@ permguard zones create acme
 permguard ledgers create main-ledger --zone acme
 
 permguard -w examples/basics init basics --language cedar,rego   # the example ships the sources; this tracks them
-permguard -w examples/basics remote add origin http://127.0.0.1:6443
-permguard -w examples/basics checkout origin/acme/main-ledger
+permguard -w examples/basics remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
+permguard -w examples/basics checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 permguard -w examples/basics plan
 permguard -w examples/basics apply -m "lab policies"
 ```
+
+The CLI names every Plane by its identifier, never by its address: `control-plane.identifier` and `data-plane.identifier` (`--control-plane`, `--data-plane`) are required, each token is asked for that identifier, and `--control-endpoint`, `--data-endpoint` or a `permguard config resolve` entry only say where it is reached.
+A workspace remote is a Control Plane's identifier, proved at first contact by its attestation under the authorities the Authority Plane publishes, checked from `auth.client.platform_anchor` (the development volume's `tls/ca.pem`) and `auth.client.authority_endpoint`; without the anchor every remote is refused.
 
 The Data Plane mirrors it, verifies the signed head, compiles each partition once, and serves:
 
@@ -552,8 +555,8 @@ task cli -- zones create acme
 task cli -- ledgers create main-ledger --zone acme
 
 task cli -- -w examples/basics init basics --language cedar,rego
-task cli -- -w examples/basics remote add origin http://127.0.0.1:6443
-task cli -- -w examples/basics checkout origin/acme/main-ledger
+task cli -- -w examples/basics remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
+task cli -- -w examples/basics checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 task cli -- -w examples/basics apply -m "lab policies"
 task cli -- -w examples/basics check -f requests/permit.json
 ```
@@ -771,8 +774,8 @@ Author and publish policies:
 ```sh
 mkdir my-policies
 permguard -w my-policies init my-policies --language cedar
-permguard -w my-policies remote add origin http://127.0.0.1:6443
-permguard -w my-policies checkout origin/acme/main-ledger
+permguard -w my-policies remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
+permguard -w my-policies checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 permguard -w my-policies refresh
 permguard -w my-policies validate
 permguard -w my-policies plan

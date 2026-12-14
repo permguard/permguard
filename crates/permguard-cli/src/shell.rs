@@ -354,6 +354,19 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         }
     };
 
+    // `tenants fence exclude --data-plane` names the replica excluded, its own flag: never the
+    // Data Plane a command talks to, which the global flag of the same name would be.
+    let mut globals = globals;
+    if let Command::Tenants {
+        action:
+            crate::args::TenantsAction::Fence {
+                action: Some(crate::args::FenceAction::Exclude { .. }),
+                ..
+            },
+    } = &command
+    {
+        globals.data_plane = None;
+    }
     let (name, class) = target_of(&command);
     crate::target::check_class(name, class, &globals)?;
 
@@ -433,9 +446,19 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Remote { action } => {
             workspace_command(&globals, WorkspaceOp::Remote(action), &trace)
         }
-        Command::Clone { url, directory } => {
-            workspace_command(&globals, WorkspaceOp::Clone { url, directory }, &trace)
-        }
+        Command::Clone {
+            reference,
+            directory,
+            url,
+        } => workspace_command(
+            &globals,
+            WorkspaceOp::Clone {
+                reference,
+                directory,
+                url,
+            },
+            &trace,
+        ),
         Command::Checkout { reference } => {
             workspace_command(&globals, WorkspaceOp::Checkout { reference }, &trace)
         }

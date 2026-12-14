@@ -329,13 +329,21 @@ fn seeded(tag: &str, remote: &EngineRemote) -> (FsStore, u64) {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws.save_config(&config).unwrap();
-    let _ = ws.checkout(remote, "origin", "zone-guid", "ledger-guid", "main");
+    let _ = ws.checkout(
+        remote,
+        "origin",
+        "application",
+        "zone-guid",
+        "ledger-guid",
+        "main",
+    );
     let applied = ws.apply(remote, "tester", "seed").unwrap();
     (store, applied.counter)
 }

@@ -28,26 +28,46 @@ use crate::trace::Trace;
 /// The largest authority file, anchor or CRL the CLI reads.
 const MOST_READ: usize = 1024 * 1024;
 
-/// The Authority Plane, as the configured client: its own connection, and the client's token.
+/// The Authority Plane, as the configured client: its own connection, showing the client's
+/// credential and its token toward the Authority Plane, or the token a file gives.
 fn authority(
     globals: &Globals,
     trace: &Trace,
 ) -> Result<Box<dyn Authority + Send + Sync>, Failure> {
     let store = crate::session::open_store(globals, trace)?;
-    // The operator's own token when one is given, otherwise the client's.
-    let bearer = match crate::target::base_tls(globals, &store, trace)?.token {
-        Some(given) => Some(given),
-        None => crate::client_token::token(globals, &store, trace)?,
-    };
-    authority_as(globals, &store, bearer, trace)
+    let mut tls = crate::client_token::authority_tls(globals, &store, trace)?;
+    match crate::client_token::configured(globals, &store, trace)? {
+        Some(crate::client_token::Configured::TokenFile(path)) => {
+            tls.token = Some(crate::target::read_token(&path)?);
+        }
+        Some(_) => {
+            if let Some(client) = crate::client_token::client(globals, &store, trace)? {
+                tls.authorizer = Some(std::sync::Arc::new(client).toward(None));
+            }
+        }
+        None => {}
+    }
+    authority_over(globals, &store, tls)
 }
 
-/// The Authority Plane over its own connection, presenting `bearer`.
+/// The Authority Plane over its own connection, presenting `bearer`, a token a file gave.
 fn authority_as(
     globals: &Globals,
     store: &crate::settings::Store,
     bearer: Option<Credential>,
     trace: &Trace,
+) -> Result<Box<dyn Authority + Send + Sync>, Failure> {
+    let tls = permguard_client::tls::TlsOptions {
+        token: bearer,
+        ..crate::client_token::authority_tls(globals, store, trace)?
+    };
+    authority_over(globals, store, tls)
+}
+
+fn authority_over(
+    globals: &Globals,
+    store: &crate::settings::Store,
+    tls: permguard_client::tls::TlsOptions,
 ) -> Result<Box<dyn Authority + Send + Sync>, Failure> {
     let url = crate::client_token::authority_endpoint(globals, store)?.ok_or_else(|| {
         Failure::usage(
@@ -55,18 +75,15 @@ fn authority_as(
              auth.client.authority_endpoint",
         )
     })?;
-    let tls = permguard_client::tls::TlsOptions {
-        token: bearer,
-        ..crate::client_token::authority_tls(globals, store, trace)?
-    };
     permguard_client::authority::client(&url, &tls, crate::narrator::for_run(globals.verbose))
         .map_err(Failure::usage)
 }
 
-/// Without a client and without `--token-file`, there is no token in use.
+/// Without a credential and without `--token-file`, there is no token in use.
 fn no_client() -> Failure {
     Failure::usage(
-        "no client is configured: --secret-key-file or auth.client.secret_file, with \
+        "no credential is configured: a certificate (--tls-cert-file and --tls-key-file), an \
+         SVID (--spiffe-socket) or an access key (--secret-key-file), with \
          --authority-endpoint or auth.client.authority_endpoint; or --token-file",
     )
 }
@@ -86,60 +103,151 @@ fn time_of(claims: &serde_json::Value, claim: &str) -> Option<String> {
     claims[claim].as_i64().map(permguard_core::time::to_rfc3339)
 }
 
-/// `authority whoami`: the token in use, `--token-file`'s or the client's, kept or obtained now.
-fn whoami(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
+/// The destination `--resource` names, a Plane's or a Host's identifier, checked as the core
+/// reads one: a reference or any other spelling is refused before anything is asked.
+fn destination(resource: Option<String>) -> Result<Option<String>, Failure> {
+    resource
+        .map(|resource| {
+            permguard_core::identifier::Identifier::parse(&resource)
+                .map(|identifier| identifier.to_string())
+                .map_err(|error| {
+                    Failure::usage(format!("--resource: {error}")).named(
+                        "validation",
+                        permguard_core::codes::common::INVALID_ARGUMENT,
+                    )
+                })
+        })
+        .transpose()
+}
+
+/// `authority whoami [--resource <identifier>]` (`req1-iam-community.md` CLI, Roles: Who reads the
+/// role): the token toward the destination, `--token-file`'s or the client's, kept or obtained
+/// now; its `sub`, `permguard_tenant`, attestation, destination and elements, and, from the
+/// caller's own entry, which it reads without `rights.read`, the roles that give them.
+fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
-    let (token, kept_in) = match crate::target::base_tls(globals, &store, trace)?.token {
-        Some(given) => (given, None),
-        None => {
-            let token =
-                crate::client_token::token(globals, &store, trace)?.ok_or_else(no_client)?;
-            (token, crate::client_token::client_cache(globals, &store)?)
-        }
-    };
+    let resource = destination(resource)?;
+    let (token, kept_in, explaining) =
+        match crate::client_token::configured(globals, &store, trace)? {
+            Some(crate::client_token::Configured::TokenFile(path)) => {
+                let token = crate::target::read_token(&path)?;
+                let explaining = authority_as(globals, &store, Some(token.clone()), trace)?;
+                (token, None, explaining)
+            }
+            Some(_) => {
+                let client =
+                    crate::client_token::client(globals, &store, trace)?.ok_or_else(no_client)?;
+                let (issued, kept_in) = client.token(resource.as_deref(), client.listener())?;
+                (issued.token, kept_in, authority(globals, trace)?)
+            }
+            None => return Err(no_client()),
+        };
     let claims = claims_of(&token)?;
-    // The scopes that give the elements, from the caller's own entry, which it reads without
-    // `rights.read`: a token kept, the Authority Plane asked for its own; a token file, read as is.
+    // The scopes that give the elements, from the caller's own entry.
     let own_entry = match (claims["sub"].as_str(), claims["aud"].as_str()) {
-        (Some(subject), Some(resource)) => {
-            authority_as(globals, &store, Some(token.clone()), trace)
-                .ok()
-                .and_then(|authority| authority.explain_right(subject, resource).ok())
-        }
+        (Some(subject), Some(audience)) => explaining.explain_right(subject, audience).ok(),
         _ => None,
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
+    let details = &claims[permguard_core::authz::AUTHORIZATION_DETAILS];
+    let mut operations: Vec<String> = details
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|element| element["actions"].as_array().cloned().unwrap_or_default())
+        .filter_map(|action| action.as_str().map(str::to_owned))
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    operations.retain(|operation| seen.insert(operation.clone()));
+    let now = permguard_core::time::unix_now();
     let expires_in = claims["exp"].as_u64().map(|exp| exp.saturating_sub(now));
-    render_json(
-        &serde_json::json!({
-            "subject": claims["sub"],
-            "tenant": claims[permguard_core::authz::TENANT],
-            "attestation": claims[permguard_core::authz::ATTESTATION],
-            "client_id": claims["client_id"],
-            "resource": claims["aud"],
-            "authorization_details": claims[permguard_core::authz::AUTHORIZATION_DETAILS],
-            "entry": own_entry.as_ref().map(|explained| explained.entry.clone()),
-            "scopes": own_entry.as_ref().map(|explained| explained.scopes.clone()),
-            "jti": claims["jti"],
-            "issuer": claims["iss"],
-            "issued_at": time_of(&claims, "iat"),
-            "expires_at": time_of(&claims, "exp"),
-            "expires_in": expires_in,
-            "source": if kept_in.is_some() { "client" } else { "token file" },
-            "kept_in": kept_in.map(|path| path.display().to_string()),
-        }),
-        globals,
+    crate::session::render(
+        &WhoamiReport {
+            subject: claims["sub"].clone(),
+            tenant: claims[permguard_core::authz::TENANT].clone(),
+            attestation: claims[permguard_core::authz::ATTESTATION].clone(),
+            client_id: claims["client_id"].clone(),
+            resource: claims["aud"].clone(),
+            authorization_details: details.clone(),
+            operations,
+            entry: own_entry.as_ref().map(|explained| explained.entry.clone()),
+            scopes: own_entry.as_ref().map(|explained| explained.scopes.clone()),
+            jti: claims["jti"].clone(),
+            issuer: claims["iss"].clone(),
+            issued_at: time_of(&claims, "iat"),
+            expires_at: time_of(&claims, "exp"),
+            expires_in,
+            source: if kept_in.is_some()
+                || !matches!(
+                    crate::client_token::configured(globals, &store, trace)?,
+                    Some(crate::client_token::Configured::TokenFile(_))
+                ) {
+                "client"
+            } else {
+                "token file"
+            },
+            kept_in: kept_in.map(|path| path.display().to_string()),
+        },
+        globals.output,
         trace,
     )?;
     Ok(ExitCode::from(EXIT_READY))
 }
 
+/// What `whoami` answers.
+#[derive(Debug, serde::Serialize)]
+struct WhoamiReport {
+    subject: serde_json::Value,
+    tenant: serde_json::Value,
+    attestation: serde_json::Value,
+    client_id: serde_json::Value,
+    resource: serde_json::Value,
+    authorization_details: serde_json::Value,
+    operations: Vec<String>,
+    entry: Option<String>,
+    scopes: Option<Vec<String>>,
+    jti: serde_json::Value,
+    issuer: serde_json::Value,
+    issued_at: Option<String>,
+    expires_at: Option<String>,
+    expires_in: Option<u64>,
+    source: &'static str,
+    kept_in: Option<String>,
+}
+
+impl crate::output::Report for WhoamiReport {
+    fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or("none").to_owned();
+        writeln!(out, "sub:        {}", text(&self.subject))?;
+        let tenant = match (self.tenant["id"].as_str(), self.tenant["type"].as_str()) {
+            (Some(id), Some(kind)) => format!("{id}, type {kind}"),
+            _ => "none: a workload".to_owned(),
+        };
+        writeln!(out, "tenant:     {tenant}")?;
+        let attested = match (
+            self.attestation["authority"].as_str(),
+            self.attestation["method"].as_str(),
+        ) {
+            (Some(authority), Some(method)) => format!("{authority}, {method}"),
+            _ => format!("an access key, {}", text(&self.client_id)),
+        };
+        writeln!(out, "attested:   {attested}")?;
+        writeln!(out, "resource:   {}", text(&self.resource))?;
+        writeln!(
+            out,
+            "scopes:     {}",
+            self.scopes
+                .as_ref()
+                .map_or_else(|| "unread".to_owned(), |scopes| scopes.join(", "))
+        )?;
+        writeln!(out, "operations: {}", self.operations.join(", "))
+    }
+}
+
 /// `authority token forget`: the client's kept token dropped, valid still until it expires.
 fn forget(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
-    let path = crate::client_token::client_cache(globals, &store)?.ok_or_else(no_client)?;
+    let client = crate::client_token::client(globals, &store, trace)?.ok_or_else(no_client)?;
+    let path = client.cache_toward_authority()?.ok_or_else(no_client)?;
     let forgotten = match std::fs::remove_file(&path) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
@@ -158,33 +266,50 @@ fn forget(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
     Ok(ExitCode::from(EXIT_READY))
 }
 
-/// `authority token revoke`: the token in use, `--token-file`'s or the client's kept one, revoked
-/// by its own bearer and dropped; never a token obtained only to be revoked.
+/// `authority token revoke`: the token in use, `--token-file`'s or the client's kept one toward
+/// the Authority Plane, revoked and dropped; never a token obtained only to be revoked.
 fn revoke_in_use(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
-    let (token, kept_in) = match crate::target::base_tls(globals, &store, trace)?.token {
-        Some(given) => (given, None),
-        None => match crate::client_token::kept(globals, &store)? {
-            Some((issued, path)) => (issued.token, Some(path)),
-            None => {
-                crate::client_token::client_cache(globals, &store)?.ok_or_else(no_client)?;
-                render_json(
-                    &serde_json::json!({
-                        "revoked": null,
-                        "reason": "no token is kept for this client: nothing to revoke",
-                    }),
-                    globals,
-                    trace,
-                )?;
-                return Ok(ExitCode::from(EXIT_READY));
+    let (jti, kept_in, authority) = match crate::client_token::configured(globals, &store, trace)? {
+        Some(crate::client_token::Configured::TokenFile(path)) => {
+            let token = crate::target::read_token(&path)?;
+            let jti = claims_of(&token)?["jti"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (
+                jti,
+                None,
+                authority_as(globals, &store, Some(token), trace)?,
+            )
+        }
+        Some(_) => {
+            let client =
+                crate::client_token::client(globals, &store, trace)?.ok_or_else(no_client)?;
+            match client.kept()? {
+                Some((issued, path)) => {
+                    let jti = claims_of(&issued.token)?["jti"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    // Revoked by its own bearer: the kept token, on the client's connection.
+                    (jti, Some(path), authority(globals, trace)?)
+                }
+                None => {
+                    render_json(
+                        &serde_json::json!({
+                            "revoked": null,
+                            "reason": "no token is kept for this client: nothing to revoke",
+                        }),
+                        globals,
+                        trace,
+                    )?;
+                    return Ok(ExitCode::from(EXIT_READY));
+                }
             }
-        },
+        }
+        None => return Err(no_client()),
     };
-    let jti = claims_of(&token)?["jti"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    let authority = authority_as(globals, &store, Some(token), trace)?;
     let revoked = authority.revoke_token(&idempotency_key(), &jti);
     // Revoked now, or refused as revoked or expired already: either way it is not kept.
     if let Some(path) = &kept_in
@@ -217,7 +342,7 @@ pub fn authority_command(
         AuthorityAction::Rights { action } => rights(globals, action, trace),
         AuthorityAction::Roles { action } => roles(globals, action, trace),
         AuthorityAction::Plans { action } => plans(globals, action, trace),
-        AuthorityAction::Whoami => whoami(globals, trace),
+        AuthorityAction::Whoami { resource } => whoami(globals, resource, trace),
         AuthorityAction::Token {
             action: Some(TokenAction::Forget),
             ..
@@ -419,7 +544,9 @@ fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<Exit
     Ok(ExitCode::from(EXIT_READY))
 }
 
-/// `authority token`: a token for the configured client, written to a new owner-only file.
+/// `authority token [--resource <identifier>]`: a token toward the destination, the Authority
+/// Plane when left out, for the configured credential, written to a new owner-only file: an
+/// access key's a bearer, a certificate's or an SVID's bound to it, for mTLS listeners.
 fn token(
     globals: &Globals,
     resource: Option<String>,
@@ -429,38 +556,77 @@ fn token(
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
-    // The key file read as every command reads it: only its owner's, or one root mounts.
-    let (access_key, secret_key) =
-        crate::client_token::credentials(globals, &store)?.ok_or_else(|| {
-            Failure::usage(
-                "a token is obtained with the client's secret key: --secret-key-file or \
-                 auth.client.secret_file",
-            )
-        })?;
+    let resource = destination(resource)?;
     let url = crate::client_token::authority_endpoint(globals, &store)?
         .ok_or_else(|| Failure::usage("the Authority Plane is reached at --authority-endpoint"))?;
-    let tls = crate::client_token::authority_tls(globals, &store, trace)?;
-    let reserved = Reserved::claim(&rooted_file(globals, out))?;
-    let authority =
-        permguard_client::authority::client(&url, &tls, crate::narrator::for_run(globals.verbose))
+    let reserved;
+    let answer = match crate::client_token::configured(globals, &store, trace)? {
+        // An access key asks with the scope given here, as before.
+        Some(crate::client_token::Configured::AccessKey { access_key, secret }) => {
+            let tls = crate::client_token::authority_tls(globals, &store, trace)?;
+            reserved = Reserved::claim(&rooted_file(globals, out))?;
+            let authority = permguard_client::authority::client(
+                &url,
+                &tls,
+                crate::narrator::for_run(globals.verbose),
+            )
             .map_err(Failure::usage)?;
-    let answer = authority
-        .issue_token(&TokenAsk {
-            client_id: access_key,
-            secret_key,
-            scope: scope.map(|scope| scope.replace(',', " ")),
-            lifetime,
-            resource,
-            authorization_details: None,
-        })
-        .map_err(failed)?;
-    reserved.fill(answer.access_token.as_bytes())?;
+            let answer = authority
+                .issue_token(&TokenAsk {
+                    client_id: access_key,
+                    secret_key: secret,
+                    scope: scope.map(|scope| scope.replace(',', " ")),
+                    lifetime,
+                    resource,
+                    authorization_details: None,
+                })
+                .map_err(failed)?;
+            serde_json::json!({
+                "token": answer.access_token,
+                "expires_in": answer.expires_in,
+                "scope": answer.scope,
+                "authorization_details": answer.authorization_details,
+            })
+        }
+        Some(crate::client_token::Configured::TokenFile(_)) | None => {
+            return Err(Failure::usage(
+                "a token is obtained with the client's credential: a certificate \
+                 (--tls-cert-file), an SVID (--spiffe-socket) or an access key \
+                 (--secret-key-file)",
+            ));
+        }
+        Some(_) => {
+            if scope.is_some() {
+                return Err(Failure::usage(
+                    "--scope narrows an access key's token: an attestation's token narrows by \
+                     auth.client.scope",
+                ));
+            }
+            let client =
+                crate::client_token::client(globals, &store, trace)?.ok_or_else(no_client)?;
+            reserved = Reserved::claim(&rooted_file(globals, out))?;
+            let issued = client.issue(resource.as_deref(), lifetime)?;
+            let token = std::str::from_utf8(issued.token.expose())
+                .map_err(|_| Failure::internal("the token is not text"))?
+                .to_owned();
+            let claims = claims_of(&issued.token)?;
+            serde_json::json!({
+                "token": token,
+                "expires_in": issued
+                    .expires_at
+                    .saturating_sub(permguard_core::time::unix_now()),
+                "scope": claims["scope"],
+                "authorization_details": claims[permguard_core::authz::AUTHORIZATION_DETAILS],
+            })
+        }
+    };
+    reserved.fill(answer["token"].as_str().unwrap_or_default().as_bytes())?;
     render_json(
         &serde_json::json!({
             "token_file": out.display().to_string(),
-            "expires_in": answer.expires_in,
-            "scope": answer.scope,
-            "authorization_details": answer.authorization_details,
+            "expires_in": answer["expires_in"],
+            "scope": answer["scope"],
+            "authorization_details": answer["authorization_details"],
         }),
         globals,
         trace,

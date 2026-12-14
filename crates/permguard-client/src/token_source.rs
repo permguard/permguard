@@ -42,6 +42,12 @@ use crate::endpoint::Endpoint;
 use crate::failure::Failure;
 use crate::tls::{Credential, TlsOptions};
 
+/// Why an access key reaches no listener that asks for a client certificate, after the address
+/// the transport names (`req1-iam-community.md` Example 4).
+pub const CERTIFICATE_ASKED: &str = "asks for a client certificate, and this client signs in \
+     with an access key. Use a certificate (tls.cert_file, tls.key_file) or a listener without \
+     mutual TLS.";
+
 /// How long before its `exp` the CLI obtains a token again.
 pub const REFRESH_AHEAD: Duration = Duration::from_secs(60);
 
@@ -206,6 +212,17 @@ fn usage(detail: impl Into<String>) -> Failure {
     }
 }
 
+/// An attestation past its `notAfter`: no new token is asked with it, and renewing it is its
+/// holder's to do, a usage error on every transport.
+fn expired(attested: &Attested) -> Failure {
+    usage(format!(
+        "the attestation of {} expired at {}: no new token is asked with it; renew the \
+         certificate",
+        attested.identifier,
+        permguard_core::time::to_rfc3339(i64::try_from(attested.not_after).unwrap_or(0))
+    ))
+}
+
 fn refused(detail: impl Into<String>) -> Failure {
     Failure {
         class: "unauthenticated".to_owned(),
@@ -326,10 +343,11 @@ impl TokenSource {
                 Ok(Profile::Dpop)
             }
             (Credentials::AccessKey { .. }, Listener::Tls) => Ok(Profile::Bearer),
-            (Credentials::AccessKey { .. }, Listener::Mtls) => Err(usage(
-                "the listener asks for a client certificate, and this client signs in with an \
-                 access key: use a certificate, or a listener without mutual TLS",
-            )),
+            // `req1-iam-community.md` Example 4: an access key never reaches an mTLS listener.
+            (Credentials::AccessKey { .. }, Listener::Mtls) => Err(Failure {
+                reason: permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED.to_owned(),
+                ..usage(CERTIFICATE_ASKED)
+            }),
             (Credentials::Attestation(_), Listener::Tls) => Ok(Profile::Dpop),
             (Credentials::Attestation(_), Listener::Mtls) => Ok(Profile::Certificate),
         }
@@ -369,12 +387,8 @@ impl TokenSource {
             return Ok(issued.clone());
         }
         let obtained = match attested {
-            Some(attested) if attested.not_after <= now => Err(refused(format!(
-                "the attestation of {} expired at {}: no new token is asked with it",
-                attested.identifier,
-                permguard_core::time::to_rfc3339(i64::try_from(attested.not_after).unwrap_or(0))
-            ))),
-            _ => self.obtain(resource, profile, attested, now),
+            Some(attested) if attested.not_after <= now => Err(expired(attested)),
+            _ => self.obtain(resource, profile, attested, now, None),
         };
         // The Authority Plane binds every token, as under `regulated`: a bearer ask is refused for
         // the proof it lacked, and the access key binds a key of its own and asks once more.
@@ -385,7 +399,7 @@ impl TokenSource {
             {
                 self.bind()?;
                 key = self.key(resource, Profile::Dpop, attested);
-                self.obtain(resource, Profile::Dpop, attested, now)
+                self.obtain(resource, Profile::Dpop, attested, now, None)
             }
             obtained => obtained,
         };
@@ -405,8 +419,35 @@ impl TokenSource {
         }
     }
 
-    /// Holds `issued`, a token toward `resource` on a TLS listener obtained before and kept by the
-    /// caller, when it still serves.
+    /// A new token toward `resource` for `listener`, valid at most `lifetime` seconds when one is
+    /// asked, never held: what a caller writes out for another holder of the same credential
+    /// (`permguard authority token`). An access key's is a bearer, never bound to a key the
+    /// source keeps in memory.
+    pub fn issue(
+        &self,
+        resource: Option<&str>,
+        listener: Listener,
+        lifetime: Option<u64>,
+    ) -> Result<Issued, Failure> {
+        let profile = self.profile(listener)?;
+        if profile == Profile::Dpop && self.access_key().is_some() {
+            return Err(usage(
+                "an access key's token is written out as a bearer only: its bound key lives in \
+                 this process alone",
+            ));
+        }
+        let attested = self.attested()?;
+        let now = permguard_core::time::unix_now();
+        if let Some(attested) = &attested
+            && attested.not_after <= now
+        {
+            return Err(expired(attested));
+        }
+        self.obtain(resource, profile, attested.as_ref(), now, lifetime)
+    }
+
+    /// Holds `issued`, a token toward `resource` obtained before and kept by the caller, when it
+    /// still serves.
     pub fn hold(&self, resource: Option<&str>, issued: Issued) -> Result<(), Failure> {
         let attested = self.attested()?;
         let key = self.key(resource, issued.profile, attested.as_ref());
@@ -484,6 +525,7 @@ impl TokenSource {
         profile: Profile,
         attested: Option<&Arc<Attested>>,
         now: u64,
+        lifetime: Option<u64>,
     ) -> Result<Issued, Failure> {
         let mut tls = self.tls.clone();
         let (client_id, secret_key) = match (&self.credentials, attested) {
@@ -524,7 +566,7 @@ impl TokenSource {
             client_id,
             secret_key,
             scope: self.scope.clone(),
-            lifetime: None,
+            lifetime,
             resource: resource.map(str::to_owned),
             authorization_details: None,
         })?;

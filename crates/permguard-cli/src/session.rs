@@ -90,29 +90,6 @@ pub fn open_store(globals: &Globals, trace: &Trace) -> Result<Store, Failure> {
     Store::open(path).map_err(Failure::usage)
 }
 
-pub fn resolve_endpoint(
-    key: &str,
-    flag: Option<&str>,
-    store: &Store,
-    trace: &Trace,
-) -> Result<Endpoint, Failure> {
-    let setting = settings::setting(key).ok_or_else(|| {
-        // Unreachable: the keys are compiled in, and this one is written above.
-        Failure::internal(format!("`{key}` is not a setting"))
-    })?;
-    let resolved = settings::resolve(setting, store.file(), flag, &settings::environment);
-
-    trace.say(format!("{key} = {} [{}]", resolved.value, resolved.origin));
-    unset(setting, &resolved.value)?;
-
-    Endpoint::parse(&resolved.value).map_err(|error| {
-        Failure::usage(match resolved.origin {
-            Origin::Default => format!("{error}"),
-            origin => format!("{error} (from the {origin})"),
-        })
-    })
-}
-
 pub fn render<R: Report>(report: &R, format: OutputFormat, trace: &Trace) -> Result<(), Failure> {
     match emit(report, format) {
         Ok(()) => Ok(()),

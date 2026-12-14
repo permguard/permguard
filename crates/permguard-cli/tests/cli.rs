@@ -13,6 +13,23 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// The binary, naming the Planes every command toward one names, by identifier
+/// (`req1-iam-community.md` CLI): the development ones; each test reaches them at the endpoint it
+/// gives.
+fn permguard() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+    command
+        .env(
+            "PERMGUARD_CONTROL_PLANE",
+            "permguard://localhost/global/local/control-plane/local",
+        )
+        .env(
+            "PERMGUARD_DATA_PLANE",
+            "permguard://localhost/global/local/data-plane/local",
+        );
+    command
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "permguard-cli-test-{name}-{}-{:?}",
@@ -25,7 +42,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn run(workdir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_permguard"))
+    permguard()
         .arg("-w")
         .arg(workdir)
         .args(args)
@@ -148,8 +165,9 @@ fn config_set_get_show_reset_round_trip() {
 
     let reset = run(&dir, &["config", "reset", "control-plane.endpoint"]);
     assert!(reset.status.success(), "{}", stderr(&reset));
+    // No default: an endpoint overrides resolution, and nothing stands in for it.
     let get = run(&dir, &["config", "get", "control-plane.endpoint"]);
-    assert!(stdout(&get).contains("127.0.0.1:6443"), "{}", stdout(&get));
+    assert_eq!(stdout(&get).trim(), "", "{}", stdout(&get));
 }
 
 #[test]
@@ -350,7 +368,7 @@ fn one_policy_per_file_is_a_teams_choice_and_validate_honours_it() {
     assert!(valid.status.success(), "{}", stderr(&valid));
 
     // The environment states it too, over the file.
-    let from_environment = Command::new(env!("CARGO_BIN_EXE_permguard"))
+    let from_environment = permguard()
         .arg("-w")
         .arg(&dir)
         .arg("validate")
@@ -514,10 +532,8 @@ fn a_failed_checkout_leaves_the_configuration_unchanged() {
     let output = run(
         &dir,
         &[
-            "--control-endpoint",
-            "http://127.0.0.1:1",
             "checkout",
-            "nosuch/acme/main",
+            "nosuch/tenants/application/profile/native/zones/acme/ledgers/main",
         ],
     );
     assert!(!output.status.success(), "nothing listens there");
@@ -689,10 +705,41 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
     // Nothing listens on this port; the refusal must be clean on both transports, and it is the
     // world's, not the caller's: exit 69, class `unavailable`, as every other command says a plane
     // it cannot reach (BUG-0002).
+    // The remote is named by its identifier and reached at its `--url`; its first contact is a
+    // proof, so it needs the anchor the proof is checked from.
+    let anchor = dir.join("anchor.pem");
+    std::fs::write(
+        &anchor,
+        permguard_host::x509::testing::Ca::new("acme.com", None).pem(),
+    )
+    .expect("the anchor");
+    let anchor = anchor.display().to_string();
+    let reference = "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main";
     for url in ["http://127.0.0.1:1", "grpc://127.0.0.1:1"] {
         for asked in [
-            vec!["remote", "add", "origin", url],
-            vec!["clone", &format!("{url}/acme/main"), "unreachable-clone"],
+            vec![
+                "--platform-anchor",
+                &anchor,
+                "--authority-endpoint",
+                "https://127.0.0.1:1",
+                "remote",
+                "add",
+                "origin",
+                "permguard://localhost/global/local/control-plane/local",
+                "--url",
+                url,
+            ],
+            vec![
+                "--platform-anchor",
+                &anchor,
+                "--authority-endpoint",
+                "https://127.0.0.1:1",
+                "clone",
+                reference,
+                "unreachable-clone",
+                "--url",
+                url,
+            ],
         ] {
             let asked: Vec<&str> = asked.iter().map(|word| word.as_ref()).collect();
             let output = run(&dir, &[&["-o", "json"][..], &asked].concat());
@@ -1213,7 +1260,7 @@ fn every_path_a_flag_names_is_read_from_the_working_directory() {
 
     // Run from `dir`, with `-w inside`: a bare name is the workspace's, not the terminal's.
     let run_from_outside = |args: &[&str]| -> Output {
-        Command::new(env!("CARGO_BIN_EXE_permguard"))
+        permguard()
             .current_dir(&dir)
             .args(args)
             .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
@@ -2454,8 +2501,13 @@ fn secret_bearing_json_errors_never_repeat_the_secret() {
 #[test]
 fn a_key_reference_names_a_variable_or_a_file() {
     let dir = scratch("key-ref");
+    // The certificate: an attestation, read before its key.
+    let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).attest(
+        "permguard://localhost/global/local/authority-plane/tenants/administration/identity/operator",
+    );
+    std::fs::write(dir.join("cert.pem"), pem_of(&certificate)).expect("the certificate");
     let with = |reference: &str, extra: &[(&str, &str)]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+        let mut command = permguard();
         command
             .arg("-w")
             .arg(&dir)
@@ -2469,6 +2521,9 @@ fn a_key_reference_names_a_variable_or_a_file() {
             ])
             .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
             .env("PERMGUARD_TLS_KEY_REF", reference)
+            // A certificate is the credential its tokens are asked with: the key is read before
+            // anything is asked of the Authority Plane.
+            .env("PERMGUARD_AUTHORITY_ENDPOINT", "https://127.0.0.1:1")
             .env("NO_COLOR", "1");
         for (name, value) in extra {
             command.env(name, value);
@@ -3104,7 +3159,7 @@ fn every_surface_reads_one_endpoint_grammar() {
     ] {
         let usage = |output: &Output| output.status.code() == Some(64);
         let flag = run(&dir, &["--control-endpoint", endpoint, "zones", "list"]);
-        let environment = Command::new(env!("CARGO_BIN_EXE_permguard"))
+        let environment = permguard()
             .arg("-w")
             .arg(&dir)
             .args(["zones", "list"])
@@ -3115,7 +3170,27 @@ fn every_surface_reads_one_endpoint_grammar() {
             .expect("the binary runs");
         let set = run(&dir, &["config", "set", "control-plane.endpoint", endpoint]);
         let _ = run(&dir, &["config", "unset", "control-plane.endpoint"]);
-        let added = run(&dir, &["remote", "add", "probe", endpoint]);
+        let anchor = dir.join("anchor.pem");
+        std::fs::write(
+            &anchor,
+            permguard_host::x509::testing::Ca::new("acme", None).pem(),
+        )
+        .expect("the anchor");
+        let added = run(
+            &dir,
+            &[
+                "--platform-anchor",
+                anchor.to_str().expect("a path"),
+                "--authority-endpoint",
+                "https://127.0.0.1:1",
+                "remote",
+                "add",
+                "probe",
+                "permguard://localhost/global/local/control-plane/local",
+                "--url",
+                endpoint,
+            ],
+        );
         for (surface, output) in [
             ("flag", &flag),
             ("environment", &environment),
@@ -3139,7 +3214,7 @@ fn every_surface_reads_one_endpoint_grammar() {
 
 /// `run`, with `vars` set in the environment.
 fn run_with(workdir: &Path, vars: &[(&str, &str)], args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+    let mut command = permguard();
     command
         .arg("-w")
         .arg(workdir)
@@ -4079,7 +4154,7 @@ fn a_command_line_refusal_is_coloured_by_its_own_stream() {
     let dir = scratch("clap-colour");
     let plain = run_with(&dir, &[], &["nosuch"]);
     assert!(!stderr(&plain).contains('\u{1b}'), "{:?}", stderr(&plain));
-    let forced = Command::new(env!("CARGO_BIN_EXE_permguard"))
+    let forced = permguard()
         .args(["nosuch"])
         .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
         .env_remove("NO_COLOR")
@@ -4097,7 +4172,7 @@ fn completion_ends_cleanly_when_its_reader_stops_early() {
 
     let dir = scratch("completion-pipe");
     for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_permguard"))
+        let mut child = permguard()
             .args(["completion", shell])
             .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
             .stdout(std::process::Stdio::piped())
@@ -4237,23 +4312,37 @@ fn decisions_signers_take_only_what_they_honour() {
     }
 }
 
-/// BUG-0251, DEC-0017: a clone URL or a reference with a query or a fragment is refused, naming
-/// it, and nothing is created.
+/// `req1-iam-community.md` Workspace remotes: today's clone URL is refused with the target form,
+/// and a reference whose ledger carries a query or a fragment names no ledger; nothing is created
+/// (BUG-0251, DEC-0017).
 #[test]
 fn a_ledger_url_with_a_query_or_fragment_is_refused() {
     let dir = scratch("clone-query");
-    for url in [
+    for written in [
+        "http://127.0.0.1:1/shop/orders",
         "http://127.0.0.1:1/shop/orders?view=1",
-        "http://127.0.0.1:1/shop/orders#top",
+        "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders?view=1",
+        "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders#top",
     ] {
-        let output = run(&dir, &["clone", url]);
-        assert_eq!(output.status.code(), Some(64), "{url}: {}", stderr(&output));
-        assert!(
-            stderr(&output).contains("query") || stderr(&output).contains("fragment"),
-            "{}",
+        let output = run(&dir, &["-o", "json", "clone", written]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{written}: {}",
             stderr(&output)
         );
+        let refused: serde_json::Value =
+            serde_json::from_str(stderr(&output).trim()).expect("a JSON refusal");
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("profile/native/zones/<zone>/ledgers/<ledger>"),
+            "the target form is named: {refused}"
+        );
         assert!(!dir.join("orders?view=1").exists() && !dir.join("orders#top").exists());
+        assert!(!dir.join("orders").exists());
     }
 }
 
@@ -4266,7 +4355,7 @@ fn an_offline_build_needs_no_configuration_file() {
     write_sources(&dir);
     assert!(run(&dir, &["init"]).status.success());
     let bare = |vars: &[(&str, &str)], args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+        let mut command = permguard();
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -4466,7 +4555,7 @@ fn the_default_configuration_is_in_the_command_lines_own_folder() {
     )
     .expect("an old configuration");
     let permguard = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_permguard"))
+        permguard()
             .args(args)
             .current_dir(&home)
             .env("HOME", &home)
@@ -4609,5 +4698,225 @@ fn a_required_schema_that_does_not_parse_is_named_with_its_own_refusal() {
     assert!(
         said.contains("app/rules.cedr"),
         "the other problem is listed: {said}"
+    );
+}
+
+/// A certificate's DER as PEM.
+fn pem_of(der: &[u8]) -> String {
+    use base64::Engine as _;
+    let body = base64::engine::general_purpose::STANDARD.encode(der);
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).expect("base64 is ASCII"))
+        .collect();
+    format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        lines.join("\n")
+    )
+}
+
+/// `req1-iam-community.md` CLI: one credential per configuration, an access key, a certificate, an
+/// SVID or a token file; two configured together are refused, `usage`, before anything is sent.
+#[test]
+fn two_credentials_configured_together_are_refused() {
+    let dir = scratch("two-credentials");
+    let token = dir.join("token");
+    std::fs::write(&token, "a-token\n").expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).expect("0600");
+    }
+    for credentials in [
+        vec![
+            "--token-file",
+            "token",
+            "--spiffe-socket",
+            "unix:///run/spire/agent.sock",
+        ],
+        vec![
+            "--token-file",
+            "token",
+            "--tls-cert-file",
+            "cert.pem",
+            "--tls-key-file",
+            "key.pem",
+        ],
+        vec![
+            "--spiffe-socket",
+            "unix:///run/spire/agent.sock",
+            "--tls-cert-file",
+            "cert.pem",
+            "--tls-key-file",
+            "key.pem",
+        ],
+    ] {
+        let mut args = vec!["-o", "json", "--control-endpoint", "https://127.0.0.1:1"];
+        args.extend(credentials.iter().copied());
+        args.extend(["zones", "list"]);
+        let output = run(&dir, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{credentials:?}: {}",
+            stderr(&output)
+        );
+        let failure: serde_json::Value =
+            serde_json::from_str(stderr(&output).trim()).expect("a JSON refusal");
+        assert_eq!(failure["code"], "usage", "{failure}");
+        assert!(
+            failure["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("one credential per configuration"),
+            "{failure}"
+        );
+    }
+}
+
+/// `req1-iam-community.md` CLI: the SVID is used only when the configuration names its socket;
+/// `SPIFFE_ENDPOINT_SOCKET` alone never changes the credential, here a token file sent as it is.
+#[test]
+fn spiffe_endpoint_socket_alone_never_changes_the_credential() {
+    let dir = scratch("spiffe-alone");
+    let output = permguard()
+        .arg("-w")
+        .arg(&dir)
+        .args(["-o", "json", "config", "show"])
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env(
+            "SPIFFE_ENDPOINT_SOCKET",
+            "unix:///run/spire/sockets/agent.sock",
+        )
+        .output()
+        .expect("the binary runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let shown: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let socket = shown["settings"]
+        .as_array()
+        .expect("settings")
+        .iter()
+        .find(|setting| setting["key"] == "auth.client.spiffe.socket")
+        .expect("the setting")
+        .clone();
+    assert_eq!(socket["value"], "", "{socket}");
+    assert_eq!(socket["origin"], "default", "{socket}");
+    // Without a credential named, a Plane command asks no token, whatever the variable says: the
+    // Plane named by identifier is reached, and nothing listens there.
+    let reached = permguard()
+        .arg("-w")
+        .arg(&dir)
+        .args([
+            "-o",
+            "json",
+            "--control-endpoint",
+            "http://127.0.0.1:1",
+            "zones",
+            "list",
+        ])
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env(
+            "SPIFFE_ENDPOINT_SOCKET",
+            "unix:///run/spire/sockets/agent.sock",
+        )
+        .output()
+        .expect("the binary runs");
+    assert_eq!(reached.status.code(), Some(69), "{}", stderr(&reached));
+    assert!(
+        !stderr(&reached).contains("Workload API"),
+        "{}",
+        stderr(&reached)
+    );
+}
+
+/// `req1-iam-community.md` Resolution, CL CLI (`config resolve add|list|remove`): an entry is an
+/// identifier or a prefix ending with `/`, canonical, no `*`; `list` and `show` give them, longest
+/// first; the longest that covers a Plane names its address, with the kind's port when the entry
+/// names none; and a Plane command needs its identifier, with no default.
+#[test]
+fn config_resolve_names_where_a_plane_is_reached() {
+    let dir = scratch("resolve");
+    for (key, url) in [
+        ("permguard://localhost/global/", "http://127.0.0.1"),
+        (
+            "permguard://localhost/global/local/control-plane/local",
+            "http://127.0.0.1:1",
+        ),
+    ] {
+        let added = run(&dir, &["config", "resolve", "add", key, url]);
+        assert!(added.status.success(), "{}", stderr(&added));
+    }
+    for refused in [
+        "permguard://localhost/global/*",
+        "permguard://LOCALHOST/global/",
+        "https://localhost",
+    ] {
+        let output = run(
+            &dir,
+            &["config", "resolve", "add", refused, "https://localhost"],
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{refused}: {}",
+            stderr(&output)
+        );
+    }
+    let listed = run(&dir, &["-o", "json", "config", "resolve", "list"]);
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("JSON");
+    assert_eq!(
+        listed["entries"][0]["key"], "permguard://localhost/global/local/control-plane/local",
+        "the longest first: {listed}"
+    );
+    let shown = run(&dir, &["-o", "json", "config", "show"]);
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).expect("JSON");
+    assert_eq!(
+        shown["resolve"].as_array().map(Vec::len),
+        Some(2),
+        "{shown}"
+    );
+
+    // The identifier's own entry: nothing listens at it, the world's to fix.
+    let reached = run(&dir, &["-v", "zones", "list"]);
+    assert_eq!(reached.status.code(), Some(69), "{}", stderr(&reached));
+    assert!(
+        stderr(&reached).contains("is reached at http://127.0.0.1:1 [entry permguard://localhost/global/local/control-plane/local]"),
+        "{}",
+        stderr(&reached)
+    );
+    // The prefix's: its address with the kind's port.
+    let removed = run(
+        &dir,
+        &[
+            "config",
+            "resolve",
+            "remove",
+            "permguard://localhost/global/local/control-plane/local",
+        ],
+    );
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    let reached = run(&dir, &["-v", "zones", "list"]);
+    assert!(
+        stderr(&reached)
+            .contains("is reached at http://127.0.0.1:6443 [entry permguard://localhost/global/]"),
+        "{}",
+        stderr(&reached)
+    );
+
+    // No identifier, no Plane: the setting is named.
+    let unnamed = Command::new(env!("CARGO_BIN_EXE_permguard"))
+        .arg("-w")
+        .arg(&dir)
+        .args(["zones", "list"])
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env_remove("PERMGUARD_CONTROL_PLANE")
+        .output()
+        .expect("the binary runs");
+    assert_eq!(unnamed.status.code(), Some(64), "{}", stderr(&unnamed));
+    assert!(
+        stderr(&unnamed).contains("control-plane.identifier"),
+        "{}",
+        stderr(&unnamed)
     );
 }
