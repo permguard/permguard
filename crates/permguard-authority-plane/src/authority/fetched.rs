@@ -234,7 +234,7 @@ impl Authority {
                             now,
                         )
                         .map_err(state_failure)?;
-                    let revoked = self.revoke_moved(&all, &[], &principal, now)?;
+                    let revoked = self.revoke_moved(&all, &principal, now)?;
                     Ok(Applied {
                         revision: revision.revision,
                         target: Some(key.clone()),

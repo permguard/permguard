@@ -342,7 +342,6 @@ async fn sec_034_a_failing_endpoint_fails_its_own_fetch_only() {
                 max_age: None,
             }),
             map: Vec::new(),
-            mapped_at: 0,
         }),
         fetched: None,
     };

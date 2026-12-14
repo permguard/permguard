@@ -165,10 +165,12 @@ impl App {
     /// The Platform Plane's document, read into the platform record, and the Authority Plane's key
     /// set and lists it names, fetched by the client library over https, each server proved under
     /// `platform.anchor` (RD-11; `req1-iam-community.md` Platform Plane): every Host reads them.
+    /// The same library reads a space's X.509-SVID and the published mapping that names it.
     #[cfg(feature = "authority-refresh")]
     pub fn with_authority_client(mut self) -> Self {
         self.composition = self
             .composition
+            .with_svid_client(std::sync::Arc::new(crate::svid::SvidReader::default()))
             .with_authority_refresh(|trust, source, observing| {
                 let anchor = permguard_host::authz::server::PlatformAnchor::read(&source.anchor)
                     .map_err(anyhow::Error::msg)?;

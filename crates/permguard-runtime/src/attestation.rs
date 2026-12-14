@@ -13,10 +13,14 @@
 //!
 //! Near expiry is a third of the certificate's validity left, as a workload's token is renewed
 //! with a third of its lifetime left: a certificate renewed on that schedule is never warned of.
+//! An X.509-SVID is watched the same way, read from the Workload API, which renews it with half of
+//! its validity left: one warned of is one the Workload API stopped renewing.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use crate::composition::SvidClient;
 use std::time::Duration;
 
 use permguard_core::Subject;
@@ -50,23 +54,58 @@ impl Standing {
     }
 }
 
-/// The attestation certificates of a Host and its spaces, each named by what it attests, and the
-/// standing last recorded of each.
+/// Where an attestation watched is read.
+pub enum Watched {
+    /// A certificate file.
+    Certificate(PathBuf),
+    /// The X.509-SVID `id` the Workload API at `socket` gives.
+    Svid { socket: String, id: String },
+}
+
+impl Watched {
+    /// What names it in a record: the file, or the SVID.
+    fn named(&self) -> String {
+        match self {
+            Self::Certificate(path) => format!("certificate={}", path.display()),
+            Self::Svid { id, .. } => format!("svid={id}"),
+        }
+    }
+}
+
+/// The attestations of a Host and its spaces, each named by what it attests, and the standing
+/// last recorded of each.
 pub struct Attestations {
-    certificates: Vec<(&'static str, PathBuf)>,
-    recorded: std::sync::Mutex<HashMap<PathBuf, (u64, Standing)>>,
+    watched: Vec<(&'static str, Watched)>,
+    svids: Option<Arc<dyn SvidClient>>,
+    recorded: std::sync::Mutex<HashMap<String, (u64, Standing)>>,
 }
 
 impl Attestations {
-    /// Watches `certificates`.
-    pub fn new(certificates: Vec<(&'static str, PathBuf)>) -> Self {
+    /// Watches `watched`, an SVID read through `svids`.
+    pub fn new(watched: Vec<(&'static str, Watched)>, svids: Option<Arc<dyn SvidClient>>) -> Self {
         Self {
-            certificates,
+            watched,
+            svids,
             recorded: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
-    /// Reads every certificate at `now`: what is newly near its end or past it, each once per
+    /// When `watched` starts and stops being valid.
+    fn validity(&self, watched: &Watched) -> Result<(u64, u64), String> {
+        match watched {
+            Watched::Certificate(path) => permguard_host::attestation::validity_of(path),
+            Watched::Svid { socket, id } => {
+                let client = self.svids.as_ref().ok_or("no SVID client")?;
+                let chain = crate::composition::off_the_runtime(|| client.svid(socket, id))?;
+                let leaf = chain
+                    .first()
+                    .ok_or("the Workload API gave no certificate")?;
+                permguard_host::attestation::validity_of_der(leaf)
+            }
+        }
+    }
+
+    /// Reads every attestation at `now`: what is newly near its end or past it, each once per
     /// certificate, as `(action, target)` for the Host's trail, also said in the log.
     pub fn check(&self, now: u64) -> Vec<(&'static str, String)> {
         let mut found = Vec::new();
@@ -74,8 +113,8 @@ impl Attestations {
             .recorded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (what, path) in &self.certificates {
-            let (not_before, not_after) = match permguard_host::attestation::validity_of(path) {
+        for (what, watched) in &self.watched {
+            let (not_before, not_after) = match self.validity(watched) {
                 Ok(validity) => validity,
                 Err(error) => {
                     tracing::warn!(
@@ -89,15 +128,13 @@ impl Attestations {
                 }
             };
             let standing = Standing::of(not_before, not_after, now);
-            if standing == Standing::Valid || recorded.get(path) == Some(&(not_after, standing)) {
+            let named = watched.named();
+            if standing == Standing::Valid || recorded.get(&named) == Some(&(not_after, standing)) {
                 continue;
             }
-            recorded.insert(path.clone(), (not_after, standing));
+            recorded.insert(named.clone(), (not_after, standing));
             let ends = permguard_core::time::to_rfc3339(i64::try_from(not_after).unwrap_or(0));
-            let target = format!(
-                "space={what} certificate={} not_after={ends}",
-                path.display()
-            );
+            let target = format!("space={what} {named} not_after={ends}");
             if standing == Standing::Expired {
                 tracing::error!(
                     event.name = AUDIT_ATTESTATION_EXPIRED,
@@ -204,7 +241,10 @@ mod tests {
                 .expect("written");
         };
         write(30);
-        let watched = Attestations::new(vec![("data-plane", path.clone())]);
+        let watched = Attestations::new(
+            vec![("data-plane", Watched::Certificate(path.clone()))],
+            None,
+        );
         let start = 1_800_000_000;
         assert!(watched.check(start).is_empty());
         let near = watched.check(start + 21 * DAY);
@@ -226,5 +266,64 @@ mod tests {
         assert!(watched.check(start + 31 * DAY).is_empty());
         assert_eq!(watched.check(start + 61 * DAY).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Workload API of a test: one SVID, valid an hour from `start`.
+    struct OneSvid {
+        der: Vec<u8>,
+    }
+
+    impl SvidClient for OneSvid {
+        fn svid(&self, _socket: &str, _id: &str) -> Result<Vec<Vec<u8>>, String> {
+            Ok(vec![self.der.clone()])
+        }
+
+        fn published(
+            &self,
+            _url: &str,
+            _platform: &permguard_core::identifier::Identifier,
+            _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
+            _record: Option<&permguard_core::platform::PlatformRecord>,
+            _now: u64,
+        ) -> Result<permguard_host::authz::published::PublishedDocument, String> {
+            Err("not read here".to_owned())
+        }
+    }
+
+    /// Run a Plane with its attestation (Certificate near expiry), for a space attested by an
+    /// X.509-SVID: the SVID the Workload API gives is watched as a certificate is, warned of with a
+    /// third of its validity left, once, then recorded once expired, named by its SPIFFE ID.
+    #[test]
+    fn an_svid_near_its_end_is_warned_of_and_recorded_as_a_certificate_is() {
+        let id = "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01";
+        let start = 1_800_000_000;
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+        params.subject_alt_names = vec![rcgen::SanType::URI(
+            rcgen::string::Ia5String::try_from(id).expect("a URI"),
+        )];
+        let begins = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(start);
+        params.not_before = begins.into();
+        params.not_after = (begins + Duration::from_secs(3_600)).into();
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let der = params.self_signed(&key).expect("signed").der().to_vec();
+        let watched = Attestations::new(
+            vec![(
+                "data-plane",
+                Watched::Svid {
+                    socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
+                    id: id.to_owned(),
+                },
+            )],
+            Some(Arc::new(OneSvid { der })),
+        );
+        assert!(watched.check(start + 1_800).is_empty(), "renewed at half");
+        let near = watched.check(start + 2_500);
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].0, AUDIT_ATTESTATION_EXPIRING);
+        assert!(near[0].1.contains(&format!("svid={id}")), "{}", near[0].1);
+        assert!(watched.check(start + 2_600).is_empty(), "recorded once");
+        let expired = watched.check(start + 3_600);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].0, AUDIT_ATTESTATION_EXPIRED);
     }
 }

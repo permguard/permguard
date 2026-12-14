@@ -78,6 +78,26 @@ pub struct AuthoritySource {
     pub fetch_authority: bool,
 }
 
+/// What a Host reads for a space attested by an X.509-SVID (`req1-iam-community.md` Authority
+/// Plane and SPIFFE), through the client its binary supplies: the runtime reaches no socket and no
+/// network of its own. Each call blocks, and is made off the runtime's threads.
+pub trait SvidClient: Send + Sync {
+    /// The chain of the SVID `id` the Workload API at `socket` gives, DER, the SVID first.
+    fn svid(&self, socket: &str, id: &str) -> Result<Vec<Vec<u8>>, String>;
+
+    /// The Authority Plane's published authorities, verified at `now`: from the Authority Plane
+    /// `record` names, or, with no record held, the one the Platform Plane at `url`, attested as
+    /// `platform`, names; each server proved under `anchor`, `platform.anchor`.
+    fn published(
+        &self,
+        url: &str,
+        platform: &permguard_core::identifier::Identifier,
+        anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
+        record: Option<&permguard_core::platform::PlatformRecord>,
+        now: u64,
+    ) -> Result<permguard_host::authz::published::PublishedDocument, String>;
+}
+
 /// Where the standing of what was fetched is reported.
 #[derive(Clone)]
 pub struct AuthorityObserving {
@@ -247,6 +267,7 @@ pub struct Composition {
     hangup_listener: Option<HangupListener>,
     peer_connector: Option<PeerConnectorFactory>,
     authority_refresh: Option<AuthorityRefresh>,
+    svid_client: Option<Arc<dyn SvidClient>>,
     listeners: Option<ListenerReports>,
     /// The planes the server registered, when one did: every configuration this composition
     /// builds carries them (HX-1).
@@ -299,6 +320,7 @@ impl Composition {
             hangup_listener: None,
             peer_connector: None,
             authority_refresh: None,
+            svid_client: None,
             listeners: None,
             planes: None,
         }
@@ -790,6 +812,15 @@ impl Composition {
             + 'static,
     {
         self.peer_connector = Some(Box::new(connect));
+
+        self
+    }
+
+    /// Supplies the client that reads a space's X.509-SVID from the Workload API, and the published
+    /// authorities whose mapping gives that space its identifier: without it, a space attested by
+    /// an SVID stops the start.
+    pub fn with_svid_client(mut self, client: Arc<dyn SvidClient>) -> Self {
+        self.svid_client = Some(client);
 
         self
     }
@@ -1676,8 +1707,13 @@ impl Composition {
     /// under `autogenerate`, the one provisioning wrote when none is configured. Every space needs
     /// one at start (`req1-iam-community.md` Run a Plane with its attestation): a space without an
     /// attestation, or a Host whose attestation names another `host_id`, stops the start.
-    fn attested(&self, config: &Config, host_id: &str) -> Result<Vec<Attested>> {
-        use permguard_host::attestation::{HOST, attested_identifier, check_key};
+    fn attested(
+        &self,
+        config: &Config,
+        host_id: &str,
+        svids: &SvidIdentities<'_>,
+    ) -> Result<Vec<Attested>> {
+        use permguard_host::attestation::{HOST, attested_identifier, check_key, svid_of};
 
         if let Some(provisioner) = &self.host_attestation {
             provisioner(config, host_id).context("preparing the Host's development attestation")?;
@@ -1690,9 +1726,13 @@ impl Composition {
         spaces.extend(self.plane_configs(config));
         let mut attested = Vec::new();
         for (key, space, config) in spaces {
-            let Some(identifier) =
-                attested_identifier(&config, &space).map_err(anyhow::Error::msg)?
-            else {
+            // A space attested by an X.509-SVID takes the identifier its authority's published
+            // mapping gives its SPIFFE ID (Authority Plane and SPIFFE, One SVID per space).
+            let identifier = match svid_of(&config, &space).map_err(anyhow::Error::msg)? {
+                Some((socket, id)) => Some(svids.identifier(&space, &socket, &id)?),
+                None => attested_identifier(&config, &space).map_err(anyhow::Error::msg)?,
+            };
+            let Some(identifier) = identifier else {
                 bail!(
                     "{} has no attestation: every space starts with its own, its certificate and \
                      key in `{}.cert` and `{}.key` (or the development one `autogenerate` writes)",
@@ -1747,11 +1787,12 @@ impl Composition {
         Ok(attested)
     }
 
-    /// The attestation certificates of this Host and of each Plane it runs, configured or
-    /// provisioned, watched for their end (`req1-iam-community.md` Run a Plane with its
+    /// The attestations of this Host and of each Plane it runs, configured or provisioned, a
+    /// certificate or an X.509-SVID, watched for their end (`req1-iam-community.md` Run a Plane with its
     /// attestation).
     fn attestations(&self, config: &Config) -> Result<crate::attestation::Attestations> {
-        use permguard_host::attestation::{HOST, certificate_of};
+        use crate::attestation::Watched;
+        use permguard_host::attestation::{HOST, certificate_of, svid_of};
 
         let mut spaces = vec![(HOST, Arc::new(config.clone()))];
         spaces.extend(
@@ -1759,13 +1800,20 @@ impl Composition {
                 .into_iter()
                 .map(|(_, space, config)| (space, config)),
         );
-        let mut certificates = Vec::new();
+        let mut watched = Vec::new();
         for (space, config) in spaces {
-            if let Some(path) = certificate_of(&config, &space).map_err(anyhow::Error::msg)? {
-                certificates.push((space.what, path));
+            if let Some((socket, id)) = svid_of(&config, &space).map_err(anyhow::Error::msg)? {
+                watched.push((space.what, Watched::Svid { socket, id }));
+            } else if let Some(path) =
+                certificate_of(&config, &space).map_err(anyhow::Error::msg)?
+            {
+                watched.push((space.what, Watched::Certificate(path)));
             }
         }
-        Ok(crate::attestation::Attestations::new(certificates))
+        Ok(crate::attestation::Attestations::new(
+            watched,
+            self.svid_client.clone(),
+        ))
     }
 
     /// Reads and parses the configuration file, rejecting sections nothing in this build accounts for.
@@ -1995,6 +2043,29 @@ impl Composition {
                         config.storage_backend().as_str()
                     )
                 })?;
+                // A shared backend restored for forensics is never served, as a volume is not
+                // (`req1-iam-community.md` Restore and clone).
+                let marker = shared
+                    .restore
+                    .load()
+                    .map_err(anyhow::Error::msg)
+                    .context("reading the restore of the shared backend")?;
+                if let Some(marker) = &marker {
+                    if marker.mode == permguard_host::restore::Mode::Forensic {
+                        bail!(
+                            "the `{}` backend was restored for forensics: it is never served; read \
+                             it with the offline tools",
+                            shared.backend
+                        );
+                    }
+                    tracing::info!(
+                        event.name = "volume.restored",
+                        mode = marker.mode.as_str(),
+                        generation = marker.generation,
+                        "this backend was restored: every remote task opens its session for a \
+                         fresh lease"
+                    );
+                }
                 let time = time_guard(config, Arc::clone(&shared.clock_mark))
                     .context("opening the clock's high-water mark in the database")?;
                 (None, time, None, None, Some(shared))
@@ -2103,7 +2174,15 @@ impl Composition {
         // Who this Host and each Plane it runs are, from their attestations, before any Plane's
         // state opens: every space starts with its own (`req1-iam-community.md` Run a Plane with
         // its attestation).
-        let attested = self.attested(config, &host_identity.host_id_text())?;
+        let svids = SvidIdentities {
+            client: self.svid_client.as_deref(),
+            config,
+            volume: volume.as_ref(),
+            shared: shared.as_ref(),
+            now: time.now_secs(),
+            read: std::sync::OnceLock::new(),
+        };
+        let attested = self.attested(config, &host_identity.host_id_text(), &svids)?;
         let host_attested = attested
             .iter()
             .find(|attested| attested.plane == permguard_core::server::HOST_IDENTIFIER)
@@ -2862,9 +2941,10 @@ impl Composition {
         // A restored Host: its Authority Plane issues no token toward an Audit or Inventory Plane
         // until it has read the Platform Plane's document again (Changing the Audit Plane), and
         // the Planes a `dr` restore left awaiting `restore reconcile` start not ready (Restore and
-        // clone). On `postgresql-s3` the marker is a row of the shared state (WP-17).
-        let restored = match &volume {
-            Some(volume) => {
+        // clone): the marker `host/RESTORE` on a volume, a row of the Host's shared state on
+        // `postgresql-s3`.
+        let restored = match (&volume, &shared) {
+            (Some(volume), _) => {
                 use permguard_host::restore::RestoreStore as _;
                 permguard_host::restore::VolumeRestore(volume)
                     .load()
@@ -2873,7 +2953,12 @@ impl Composition {
                         format!("reading the restore of {}", config.working_dir().display())
                     })?
             }
-            None => None,
+            (None, Some(shared)) => shared
+                .restore
+                .load()
+                .map_err(anyhow::Error::msg)
+                .context("reading the restore of the shared backend")?,
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
         if let Some(restored) = &restored {
             context = context.with_extension(Arc::new(permguard_host::restore::Restored(
@@ -4763,4 +4848,80 @@ fn whole_name_at(text: &str, name: &str) -> Option<usize> {
         from = at + name.len();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    fn attested(path: &str) -> Attested {
+        Attested {
+            plane: "control",
+            space: permguard_host::attestation::Space::of_plane("control").expect("a space"),
+            config: Arc::new(Config::default()),
+            identifier: permguard_core::identifier::Identifier::parse(&format!(
+                "permguard://localhost/global/local/{path}"
+            ))
+            .expect("an identifier"),
+        }
+    }
+
+    /// Two Control Planes of one Host, in the registry of a volume.
+    fn two_control_planes(
+        root: &std::path::Path,
+    ) -> (Vec<Attested>, permguard_host::spaces::Spaces) {
+        let volume = permguard_host::storage::volume::Volume::claim(
+            root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let attested = vec![
+            attested("control-plane/billing"),
+            attested("control-plane/payments"),
+        ];
+        let configured: Vec<_> = attested.iter().map(|a| a.identifier.clone()).collect();
+        let registry = permguard_host::spaces::open(
+            &permguard_host::spaces::VolumeSpaces::new(&volume),
+            &configured,
+            1_800_000_000_000,
+        )
+        .expect("the registry")
+        .spaces;
+        (attested, registry)
+    }
+
+    /// SEC-018, Instances (`req1-iam-community.md`): on a volume two Planes of one kind are each
+    /// kept under its own plane id; on `postgresql-s3`, whose stores do not keep each Plane's state
+    /// under its plane id yet, a list is refused at start, so no two Planes share one state.
+    #[test]
+    fn sec_018_several_planes_of_one_kind_are_kept_apart_or_refused_on_the_shared_backend() {
+        let root = std::env::temp_dir().join(format!("pg-placed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a folder");
+        let (attested, registry) = two_control_planes(&root);
+        let on_volume = placed(&attested, &registry, false).expect("kept apart on a volume");
+        let keys: Vec<_> = on_volume.iter().map(|placed| placed.key).collect();
+        for (placed, key) in on_volume.iter().zip(&keys) {
+            assert_eq!(
+                *key,
+                permguard_host::spaces::qualified("control", placed.space.plane_id()),
+                "each under its own plane id"
+            );
+        }
+        assert_ne!(keys[0], keys[1]);
+        let refused = placed(&attested, &registry, true)
+            .err()
+            .expect("refused on the shared backend")
+            .to_string();
+        assert!(
+            refused.contains("postgresql-s3") && refused.contains("plane id"),
+            "{refused}"
+        );
+        // One Plane of a kind keeps the kind's key on either backend.
+        let one = placed(&attested[..1], &registry, true).expect("one Plane of a kind");
+        assert_eq!(one[0].key, "control");
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

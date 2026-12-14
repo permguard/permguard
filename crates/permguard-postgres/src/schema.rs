@@ -1326,6 +1326,22 @@ pub const MIGRATIONS: &[Migration] = &[
         ALTER TABLE permguard_mutations ADD COLUMN initiator_issuer text;
     ",
     },
+    Migration {
+        version: 34,
+        name: "the host's restore marker, and the SPIFFE ID a token was issued for",
+        // The restore marker a volume keeps as `host/RESTORE`, one row of the Host's shared
+        // state written under its lease (`req1-iam-community.md` Restore and clone, One semantics
+        // on both backends); and beside each token the SPIFFE ID of the X.509-SVID it was obtained
+        // with, so a change of an authority's rules revokes only the tokens whose SPIFFE ID now
+        // maps elsewhere (Trust the CA at the Authority Plane, Revocation).
+        statements: "
+        CREATE TABLE permguard_restore (
+            only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
+            marker bytea NOT NULL
+        );
+        ALTER TABLE permguard_authority_tokens ADD COLUMN spiffe_id text;
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

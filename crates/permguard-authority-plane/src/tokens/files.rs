@@ -33,6 +33,7 @@
 //! | 17    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate |
 //! | 18    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of its key |
 //! | 19    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex |
+//! | 20    | `spiffe_id`    | text, optional | `token.issue`: the SPIFFE ID of the X.509-SVID it was obtained with |
 //!
 //! A list is what every Plane reads a token's status in, so it is kept whole at the space's root:
 //! its entries drawn, each entry's status and its retirement, never under a tenant. An index is
@@ -119,6 +120,7 @@ pub struct TokenTransition {
     pub certificate: Option<String>,
     pub key: Option<String>,
     pub serial: Option<String>,
+    pub spiffe_id: Option<String>,
 }
 
 fn scope_value(scope: &AuthorizationDetail) -> Value {
@@ -176,11 +178,12 @@ impl TokenTransition {
             (17, self.certificate.clone().map(Value::Text)),
             (18, self.key.clone().map(Value::Text)),
             (19, self.serial.clone().map(Value::Text)),
+            (20, self.spiffe_id.clone().map(Value::Text)),
         ]))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        let mut read = cbor::decode(bytes, 19)?;
+        let mut read = cbor::decode(bytes, 20)?;
         let transition = Self {
             kind: read.text(1)?,
             revision: read.uint(2)?,
@@ -204,6 +207,7 @@ impl TokenTransition {
             certificate: read.optional_text(17)?,
             key: read.optional_text(18)?,
             serial: read.optional_text(19)?,
+            spiffe_id: read.optional_text(20)?,
         };
         read.finish()?;
         Ok(transition)
@@ -335,36 +339,6 @@ impl FileTokens {
 }
 
 impl FileTokens {
-    /// Retires every list, open or not, and forgets the tokens they hold: what a `dr` restore does
-    /// before the restored Authority Plane issues again (`req1-iam-community.md` Restore and clone:
-    /// a `dr` of the Authority Plane opens new status lists, and no list entry is drawn twice). The
-    /// Host lost may have drawn entries of the snapshot's open lists after it, so none of them is
-    /// drawn from again, and the next token opens a new list; their tokens no longer verify, the
-    /// restore having retired the `tokens` key set that signed them. Answers how many it retired:
-    /// none when run again.
-    pub fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError> {
-        let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        let transitions: Vec<TokenTransition> = state
-            .lists
-            .keys()
-            .map(|id| {
-                let mut transition = TokenTransition::new(kinds::LIST_RETIRE);
-                transition.at = now;
-                transition.by = by.to_owned();
-                transition.list_id = Some(*id);
-                transition
-            })
-            .collect();
-        let retired = transitions.len();
-        if retired > 0 {
-            self.write(&mut journals, &mut state, transitions)?;
-        }
-        Ok(retired)
-    }
-}
-
-impl FileTokens {
     /// Everything held, as the journals leave it: what an import carries to another backend
     /// (iteration 03, WP-27.6).
     pub fn export(&self) -> super::Exported {
@@ -453,6 +427,7 @@ impl TokenStore for FileTokens {
         issued.certificate = draft.certificate;
         issued.key = draft.key;
         issued.serial = draft.serial;
+        issued.spiffe_id = draft.spiffe_id;
         issued.expires_at = Some(draft.expires_at);
         transitions.push(issued);
         self.write(&mut journals, &mut state, transitions)?;
@@ -510,6 +485,27 @@ impl TokenStore for FileTokens {
             self.write(&mut journals, &mut state, transitions)?;
         }
         Ok(changed)
+    }
+
+    fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError> {
+        let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let transitions: Vec<TokenTransition> = state
+            .lists
+            .keys()
+            .map(|id| {
+                let mut transition = TokenTransition::new(kinds::LIST_RETIRE);
+                transition.at = now;
+                transition.by = by.to_owned();
+                transition.list_id = Some(*id);
+                transition
+            })
+            .collect();
+        let retired = transitions.len();
+        if retired > 0 {
+            self.write(&mut journals, &mut state, transitions)?;
+        }
+        Ok(retired)
     }
 
     fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError> {
@@ -809,6 +805,7 @@ fn issue_of(
         certificate: transition.certificate.clone(),
         key: transition.key.clone(),
         serial: transition.serial.clone(),
+        spiffe_id: transition.spiffe_id.clone(),
         expires_at,
     };
     let mut token = IssuedToken::of(draft, jti, list_id, index, transition.at);

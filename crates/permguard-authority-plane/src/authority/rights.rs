@@ -1118,7 +1118,7 @@ impl Authority {
                             now,
                         )
                         .map_err(state_failure)?;
-                    self.revoke_moved(&after, &[], by, now)?;
+                    self.revoke_moved(&after, by, now)?;
                     trusted = Some(set);
                 }
                 let before = self.rights.table().all().map_err(state_failure)?;

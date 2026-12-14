@@ -189,7 +189,6 @@ impl AuthorityBody {
                 trust_domain: self.trust_domain.clone().unwrap_or_default(),
                 bundle,
                 map: self.map.clone(),
-                mapped_at: now,
             });
         Ok(Trusted {
             owner: owner.to_owned(),
@@ -574,7 +573,7 @@ impl Authority {
                     state: held.state,
                     ..proposed.clone()
                 }
-                .carried_from(Some(held), now)),
+                .carried_from(Some(held))),
                 None => Ok(proposed.clone()),
             },
         )
@@ -760,8 +759,7 @@ impl Authority {
                         now,
                     )
                     .map_err(state_failure)?;
-                let remapped = Self::remapped(&[(before.as_ref(), &after)]);
-                let revoked = self.revoke_moved(&judged.after, &remapped, &principal, now)?;
+                let revoked = self.revoke_moved(&judged.after, &principal, now)?;
                 Ok(Applied {
                     revision: revision.revision,
                     target: Some(key.clone()),
@@ -870,7 +868,7 @@ impl Authority {
                                 }
                                 .to_owned(),
                             });
-                            written.push(authority.clone().carried_from(Some(before), now));
+                            written.push(authority.clone().carried_from(Some(before)));
                         }
                         None => {
                             changes.push(AuthorityChange {
@@ -983,7 +981,6 @@ impl Authority {
                         )
                     })
                     .collect();
-                let remapped = Self::remapped(&recorded);
                 let denied = self.crl_denials(&judged.after, now)?;
                 self.record_authorities(
                     applying,
@@ -1002,7 +999,7 @@ impl Authority {
                         now,
                     )
                     .map_err(state_failure)?;
-                let revoked = self.revoke_moved(&judged.after, &remapped, &principal, now)?;
+                let revoked = self.revoke_moved(&judged.after, &principal, now)?;
                 Ok(Applied {
                     revision: revision.revision,
                     target: Some(owner_name.clone()),
@@ -1229,12 +1226,11 @@ impl Authority {
 
     /// Revokes every live token the state now revokes, `after` the authorities a change leaves:
     /// its identifier's authority moved to another, or is no longer `active`, or its anchor is
-    /// out, or its certificate is revoked by the CRL, or its key denied, or its Host revoked
-    /// (Revocation).
+    /// out, or its certificate is revoked by the CRL, or its key denied, or its Host revoked, or
+    /// the SPIFFE ID it was issued for now mapped elsewhere (Revocation).
     pub(super) fn revoke_moved(
         &self,
         after: &[Trusted],
-        remapped: &[String],
         by: &str,
         now: u64,
     ) -> Result<RevokedTokens, Failure<AccountsError>> {
@@ -1242,34 +1238,11 @@ impl Authority {
         let standing = crate::revocations::Standing::of(after, &revoked);
         self.revoke(
             None,
-            &|token: &IssuedToken| {
-                standing.revokes(token)
-                    || token
-                        .authority
-                        .as_ref()
-                        .is_some_and(|authority| remapped.contains(authority))
-            },
+            &|token: &IssuedToken| standing.revokes(token),
             status::INVALID,
             by,
             now,
         )
-    }
-
-    /// The authorities, `<owner>/<id>`, whose trust domain or rules a change from `before` to
-    /// `after` moves: every token they attested is revoked, since the identifier a SPIFFE ID maps
-    /// to may have moved (Revocation).
-    pub(super) fn remapped(changes: &[(Option<&Trusted>, &Trusted)]) -> Vec<String> {
-        let rules = |authority: &Trusted| {
-            authority
-                .spiffe
-                .as_ref()
-                .map(|spiffe| (spiffe.trust_domain.clone(), spiffe.map.clone()))
-        };
-        changes
-            .iter()
-            .filter(|(before, after)| before.is_some_and(|before| rules(before) != rules(after)))
-            .map(|(_, after)| after.key())
-            .collect()
     }
 
     /// The keys a change leaving `after` denies: those of the live tokens whose certificate a CRL

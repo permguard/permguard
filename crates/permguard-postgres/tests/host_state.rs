@@ -19,8 +19,9 @@ use permguard_core::security::SecuritySeq;
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure};
 use permguard_host::platform::PlatformStore;
+use permguard_host::restore::{Awaiting, Marker, Mode, RestoreStore};
 use permguard_host::spaces::{self, Mismatch, OpenError, PlaneId, SpaceStore};
-use permguard_postgres::host_state::{HOST_LEASE, SharedPlatform, SharedSpaces};
+use permguard_postgres::host_state::{HOST_LEASE, SharedPlatform, SharedRestore, SharedSpaces};
 use permguard_postgres::testing::{engine, scratch, server};
 use permguard_postgres::{Database, lease};
 
@@ -212,6 +213,60 @@ fn the_platform_record_is_a_row_of_the_shared_state_written_under_the_hosts_leas
     lease::release(database, &holding).expect("released");
     one.store(&first).expect("written once the lease is free");
     assert_eq!(other.load().expect("read"), Some(first));
+}
+
+/// Restore and clone, One semantics on both backends: the restore marker of a shared Host is a
+/// row of its shared state, read by every instance and written under the Host's lease: a `dr`'s
+/// marker with the spaces it leaves awaiting `restore reconcile` reads back whole, and a write while
+/// another instance holds the lease is refused and changes nothing.
+#[test]
+fn the_restore_marker_is_a_row_of_the_shared_state_written_under_the_hosts_lease() {
+    let Some(server) =
+        server("the_restore_marker_is_a_row_of_the_shared_state_written_under_the_hosts_lease")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    let one = SharedRestore::new(Database::clone(database), "instance-a");
+    let other = SharedRestore::new(Database::clone(database), "instance-b");
+    assert_eq!(other.load().expect("read"), None, "never restored");
+    let marker = |mode: Mode, generation: u64| Marker {
+        mode,
+        at: 1_800_000_000,
+        generation,
+        previous_boot_id: [7; 16],
+        plan_id: [8; 16],
+        awaiting: if mode == Mode::Dr {
+            vec![Awaiting {
+                plane_id: PlaneId::from_bytes([2; 16]),
+                last: SecuritySeq::new(0, 41),
+            }]
+        } else {
+            Vec::new()
+        },
+    };
+    let dr = marker(Mode::Dr, 3);
+    one.store(&dr).expect("written");
+    let read = other.load().expect("read").expect("a marker");
+    assert_eq!(read, dr, "read back whole");
+    assert!(read.awaits(PlaneId::from_bytes([2; 16])));
+
+    let holding = lease::acquire(database, HOST_LEASE, "instance-c", Duration::from_secs(600))
+        .expect("asked")
+        .expect("taken");
+    let refused = one.store(&marker(Mode::Forensic, 4)).expect_err("refused");
+    assert!(refused.contains("lease"), "{refused}");
+    assert_eq!(other.load().expect("read"), Some(dr));
+    lease::release(database, &holding).expect("released");
+    let forensic = marker(Mode::Forensic, 4);
+    one.store(&forensic)
+        .expect("written once the lease is free");
+    assert_eq!(
+        other.load().expect("read"),
+        Some(forensic),
+        "replaced whole"
+    );
 }
 
 fn begin() -> Begin {

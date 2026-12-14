@@ -138,6 +138,8 @@ pub struct Shared {
     pub spaces: Spaces,
     /// The platform record, a row of the Host's shared state written under its lease.
     pub platform: Arc<dyn PlatformStore>,
+    /// The restore marker, a row of the Host's shared state written under its lease.
+    pub restore: Arc<dyn crate::restore::RestoreStore>,
     /// What the stores of other crates are made of over the same connection, each found by its
     /// type: the stream consumers' runs, a Plane's stores. Every store of the process is over the
     /// one database and the one bucket.

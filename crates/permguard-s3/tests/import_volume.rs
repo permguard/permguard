@@ -264,6 +264,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
                 certificate: None,
                 key: None,
                 serial: None,
+                spiffe_id: None,
                 expires_at: NOW + 3_600,
             },
             NOW,

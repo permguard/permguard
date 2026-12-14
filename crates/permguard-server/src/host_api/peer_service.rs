@@ -15,7 +15,7 @@ use tracing::info;
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
 use permguard_host::attestation::{KeyAt, PeerApiSpaces, Source};
-use permguard_transport::{Attestations, ServedAttestation, ServedKey, Surface};
+use permguard_transport::{Attestations, Served, ServedAttestation, ServedKey, Surface};
 
 use super::PEER_COMPONENT;
 
@@ -40,29 +40,47 @@ impl PeerApiService {
     }
 }
 
-/// The attestations the listener serves, one per space of `spaces`: refused when a space's
-/// attestation is an SVID, which this release reads no identifier of, or when none is left.
+/// The attestations the listener serves, one per space of `spaces`, a certificate or the X.509-SVID
+/// the space's Workload API gives: refused when none is left.
 pub fn served(spaces: &PeerApiSpaces) -> Result<Attestations> {
     let mut served = Vec::with_capacity(spaces.0.len());
     for space in &spaces.0 {
-        let Source::Files { certificate, key } = &space.source else {
-            bail!(
-                "`{}` takes its attestation from the SPIFFE Workload API, which the Peer API does \
-                 not serve in this release: give it a certificate and its key",
-                space.identifier
-            );
-        };
-        let key = match key {
-            KeyAt::File(path) => ServedKey::File(path.clone()),
-            KeyAt::Held(held) => ServedKey::Held(
-                permguard_client::credentials::held_signing_key(held)
-                    .map_err(anyhow::Error::msg)?,
-            ),
+        let source = match &space.source {
+            Source::Files { certificate, key } => Served::Files {
+                certificate: certificate.clone(),
+                key: match key {
+                    KeyAt::File(path) => ServedKey::File(path.clone()),
+                    KeyAt::Held(held) => ServedKey::Held(
+                        permguard_client::credentials::held_signing_key(held)
+                            .map_err(anyhow::Error::msg)?,
+                    ),
+                },
+            },
+            Source::Svid { socket, id } => {
+                let api = Arc::new(
+                    permguard_client::workload_api::WorkloadApi::new(socket, Some(id))
+                        .map_err(anyhow::Error::msg)?,
+                );
+                Served::Svid {
+                    spiffe_id: id.clone(),
+                    // Read off the runtime's threads: the Workload API's client runs one of its
+                    // own when it reads the socket, which it does once the SVID held is due.
+                    read: Arc::new(move || {
+                        let api = Arc::clone(&api);
+                        std::thread::scope(|scope| {
+                            scope
+                                .spawn(move || api.fetch())
+                                .join()
+                                .unwrap_or_else(|_| Err("the read stopped unexpectedly".into()))
+                        })
+                        .map(|(chain, key)| (chain, key.to_vec()))
+                    }),
+                }
+            }
         };
         served.push(ServedAttestation {
             identifier: space.identifier.clone(),
-            certificate: certificate.clone(),
-            key,
+            source,
         });
     }
     Attestations::new(served).context(

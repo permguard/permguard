@@ -180,6 +180,78 @@ fn verify_svid_peer(
     Ok(svid.proved(mapped))
 }
 
+/// The identifier of a space of `kind` attested by `chain`, an X.509-SVID, under `document`, the
+/// published authorities in force (`req1-iam-community.md` Authority Plane and SPIFFE, One SVID per
+/// space): the one `active` authority of the SVID's trust domain whose bundle is fresh and whose
+/// roots the chain verifies under maps its SPIFFE ID, by exactly one of its rules, to an
+/// identifier of `kind` it is the longest authority of, as `/token` maps it. None, or two
+/// authorities that would, refuse it, naming no owner.
+pub fn mapped_identifier(
+    document: &PublishedDocument,
+    chain: &[Vec<u8>],
+    kind: permguard_core::identifier::Kind,
+    now: u64,
+) -> Result<Identifier, String> {
+    let authorities = &document.authorities.authorities;
+    let mut mapped = Vec::new();
+    let mut last = "no authority of its trust domain is published".to_owned();
+    for authority in authorities.iter().filter(|authority| {
+        authority.state == "active"
+            && authority.format == "spiffe"
+            && authority.trust_domain.is_some()
+    }) {
+        if authority
+            .bundle
+            .as_ref()
+            .is_some_and(|bundle| bundle.fresh_until.is_none_or(|until| now >= until))
+        {
+            last = "the bundle of its trust domain is not fresh".to_owned();
+            continue;
+        }
+        let roots = authority
+            .anchors
+            .iter()
+            .map(|pem| x509::pem_certificates(pem))
+            .collect::<Result<Vec<_>, _>>()?
+            .concat();
+        let Ok(svid) = x509::verify_svid(chain, &roots, now) else {
+            last = "it chains to no root of an authority of its trust domain".to_owned();
+            continue;
+        };
+        if Some(svid.spiffe_id.trust_domain()) != authority.trust_domain.as_deref() {
+            continue;
+        }
+        let identifier = match crate::spiffe::map(&authority.map, &svid.spiffe_id) {
+            Ok(identifier) => identifier,
+            Err(why) => {
+                last = why;
+                continue;
+            }
+        };
+        if identifier.kind() != kind || identifier.tenant().is_some() {
+            last = format!(
+                "its SPIFFE ID maps to `{identifier}`, not an identifier of a {} space",
+                kind.as_str()
+            );
+            continue;
+        }
+        let longest = longest(authorities, &identifier)
+            .is_some_and(|by| by.owner == authority.owner && by.id == authority.id);
+        if !longest {
+            last = format!(
+                "`{identifier}` is not under the longest prefix of the authority that maps it"
+            );
+            continue;
+        }
+        mapped.push(identifier);
+    }
+    match mapped.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(last),
+        _ => Err("two authorities map its SPIFFE ID".to_owned()),
+    }
+}
+
 /// The one authority whose prefix is the longest that covers `identifier`: a prefix without a
 /// trailing `/` is one identifier, with it everything below it, segment by segment.
 fn longest<'a>(
@@ -468,6 +540,68 @@ mod tests {
             verify_peer(Some(&stale), &[svid], &id(CONTROL_PLANE), now())
                 .expect_err("a bundle past its max_age")
                 .contains("fresh"),
+        );
+    }
+
+    /// SEC-030, Authority Plane and SPIFFE (One SVID per space): a space attested by an X.509-SVID
+    /// takes the identifier its longest authority's rules give its SPIFFE ID, as `/token` maps it;
+    /// an identifier of another kind, one outside the authority's prefixes, and a bundle past its
+    /// max_age are refused.
+    #[test]
+    fn sec_030_an_svid_space_takes_the_identifier_its_longest_authority_maps() {
+        use permguard_core::identifier::Kind;
+        let spire = Ca::new("acme SPIRE", None);
+        let (svid, _) =
+            spire.attest_server("spiffe://acme.com/eu-west-1/control-plane/billing", &["cp"]);
+        let spiffe = |id: &str, prefixes: &[&str], fresh_until: u64| PublishedAuthority {
+            format: "spiffe".to_owned(),
+            trust_domain: Some("acme.com".to_owned()),
+            bundle: Some(crate::authz::published::PublishedBundle {
+                url: "https://spire.acme.com:8443".to_owned(),
+                sequence: Some(42),
+                fresh_until: Some(fresh_until),
+            }),
+            map: vec![crate::spiffe::Rule {
+                spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
+                permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
+            }],
+            ..authority(id, "active", &spire, prefixes)
+        };
+        let held = document(
+            vec![spiffe("acme-spire", &[CONTROL_PLANE], now() + 3_600)],
+            now(),
+        );
+        let chain = std::slice::from_ref(&svid);
+        assert_eq!(
+            mapped_identifier(&held, chain, Kind::ControlPlane, now()).expect("mapped"),
+            id(CONTROL_PLANE)
+        );
+        assert!(
+            mapped_identifier(&held, chain, Kind::DataPlane, now())
+                .expect_err("another kind")
+                .contains("not an identifier of a data-plane space")
+        );
+        let outside = document(
+            vec![spiffe(
+                "acme-spire",
+                &["permguard://acme.com/global/eu-west-1/data-plane/"],
+                now() + 3_600,
+            )],
+            now(),
+        );
+        assert!(
+            mapped_identifier(&outside, chain, Kind::ControlPlane, now())
+                .expect_err("outside its prefixes")
+                .contains("longest prefix")
+        );
+        let stale = document(
+            vec![spiffe("acme-spire", &[CONTROL_PLANE], now() - 1)],
+            now(),
+        );
+        assert!(
+            mapped_identifier(&stale, chain, Kind::ControlPlane, now())
+                .expect_err("a bundle past its max_age")
+                .contains("fresh")
         );
     }
 }

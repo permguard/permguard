@@ -696,6 +696,10 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
         },
         platform: Arc::new(pg::host_state::SharedPlatform::new(
             database.clone(),
+            instance.clone(),
+        )),
+        restore: Arc::new(pg::host_state::SharedRestore::new(
+            database.clone(),
             instance,
         )),
         handles: vec![

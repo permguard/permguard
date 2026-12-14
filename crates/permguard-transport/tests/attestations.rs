@@ -21,7 +21,7 @@ use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 use permguard_core::AccessDenial;
 use permguard_core::authz::{Actor, Authenticator, Presented};
 use permguard_core::identifier::Identifier;
-use permguard_transport::{Attestations, ServedAttestation, ServedKey, Surface};
+use permguard_transport::{Attestations, Served, ServedAttestation, ServedKey, Surface};
 
 const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
 const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
@@ -68,8 +68,10 @@ fn attestation(
 fn served(identifier: &str, (cert, key): (PathBuf, PathBuf)) -> ServedAttestation {
     ServedAttestation {
         identifier: Identifier::parse(identifier).expect("an identifier"),
-        certificate: cert,
-        key: ServedKey::File(key),
+        source: Served::Files {
+            certificate: cert,
+            key: ServedKey::File(key),
+        },
     }
 }
 
@@ -376,4 +378,67 @@ async fn shown_der(surface: &Surface, client: &(PathBuf, PathBuf)) -> Vec<u8> {
         .await
         .expect("the handshake completes");
     verifier.0.lock().unwrap().clone().expect("shown")
+}
+
+/// Authority Plane and SPIFFE (One SVID per space) and SEC-020: a space attested by an X.509-SVID
+/// is served by the SVID its Workload API gives, whose one URI SAN is its SPIFFE ID, picked by its
+/// DNS name as a certificate is, a token for the identifier its SPIFFE ID maps to admitted; once the
+/// Workload API rotates it, the next connection shows the new one. An SVID whose URI SAN is not
+/// the SPIFFE ID the space names is refused.
+#[tokio::test]
+async fn sec_020_a_space_attested_by_an_svid_shows_the_one_its_workload_api_gives() {
+    let dir = scratch("svid");
+    let spiffe_id = "spiffe://acme.com/eu-west-1/control-plane/billing";
+    let rotated = Arc::new(std::sync::Mutex::new(None::<(Vec<u8>, Vec<u8>)>));
+    let issue = |stem: &str| {
+        let (cert, key) = attestation(&dir, stem, spiffe_id, &["cp.billing.acme.internal"]);
+        (
+            std::fs::read(cert).expect("its chain"),
+            std::fs::read(key).expect("its key"),
+        )
+    };
+    *rotated.lock().unwrap() = Some(issue("svid-1"));
+    let read: permguard_transport::SvidRead = {
+        let rotated = Arc::clone(&rotated);
+        Arc::new(move || {
+            rotated
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "no SVID".to_owned())
+        })
+    };
+    let svid = |spiffe_id: &str| ServedAttestation {
+        identifier: Identifier::parse(BILLING).expect("an identifier"),
+        source: Served::Svid {
+            spiffe_id: spiffe_id.to_owned(),
+            read: Arc::clone(&read),
+        },
+    };
+    let refused = Attestations::new(vec![svid("spiffe://acme.com/ns/other/sa/billing")])
+        .expect_err("another SPIFFE ID");
+    assert!(format!("{refused:#}").contains("URI SANs"), "{refused:#}");
+    let surface = listener(Attestations::new(vec![svid(spiffe_id)]).expect("one space")).await;
+    let client = attestation(
+        &dir,
+        "member",
+        "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        &["dp.billing.acme.internal"],
+    );
+    let (status, shown) = ask(
+        surface.address(),
+        "cp.billing.acme.internal",
+        &client,
+        Some(BILLING),
+    )
+    .await
+    .expect("served");
+    assert_eq!(shown, spiffe_id, "the SVID, by its SPIFFE ID");
+    assert!(status.contains("200"), "the space it maps to: {status}");
+    let first = shown_der(&surface, &client).await;
+    *rotated.lock().unwrap() = Some(issue("svid-2"));
+    let second = shown_der(&surface, &client).await;
+    assert_ne!(first, second, "the rotated SVID is shown");
+    let _ = surface.stop(std::time::Duration::from_secs(5)).await;
+    let _ = std::fs::remove_dir_all(dir);
 }

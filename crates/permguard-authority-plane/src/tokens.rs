@@ -140,6 +140,10 @@ pub struct TokenDraft {
     pub key: Option<String>,
     /// The serial number of that certificate, lower-case hex: what its authority's CRL names.
     pub serial: Option<String>,
+    /// The SPIFFE ID of the X.509-SVID it was obtained with, which its authority's rules mapped
+    /// to its `sub`: a change of those rules revokes it only when the SPIFFE ID now maps
+    /// elsewhere.
+    pub spiffe_id: Option<String>,
     pub expires_at: u64,
 }
 
@@ -158,6 +162,7 @@ pub struct IssuedToken {
     pub certificate: Option<String>,
     pub key: Option<String>,
     pub serial: Option<String>,
+    pub spiffe_id: Option<String>,
     pub issued_at: u64,
     pub expires_at: u64,
     pub status: u8,
@@ -179,6 +184,7 @@ impl IssuedToken {
             certificate: draft.certificate,
             key: draft.key,
             serial: draft.serial,
+            spiffe_id: draft.spiffe_id,
             issued_at: now,
             expires_at: draft.expires_at,
             status: status::VALID,
@@ -258,6 +264,15 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// Retires every list whose entries are all drawn and whose tokens have all expired at
     /// `now`, forgetting them. Answers the lists retired.
     fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError>;
+
+    /// Retires every list, open or not, at `now`, and forgets the tokens they hold: what a `dr`
+    /// restore does before the restored Authority Plane issues again (`req1-iam-community.md`
+    /// Restore and clone: a `dr` of the Authority Plane opens new status lists, and no list entry
+    /// is drawn twice). The Host lost may have drawn entries of the snapshot's open lists after
+    /// it, so none of them is drawn from again, and the next token opens a new list; their tokens
+    /// no longer verify, the restore having retired the `tokens` key set that signed them.
+    /// Answers how many it retired: none when run again.
+    fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError>;
 
     /// The token `jti` names, while the store holds it.
     fn token(&self, jti: &[u8; 16]) -> Result<Option<IssuedToken>, TokenError>;

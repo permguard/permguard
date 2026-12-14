@@ -202,8 +202,9 @@ impl Standing {
     /// Whether `token` is revoked: its `sub` a Host revoked, its key denied, its certificate
     /// revoked by its authority's CRL, or the authority that attested it no longer the one, or no
     /// longer `active`, or the root it chained to no longer among the roots in force, its anchors
-    /// or the bundle the fetcher read, or, for a SPIFFE trust domain's, its rules changed since it
-    /// was issued (Revocation).
+    /// or the bundle the fetcher read, or, for a SPIFFE trust domain's, the SPIFFE ID it was
+    /// issued for no longer mapped to its `sub` by that authority's trust domain and rules
+    /// (Revocation: "a mapping that maps a SPIFFE ID elsewhere").
     pub fn revokes(&self, token: &IssuedToken) -> bool {
         if self.hosts.contains(&token.subject)
             || token
@@ -227,7 +228,7 @@ impl Standing {
                     || now
                         .spiffe
                         .as_ref()
-                        .is_some_and(|spiffe| spiffe.mapped_at > token.issued_at)
+                        .is_some_and(|spiffe| !still_mapped(spiffe, token))
                     || !token.anchor.as_ref().is_some_and(|anchor| {
                         now.roots_der()
                             .unwrap_or_default()
@@ -264,6 +265,22 @@ impl Standing {
         }
         denied.into_values().collect()
     }
+}
+
+/// Whether `spiffe`, a SPIFFE trust domain's authority as it stands, still maps the SPIFFE ID
+/// `token` was issued for to its `sub`: of its trust domain, and exactly one of its rules giving
+/// that identifier. A token of such an authority that names no SPIFFE ID stands under none.
+fn still_mapped(spiffe: &authorities::Spiffe, token: &IssuedToken) -> bool {
+    let Some(id) = token
+        .spiffe_id
+        .as_deref()
+        .and_then(|id| permguard_host::spiffe::SpiffeId::parse(id).ok())
+    else {
+        return false;
+    };
+    id.trust_domain() == spiffe.trust_domain
+        && permguard_host::spiffe::map(&spiffe.map, &id)
+            .is_ok_and(|mapped| mapped.to_string() == token.subject)
 }
 
 #[cfg(test)]

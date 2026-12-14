@@ -9,6 +9,7 @@
 //! | --------------------- | ----------------------------------------------------------------- |
 //! | `host/spaces.cbor`    | [`SharedSpaces`]: `permguard_spaces`, a row a space                |
 //! | `host/platform.cbor`  | [`SharedPlatform`]: `permguard_platform`, the document, one row   |
+//! | `host/RESTORE`        | [`SharedRestore`]: `permguard_restore`, the marker, one row       |
 //! | the volume's `LOCK`   | the lease [`HOST_LEASE`], checked in the transaction of each write |
 //!
 //! A write made under the lease checks it in its own transaction, so an instance that lost the
@@ -19,6 +20,7 @@ use std::time::Duration;
 
 use permguard_core::identifier::Identifier;
 use permguard_core::platform::PlatformRecord;
+use permguard_host::restore::{Marker, RestoreStore};
 use permguard_host::spaces::{Lease as Held, PlaneId, Space, SpaceStore, Spaces};
 
 use crate::database::{ATTEMPTS, Database, DbError, Failure, pause};
@@ -178,20 +180,30 @@ impl SharedPlatform {
             holder: holder.into(),
         }
     }
+}
 
-    /// The Host's lease, taken for one write: `None` when another instance still holds it after
-    /// the attempts a unit of work is given.
-    fn take(&self) -> Result<Option<Lease>, String> {
-        for attempt in 1..=ATTEMPTS {
-            if let Some(held) =
-                lease::acquire(&self.database, HOST_LEASE, &self.holder, TTL).map_err(said)?
-            {
-                return Ok(Some(held));
-            }
-            std::thread::sleep(pause(attempt));
+/// The Host's lease of `database`, taken by `holder` for one write: `None` when another instance
+/// still holds it after the attempts a unit of work is given.
+fn take(database: &Database, holder: &str) -> Result<Option<Lease>, String> {
+    for attempt in 1..=ATTEMPTS {
+        if let Some(held) = lease::acquire(database, HOST_LEASE, holder, TTL).map_err(said)? {
+            return Ok(Some(held));
         }
-        Ok(None)
+        std::thread::sleep(pause(attempt));
     }
+    Ok(None)
+}
+
+/// Runs `work` under the Host's lease of `database`, taken by `holder` for it and released after.
+fn under_lease(
+    database: &Database,
+    holder: &str,
+    work: impl Fn(&crate::Unit) -> Result<(), crate::SqlError>,
+) -> Result<(), String> {
+    let held = take(database, holder)?.ok_or(NOT_HELD)?;
+    let written = under(database, &held, work);
+    let _ = lease::release(database, &held);
+    written
 }
 
 impl permguard_host::platform::PlatformStore for SharedPlatform {
@@ -214,17 +226,63 @@ impl permguard_host::platform::PlatformStore for SharedPlatform {
 
     fn store(&self, record: &PlatformRecord) -> Result<(), String> {
         let document = permguard_host::platform::document::encode(record)?;
-        let held = self.take()?.ok_or(NOT_HELD)?;
-        let written = under(&self.database, &held, |unit| {
+        under_lease(&self.database, &self.holder, |unit| {
             unit.execute(
                 "INSERT INTO permguard_platform (document) VALUES ($1)
                  ON CONFLICT (only_one) DO UPDATE SET document = EXCLUDED.document",
                 &[&document],
             )
             .map(|_| ())
-        });
-        let _ = lease::release(&self.database, &held);
-        written
+        })
+    }
+}
+
+/// The restore marker of a shared Host: `permguard_restore`, the marker a restore of the shared
+/// backend leaves, as a volume's `host/RESTORE` (`req1-iam-community.md` Restore and clone). Every
+/// instance reads it at start; a restore writes it under the Host's lease, which it takes for the
+/// write and releases.
+pub struct SharedRestore {
+    database: Database,
+    holder: String,
+}
+
+impl SharedRestore {
+    /// The marker of `database`, written by `holder`.
+    pub fn new(database: Database, holder: impl Into<String>) -> Self {
+        Self {
+            database,
+            holder: holder.into(),
+        }
+    }
+}
+
+impl RestoreStore for SharedRestore {
+    fn load(&self) -> Result<Option<Marker>, String> {
+        let marker: Option<Vec<u8>> = self
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query_opt("SELECT marker FROM permguard_restore", &[])?
+                    .map(|row| row.get(0)))
+            })
+            .map_err(said)?;
+        marker
+            .map(|marker| {
+                Marker::decode(&marker).map_err(|error| format!("the restore marker: {error}"))
+            })
+            .transpose()
+    }
+
+    fn store(&self, marker: &Marker) -> Result<(), String> {
+        let body = marker.encode()?;
+        under_lease(&self.database, &self.holder, |unit| {
+            unit.execute(
+                "INSERT INTO permguard_restore (marker) VALUES ($1)
+                 ON CONFLICT (only_one) DO UPDATE SET marker = EXCLUDED.marker",
+                &[&body],
+            )
+            .map(|_| ())
+        })
     }
 }
 

@@ -67,7 +67,6 @@ fn spire(roots: &[&Ca], sequence: u64, age: u64) -> Trusted {
                 max_age: None,
             }),
             map: rules(),
-            mapped_at: now() - 3_600,
         }),
         fetched: Some(Fetched {
             at: now() - age,
@@ -535,12 +534,13 @@ fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority() {
         .expect("a fresh bundle attests again");
 }
 
-/// A SPIFFE authority through the attestations API: a fixed root or an endpoint with its first
-/// bundle; its trust domain registered once per owner; a change of its rules revokes every token
-/// it attested, since a SPIFFE ID may now map elsewhere, and what the fetcher read is kept across
-/// a change of anything else.
+/// SEC-032 and Trust the CA at the Authority Plane (Revocation: "a mapping that maps a SPIFFE ID
+/// elsewhere"), through the attestations API: a fixed root or an endpoint with its first bundle;
+/// its trust domain registered once per owner; each token keeps the SPIFFE ID it was issued for,
+/// so a change of its rules revokes only the tokens whose SPIFFE ID no longer maps to their `sub`,
+/// and what the fetcher read is kept across a change of anything else.
 #[test]
-fn a_spiffe_authority_is_set_once_per_trust_domain_and_its_rules_revoke() {
+fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewhere() {
     let bench = bench("spiffe-api");
     let spire_ca = Ca::new("acme SPIRE root", None);
     bench.seed(payments_entry());
@@ -570,13 +570,31 @@ fn a_spiffe_authority_is_set_once_per_trust_domain_and_its_rules_revoke() {
         .authority
         .set_authority(&operator(), "acme-spire", set(body("acme-spire", rules())))
         .expect("a fixed root");
-    let id = "spiffe://acme.com/ns/payments/sa/payments-dp-01";
-    // The token is issued a second after the rules took effect.
-    std::thread::sleep(std::time::Duration::from_millis(1_100));
-    bench
-        .issue(&svid(&spire_ca, id, PAYMENTS_CP))
-        .expect("issued under the fixed root");
-    assert_eq!(valid_tokens(&bench, PAYMENTS), 1);
+    // Two SPIFFE IDs one identifier: the Kubernetes-style one by the second rule, the mirrored one
+    // by the first.
+    let by_namespace = "spiffe://acme.com/ns/payments/sa/payments-dp-01";
+    let mirrored = "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01";
+    for id in [by_namespace, mirrored] {
+        bench
+            .issue(&svid(&spire_ca, id, PAYMENTS_CP))
+            .expect("issued under the fixed root");
+    }
+    assert_eq!(valid_tokens(&bench, PAYMENTS), 2);
+    let issued_for = |id: &str| {
+        bench
+            .tokens
+            .live_tokens(0)
+            .expect("the tokens read")
+            .into_iter()
+            .filter(|token| token.spiffe_id.as_deref() == Some(id))
+            .map(|token| token.status)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        issued_for(by_namespace),
+        vec![status::VALID],
+        "it keeps its SPIFFE ID"
+    );
     let twice = bench
         .authority
         .set_authority(
@@ -586,15 +604,42 @@ fn a_spiffe_authority_is_set_once_per_trust_domain_and_its_rules_revoke() {
         )
         .expect_err("the trust domain is registered");
     assert!(format!("{twice:?}").contains("registered"), "{twice:?}");
+    // The second rule goes: the Kubernetes-style ID maps nowhere now, the mirrored one as before.
     let answer = bench
         .authority
         .set_authority(
             &operator(),
             "acme-spire",
-            set(body("acme-spire", rules()[1..].to_vec())),
+            set(body(
+                "acme-spire",
+                vec![rules()[0].clone(), rules()[2].clone()],
+            )),
         )
         .expect("its rules changed");
-    assert_eq!(answer.answer.tokens_revoked, 1, "a change of its rules");
+    assert_eq!(
+        answer.answer.tokens_revoked, 1,
+        "only the token whose SPIFFE ID no longer maps to its sub"
+    );
+    assert_eq!(issued_for(by_namespace), vec![status::INVALID]);
+    assert_eq!(
+        issued_for(mirrored),
+        vec![status::VALID],
+        "still mapped to its sub"
+    );
+    // A rule that maps the mirrored ID elsewhere revokes its token too.
+    let elsewhere = Rule {
+        spiffe: "spiffe://acme.com/{region}/{kind}/{name}".to_owned(),
+        permguard: "permguard://acme.com/global/{region}/application/{name}".to_owned(),
+    };
+    let answer = bench
+        .authority
+        .set_authority(
+            &operator(),
+            "acme-spire",
+            set(body("acme-spire", vec![elsewhere, rules()[2].clone()])),
+        )
+        .expect("its rules changed again");
+    assert_eq!(answer.answer.tokens_revoked, 1, "mapped elsewhere");
     assert_eq!(valid_tokens(&bench, PAYMENTS), 0);
     let exported = bench
         .authority

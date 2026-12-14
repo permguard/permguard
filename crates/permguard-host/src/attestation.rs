@@ -164,16 +164,16 @@ fn stated(config: &Config, space: &Space) -> Result<Option<Attestation>, String>
 /// The identifier of `space`: the one URI SAN of its attestation's certificate, of its kind and
 /// with no tenant. Without an attestation, under `autogenerate`, the one provisioning wrote; else
 /// refused, naming the setting. An SVID is refused too: its identifier is what its authority's
-/// mapping gives it, which the Authority Plane publishes and a Host reads only once its spaces are
-/// open.
+/// published mapping gives it, which a starting Host reads from the Authority Plane
+/// ([`svid_of`]), never a file.
 pub fn own_identifier(config: &Config, space: &Space) -> Result<Identifier, String> {
     let certificate = match stated(config, space)? {
         Some(Attestation::Files { cert, .. }) => config.resolve(&cert),
         Some(Attestation::Spiffe { .. }) => {
             return Err(format!(
-                "{}'s attestation is an SVID: its identifier is what its authority's mapping \
-                 gives it, which the Authority Plane publishes and the Host reads only once its \
-                 spaces are open; give it a certificate ({}.cert and .key)",
+                "{}'s attestation is an SVID: its identifier is what its authority's published \
+                 mapping gives it, which only a starting Host reads, from the Authority Plane; \
+                 give it a certificate ({}.cert and .key)",
                 space.what, space.section
             ));
         }
@@ -212,6 +212,16 @@ pub fn attested_identifier(config: &Config, space: &Space) -> Result<Option<Iden
     } else {
         Ok(None)
     }
+}
+
+/// The Workload API socket and the SPIFFE ID `space`'s attestation names, when it is an X.509-SVID:
+/// the one SVID the space takes (`req1-iam-community.md` Authority Plane and SPIFFE, One SVID per
+/// space).
+pub fn svid_of(config: &Config, space: &Space) -> Result<Option<(String, String)>, String> {
+    Ok(match stated(config, space)? {
+        Some(Attestation::Spiffe { socket, id }) => Some((socket, id)),
+        _ => None,
+    })
 }
 
 /// Where `space`'s attestation certificate is: the configured one, or, under `autogenerate`, the
@@ -638,9 +648,14 @@ pub fn check_key(
 
 /// When the certificate at `path` starts and stops being valid, in seconds since the epoch.
 pub fn validity_of(path: &Path) -> Result<(u64, u64), String> {
-    let der = certificate_der(path)?;
-    let (_, certificate) = X509Certificate::from_der(&der)
-        .map_err(|error| format!("{}: the certificate does not read: {error}", path.display()))?;
+    validity_of_der(&certificate_der(path)?).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// When the certificate `der` starts and stops being valid, in seconds since the epoch: an
+/// X.509-SVID's, read from the Workload API.
+pub fn validity_of_der(der: &[u8]) -> Result<(u64, u64), String> {
+    let (_, certificate) = X509Certificate::from_der(der)
+        .map_err(|error| format!("the certificate does not read: {error}"))?;
     let seconds = |time: &x509_parser::time::ASN1Time| u64::try_from(time.timestamp()).unwrap_or(0);
     Ok((
         seconds(&certificate.validity().not_before),

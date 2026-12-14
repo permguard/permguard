@@ -138,10 +138,6 @@ pub struct Spiffe {
     pub bundle: Option<BundleEndpoint>,
     /// The rules that map each SPIFFE ID to its identifier: exactly one maps it.
     pub map: Vec<Rule>,
-    /// When its trust domain or its rules last changed: no token it attested before then stands,
-    /// since the identifier a SPIFFE ID maps to may have moved (Revocation).
-    #[serde(default)]
-    pub mapped_at: u64,
 }
 
 /// What the trust fetcher read for an authority, its last good material: a bundle from its
@@ -226,22 +222,15 @@ impl Trusted {
     }
 
     /// Whether `other` states the same authority: its certificates compared as DER, whatever
-    /// PEM spelled them; what the fetcher read, and when the rules changed, are no part of what
-    /// its owner states.
+    /// PEM spelled them; what the fetcher read is no part of what its owner states.
     pub fn same(&self, other: &Trusted) -> bool {
-        let stated = |spiffe: &Option<Spiffe>| {
-            spiffe.as_ref().map(|spiffe| Spiffe {
-                mapped_at: 0,
-                ..spiffe.clone()
-            })
-        };
         self.owner == other.owner
             && self.id == other.id
             && self.state == other.state
             && self.format == other.format
             && self.crl == other.crl
             && self.prefixes == other.prefixes
-            && stated(&self.spiffe) == stated(&other.spiffe)
+            && self.spiffe == other.spiffe
             && self.anchors_der().ok() == other.anchors_der().ok()
     }
 
@@ -326,22 +315,8 @@ impl Trusted {
     }
 
     /// This authority as its owner states it now, keeping of `held`, the one it replaces, what
-    /// the fetcher read from the same source when it is not older than what `self` brings, and
-    /// when its rules last changed (`mapped_at`, `now` when they change).
-    pub fn carried_from(mut self, held: Option<&Trusted>, now: u64) -> Self {
-        let rules = |authority: &Trusted| {
-            authority
-                .spiffe
-                .as_ref()
-                .map(|spiffe| (spiffe.trust_domain.clone(), spiffe.map.clone()))
-        };
-        let kept_at = held
-            .filter(|held| rules(held) == rules(&self))
-            .and_then(|held| held.spiffe.as_ref())
-            .map(|held| held.mapped_at);
-        if let Some(spiffe) = &mut self.spiffe {
-            spiffe.mapped_at = kept_at.unwrap_or(now);
-        }
+    /// the fetcher read from the same source when it is not older than what `self` brings.
+    pub fn carried_from(mut self, held: Option<&Trusted>) -> Self {
         let Some(held) = held else {
             return self;
         };
@@ -750,7 +725,6 @@ mod tests {
                     spiffe: "spiffe://acme.com/ns/payments/sa/{name}".to_owned(),
                     permguard: "permguard://acme.com/global/eu-west-1/data-plane/{name}".to_owned(),
                 }],
-                mapped_at: 0,
             }),
             ..authority(
                 "platform",
@@ -855,8 +829,7 @@ mod tests {
     }
 
     /// What the fetcher read is kept when the authority is set again from the same source, and
-    /// dropped when its source changes; a change of its rules records when, so the tokens it
-    /// attested before are revoked.
+    /// dropped when its source changes, whatever its rules become.
     #[test]
     fn what_the_fetcher_read_is_kept_from_the_same_source_only() {
         let mut held = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new());
@@ -867,13 +840,8 @@ mod tests {
             refresh_hint: None,
             crl: None,
         });
-        if let Some(spiffe) = &mut held.spiffe {
-            spiffe.mapped_at = 7;
-        }
-        let same =
-            spiffe(endpoint(Profile::HttpsWeb, None), Vec::new()).carried_from(Some(&held), 99);
+        let same = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new()).carried_from(Some(&held));
         assert_eq!(same.fetched, held.fetched);
-        assert_eq!(same.spiffe.as_ref().map(|spiffe| spiffe.mapped_at), Some(7));
         assert!(
             same.same(&held),
             "what was read is no part of what is stated"
@@ -886,16 +854,12 @@ mod tests {
         {
             bundle.url = "https://spire2.acme.com:8443".to_owned();
         }
-        assert_eq!(moved.carried_from(Some(&held), 99).fetched, None);
+        assert_eq!(moved.carried_from(Some(&held)).fetched, None);
         let mut remapped = spiffe(endpoint(Profile::HttpsWeb, None), Vec::new());
         if let Some(spiffe) = &mut remapped.spiffe {
             spiffe.map[0].spiffe = "spiffe://acme.com/ns/billing/sa/{name}".to_owned();
         }
-        let remapped = remapped.carried_from(Some(&held), 99);
-        assert_eq!(
-            remapped.spiffe.as_ref().map(|spiffe| spiffe.mapped_at),
-            Some(99)
-        );
+        let remapped = remapped.carried_from(Some(&held));
         assert_eq!(remapped.fetched, held.fetched, "the same endpoint");
     }
 }

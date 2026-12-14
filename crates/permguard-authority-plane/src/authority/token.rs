@@ -820,6 +820,7 @@ impl Authority {
                         .map(str::to_owned)
                         .or_else(|| chain.and_then(|chain| chain.key.clone())),
                     serial: chain.map(|chain| chain.serial.clone()),
+                    spiffe_id: proved.subject.clone(),
                     expires_at,
                 },
                 now,

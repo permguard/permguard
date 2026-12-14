@@ -122,7 +122,6 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_authority_only() {
                 max_age: None,
             }),
             map: Vec::new(),
-            mapped_at: 0,
         }),
         fetched: None,
     };

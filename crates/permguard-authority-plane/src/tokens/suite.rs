@@ -51,6 +51,7 @@ fn draft(subject: &str) -> TokenDraft {
         certificate: Some("x5t".to_owned()),
         key: Some("jkt".to_owned()),
         serial: Some("0a1b2c".to_owned()),
+        spiffe_id: Some("spiffe://acme.com/ns/billing/sa/billing".to_owned()),
         expires_at: NOW + 3_600,
     }
 }
@@ -96,6 +97,29 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
     an_expired_token_is_left(&*make());
     the_open_list_never_retires(&*make());
     the_newest_token_reads_first(&*make());
+    a_dr_retires_every_list(&*make());
+}
+
+/// Restore and clone: a `dr` of the Authority Plane opens new status lists and no list entry is
+/// drawn twice: every list is retired, the open ones too, with the tokens they hold, and the next
+/// token opens a new list at its first entry; a run again retires nothing.
+fn a_dr_retires_every_list<S: TokenStore + ?Sized>(store: &S) {
+    let before = store.issue(draft("billing"), NOW).expect("issued");
+    store.issue(draft("payroll"), NOW).expect("issued");
+    let open = store.list_ids().expect("the lists read").len();
+    assert!(open >= 1, "open lists");
+    let revision_before = revision(store);
+    assert_eq!(
+        store.retire_every_list("restore", NOW).expect("retired"),
+        open
+    );
+    assert!(revision(store) > revision_before, "a change");
+    assert!(store.list_ids().expect("the lists read").is_empty());
+    assert_eq!(store.token(&before.jti).expect("the token reads"), None);
+    assert_eq!(store.retire_every_list("restore", NOW).expect("again"), 0);
+    let after = store.issue(draft("billing"), NOW).expect("issued");
+    assert_ne!(after.list_id, before.list_id, "a new list");
+    assert_eq!(after.index, 0, "from its first entry");
 }
 
 fn an_empty_store<S: TokenStore + ?Sized>(store: &S) {

@@ -761,6 +761,7 @@ fn run(
 /// and no list entry is drawn twice). Answers how many: none on a Host that runs no Authority Plane,
 /// or whose lists a run before this one retired.
 fn retire_status_lists(held: &Volume, now: u64) -> Result<u64, Failure> {
+    use permguard_authority_plane::tokens::TokenStore as _;
     use permguard_authority_plane::tokens::files::FileTokens;
     use permguard_host::storage::journal::Options;
 

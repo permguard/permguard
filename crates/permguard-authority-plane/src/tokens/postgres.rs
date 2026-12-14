@@ -97,7 +97,7 @@ fn tokens(
         &format!(
             "SELECT t.jti, t.list_id, t.entry, t.subject, t.access_key, t.audience, t.authority,
                     t.anchor, t.certificate, t.key, t.issued_at, t.expires_at, t.status,
-                    d.actions, d.selector, t.serial
+                    d.actions, d.selector, t.serial, t.spiffe_id
              FROM permguard_authority_tokens t
              LEFT JOIN permguard_authority_token_details d
                  ON d.plane_id = t.plane_id AND d.tenant = t.tenant AND d.jti = t.jti
@@ -120,6 +120,7 @@ fn tokens(
                 certificate: row.get(8),
                 key: row.get(9),
                 serial: row.get(15),
+                spiffe_id: row.get(16),
                 expires_at: unsigned(row.get(11), "a time")?,
             };
             let mut token = IssuedToken::of(
@@ -155,8 +156,9 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
     unit.execute(
         "INSERT INTO permguard_authority_tokens
              (jti, list_id, entry, subject, access_key, audience, authority, anchor,
-              certificate, key, issued_at, expires_at, status, serial, plane_id, tenant)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+              certificate, key, issued_at, expires_at, status, serial, plane_id, tenant,
+              spiffe_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         &[
             &token.jti.as_slice(),
             &token.list_id.as_slice(),
@@ -174,6 +176,7 @@ fn insert(unit: &Unit, plane: &[u8], token: &IssuedToken) -> Result<(), Failure<
             &token.serial,
             &plane,
             &tenant,
+            &token.spiffe_id,
         ],
     )?;
     for (position, detail) in token.details.iter().enumerate() {
@@ -443,6 +446,22 @@ impl TokenStore for PostgresTokens {
                 )?;
             }
             Ok(expired.len())
+        })
+    }
+
+    fn retire_every_list(&self, _by: &str, _now: u64) -> Result<usize, TokenError> {
+        let plane = self.plane();
+        self.within(|unit| {
+            // A list's tokens go with it: their rows reference it.
+            let retired = unit.execute(
+                "DELETE FROM permguard_authority_lists WHERE plane_id = $1",
+                &[&plane],
+            )?;
+            if retired > 0 {
+                raise(unit, plane)?;
+            }
+            usize::try_from(retired)
+                .map_err(|_| Failure::Refused(TokenError::Invalid("a count".into())))
         })
     }
 

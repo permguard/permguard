@@ -14,7 +14,10 @@
 //! without one cannot be reached, and two spaces with one name could not be told apart; both are
 //! refused when the listener is described. A server name no space holds, or none at all, finds no
 //! certificate and ends the handshake. A certificate is read again when its file changes, so the
-//! next connection shows the new one (Run a Plane with its attestation, Certificate replaced).
+//! next connection shows the new one (Run a Plane with its attestation, Certificate replaced). A
+//! space attested by an X.509-SVID shows the one its Workload API gives, whose one URI SAN is its
+//! SPIFFE ID, read again once the Workload API rotated it (Authority Plane and SPIFFE, One SVID per
+//! space).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -49,19 +52,63 @@ impl std::fmt::Debug for ServedKey {
     }
 }
 
+/// The X.509-SVID a space takes, as its Workload API gives it now: its chain and its key, PEM, the
+/// same until the Workload API rotates it. It blocks only when it reads the socket.
+pub type SvidRead = Arc<dyn Fn() -> std::result::Result<(Vec<u8>, Vec<u8>), String> + Send + Sync>;
+
+/// Where one space's attestation is.
+pub enum Served {
+    /// A certificate file, then its chain, in PEM, whose one URI SAN is the space's identifier;
+    /// and its key.
+    Files {
+        certificate: PathBuf,
+        key: ServedKey,
+    },
+    /// The X.509-SVID `spiffe_id` names, its one URI SAN, which the authority's published mapping
+    /// turns into the space's identifier.
+    Svid { spiffe_id: String, read: SvidRead },
+}
+
+impl std::fmt::Debug for Served {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Files { certificate, key } => f
+                .debug_struct("Files")
+                .field("certificate", certificate)
+                .field("key", key)
+                .finish(),
+            Self::Svid { spiffe_id, .. } => write!(f, "Svid({spiffe_id})"),
+        }
+    }
+}
+
+impl std::fmt::Display for Served {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Files { certificate, .. } => write!(f, "{}", certificate.display()),
+            Self::Svid { spiffe_id, .. } => write!(f, "the SVID {spiffe_id}"),
+        }
+    }
+}
+
 /// One space's attestation, as the listener serves it.
 #[derive(Debug)]
 pub struct ServedAttestation {
-    /// The space's identifier: the attestation's one URI SAN.
+    /// The space's identifier: the attestation's one URI SAN, or the one its SPIFFE ID maps to.
     pub identifier: Identifier,
-    /// The certificate, then its chain, in PEM.
-    pub certificate: PathBuf,
-    pub key: ServedKey,
+    pub source: Served,
+}
+
+/// What tells a new attestation from the one read: its file's last change, or the SVID's chain.
+#[derive(Debug, PartialEq, Eq)]
+enum Stamp {
+    Modified(Option<SystemTime>),
+    Chain(Vec<u8>),
 }
 
 /// A space's attestation as last read.
 struct Read {
-    modified: Option<SystemTime>,
+    stamp: Stamp,
     names: Vec<String>,
     certified: Arc<CertifiedKey>,
 }
@@ -138,9 +185,9 @@ impl Attestations {
         let wanted = server_name.trim_end_matches('.').to_ascii_lowercase();
         self.spaces.iter().find_map(|space| {
             let mut read = space.read.lock().unwrap_or_else(PoisonError::into_inner);
-            // A certificate replaced on disk is what the next connection shows; one that does not
-            // read keeps the one held, and says so.
-            if modified(&space.served.certificate) != read.modified {
+            // A certificate replaced on disk, or an SVID rotated, is what the next connection
+            // shows; one that does not read keeps the one held, and says so.
+            if stamp(&space.served).is_some_and(|now| now != read.stamp) {
                 match load(&space.served) {
                     Ok(now)
                         if now
@@ -209,10 +256,44 @@ fn modified(path: &Path) -> Option<SystemTime> {
         .ok()
 }
 
+/// What `served` stands at now: `None` when an SVID cannot be read, which keeps the one held.
+fn stamp(served: &ServedAttestation) -> Option<Stamp> {
+    match &served.source {
+        Served::Files { certificate, .. } => Some(Stamp::Modified(modified(certificate))),
+        Served::Svid { read, .. } => read().ok().map(|(chain, _)| Stamp::Chain(chain)),
+    }
+}
+
 /// Reads `served`: its chain, its key, matched to the certificate, and its DNS names.
 fn load(served: &ServedAttestation) -> Result<Read> {
-    let modified = modified(&served.certificate);
-    let chain = crate::material::load_certificates(&served.certificate)?;
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    // The chain, the key and its one URI SAN as each source states them.
+    let (stamp, chain, key, uri) = match &served.source {
+        Served::Files { certificate, key } => {
+            let stamp = Stamp::Modified(modified(certificate));
+            let chain = crate::material::load_certificates(certificate)?;
+            let key = match key {
+                ServedKey::File(path) => Key::Der(
+                    crate::material::load_key(path)
+                        .with_context(|| format!("the key {}", path.display()))?,
+                ),
+                ServedKey::Held(held) => Key::Held(Arc::clone(held)),
+            };
+            (stamp, chain, key, served.identifier.to_string())
+        }
+        Served::Svid { spiffe_id, read } => {
+            let (chain_pem, key_pem) = read().map_err(|why| anyhow::anyhow!("{why}"))?;
+            let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&chain_pem)
+                .collect::<std::result::Result<_, _>>()
+                .context("the SVID's certificates do not read")?;
+            let key = Key::Der(
+                PrivateKeyDer::from_pem_slice(&key_pem).context("the SVID's key does not read")?,
+            );
+            (Stamp::Chain(chain_pem), chain, key, spiffe_id.clone())
+        }
+    };
     let leaf = chain.first().context("the file holds no certificate")?;
     let (_, parsed) = X509Certificate::from_der(leaf.as_ref())
         .map_err(|error| anyhow::anyhow!("the certificate does not read: {error}"))?;
@@ -227,42 +308,44 @@ fn load(served: &ServedAttestation) -> Result<Read> {
             }
         }
     }
-    let identifier = served.identifier.to_string();
-    if uris != [identifier.as_str()] {
+    if uris != [uri.as_str()] {
         bail!(
-            "{}: its URI SANs are {uris:?}, and an attestation holds one, `{identifier}`",
-            served.certificate.display()
+            "{}: its URI SANs are {uris:?}, and an attestation holds one, `{uri}`",
+            served.source
         );
     }
     if names.is_empty() {
         bail!(
             "{}: the certificate names no DNS name, and a caller picks a space's attestation by \
              its DNS name: issue it with the space's DNS name beside its URI SAN",
-            served.certificate.display()
+            served.source
         );
     }
-    let signing: Arc<dyn SigningKey> = match &served.key {
-        ServedKey::File(path) => {
+    let signing: Arc<dyn SigningKey> = match key {
+        Key::Der(der) => {
             // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
             #[allow(deprecated)]
             let provider = rustls::crypto::ring::default_provider();
             provider
                 .key_provider
-                .load_private_key(crate::material::load_key(path)?)
-                .with_context(|| format!("the key {}", path.display()))?
+                .load_private_key(der)
+                .with_context(|| format!("the key of {}", served.source))?
         }
-        ServedKey::Held(key) => Arc::clone(key),
+        Key::Held(key) => key,
     };
     let certified = CertifiedKey::new(chain, signing);
-    certified.keys_match().with_context(|| {
-        format!(
-            "{}: the key is not the certificate's",
-            served.certificate.display()
-        )
-    })?;
+    certified
+        .keys_match()
+        .with_context(|| format!("{}: the key is not the certificate's", served.source))?;
     Ok(Read {
-        modified,
+        stamp,
         names,
         certified: Arc::new(certified),
     })
+}
+
+/// An attestation's key, read or held by the Host's custody.
+enum Key {
+    Der(rustls::pki_types::PrivateKeyDer<'static>),
+    Held(Arc<dyn SigningKey>),
 }
