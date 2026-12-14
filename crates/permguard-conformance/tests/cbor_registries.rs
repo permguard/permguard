@@ -3079,6 +3079,33 @@ fn notp_samples() -> Vec<Sample> {
         sample(
             "list_ledgers_request",
             permguard_notp::ListLedgersRequest {
+                round: Some(permguard_notp::Round {
+                    data_plane: "permguard://localhost/global/local/data-plane/dp-01".into(),
+                    plane_id: String::new(),
+                    expire_after: Some(300),
+                    fences: vec![permguard_notp::Acknowledged {
+                        tenant: permguard_core::identifier::Tenant::Application,
+                        generation: 2,
+                        cleaned: false,
+                    }],
+                }),
+                held: vec![permguard_notp::LedgerIds {
+                    zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
+                    ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
+                }],
+                after: None,
+            }
+            .encode()
+            .expect("it encodes"),
+            &["list_ledgers_request.round", "mirror_round.expire_after"],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(permguard_notp::ListLedgersRequest::decode(bytes))
+            })),
+        ),
+        sample(
+            "list_ledgers_request",
+            permguard_notp::ListLedgersRequest {
+                round: None,
                 held: vec![permguard_notp::LedgerIds {
                     zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
                     ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
@@ -3093,9 +3120,41 @@ fn notp_samples() -> Vec<Sample> {
             })),
         ),
         sample(
+            "list_ledgers_request",
+            permguard_notp::ListLedgersRequest {
+                round: Some(permguard_notp::Round {
+                    data_plane: "permguard://localhost/global/local/data-plane/dp-01".into(),
+                    plane_id: String::new(),
+                    expire_after: None,
+                    fences: vec![permguard_notp::Acknowledged {
+                        tenant: permguard_core::identifier::Tenant::Application,
+                        generation: 2,
+                        cleaned: false,
+                    }],
+                }),
+                held: vec![permguard_notp::LedgerIds {
+                    zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
+                    ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
+                }],
+                after: None,
+            }
+            .encode()
+            .expect("it encodes"),
+            &["list_ledgers_request.round"],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(permguard_notp::ListLedgersRequest::decode(bytes))
+            })),
+        ),
+        sample(
             "list_ledgers_answer",
             permguard_notp::ListLedgersAnswer {
+                fences: Some(vec![permguard_notp::MirroredFence {
+                    tenant: permguard_core::identifier::Tenant::Application,
+                    state: permguard_core::fence::FenceState::Suspended,
+                    generation: 2,
+                }]),
                 ledgers: vec![permguard_notp::ListedLedger {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
                     zone_name: "acme".into(),
                     ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
@@ -3109,7 +3168,7 @@ fn notp_samples() -> Vec<Sample> {
             }
             .encode()
             .expect("it encodes"),
-            &["list_ledgers_answer.deleted"],
+            &["list_ledgers_answer.deleted", "list_ledgers_answer.fences"],
             Some(Box::new(|bytes: &[u8]| {
                 verdict(permguard_notp::ListLedgersAnswer::decode(bytes))
             })),
@@ -3117,6 +3176,7 @@ fn notp_samples() -> Vec<Sample> {
         sample(
             "list_ledgers_answer",
             permguard_notp::ListLedgersAnswer {
+                fences: None,
                 ledgers: Vec::new(),
                 complete: false,
                 deleted: None,

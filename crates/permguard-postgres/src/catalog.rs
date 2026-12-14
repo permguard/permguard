@@ -6,6 +6,7 @@
 //! | Rule of the contract                              | Kept by                                     |
 //! | ------------------------------------------------- | ------------------------------------------- |
 //! | a zone's name is one in the deployment            | the unique key of `permguard_zones`         |
+//! | a zone keeps the tenant it was created under      | `tenant`, written once, never updated       |
 //! | a ledger's name is one in its zone                | the unique key of `permguard_ledgers`       |
 //! | a zone that holds ledgers is not deleted          | the count and the delete in one transaction |
 //! | a change held to a revision applies once          | the read and the write in one transaction   |
@@ -33,7 +34,7 @@ const LEDGER_PATHS: &str = "paths";
 /// How many ids are minted before a source that keeps minting buried ones is a failure.
 const MINT_ATTEMPTS: usize = 8;
 
-const ZONE: &str = "id, name, created_at, updated_at, revision, operation";
+const ZONE: &str = "id, name, created_at, updated_at, revision, operation, tenant";
 const LEDGER: &str = "id, zone_id, name, default_ref, created_at, updated_at, revision, \
                       operation, state, provenance";
 
@@ -81,6 +82,8 @@ fn zone_of(row: &Row) -> Step<permguard_core::catalog::Zone> {
         updated_at: number(row, 3)?,
         revision: number(row, 4)?,
         operation: row.get(5),
+        tenant: permguard_core::identifier::Tenant::parse(&row.get::<_, String>(6))
+            .ok_or_else(|| unread("a tenant"))?,
     })
 }
 
@@ -305,8 +308,8 @@ impl PostgresCatalog {
                 for zone in &exported.zones {
                     unit.execute(
                         "INSERT INTO permguard_zones
-                             (id, name, created_at, updated_at, revision, operation)
-                         VALUES ($1, $2, $3, $4, $5, $6)",
+                             (id, name, created_at, updated_at, revision, operation, tenant)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7)",
                         &[
                             &zone.id,
                             &zone.name,
@@ -314,6 +317,7 @@ impl PostgresCatalog {
                             &stored(zone.updated_at)?,
                             &stored(zone.revision)?,
                             &zone.operation,
+                            &zone.tenant.to_string(),
                         ],
                     )?;
                 }
@@ -396,6 +400,7 @@ impl Catalog for PostgresCatalog {
     fn create_zone_with(
         &self,
         name: &str,
+        tenant: permguard_core::identifier::Tenant,
         write: &Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, CatalogError> {
         validate_name(name)?;
@@ -410,20 +415,23 @@ impl Catalog for PostgresCatalog {
             let zone = permguard_core::catalog::Zone {
                 id: fresh(unit)?,
                 name: name.to_owned(),
+                tenant,
                 created_at: at,
                 updated_at: at,
                 revision: first_revision_for(unit, ZONE_NAMES, name)?,
                 operation: write.operation.map(str::to_owned),
             };
             unit.execute(
-                "INSERT INTO permguard_zones (id, name, created_at, updated_at, revision, operation)
-                 VALUES ($1, $2, $3, $3, $4, $5)",
+                "INSERT INTO permguard_zones
+                     (id, name, created_at, updated_at, revision, operation, tenant)
+                 VALUES ($1, $2, $3, $3, $4, $5, $6)",
                 &[
                     &zone.id,
                     &zone.name,
                     &stored(at)?,
                     &stored(zone.revision)?,
                     &zone.operation,
+                    &zone.tenant.to_string(),
                 ],
             )?;
             Ok(zone)

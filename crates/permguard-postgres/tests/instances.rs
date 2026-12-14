@@ -190,7 +190,9 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
     let scratch = scratch(&server);
     let catalogs = instances(&server, &scratch.schema, PostgresCatalog::new);
 
-    let created = together(&catalogs, |_, catalog| catalog.create_zone("delivery"));
+    let created = together(&catalogs, |_, catalog| {
+        catalog.create_zone("delivery", permguard_core::identifier::Tenant::Application)
+    });
     for answer in &created {
         assert!(
             matches!(answer, Ok(_) | Err(CatalogError::NameTaken { .. })),
@@ -209,7 +211,9 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
 
     // A zone deleted while a ledger is created in it: the zone goes empty, or it stays with
     // its ledger, and never a ledger is left in a zone that is gone.
-    catalogs[0].create_zone("leaving").expect("a zone");
+    catalogs[0]
+        .create_zone("leaving", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let leaving = Selector::parse("leaving");
     let answers = together(&catalogs, |instance, catalog| {
         if instance == 0 {

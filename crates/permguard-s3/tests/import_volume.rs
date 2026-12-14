@@ -176,7 +176,9 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     }
 
     let catalog = permguard_std::catalog::FileCatalog::new(config.zones_directory());
-    let zone = catalog.create_zone("payments").expect("created");
+    let zone = catalog
+        .create_zone("payments", permguard_core::identifier::Tenant::Application)
+        .expect("created");
     let ledger = catalog
         .create_ledger(&Named::Id(zone.id.clone()), "orders")
         .expect("created");

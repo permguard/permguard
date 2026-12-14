@@ -953,8 +953,102 @@ fn classify(code: tonic::Code) -> (&'static str, &'static str) {
 // ---- the catalog, over gRPC --------------------------------------------------------------------
 
 #[cfg(feature = "catalog")]
+/// A fence as gRPC answers it.
+fn fence_of(fence: Option<proto::Fence>) -> Result<crate::catalog::Fence, CatalogFailure> {
+    let fence = fence.ok_or_else(|| CatalogFailure {
+        class: "internal".to_owned(),
+        reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
+        detail: "the answer carries no fence".to_owned(),
+        usage: false,
+    })?;
+    Ok(crate::catalog::Fence {
+        tenant: fence.tenant,
+        state: fence.state,
+        generation: fence.generation,
+        in_force: fence.in_force,
+        deletion: fence.deletion,
+        participants: fence
+            .participants
+            .into_iter()
+            .map(|participant| crate::catalog::FenceParticipant {
+                data_plane: participant.data_plane,
+                host_id: participant.host_id,
+                plane_id: participant.plane_id,
+                acknowledged_generation: participant.acknowledged_generation,
+                cleanup: participant.cleanup,
+                exclusion: participant
+                    .exclusion
+                    .map(|exclusion| crate::catalog::FenceExclusion {
+                        barrier: exclusion.barrier,
+                        stated_by: exclusion.stated_by,
+                        at: exclusion.at,
+                        approval: exclusion.approval.map(|approval| {
+                            crate::catalog::FenceExclusionApproval {
+                                plan_id: approval.plan_id,
+                                planned_by: approval.planned_by,
+                                approved_by: approval.approved_by,
+                                approved_at: approval.approved_at,
+                            }
+                        }),
+                    }),
+            })
+            .collect(),
+        plans: fence
+            .plans
+            .into_iter()
+            .map(|plan| crate::catalog::FencePlan {
+                plan_id: plan.plan_id,
+                data_plane: plan.data_plane,
+                host_id: plan.host_id,
+                barrier: plan.barrier,
+                planned_by: plan.planned_by,
+                expires: plan.expires,
+                approvals_required: plan.approvals_required,
+                approvals: plan
+                    .approvals
+                    .into_iter()
+                    .map(|approval| crate::catalog::FencePlanApproval {
+                        principal: approval.principal,
+                        approved_at: approval.approved_at,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
+}
+
+#[cfg(feature = "catalog")]
+/// A fence change as gRPC answers it.
+fn fence_answer_of(
+    answer: proto::FenceResponse,
+) -> Result<crate::catalog::FenceAnswer, CatalogFailure> {
+    let management = answer.answer.ok_or_else(|| CatalogFailure {
+        class: "internal".to_owned(),
+        reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
+        detail: "the answer carries no management answer".to_owned(),
+        usage: false,
+    })?;
+    Ok(crate::catalog::FenceAnswer {
+        answer: crate::catalog::ManagementAnswer {
+            operation_id: management.operation_id,
+            state: management.state,
+            revision: management.revision,
+            tokens_revoked: management.tokens_revoked,
+            propagation: management.propagation,
+            bounded_at: management.bounded_at,
+            witnessed: management.witnessed,
+        },
+        fence: fence_of(answer.fence)?,
+    })
+}
+
+#[cfg(feature = "catalog")]
 /// Zones and ledgers over gRPC: the same verbs `zones.rs` speaks over HTTP.
-pub struct GrpcAdmin(pub GrpcChannel);
+///
+/// The second field is the tenant every call names, empty for `application`: the call's
+/// resource is built from it on the Control Plane, and a zone of another tenant answers as one
+/// that does not exist.
+pub struct GrpcAdmin(pub GrpcChannel, pub String);
 
 #[cfg(feature = "catalog")]
 impl crate::catalog::Catalog for GrpcAdmin {
@@ -1052,12 +1146,92 @@ impl crate::catalog::Catalog for GrpcAdmin {
             .call(
                 "ExportLedger",
                 client.export_ledger(proto::ExportLedgerRequest {
+                    tenant: self.1.clone(),
                     zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
                 }),
             )
             .map_err(Self::failure)?;
         Ok(Self::export(answer))
+    }
+
+    fn get_fence(&self, tenant: &str) -> Result<crate::catalog::Fence, CatalogFailure> {
+        let mut client = self.fences();
+        let answer = self
+            .0
+            .call(
+                "GetFence",
+                client.get_fence(proto::GetFenceRequest {
+                    tenant: tenant.to_owned(),
+                }),
+            )
+            .map_err(Self::failure)?;
+        fence_of(answer.fence)
+    }
+
+    fn set_fence(
+        &self,
+        tenant: &str,
+        state: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<crate::catalog::FenceAnswer, CatalogFailure> {
+        let mut client = self.fences();
+        let answer = self
+            .0
+            .call(
+                "SetFence",
+                client.set_fence(proto::SetFenceRequest {
+                    tenant: tenant.to_owned(),
+                    state: state.to_owned(),
+                    expected_revision,
+                    idempotency_key: crate::catalog::idempotency_key()?,
+                }),
+            )
+            .map_err(Self::failure)?;
+        fence_answer_of(answer)
+    }
+
+    fn exclude(
+        &self,
+        tenant: &str,
+        exclusion: &crate::catalog::Exclusion,
+    ) -> Result<crate::catalog::FenceAnswer, CatalogFailure> {
+        let mut client = self.fences();
+        let answer = self
+            .0
+            .call(
+                "ExcludeDataPlane",
+                client.exclude_data_plane(proto::ExcludeDataPlaneRequest {
+                    tenant: tenant.to_owned(),
+                    data_plane: exclusion.data_plane.clone(),
+                    host_id: exclusion.host_id.clone(),
+                    barrier: exclusion.barrier.clone(),
+                    idempotency_key: crate::catalog::idempotency_key()?,
+                    plan: exclusion.plan.clone(),
+                }),
+            )
+            .map_err(Self::failure)?;
+        fence_answer_of(answer)
+    }
+
+    fn approve_fence_plan(
+        &self,
+        tenant: &str,
+        plan: &str,
+    ) -> Result<crate::catalog::FenceAnswer, CatalogFailure> {
+        let mut client = self.fences();
+        let answer = self
+            .0
+            .call(
+                "ApprovePlan",
+                client.approve_plan(proto::ApproveFencePlanRequest {
+                    tenant: tenant.to_owned(),
+                    plan_id: plan.to_owned(),
+                    idempotency_key: crate::catalog::idempotency_key()?,
+                }),
+            )
+            .map_err(Self::failure)?;
+        fence_answer_of(answer)
     }
 
     fn import(
@@ -1071,6 +1245,7 @@ impl crate::catalog::Catalog for GrpcAdmin {
             .call(
                 "Import",
                 client.import(proto::ImportRequest {
+                    tenant: self.1.clone(),
                     zone: zone.to_owned(),
                     idempotency_key: crate::catalog::idempotency_key()?,
                     mode: request.mode.clone(),
@@ -1131,6 +1306,7 @@ impl crate::catalog::Catalog for GrpcAdmin {
             .call(
                 "ExportZone",
                 client.export_zone(proto::ExportZoneRequest {
+                    tenant: self.1.clone(),
                     zone: zone.to_owned(),
                 }),
             )
@@ -1187,6 +1363,10 @@ pub(crate) fn failure_of(status: tonic::Status) -> CatalogFailure {
 
 #[cfg(feature = "catalog")]
 impl GrpcAdmin {
+    fn fences(&self) -> proto::tenant_fence_service_client::TenantFenceServiceClient<AuthChannel> {
+        proto::tenant_fence_service_client::TenantFenceServiceClient::new(self.0.channel.clone())
+    }
+
     fn catalog(&self) -> proto::zone_catalog_client::ZoneCatalogClient<AuthChannel> {
         proto::zone_catalog_client::ZoneCatalogClient::new(self.0.channel.clone())
             // An export's archive is as large as the server lets one message be (WP-7.10): the
@@ -1229,6 +1409,7 @@ impl GrpcAdmin {
         Ok(Zone {
             id: zone.id,
             name: zone.name,
+            tenant: zone.tenant,
             created_at: zone.created_at,
             updated_at: zone.updated_at,
             revision: zone.revision,
@@ -1269,6 +1450,7 @@ impl GrpcAdmin {
                 .call(
                     "CreateZone",
                     client.create_zone(proto::CreateZoneRequest {
+                        tenant: self.1.clone(),
                         name,
                         idempotency_key: crate::catalog::idempotency_key()?,
                     }),
@@ -1287,7 +1469,11 @@ impl GrpcAdmin {
             .0
             .call(
                 "ListZones",
-                client.list_zones(proto::ListZonesRequest { page, size }),
+                client.list_zones(proto::ListZonesRequest {
+                    tenant: self.1.clone(),
+                    page,
+                    size,
+                }),
             )
             .map_err(Self::failure)?;
         Ok(answer
@@ -1296,6 +1482,7 @@ impl GrpcAdmin {
             .map(|zone| Zone {
                 id: zone.id,
                 name: zone.name,
+                tenant: zone.tenant,
                 created_at: zone.created_at,
                 updated_at: zone.updated_at,
                 revision: zone.revision,
@@ -1308,7 +1495,13 @@ impl GrpcAdmin {
         let zone = zone.to_owned();
         Self::zone(
             self.0
-                .call("GetZone", client.get_zone(proto::GetZoneRequest { zone }))
+                .call(
+                    "GetZone",
+                    client.get_zone(proto::GetZoneRequest {
+                        tenant: self.1.clone(),
+                        zone,
+                    }),
+                )
                 .map_err(Self::failure)?,
         )
     }
@@ -1326,6 +1519,7 @@ impl GrpcAdmin {
                 .call(
                     "RenameZone",
                     client.rename_zone(proto::RenameZoneRequest {
+                        tenant: self.1.clone(),
                         zone,
                         name,
                         idempotency_key: crate::catalog::idempotency_key()?,
@@ -1344,6 +1538,7 @@ impl GrpcAdmin {
                 .call(
                     "DeleteZone",
                     client.delete_zone(proto::DeleteZoneRequest {
+                        tenant: self.1.clone(),
                         zone,
                         idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
@@ -1361,6 +1556,7 @@ impl GrpcAdmin {
                 .call(
                     "CreateLedger",
                     client.create_ledger(proto::CreateLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         name,
                         idempotency_key: crate::catalog::idempotency_key()?,
@@ -1382,7 +1578,12 @@ impl GrpcAdmin {
             .0
             .call(
                 "ListLedgers",
-                client.list_ledgers(proto::ListLedgersRequest { zone, page, size }),
+                client.list_ledgers(proto::ListLedgersRequest {
+                    tenant: self.1.clone(),
+                    zone,
+                    page,
+                    size,
+                }),
             )
             .map_err(Self::failure)?;
         Ok(answer
@@ -1411,7 +1612,11 @@ impl GrpcAdmin {
             self.0
                 .call(
                     "GetLedger",
-                    client.get_ledger(proto::GetLedgerRequest { zone, ledger }),
+                    client.get_ledger(proto::GetLedgerRequest {
+                        tenant: self.1.clone(),
+                        zone,
+                        ledger,
+                    }),
                 )
                 .map_err(Self::failure)?,
         )
@@ -1431,6 +1636,7 @@ impl GrpcAdmin {
                 .call(
                     "RenameLedger",
                     client.rename_ledger(proto::RenameLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         ledger,
                         name,
@@ -1455,6 +1661,7 @@ impl GrpcAdmin {
                 .call(
                     "DeleteLedger",
                     client.delete_ledger(proto::DeleteLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         ledger,
                         idempotency_key: crate::catalog::idempotency_key()?,
@@ -1479,6 +1686,7 @@ impl GrpcAdmin {
                 .call(
                     "ArchiveLedger",
                     client.archive_ledger(proto::ArchiveLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         ledger,
                         idempotency_key: crate::catalog::idempotency_key()?,
@@ -1503,6 +1711,7 @@ impl GrpcAdmin {
                 .call(
                     "RestoreLedger",
                     client.restore_ledger(proto::RestoreLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         ledger,
                         idempotency_key: crate::catalog::idempotency_key()?,
@@ -1729,6 +1938,7 @@ impl Remote for GrpcRemote {
                 client.get_ledger(proto::GetLedgerRequest {
                     zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
+                    tenant: String::new(),
                 }),
             )
             .map_err(|status| self.refused(status))?

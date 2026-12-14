@@ -159,12 +159,13 @@ impl CatalogFacade {
 /// Exports one ledger under `catalog.read` on it (WP-7.10): the archive of a zone holding that
 /// ledger alone.
 #[tracing::instrument(name = "ledger.export", skip_all)]
-pub async fn ledger(
+pub async fn ledger<'z>(
     facade: &CatalogFacade,
     actor: &Actor,
-    zone: &str,
+    zone: impl Into<super::ZoneRef<'z>>,
     ledger: &str,
 ) -> Result<Exported, Refusal> {
+    let zone = zone.into();
     let (zone, ledger) = facade.resolve_ledger(actor, operations::CATALOG_READ, zone, ledger)?;
     let exported = facade
         .exports()?
@@ -182,7 +183,12 @@ pub async fn ledger(
 /// it (WP-7.10): one the caller may not read refuses the export, never trims it, so an archive of
 /// a zone is always the whole zone.
 #[tracing::instrument(name = "zone.export", skip_all)]
-pub async fn zone(facade: &CatalogFacade, actor: &Actor, zone: &str) -> Result<Exported, Refusal> {
+pub async fn zone<'z>(
+    facade: &CatalogFacade,
+    actor: &Actor,
+    zone: impl Into<super::ZoneRef<'z>>,
+) -> Result<Exported, Refusal> {
+    let zone = zone.into();
     let zone = facade.resolve_zone(actor, operations::CATALOG_READ, zone)?;
     let ledgers = facade
         .catalog
@@ -192,7 +198,7 @@ pub async fn zone(facade: &CatalogFacade, actor: &Actor, zone: &str) -> Result<E
         facade.authorize(
             actor,
             operations::CATALOG_READ,
-            &super::ledger_resource(super::ZONE_TENANT, &zone.id, &ledger.id),
+            &super::ledger_resource(zone.tenant, &zone.id, &ledger.id),
         )?;
     }
     let exported = facade.exports()?.archive(&zone, &ledgers)?;
@@ -408,7 +414,9 @@ pub mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("delivery").expect("a zone");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let ledger = catalog
             .create_ledger(&Selector::Id(zone.id.clone()), "release")
             .expect("a ledger");

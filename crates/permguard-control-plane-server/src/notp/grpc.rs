@@ -327,6 +327,7 @@ mod tests {
         let keys = crate::testing::head_signer_for_tests(keys);
         NotpFacade::new(
             Arc::new(FileCatalog::new(root.join("zones"))),
+            permguard_control_plane::fences::Fences::open_for_tests(),
             Arc::new(permguard_control_plane::store::FileLedgers::new(
                 root.join("zones"),
             )),

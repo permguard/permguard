@@ -582,6 +582,7 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
         permguard_data_plane::authz::store::record(
             &path,
             &permguard_data_plane::authz::store::Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: "zone-id".to_owned(),
                 zone_name: "acme".to_owned(),
                 ledger_id: "ledger-id".to_owned(),
@@ -592,6 +593,7 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
             },
         )
         .expect("the identity");
+        confirm_fences(&path, &hex);
     }
     assert!(
         permguard_data_plane::authz::store::find(&root, "acme", "main").is_none(),
@@ -677,4 +679,23 @@ fn a_decision_log_server_or_an_event_destination_is_refused_as_retired() {
         .to_string();
     assert!(said.contains("dataPlane.events.destination"), "{said}");
     assert!(said.contains("retired"), "{said}");
+}
+
+/// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
+/// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
+fn confirm_fences(path: &std::path::Path, authority: &str) {
+    let root = path
+        .ancestors()
+        .nth(3)
+        .expect("a mirror lives at <root>/<authority>/<zone>/<ledger>");
+    permguard_mirror::fences::write(
+        root,
+        authority,
+        &permguard_mirror::fences::Held {
+            boot: permguard_mirror::fences::boot().to_owned(),
+            confirmed_at: permguard_core::time::unix_now(),
+            fences: Vec::new(),
+        },
+    )
+    .expect("the fences are kept");
 }

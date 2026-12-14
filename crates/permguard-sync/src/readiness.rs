@@ -297,6 +297,7 @@ mod tests {
         store::record(
             &path,
             &store::Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 task: Some("00000000-0000-0000-0000-000000000000/local".to_owned()),
                 authority: Some(authority.to_owned()),
                 zone_id: format!("{zone}-id"),
@@ -308,7 +309,7 @@ mod tests {
         )
         .expect("the identity is written");
         if let Some(when) = synced {
-            store::touch_synced(&path);
+            store::touch_synced(&path, std::time::SystemTime::now());
             let synced = std::fs::File::options()
                 .write(true)
                 .open(path.join(store::SYNCED_FILE))

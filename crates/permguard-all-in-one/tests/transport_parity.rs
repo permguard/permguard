@@ -355,9 +355,13 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
         token: Some(permguard_client::tls::Credential::new(token.into_bytes())),
         ..verified.clone()
     };
-    let catalog =
-        permguard_client::catalog::client(&endpoints["control-plane"], &tls, Box::new(Silent))
-            .expect("the catalog's client");
+    let catalog = permguard_client::catalog::client(
+        &endpoints["control-plane"],
+        &tls,
+        Box::new(Silent),
+        None,
+    )
+    .expect("the catalog's client");
     // The built-in `admin` entry gives `platform-admin`, `zone-manager`'s operations among them:
     // it creates a zone, `zones.write` on the Control Plane, and reads it back.
     let zone = catalog

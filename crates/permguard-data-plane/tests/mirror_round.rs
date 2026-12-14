@@ -72,6 +72,8 @@ fn over_tasks_with(
     stale_after: Option<Duration>,
 ) -> Arc<round::Context> {
     Arc::new(round::Context {
+        expire_after: None,
+        data_plane: String::new(),
         tasks: Some(Arc::new(held)),
         selections: Default::default(),
         decider: None,
@@ -326,6 +328,7 @@ async fn a_mirror_of_a_configured_url_is_never_served_and_the_first_round_remove
     permguard_data_plane::authz::store::record(
         &legacy,
         &permguard_data_plane::authz::store::Identity {
+            tenant: permguard_core::identifier::Tenant::Application,
             task: None,
             authority: None,
             zone_id: "zone-id".to_owned(),
@@ -387,6 +390,8 @@ async fn the_file_narrows_the_tasks_followed_by_membership_task_and_pattern() {
     .expect("the patterns compile");
 
     let outcome = round::run(Arc::new(round::Context {
+        expire_after: None,
+        data_plane: String::new(),
         tasks: Some(Arc::new(tasks::Held {
             tasks: vec![
                 tasks::task([0x11; 16], 1, "mirror", true),
@@ -1023,6 +1028,8 @@ fn ending_round(
     selections: source::TaskSelections,
 ) -> Arc<round::Context> {
     Arc::new(round::Context {
+        expire_after: None,
+        data_plane: String::new(),
         tasks: Some(tasks),
         selections,
         decider: None,
@@ -1212,6 +1219,7 @@ async fn a_recreated_ledger_replaces_its_deleted_namesake_at_once() {
         &url,
         &permguard_client::TlsOptions::default(),
         Box::new(permguard_client::narrate::Silent),
+        None,
     )
     .expect("the catalog client connects");
     let ledger = catalog
@@ -1278,6 +1286,7 @@ async fn a_deleted_ledger_is_not_served_past_the_round_that_learns_of_it() {
         &url,
         &permguard_client::TlsOptions::default(),
         Box::new(permguard_client::narrate::Silent),
+        None,
     )
     .expect("the catalog client connects");
     let revision = catalog

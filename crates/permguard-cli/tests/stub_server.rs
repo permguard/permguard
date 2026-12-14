@@ -161,7 +161,9 @@ fn stderr(output: &Output) -> String {
 }
 
 fn zone_json(id: &str, name: &str) -> String {
-    format!(r#"{{"id":"{id}","name":"{name}","created_at":1,"updated_at":1,"revision":1}}"#)
+    format!(
+        r#"{{"id":"{id}","name":"{name}","tenant":"application","created_at":1,"updated_at":1,"revision":1}}"#
+    )
 }
 
 #[test]
@@ -333,7 +335,7 @@ fn ledgers_commands_speak_to_a_server_end_to_end() {
 /// fresh idempotency key, the `Idempotency-Key` header, and no body names one.
 #[test]
 fn the_cli_renames_with_the_revision_it_read() {
-    let zone = r#"{"id":"z-1","name":"acme","created_at":1,"updated_at":1,"revision":7}"#;
+    let zone = r#"{"id":"z-1","name":"acme","tenant":"application","created_at":1,"updated_at":1,"revision":7}"#;
     let ledger = r#"{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":4}"#;
     let mut routes = HashMap::new();
     // A change after a read is sent for the record read, by its ids; one given its revision is

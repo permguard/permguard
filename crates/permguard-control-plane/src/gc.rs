@@ -839,13 +839,40 @@ impl ObjectsJob {
     }
 }
 
+impl ObjectsJob {
+    /// The pass's scope `resource` names, refused when it names a zone of another tenant than
+    /// the zone's own: the operator's right was asked on that tenant's resource.
+    fn scoped(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> std::result::Result<Scope, permguard_host::gc::GcError> {
+        let scope = Scope::of(resource).map_err(permguard_host::gc::GcError::NotFound)?;
+        if let (Some(tenant), Some(zone_id)) = (resource.tenant(), resource.zone_id()) {
+            let held = self
+                .sweep
+                .catalog
+                .get_zone(&Selector::Id(zone_id.to_owned()))
+                .is_ok_and(|zone| zone.tenant == tenant);
+            if !held {
+                return Err(permguard_host::gc::GcError::NotFound(format!(
+                    "the catalog holds no zone {zone_id} of the tenant `{tenant}`"
+                )));
+            }
+        }
+        Ok(scope)
+    }
+}
+
 impl permguard_host::gc::GcJob for ObjectsJob {
     fn plan(
         &self,
         scope: &permguard_core::authz::Resource,
     ) -> std::result::Result<permguard_host::gc::Report, permguard_host::gc::GcError> {
-        let scope = Scope::of(scope).map_err(permguard_host::gc::GcError::NotFound)?;
-        Ok(report_of(&self.passed(&scope, Act::Plan)?))
+        let scope = self.scoped(scope)?;
+        Ok(report_of(
+            &self.passed(&scope, Act::Plan)?,
+            self.sweep.catalog.as_ref(),
+        ))
     }
 
     fn run(
@@ -853,7 +880,7 @@ impl permguard_host::gc::GcJob for ObjectsJob {
         scope: &permguard_core::authz::Resource,
         plan_id: &str,
     ) -> std::result::Result<permguard_host::gc::Report, permguard_host::gc::GcError> {
-        let scope = Scope::of(scope).map_err(permguard_host::gc::GcError::NotFound)?;
+        let scope = self.scoped(scope)?;
         let pass = self.passed(&scope, Act::Sweep)?;
         // Recorded like the background pass, whatever it removed; the Host records the run too.
         match &self.runtime {
@@ -874,13 +901,13 @@ impl permguard_host::gc::GcJob for ObjectsJob {
                 "an operator's sweep ran without a runtime to record it on"
             ),
         }
-        Ok(report_of(&pass))
+        Ok(report_of(&pass, self.sweep.catalog.as_ref()))
     }
 }
 
 /// What an operator is answered of `pass`: every ledger it left, what it removed or would, what
 /// it kept and why.
-fn report_of(pass: &Pass) -> permguard_host::gc::Report {
+fn report_of(pass: &Pass, catalog: &dyn Catalog) -> permguard_host::gc::Report {
     use permguard_host::gc::{Entry, Kept, MAX_ENTRIES, Report};
     let kept = |reasons: &[(&str, usize)]| -> Vec<Kept> {
         reasons
@@ -892,8 +919,17 @@ fn report_of(pass: &Pass) -> permguard_host::gc::Report {
             })
             .collect()
     };
-    let resource = |zone: &str, ledger: &str| {
-        crate::catalog::ledger_resource(crate::catalog::ZONE_TENANT, zone, ledger).to_string()
+    // Each ledger named under its zone's tenant; a zone the catalog no longer lists is named
+    // by the Plane alone.
+    let tenants: std::collections::BTreeMap<String, permguard_core::identifier::Tenant> = catalog
+        .list_zones()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|zone| (zone.id, zone.tenant))
+        .collect();
+    let resource = |zone: &str, ledger: &str| match tenants.get(zone) {
+        Some(tenant) => crate::catalog::ledger_resource(*tenant, zone, ledger).to_string(),
+        None => crate::catalog::plane_resource().to_string(),
     };
     let mut report = Report {
         resumes_at: pass.outcome.resumes_at.as_ref().map(|at| {
@@ -1277,7 +1313,9 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("delivery").expect("a zone");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         // The sweep's own stores: a test reads and writes a ledger through the one it sweeps.
         let files = Arc::new(FileLedgers::new(root.join("zones")));
         let mut ledgers = Vec::new();

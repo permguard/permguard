@@ -18,7 +18,9 @@ use serde::Deserialize;
 use permguard_core::{ApiError, ErrorClass, codes};
 use permguard_transport::{ActorOf, Idempotent};
 
-use super::{CatalogFacade, exports, imports, ledgers, zones};
+use permguard_core::identifier::Tenant;
+
+use super::{CatalogFacade, ZoneRef, exports, imports, ledgers, zones};
 use crate::wire;
 
 /// The routes the control plane answers about its catalog.
@@ -92,9 +94,9 @@ fn revision_of(body: &NameBody, required: bool) -> Result<Option<u64>, ApiError>
 }
 
 /// A delete's `expected_revision`, a strict typed query parameter, required; its idempotency key
-/// is the `Idempotency-Key` header, as every change's.
-fn deletion_of(query: Option<&str>) -> Result<u64, ApiError> {
-    let query = crate::query::parse(query, &["expected_revision"], &[])?;
+/// is the `Idempotency-Key` header, as every change's. Beside it, the call's tenant.
+fn deletion_of(query: Option<&str>) -> Result<(Tenant, u64), ApiError> {
+    let query = crate::query::parse(query, &["expected_revision", "tenant"], &[])?;
     let revision = query.number("expected_revision")?.ok_or_else(|| {
         ApiError::new(
             ErrorClass::Validation,
@@ -102,7 +104,24 @@ fn deletion_of(query: Option<&str>) -> Result<u64, ApiError> {
             "a delete names its `expected_revision`",
         )
     })?;
-    positive(revision)
+    Ok((tenant_in(&query)?, positive(revision)?))
+}
+
+/// The tenant a call names, `?tenant=`: `application` when it names none (Tenants).
+fn tenant_in(query: &crate::query::Query) -> Result<Tenant, ApiError> {
+    super::tenant_of(query.value("tenant").as_deref()).map_err(|refusal| match refusal {
+        wire::Refusal::Api(error) => error,
+        wire::Refusal::Denied(denial) => ApiError::new(
+            ErrorClass::Validation,
+            codes::common::INVALID_ARGUMENT,
+            denial.message().to_owned(),
+        ),
+    })
+}
+
+/// The tenant a call that takes no other parameter names.
+fn tenant_only(query: Option<&str>) -> Result<Tenant, ApiError> {
+    tenant_in(&crate::query::parse(query, &["tenant"], &[])?)
 }
 
 /// A revision a change names: 1 or more, records starting at 1, so 0 names none and is refused.
@@ -199,11 +218,24 @@ async fn closed<T: serde::de::DeserializeOwned>(
 /// The paging a listing was asked for: `?page=1&size=50`, pages counted from 0. Absent means
 /// all. Strict (WP-7.3a): a parameter nobody declared, one given twice, or a value that is not a
 /// number is refused.
-fn window_of(query: Option<&str>) -> Result<super::ListWindow, ApiError> {
-    let query = crate::query::parse(query, &["page", "size"], &[])?;
-    Ok(super::ListWindow::of(
-        query.number("page")?,
-        query.number("size")?,
+fn window_of(query: Option<&str>) -> Result<(Tenant, super::ListWindow), ApiError> {
+    let query = crate::query::parse(query, &["page", "size", "tenant"], &[])?;
+    Ok((
+        tenant_in(&query)?,
+        super::ListWindow::of(query.number("page")?, query.number("size")?),
+    ))
+}
+
+/// A zone listing's paging and, when it names one, the tenant whose zones it keeps.
+fn listing_of(query: Option<&str>) -> Result<(Option<Tenant>, super::ListWindow), ApiError> {
+    let query = crate::query::parse(query, &["page", "size", "tenant"], &[])?;
+    let tenant = match query.value("tenant") {
+        Some(_) => Some(tenant_in(&query)?),
+        None => None,
+    };
+    Ok((
+        tenant,
+        super::ListWindow::of(query.number("page")?, query.number("size")?),
     ))
 }
 
@@ -222,13 +254,15 @@ fn answer<T: serde::Serialize>(
 async fn create_zone(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
     Idempotent(idempotency): Idempotent,
     Named(body): Named,
 ) -> Response {
-    if let Err(error) = revision_of(&body, false) {
-        return wire::http_error(&error, facade.disclosure);
-    }
-    let outcome = zones::create(&facade, &actor, &body.name, &idempotency).await;
+    let tenant = match revision_of(&body, false).and_then(|_| tenant_only(query.as_deref())) {
+        Ok(tenant) => tenant,
+        Err(error) => return wire::http_error(&error, facade.disclosure),
+    };
+    let outcome = zones::create(&facade, &actor, &body.name, tenant, &idempotency).await;
 
     answer(&facade, StatusCode::CREATED, outcome)
 }
@@ -238,14 +272,14 @@ async fn list_zones(
     ActorOf(actor): ActorOf,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let window = match window_of(query.as_deref()) {
-        Ok(window) => window,
+    let (tenant, window) = match listing_of(query.as_deref()) {
+        Ok(listing) => listing,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
     answer(
         &facade,
         StatusCode::OK,
-        zones::list(&facade, &actor, window),
+        zones::list(&facade, &actor, tenant, window),
     )
 }
 
@@ -253,22 +287,42 @@ async fn get_zone(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path(zone): Path<String>,
+    RawQuery(query): RawQuery,
 ) -> Response {
-    answer(&facade, StatusCode::OK, zones::get(&facade, &actor, &zone))
+    let tenant = match tenant_only(query.as_deref()) {
+        Ok(tenant) => tenant,
+        Err(error) => return wire::http_error(&error, facade.disclosure),
+    };
+    answer(
+        &facade,
+        StatusCode::OK,
+        zones::get(&facade, &actor, ZoneRef::new(tenant, &zone)),
+    )
 }
 
 async fn rename_zone(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path(zone): Path<String>,
+    RawQuery(query): RawQuery,
     Idempotent(idempotency): Idempotent,
     Named(body): Named,
 ) -> Response {
-    let revision = match revision_of(&body, true) {
-        Ok(revision) => revision.unwrap_or_default(),
+    let (tenant, revision) = match tenant_only(query.as_deref())
+        .and_then(|tenant| Ok((tenant, revision_of(&body, true)?.unwrap_or_default())))
+    {
+        Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = zones::rename(&facade, &actor, &zone, &body.name, revision, &idempotency).await;
+    let outcome = zones::rename(
+        &facade,
+        &actor,
+        ZoneRef::new(tenant, &zone),
+        &body.name,
+        revision,
+        &idempotency,
+    )
+    .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -280,11 +334,18 @@ async fn delete_zone(
     Idempotent(idempotency): Idempotent,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let revision = match deletion_of(query.as_deref()) {
-        Ok(revision) => revision,
+    let (tenant, revision) = match deletion_of(query.as_deref()) {
+        Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = zones::delete(&facade, &actor, &zone, revision, &idempotency).await;
+    let outcome = zones::delete(
+        &facade,
+        &actor,
+        ZoneRef::new(tenant, &zone),
+        revision,
+        &idempotency,
+    )
+    .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -293,13 +354,22 @@ async fn create_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path(zone): Path<String>,
+    RawQuery(query): RawQuery,
     Idempotent(idempotency): Idempotent,
     Named(body): Named,
 ) -> Response {
-    if let Err(error) = revision_of(&body, false) {
-        return wire::http_error(&error, facade.disclosure);
-    }
-    let outcome = ledgers::create(&facade, &actor, &zone, &body.name, &idempotency).await;
+    let tenant = match revision_of(&body, false).and_then(|_| tenant_only(query.as_deref())) {
+        Ok(tenant) => tenant,
+        Err(error) => return wire::http_error(&error, facade.disclosure),
+    };
+    let outcome = ledgers::create(
+        &facade,
+        &actor,
+        ZoneRef::new(tenant, &zone),
+        &body.name,
+        &idempotency,
+    )
+    .await;
 
     answer(&facade, StatusCode::CREATED, outcome)
 }
@@ -314,7 +384,9 @@ async fn list_ledgers(
         &facade,
         StatusCode::OK,
         match window_of(query.as_deref()) {
-            Ok(window) => ledgers::list(&facade, &actor, &zone, window),
+            Ok((tenant, window)) => {
+                ledgers::list(&facade, &actor, ZoneRef::new(tenant, &zone), window)
+            }
             Err(error) => Err(error.into()),
         },
     )
@@ -324,11 +396,17 @@ async fn get_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path((zone, ledger)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
 ) -> Response {
     answer(
         &facade,
         StatusCode::OK,
-        ledgers::get_served(&facade, &actor, &zone, &ledger),
+        match tenant_only(query.as_deref()) {
+            Ok(tenant) => {
+                ledgers::get_served(&facade, &actor, ZoneRef::new(tenant, &zone), &ledger)
+            }
+            Err(error) => Err(error.into()),
+        },
     )
 }
 
@@ -336,17 +414,20 @@ async fn rename_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path((zone, ledger)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     Idempotent(idempotency): Idempotent,
     Named(body): Named,
 ) -> Response {
-    let revision = match revision_of(&body, true) {
-        Ok(revision) => revision.unwrap_or_default(),
+    let (tenant, revision) = match tenant_only(query.as_deref())
+        .and_then(|tenant| Ok((tenant, revision_of(&body, true)?.unwrap_or_default())))
+    {
+        Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
     let outcome = ledgers::rename(
         &facade,
         &actor,
-        &zone,
+        ZoneRef::new(tenant, &zone),
         &ledger,
         &body.name,
         revision,
@@ -367,12 +448,17 @@ async fn export_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path((zone, ledger)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     request: Request,
 ) -> Response {
+    let tenant = match tenant_only(query.as_deref()) {
+        Ok(tenant) => tenant,
+        Err(error) => return wire::http_error(&error, facade.disclosure),
+    };
     if let Err(refusal) = closed::<ExportBody>(request, &facade, "an export").await {
         return *refusal;
     }
-    let outcome = exports::ledger(&facade, &actor, &zone, &ledger)
+    let outcome = exports::ledger(&facade, &actor, ZoneRef::new(tenant, &zone), &ledger)
         .await
         .map(|exported| exported.view());
 
@@ -383,12 +469,17 @@ async fn export_zone(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path(zone): Path<String>,
+    RawQuery(query): RawQuery,
     request: Request,
 ) -> Response {
+    let tenant = match tenant_only(query.as_deref()) {
+        Ok(tenant) => tenant,
+        Err(error) => return wire::http_error(&error, facade.disclosure),
+    };
     if let Err(refusal) = closed::<ExportBody>(request, &facade, "an export").await {
         return *refusal;
     }
-    let outcome = exports::zone(&facade, &actor, &zone)
+    let outcome = exports::zone(&facade, &actor, ZoneRef::new(tenant, &zone))
         .await
         .map(|exported| exported.view());
 
@@ -435,9 +526,14 @@ async fn import(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path(zone): Path<String>,
+    RawQuery(query): RawQuery,
     Idempotent(idempotency): Idempotent,
     request: Request,
 ) -> Response {
+    let tenant = match tenant_only(query.as_deref()) {
+        Ok(tenant) => tenant,
+        Err(error) => return wire::http_error(&error, facade.disclosure),
+    };
     let body = match closed::<ImportBody>(request, &facade, "an import").await {
         Ok(body) => body,
         Err(refusal) => return *refusal,
@@ -467,7 +563,7 @@ async fn import(
     let outcome = imports::import(
         &facade,
         &actor,
-        &zone,
+        ZoneRef::new(tenant, &zone),
         imports::Request {
             mode,
             name: body.name.as_deref(),
@@ -487,14 +583,25 @@ async fn archive_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path((zone, ledger)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     Idempotent(idempotency): Idempotent,
     Stating(body): Stating,
 ) -> Response {
-    let revision = match positive(body.expected_revision) {
-        Ok(revision) => revision,
+    let (tenant, revision) = match tenant_only(query.as_deref())
+        .and_then(|tenant| Ok((tenant, positive(body.expected_revision)?)))
+    {
+        Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = ledgers::archive(&facade, &actor, &zone, &ledger, revision, &idempotency).await;
+    let outcome = ledgers::archive(
+        &facade,
+        &actor,
+        ZoneRef::new(tenant, &zone),
+        &ledger,
+        revision,
+        &idempotency,
+    )
+    .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -503,14 +610,25 @@ async fn restore_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path((zone, ledger)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     Idempotent(idempotency): Idempotent,
     Stating(body): Stating,
 ) -> Response {
-    let revision = match positive(body.expected_revision) {
-        Ok(revision) => revision,
+    let (tenant, revision) = match tenant_only(query.as_deref())
+        .and_then(|tenant| Ok((tenant, positive(body.expected_revision)?)))
+    {
+        Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = ledgers::restore(&facade, &actor, &zone, &ledger, revision, &idempotency).await;
+    let outcome = ledgers::restore(
+        &facade,
+        &actor,
+        ZoneRef::new(tenant, &zone),
+        &ledger,
+        revision,
+        &idempotency,
+    )
+    .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -522,11 +640,19 @@ async fn delete_ledger(
     Idempotent(idempotency): Idempotent,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let revision = match deletion_of(query.as_deref()) {
-        Ok(revision) => revision,
+    let (tenant, revision) = match deletion_of(query.as_deref()) {
+        Ok(read) => read,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = ledgers::delete(&facade, &actor, &zone, &ledger, revision, &idempotency).await;
+    let outcome = ledgers::delete(
+        &facade,
+        &actor,
+        ZoneRef::new(tenant, &zone),
+        &ledger,
+        revision,
+        &idempotency,
+    )
+    .await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -574,6 +700,7 @@ mod tests {
 
         bounded_routes(
             CatalogFacade {
+                fences: permguard_control_plane::fences::Fences::open_for_tests(),
                 host: None,
                 authorization: std::sync::Arc::new(
                     permguard_host::composition::Authorization::permissive(),
@@ -873,6 +1000,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
 
         let routes = routes(CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: std::sync::Arc::new(
                 permguard_host::composition::Authorization::permissive(),
@@ -976,6 +1104,7 @@ mod tests {
             Arc::clone(trail) as Arc<dyn permguard_host::operations::mutation::Projection>,
         );
         routes(CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: super::super::recovered(mutations, &catalog),
@@ -1017,6 +1146,7 @@ mod tests {
             crate::catalog::CATALOG_DOMAIN,
         );
         let routes = routes(CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: super::super::recovered(mutations, &catalog),
@@ -1439,6 +1569,7 @@ mod tests {
 
         let fixture = crate::testing::exports::fixture("http", 1 << 20);
         let facade = |exports: Option<Arc<super::super::exports::Exports>>| CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: None,
@@ -1513,6 +1644,7 @@ mod tests {
             None,
         ));
         let facade = |operation: &'static str, selector: String| CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::public_only(&[
                 PublicGrant::new(&[operation], Granted::parse(&selector).expect("a selector")),
@@ -1576,6 +1708,7 @@ mod tests {
     async fn an_import_body_is_checked_before_anything_is_read() {
         let fixture = crate::testing::exports::fixture("http-import", 1 << 20);
         let facade = |exports: Option<Arc<super::super::exports::Exports>>| CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: None,
@@ -1616,6 +1749,7 @@ mod tests {
     async fn over_rest_an_import_names_its_idempotency_key_in_both_modes() {
         let fixture = crate::testing::exports::fixture("http-import-request-id", 1 << 20);
         let served = routes(CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: None,
@@ -1671,6 +1805,7 @@ mod tests {
     async fn without_the_transaction_every_change_is_unavailable() {
         let root = scratch("untransacted");
         let routes = routes(CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: None,
@@ -1933,9 +2068,10 @@ mod tests {
         fn create_zone_with(
             &self,
             name: &str,
+            tenant: permguard_core::identifier::Tenant,
             write: &permguard_core::catalog::Write<'_>,
         ) -> Result<permguard_core::Zone, CatalogError> {
-            self.0.create_zone_with(name, write)?;
+            self.0.create_zone_with(name, tenant, write)?;
             Err(CatalogError::backend("the answer was lost"))
         }
         fn list_zones(&self) -> Result<Vec<permguard_core::Zone>, CatalogError> {
@@ -2274,6 +2410,11 @@ mod tests {
 
         let doc = Document::load("catalog.json");
 
+        // The tenants' fences: what their routes read and answer.
+        for (schema, value) in super::super::fences::wire_samples() {
+            doc.check_json(schema, &value);
+        }
+
         let sent = serde_json::json!({"name": "delivery"});
         let body: NameBody = serde_json::from_value(sent.clone()).expect("a name body parses");
         assert_eq!(body.name, "delivery");
@@ -2318,7 +2459,9 @@ mod tests {
             std::env::temp_dir().join(format!("permguard-catalog-openapi-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = FileCatalog::new(root);
-        let zone = catalog.create_zone("delivery").expect("a zone is created");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone is created");
         let ledger = catalog
             .create_ledger(&Selector::parse("delivery"), "policies")
             .expect("a ledger is created");
@@ -2494,6 +2637,7 @@ mod tests {
             std::env::temp_dir().join(format!("permguard-catalog-serving-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let routes = routes(CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: Some(Arc::new(provider)),
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: Some(crate::testing::catalog_mutations_for_tests(
@@ -2543,7 +2687,7 @@ mod tests {
         assert_eq!(
             named.0.lock().expect("lock").clone(),
             Some(super::super::ledger_resource(
-                super::super::ZONE_TENANT,
+                permguard_core::identifier::Tenant::Application,
                 zone["id"].as_str().expect("an id"),
                 ledger["id"].as_str().expect("an id")
             )),

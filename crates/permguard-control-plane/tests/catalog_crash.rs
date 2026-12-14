@@ -94,6 +94,7 @@ impl Plane {
         .expect("the changes a crash left open are resolved");
         Self {
             facade: CatalogFacade {
+                fences: open_fences(),
                 catalog,
                 recorder: None,
                 disclosure: Disclosure::Full,
@@ -115,9 +116,15 @@ impl Plane {
     async fn script(&self, retry: bool) -> Result<(Zone, String, bool), String> {
         let (facade, actor) = (&self.facade, actor());
         let said = |step: &str, refused: Refusal| format!("{step}: {refused:?}");
-        let zone = zones::create(facade, &actor, "delivery", &Idempotency::keyed("request-1"))
-            .await
-            .map_err(|refused| said("the zone's creation", refused))?;
+        let zone = zones::create(
+            facade,
+            &actor,
+            "delivery",
+            permguard_core::identifier::Tenant::Application,
+            &Idempotency::keyed("request-1"),
+        )
+        .await
+        .map_err(|refused| said("the zone's creation", refused))?;
         let ledger = ledgers::create(
             facade,
             &actor,
@@ -308,4 +315,24 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
         answered > lost,
         "the deletion was answered {answered} times and refused {lost}"
     );
+}
+
+/// Every tenant open, on fences of a fresh directory of their own: this test is about something
+/// else than fences.
+fn open_fences() -> std::sync::Arc<permguard_control_plane::fences::Fences> {
+    let directory = std::env::temp_dir().join(format!(
+        "permguard-fences-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::sync::Arc::new(permguard_control_plane::fences::Fences {
+        store: std::sync::Arc::new(permguard_control_plane::fences::FileFences::new(directory)),
+        ack_timeout: std::time::Duration::from_secs(300),
+        max_clock_skew: std::time::Duration::from_secs(30),
+        dual_control: false,
+        metrics: permguard_core::metrics::Metrics::none(),
+        recorder: None,
+        mutations: None,
+        authorization: std::sync::Arc::new(permguard_host::composition::Authorization::permissive()),
+    })
 }

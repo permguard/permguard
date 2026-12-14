@@ -31,7 +31,9 @@ fn the_file_backend_keeps_the_contract() {
 fn test_a_zone_lives_from_creation_to_deletion() {
     let catalog = FileCatalog::new(scratch("lifecycle"));
 
-    let zone = catalog.create_zone("delivery").expect("a zone is created");
+    let zone = catalog
+        .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+        .expect("a zone is created");
     assert_eq!(zone.name, "delivery");
     assert_eq!(zone.id.len(), 36, "the id is a guid");
 
@@ -63,12 +65,16 @@ fn test_a_zone_lives_from_creation_to_deletion() {
 fn test_names_are_unique_where_they_claim_to_be() {
     let catalog = FileCatalog::new(scratch("uniqueness"));
 
-    let one = catalog.create_zone("alpha").expect("first zone");
-    let two = catalog.create_zone("beta").expect("second zone");
+    let one = catalog
+        .create_zone("alpha", permguard_core::identifier::Tenant::Application)
+        .expect("first zone");
+    let two = catalog
+        .create_zone("beta", permguard_core::identifier::Tenant::Application)
+        .expect("second zone");
 
     // Zone names: unique across the deployment.
     assert!(matches!(
-        catalog.create_zone("alpha"),
+        catalog.create_zone("alpha", permguard_core::identifier::Tenant::Application),
         Err(CatalogError::NameTaken { .. })
     ));
 
@@ -91,7 +97,9 @@ fn test_names_are_unique_where_they_claim_to_be() {
 fn test_a_zone_holding_ledgers_refuses_to_die() {
     let catalog = FileCatalog::new(scratch("not-empty"));
 
-    catalog.create_zone("keeper").expect("a zone");
+    catalog
+        .create_zone("keeper", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     catalog
         .create_ledger(&Selector::parse("keeper"), "held")
         .expect("a ledger");
@@ -116,7 +124,11 @@ fn test_two_racers_for_one_name_produce_exactly_one_zone() {
     let racers: Vec<_> = (0..8)
         .map(|_| {
             let catalog = Arc::clone(&catalog);
-            thread::spawn(move || catalog.create_zone("contested").is_ok())
+            thread::spawn(move || {
+                catalog
+                    .create_zone("contested", permguard_core::identifier::Tenant::Application)
+                    .is_ok()
+            })
         })
         .collect();
 
@@ -137,7 +149,12 @@ fn test_the_catalog_is_the_disk_and_not_the_process() {
 
     {
         let catalog = FileCatalog::new(&root);
-        catalog.create_zone("persistent").expect("a zone");
+        catalog
+            .create_zone(
+                "persistent",
+                permguard_core::identifier::Tenant::Application,
+            )
+            .expect("a zone");
         catalog
             .create_ledger(&Selector::parse("persistent"), "kept")
             .expect("a ledger");
@@ -162,9 +179,13 @@ fn test_the_catalog_is_the_disk_and_not_the_process() {
 fn test_ids_mint_in_creation_order() {
     let catalog = FileCatalog::new(scratch("ordering"));
 
-    let first = catalog.create_zone("first").expect("first");
+    let first = catalog
+        .create_zone("first", permguard_core::identifier::Tenant::Application)
+        .expect("first");
     std::thread::sleep(std::time::Duration::from_millis(3));
-    let second = catalog.create_zone("second").expect("second");
+    let second = catalog
+        .create_zone("second", permguard_core::identifier::Tenant::Application)
+        .expect("second");
 
     // UUIDv7: the timestamp leads, so ids sort by age.
     assert!(first.id < second.id, "{} !< {}", first.id, second.id);
@@ -180,6 +201,7 @@ fn a_record_starts_at_revision_1_and_moves_by_one() {
     let zone = catalog
         .create_zone_with(
             "delivery",
+            permguard_core::identifier::Tenant::Application,
             &Write {
                 expected_revision: None,
                 operation: Some("op-1"),
@@ -246,7 +268,9 @@ fn a_stale_revision_is_a_conflict_and_changes_nothing() {
     use permguard_core::catalog::Write;
 
     let catalog = FileCatalog::new(scratch("conflict"));
-    let zone = catalog.create_zone("delivery").expect("a zone");
+    let zone = catalog
+        .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let ledger = catalog
         .create_ledger(&Selector::Id(zone.id.clone()), "main-ledger")
         .expect("a ledger");
@@ -317,6 +341,7 @@ fn a_record_written_before_reads_as_revision_1() {
         .get_zone(&Selector::parse("delivery"))
         .expect("read");
     assert_eq!((zone.revision, zone.operation), (1, None));
+    assert_eq!(zone.tenant, permguard_core::identifier::Tenant::Application);
 }
 
 /// The directory a test wrote before, kept as it is.
@@ -333,7 +358,9 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
 
     let root = scratch("ledger-tombstone");
     let catalog = FileCatalog::new(&root);
-    let zone = catalog.create_zone("delivery").expect("a zone");
+    let zone = catalog
+        .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let ledger = catalog
         .create_ledger(&Selector::Id(zone.id.clone()), "policies")
         .expect("a ledger");
@@ -411,7 +438,9 @@ fn a_deleted_ledger_leaves_a_tombstone_and_its_directory() {
 fn a_deleted_zone_leaves_a_tombstone_and_its_directory() {
     let root = scratch("zone-tombstone");
     let catalog = FileCatalog::new(&root);
-    let zone = catalog.create_zone("delivery").expect("a zone");
+    let zone = catalog
+        .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let id = Selector::Id(zone.id.clone());
     let ledger = catalog.create_ledger(&id, "policies").expect("a ledger");
     assert!(matches!(
@@ -456,7 +485,9 @@ fn a_ledger_is_archived_and_restored_in_the_store() {
     use permguard_core::catalog::{LedgerState, Write};
 
     let catalog = FileCatalog::new(scratch("ledger-state"));
-    let zone = catalog.create_zone("delivery").expect("a zone");
+    let zone = catalog
+        .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let (zone, ledger) = (
         Selector::Id(zone.id.clone()),
         Selector::Name("policies".to_owned()),
@@ -509,7 +540,9 @@ fn a_tombstone_an_interrupted_delete_left_leaves_the_record_live() {
 
     let root = scratch("stray-tombstone");
     let catalog = FileCatalog::new(&root);
-    let zone = catalog.create_zone("delivery").expect("a zone");
+    let zone = catalog
+        .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let id = Selector::Id(zone.id.clone());
     let ledger = catalog.create_ledger(&id, "policies").expect("a ledger");
     let stray = root
@@ -571,7 +604,9 @@ fn a_revision_read_from_a_deleted_record_never_matches_its_successor() {
         operation: None,
         provenance: None,
     };
-    let zone = catalog.create_zone("zonea").expect("a zone");
+    let zone = catalog
+        .create_zone("zonea", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let zone_id = Selector::Id(zone.id.clone());
 
     // A ledger read at revision 1, deleted, and another created under its name.
@@ -648,12 +683,16 @@ fn a_revision_read_from_a_deleted_record_never_matches_its_successor() {
     assert!(onto.revision > successor.revision);
 
     // The same for zones.
-    let other = catalog.create_zone("zoneb").expect("a zone");
+    let other = catalog
+        .create_zone("zoneb", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     assert_eq!(other.revision, 1);
     catalog
         .delete_zone_with(&Selector::Id(other.id.clone()), &stale(1))
         .expect("deleted");
-    let again = catalog.create_zone("zoneb").expect("recreated");
+    let again = catalog
+        .create_zone("zoneb", permguard_core::identifier::Tenant::Application)
+        .expect("recreated");
     assert!(again.revision > 1, "{again:?}");
     let refused = catalog
         .rename_zone_with(&Selector::Name("zoneb".to_owned()), "zonec", &stale(1))
@@ -700,7 +739,9 @@ fn a_revision_read_through_a_recreated_zone_never_matches_its_successor() {
     };
 
     // A zone deleted with its ledger, and both recreated under the same names.
-    let zone = catalog.create_zone("acme").expect("a zone");
+    let zone = catalog
+        .create_zone("acme", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let zone_id = Selector::Id(zone.id.clone());
     let first = catalog
         .create_ledger(&zone_id, "payments")
@@ -716,7 +757,9 @@ fn a_revision_read_through_a_recreated_zone_never_matches_its_successor() {
         .delete_zone_with(&zone_id, &stale(zone.revision))
         .expect("the zone deleted");
     let catalog = FileCatalog::new(&root);
-    let zone = catalog.create_zone("acme").expect("the zone recreated");
+    let zone = catalog
+        .create_zone("acme", permguard_core::identifier::Tenant::Application)
+        .expect("the zone recreated");
     let second = catalog
         .create_ledger(&Selector::Id(zone.id.clone()), "payments")
         .expect("the ledger recreated");
@@ -734,7 +777,9 @@ fn a_revision_read_through_a_recreated_zone_never_matches_its_successor() {
             &stale(zone.revision),
         )
         .expect("the zone renamed away");
-    let taken = catalog.create_zone("acme").expect("the name reused");
+    let taken = catalog
+        .create_zone("acme", permguard_core::identifier::Tenant::Application)
+        .expect("the name reused");
     let successor = catalog
         .create_ledger(&Selector::Id(taken.id.clone()), "billing")
         .expect("a ledger under the old path");

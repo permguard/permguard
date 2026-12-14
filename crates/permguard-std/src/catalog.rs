@@ -533,7 +533,12 @@ impl Catalog for FileCatalog {
         "directory"
     }
 
-    fn create_zone_with(&self, name: &str, write: &Write<'_>) -> Result<Zone> {
+    fn create_zone_with(
+        &self,
+        name: &str,
+        tenant: permguard_core::identifier::Tenant,
+        write: &Write<'_>,
+    ) -> Result<Zone> {
         validate_name(name)?;
 
         let _guard = self
@@ -559,6 +564,7 @@ impl Catalog for FileCatalog {
         let zone = Zone {
             id,
             name: name.to_owned(),
+            tenant,
             created_at: at,
             updated_at: at,
             revision,

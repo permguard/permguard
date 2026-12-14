@@ -553,6 +553,7 @@ fn facade(fixture: &Fixture) -> crate::events::facade::EventFacade {
         host: Some(fixture.consumer.clone()),
         cursor_key: fixture.keys.clone(),
         catalog: None,
+        fences: None,
         disclosure: permguard_core::Disclosure::Full,
         metrics: permguard_core::Metrics::none(),
         base_url: String::new(),

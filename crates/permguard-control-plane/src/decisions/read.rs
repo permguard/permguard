@@ -1274,7 +1274,9 @@ mod host_reads {
                     .expect("appended");
             }
             let catalog = FileCatalog::new(root.join("catalog"));
-            let zone = catalog.create_zone("acme").expect("a zone");
+            let zone = catalog
+                .create_zone("acme", permguard_core::identifier::Tenant::Application)
+                .expect("a zone");
             let ledger = catalog
                 .create_ledger(&Selector::Id(zone.id.clone()), "governance")
                 .expect("a ledger");

@@ -179,6 +179,11 @@ impl PlaneTask for MirrorService {
                 deadline: config.mirrors_timeout(),
                 parallelism: config.mirrors_parallelism(),
                 stale_after: config.mirrors_stale_after(),
+                expire_after: config.mirrors_expire_after(),
+                data_plane: context
+                    .identifier()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
                 reap_grace: config.mirrors_reap_grace(),
                 holds: crate::handles::holds(context),
                 // One pool for the life of the plane, not one per round: work

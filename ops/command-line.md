@@ -43,28 +43,36 @@ The **State** cell is one of:
 
 ## Catalog
 
-| Command              | Grant           | State   | Why                                                                                                  |
-| -------------------- | --------------- | ------- | ---------------------------------------------------------------------------------------------------- |
-| `zones create`       | `zones.write`   | present |                                                                                                      |
-| `zones list`         | `catalog.read`  | present |                                                                                                      |
-| `zones get`          | `catalog.read`  | present |                                                                                                      |
-| `zones update`       | `zones.write`   | present |                                                                                                      |
-| `zones delete`       | `zones.write`   | present |                                                                                                      |
-| `ledgers create`     | `catalog.write` | present |                                                                                                      |
-| `ledgers list`       | `catalog.read`  | present |                                                                                                      |
-| `ledgers get`        | `catalog.read`  | present |                                                                                                      |
-| `ledgers update`     | `catalog.write` | present |                                                                                                      |
-| `ledgers delete`     | `catalog.write` | present |                                                                                                      |
-| `ledgers archive`    | `catalog.write` | present |                                                                                                      |
-| `ledgers restore`    | `catalog.write` | present |                                                                                                      |
-| `holds add`          | `catalog.hold`  | blocked | the catalog serves no holds route and `catalog.hold` is no operation yet; `host holds` works offline |
-| `holds list`         | `catalog.hold`  | blocked | the catalog serves no holds route and `catalog.hold` is no operation yet; `host holds` works offline |
-| `holds release`      | `catalog.hold`  | blocked | the catalog serves no holds route and `catalog.hold` is no operation yet; `host holds` works offline |
-| `tombstones list`    | `catalog.read`  | blocked | the catalog serves no tombstones route yet                                                           |
-| `host holds add`     | offline         | present |                                                                                                      |
-| `host holds list`    | offline         | present |                                                                                                      |
-| `host holds release` | offline         | present |                                                                                                      |
-| `host holds verify`  | offline         | present |                                                                                                      |
+`zones` and `ledgers` take `--tenant`, the tenant of the zones they name: `application` when left out, or a UUID; a zone is never created under `administration`.
+`tenants fence <tenant> --state open|suspended|deleting` fences a tenant on the Control Plane, `status` lists its participant replicas and what each acknowledged, and `exclude` takes a replica out of a deletion on its own barrier.
+Under `operations.dual_control` a `stopped` barrier takes a second principal: `exclude` without `--plan` plans it and is refused `plan_approvals_missing` naming the plan, another principal holding `tenants.fence` runs `tenants fence approve <tenant> <plan>`, and the planner runs `exclude` again with `--plan`.
+
+| Command                 | Grant           | State   | Why                                                                                                  |
+| ----------------------- | --------------- | ------- | ---------------------------------------------------------------------------------------------------- |
+| `zones create`          | `zones.write`   | present |                                                                                                      |
+| `zones list`            | `catalog.read`  | present |                                                                                                      |
+| `zones get`             | `catalog.read`  | present |                                                                                                      |
+| `zones update`          | `zones.write`   | present |                                                                                                      |
+| `zones delete`          | `zones.write`   | present |                                                                                                      |
+| `ledgers create`        | `catalog.write` | present |                                                                                                      |
+| `ledgers list`          | `catalog.read`  | present |                                                                                                      |
+| `ledgers get`           | `catalog.read`  | present |                                                                                                      |
+| `ledgers update`        | `catalog.write` | present |                                                                                                      |
+| `ledgers delete`        | `catalog.write` | present |                                                                                                      |
+| `ledgers archive`       | `catalog.write` | present |                                                                                                      |
+| `ledgers restore`       | `catalog.write` | present |                                                                                                      |
+| `tenants fence`         | `tenants.fence` | present |                                                                                                      |
+| `tenants fence status`  | `tenants.fence` | present |                                                                                                      |
+| `tenants fence exclude` | `tenants.fence` | present |                                                                                                      |
+| `tenants fence approve` | `tenants.fence` | present |                                                                                                      |
+| `holds add`             | `catalog.hold`  | blocked | the catalog serves no holds route and `catalog.hold` is no operation yet; `host holds` works offline |
+| `holds list`            | `catalog.hold`  | blocked | the catalog serves no holds route and `catalog.hold` is no operation yet; `host holds` works offline |
+| `holds release`         | `catalog.hold`  | blocked | the catalog serves no holds route and `catalog.hold` is no operation yet; `host holds` works offline |
+| `tombstones list`       | `catalog.read`  | blocked | the catalog serves no tombstones route yet                                                           |
+| `host holds add`        | offline         | present |                                                                                                      |
+| `host holds list`       | offline         | present |                                                                                                      |
+| `host holds release`    | offline         | present |                                                                                                      |
+| `host holds verify`     | offline         | present |                                                                                                      |
 
 ## Evidence
 
@@ -219,17 +227,17 @@ A secret key is written once to a new file only its owner reads, and never print
 
 ## Configuration and discovery
 
-| Command                 | Grant         | State   | Why |
-| ----------------------- | ------------- | ------- | --- |
-| `inspect`               | transport     | present |     |
-| `discover`              | transport     | present |     |
-| `host config show`      | `config.read` | present |     |
-| `config show`           | local         | present |     |
-| `config get`            | local         | present |     |
-| `config set`            | local         | present |     |
-| `config reset`          | local         | present |     |
-| `version`               | local         | present |     |
-| `completion`            | local         | present |     |
+| Command            | Grant         | State   | Why |
+| ------------------ | ------------- | ------- | --- |
+| `inspect`          | transport     | present |     |
+| `discover`         | transport     | present |     |
+| `host config show` | `config.read` | present |     |
+| `config show`      | local         | present |     |
+| `config get`       | local         | present |     |
+| `config set`       | local         | present |     |
+| `config reset`     | local         | present |     |
+| `version`          | local         | present |     |
+| `completion`       | local         | present |     |
 
 ## Lifecycle
 

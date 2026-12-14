@@ -319,6 +319,7 @@ fn provision_with(
     .expect("the checkpoint is written");
 
     let identity = Identity {
+        tenant: permguard_core::identifier::Tenant::Application,
         task: Some(MIRROR_TASK.to_owned()),
         authority: Some(MIRROR_AUTHORITY.to_owned()),
         zone_id: ZONE_ID.to_owned(),
@@ -328,6 +329,7 @@ fn provision_with(
         server: "http://127.0.0.1:6443".to_owned(),
     };
     permguard_data_plane::authz::store::record(&path, &identity).expect("the identity is recorded");
+    confirm_fences(&path, MIRROR_AUTHORITY);
 
     Mirror { path, identity }
 }
@@ -1781,6 +1783,7 @@ mod shipped_example {
         .expect("the checkpoint is written");
 
         let identity = Identity {
+            tenant: permguard_core::identifier::Tenant::Application,
             task: Some(MIRROR_TASK.to_owned()),
             authority: Some(MIRROR_AUTHORITY.to_owned()),
             zone_id: ZONE_ID.to_owned(),
@@ -1790,6 +1793,7 @@ mod shipped_example {
             server: "http://127.0.0.1:6443".to_owned(),
         };
         permguard_data_plane::authz::store::record(&path, &identity).expect("recorded");
+        confirm_fences(&path, MIRROR_AUTHORITY);
 
         Mirror { path, identity }
     }
@@ -2909,6 +2913,7 @@ mod adversarial_ids {
                 .join(ZONE_ID)
                 .join(LEDGER_ID),
             &Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 task: Some(MIRROR_TASK.to_owned()),
                 authority: Some(MIRROR_AUTHORITY.to_owned()),
                 zone_id: ZONE_ID.to_owned(),
@@ -5410,6 +5415,7 @@ mod tenant_isolation {
         permguard_data_plane::authz::store::record(
             &other,
             &Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 task: Some(MIRROR_TASK.to_owned()),
                 authority: Some(MIRROR_AUTHORITY.to_owned()),
                 zone_id: ZONE_ID.to_owned(),
@@ -5420,6 +5426,7 @@ mod tenant_isolation {
             },
         )
         .expect("recorded");
+        confirm_fences(&other, MIRROR_AUTHORITY);
         let router = surface(&plane);
         for (at, action, kind, user) in &TRACE[..2] {
             let (status, body) = post(
@@ -5838,4 +5845,23 @@ async fn an_origin_the_checkpoint_leaves_out_leaves_the_running_planes_decisions
 
 fn hex_of(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
+/// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
+fn confirm_fences(path: &std::path::Path, authority: &str) {
+    let root = path
+        .ancestors()
+        .nth(3)
+        .expect("a mirror lives at <root>/<authority>/<zone>/<ledger>");
+    permguard_mirror::fences::write(
+        root,
+        authority,
+        &permguard_mirror::fences::Held {
+            boot: permguard_mirror::fences::boot().to_owned(),
+            confirmed_at: permguard_core::time::unix_now(),
+            fences: Vec::new(),
+        },
+    )
+    .expect("the fences are kept");
 }

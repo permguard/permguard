@@ -138,7 +138,9 @@ fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
     let catalog = Arc::new(permguard_std::catalog::FileCatalog::new(
         config.zones_directory(),
     ));
-    catalog.create_zone("billing").expect("billing");
+    catalog
+        .create_zone("billing", permguard_core::identifier::Tenant::Application)
+        .expect("billing");
     let keys = Arc::new(permguard_std::keys::DirectoryKeyManager::new(
         dir.join("keys/control"),
         permguard_std::keys::KeyPolicy {
@@ -387,6 +389,7 @@ fn sec_017_a_dpop_bound_token_is_served_with_its_proof_once_on_both_protocols() 
         let mut request = tonic::Request::new(permguard_client::v1::ListZonesRequest {
             page: None,
             size: None,
+            tenant: String::new(),
         });
         request.metadata_mut().insert(
             "authorization",

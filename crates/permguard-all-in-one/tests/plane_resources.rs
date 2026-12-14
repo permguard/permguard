@@ -258,6 +258,7 @@ fn catalog(endpoint: &str, dir: &Path, stem: &str, token: &str) -> Box<dyn Catal
         endpoint,
         &sending(&presenting(dir, stem), token),
         Box::new(Silent),
+        None,
     )
     .expect("the catalog's client")
 }
@@ -428,14 +429,15 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
             .expect_err("another tenant's element");
         assert_eq!(code(&refused), "forbidden", "{scheme}: {refused}");
 
-        // At the Data Plane, the ledger named by its ids is authorized before any mirror is read:
-        // the developer is answered that it is not mirrored here, the narrowed token is refused.
+        // At the Data Plane, the call's resource is the ledger under the tenant its mirror names
+        // (D-WP39-1): ids no mirror answers to are refused as another tenant's ledger is, to a
+        // caller whose token does not cover the whole Plane; the narrowed token is refused too.
         let deciding = token(&authority, dir, "developer", &developer, DATA_PLANE, None);
         let unmirrored = decide(&data, dir, "developer", &deciding, &zone.id, &main.id)
             .expect_err("no mirror of a ledger just created");
         assert!(
-            unmirrored.starts_with("ledger_not_served"),
-            "{scheme}: authorized, then the decision path's own answer: {unmirrored}"
+            unmirrored.starts_with("forbidden"),
+            "{scheme}: answered as any ledger out of scope: {unmirrored}"
         );
         let narrowed = token(
             &authority,

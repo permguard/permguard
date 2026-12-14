@@ -80,7 +80,9 @@ fn ledger_directory(root: &Path) -> PathBuf {
 
 fn build(root: &Path) {
     let catalog = FileCatalog::new(root);
-    catalog.create_zone("billing").expect("the zone is created");
+    catalog
+        .create_zone("billing", permguard_core::identifier::Tenant::Application)
+        .expect("the zone is created");
     catalog
         .create_ledger(&Selector::parse("billing"), "invoices")
         .expect("the ledger is created");

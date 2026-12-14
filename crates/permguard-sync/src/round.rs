@@ -171,6 +171,12 @@ pub struct Context {
     /// The deployment's staleness bound, when it set one: a mirror whose last
     /// verified synchronization is older than this is alarmed on, per round.
     pub stale_after: Option<Duration>,
+    /// `dataPlane.mirrors.expire_after`, which every round reports to its coordinators
+    /// (`req1-iam-community.md`, Tenants): what an `expired` exclusion is checked against.
+    pub expire_after: Option<Duration>,
+    /// The Data Plane's identifier, which every round reports; empty when no attestation names
+    /// it.
+    pub data_plane: String,
     /// How long a task mirror its task no longer lists is kept before it is reaped (WP-7.2d).
     pub reap_grace: Duration,
     /// The Host's holds: a mirror whose ledger or zone a hold in force names is never reaped.
@@ -262,14 +268,33 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         let mirrored = mirrored_by_task(&context.root);
         for coordinator in by_coordinator(followed) {
             let key = coordinator.key();
-            match listed(tasks.as_ref(), &coordinator, &context.selections, &mirrored).await {
+            // The round's start, before its first request: what its mirrors' age counts from.
+            let round_started = std::time::SystemTime::now();
+            let report = super::fenced::report(&context, &coordinator.authority);
+            match listed(
+                tasks.as_ref(),
+                &coordinator,
+                &context.selections,
+                &mirrored,
+                &report,
+                round_started,
+            )
+            .await
+            {
                 Ok(Listed {
                     found,
                     complete,
                     whole,
                     sessions: opened,
                     deleted: gone,
+                    fences,
                 }) => {
+                    super::fenced::confirmed(
+                        &context.root,
+                        &coordinator.authority,
+                        fences,
+                        round_started,
+                    );
                     deleted.extend(gone);
                     listed_whole.extend(whole);
                     sessions.extend(opened);
@@ -540,6 +565,8 @@ enum Attempt {
 #[derive(Debug, Clone)]
 pub struct Served {
     pub mirror: Mirror,
+    /// When the round that listed it started: what its freshness counts from.
+    pub round_started: std::time::SystemTime,
     pub server: String,
     pub identity: Identity,
     /// How its reads travel: the session of the task that listed it.
@@ -622,8 +649,12 @@ async fn listed(
     coordinator: &Coordinator,
     selections: &super::source::TaskSelections,
     mirrored: &std::collections::BTreeMap<String, Vec<permguard_notp::LedgerIds>>,
+    report: &permguard_notp::Round,
+    round_started: std::time::SystemTime,
 ) -> Result<Listed, super::task::Unlisted> {
     let mut found = Vec::new();
+    // Every task's first listing answered the fences, or the round confirms none.
+    let mut fences = Some(Vec::new());
     let mut deleted = Vec::new();
     let mut complete = true;
     let mut whole = Vec::new();
@@ -656,8 +687,12 @@ async fn listed(
         sessions.push((task.clone(), Arc::clone(&session)));
         let label = task_label(task);
         let held = mirrored.get(&label).map_or(&[][..], Vec::as_slice);
-        let listing = super::task::list(&session, task, held).await?;
+        let listing = super::task::list(&session, task, held, report).await?;
         complete &= listing.complete;
+        fences = fences.zip(listing.fences).map(|(mut held, answered)| {
+            held.extend(answered);
+            held
+        });
         deleted.extend(
             listing
                 .deleted
@@ -682,6 +717,7 @@ async fn listed(
                 continue;
             }
             found.push(Served {
+                round_started,
                 mirror: Mirror {
                     authority: Some(coordinator.authority.clone()),
                     zone_id: ledger.zone_id.clone(),
@@ -696,6 +732,7 @@ async fn listed(
                     server: coordinator.key(),
                     authority: Some(coordinator.authority.clone()),
                     task: Some(label.clone()),
+                    tenant: ledger.tenant,
                 },
                 via: Via {
                     session: Arc::clone(&session),
@@ -713,6 +750,7 @@ async fn listed(
         whole,
         sessions,
         deleted,
+        fences,
     })
 }
 
@@ -725,6 +763,8 @@ struct Listed {
     sessions: Vec<(permguard_host::composition::MirrorTask, super::task::Shared)>,
     /// The mirrored ledgers the coordinator said it deleted (BUG-0192).
     deleted: Vec<Mirror>,
+    /// The fences its tasks' listings carried; `None` when a listing carried none.
+    fences: Option<Vec<permguard_notp::MirroredFence>>,
 }
 
 /// The ledgers each task mirrors on this Host, by the task's label, from the mirrors' identity
@@ -970,7 +1010,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             context
                 .metrics
                 .add(&measure::FETCHED_OBJECTS, &[], fetched as f64);
-            permguard_mirror::held::touch_synced(&mirror_path);
+            permguard_mirror::held::touch_synced(&mirror_path, served.round_started);
             context.metrics.set_aggregated(
                 &measure::MIRROR_AGE,
                 permguard_core::Aggregate::Max,
@@ -1010,7 +1050,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             // A verified "nothing yet" is still a confirmation: the server
             // answered, and the emptiness is its answer. The marker beside no ref is what makes
             // the ledger `ledger_empty` rather than `ledger_not_mirrored` (BUG-0435).
-            permguard_mirror::held::touch_synced(&mirror_path);
+            permguard_mirror::held::touch_synced(&mirror_path, served.round_started);
             context.metrics.set_aggregated(
                 &measure::MIRROR_AGE,
                 permguard_core::Aggregate::Max,

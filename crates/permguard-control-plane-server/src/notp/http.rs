@@ -311,7 +311,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
 
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("delivery").expect("a zone");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let ledger = catalog
             .create_ledger(
                 &permguard_core::catalog::Selector::Id(zone.id.clone()),
@@ -335,6 +337,7 @@ mod tests {
 
         let facade = NotpFacade::new(
             catalog,
+            permguard_control_plane::fences::Fences::open_for_tests(),
             Arc::new(permguard_control_plane::store::FileLedgers::new(
                 root.join("zones"),
             )),
@@ -492,14 +495,19 @@ mod tests {
         let (facade, _, _) = testing_facade_with(None, None);
         let catalog = &facade.catalog;
         let crowded = catalog
-            .create_zone(&format!("z{}", "0".repeat(62)))
+            .create_zone(
+                &format!("z{}", "0".repeat(62)),
+                permguard_core::identifier::Tenant::Application,
+            )
             .expect("a zone");
         for at in 0..300 {
             catalog
                 .create_ledger(&Selector::Id(crowded.id.clone()), &format!("l{at:062}"))
                 .expect("a ledger");
         }
-        let later = catalog.create_zone("bbb").expect("a later zone");
+        let later = catalog
+            .create_zone("bbb", permguard_core::identifier::Tenant::Application)
+            .expect("a later zone");
         let later_ledger = catalog
             .create_ledger(&Selector::Id(later.id.clone()), "main")
             .expect("its ledger");
@@ -533,6 +541,7 @@ mod tests {
         let mut pages = 0;
         loop {
             let body = ListLedgersRequest {
+                round: None,
                 held: Vec::new(),
                 after: after.clone(),
             }
@@ -910,6 +919,7 @@ mod tests {
         assert_eq!(
             listed.ledgers,
             vec![permguard_notp::ListedLedger {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: zone_id.clone(),
                 zone_name: zone.clone(),
                 ledger_id: ledger_id.clone(),
@@ -960,9 +970,13 @@ mod tests {
                 operation: MirrorOperation::ListLedgers,
                 zone: String::new(),
                 ledger: String::new(),
-                body: permguard_notp::ListLedgersRequest { held, after: None }
-                    .encode()
-                    .expect("it encodes"),
+                body: permguard_notp::ListLedgersRequest {
+                    held,
+                    after: None,
+                    round: None,
+                }
+                .encode()
+                .expect("it encodes"),
             }
             .encode()
             .expect("it encodes")

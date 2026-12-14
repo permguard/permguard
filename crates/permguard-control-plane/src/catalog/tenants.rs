@@ -1,0 +1,322 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Zones by tenant on the catalog's gate (SEC-022, SEC-038, SEC-048, ARCH-005): a zone belongs to
+//! the tenant it is created under, a call names its tenant, and the tenant's fence is read on the
+//! call's resource.
+
+#![allow(clippy::expect_used)]
+
+use std::sync::Arc;
+
+use permguard_core::authz::{
+    Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector as Granted,
+    TenantClaim, TokenGrant, operations,
+};
+use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::codes;
+use permguard_core::fence::FenceState;
+use permguard_core::idempotency::Idempotency;
+use permguard_core::identifier::{Tenant, TenantType};
+use permguard_host::composition::Authorization;
+use permguard_std::catalog::FileCatalog;
+
+use super::{CatalogFacade, ZoneRef, zone_resource, zones};
+use crate::refusal::Refusal;
+
+fn other() -> Tenant {
+    Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant")
+}
+
+/// A principal of `tenant`, of type `kind`, holding `operations` on `selector`.
+fn holding(tenant: Tenant, kind: TenantType, ops: &[&str], selector: &str) -> Actor {
+    Actor::Authenticated(ActorContext::of_token(
+        Principal::of_subject(
+            "https://authority.test",
+            &format!(
+                "permguard://localhost/global/local/authority-plane/tenants/{tenant}/identity/x"
+            ),
+        )
+        .expect("a principal"),
+        TokenGrant {
+            tenant: Some(TenantClaim {
+                id: tenant,
+                r#type: kind,
+            }),
+            expires_at: u64::MAX,
+            degraded: false,
+            audience: "permguard".to_owned(),
+            confirmation: Confirmation::Bearer,
+            details: vec![AuthorizationDetail {
+                actions: ops.iter().map(|op| (*op).to_owned()).collect(),
+                selector: Granted::parse(selector).expect("a selector"),
+            }],
+            jti: "j".to_owned(),
+            list_uri: "u".to_owned(),
+            list_iat: 1,
+            list_digest: [0; 32],
+            list_index: 0,
+        },
+    ))
+}
+
+fn administrator() -> Actor {
+    holding(
+        Tenant::Administration,
+        TenantType::Administration,
+        &[
+            operations::ZONES_WRITE,
+            operations::CATALOG_READ,
+            operations::CATALOG_WRITE,
+            operations::TENANTS_FENCE,
+        ],
+        "plane/control/*",
+    )
+}
+
+fn code(refusal: Refusal) -> (&'static str, u16) {
+    match refusal {
+        Refusal::Api(error) => (error.code(), error.http_status()),
+        Refusal::Denied(denial) => (denial.code(), denial.http_status()),
+    }
+}
+
+/// A facade over a fresh volume, its catalog changed through a mutation transaction of its own.
+fn facade(tag: &str) -> CatalogFacade {
+    let root = std::env::temp_dir().join(format!(
+        "permguard-catalog-tenants-{tag}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("created");
+    let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
+    let authorization = Arc::new(Authorization::closed());
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &root.join("fence-volume"),
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("a volume");
+    let engine = permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
+        .expect("a transaction");
+    CatalogFacade {
+        fences: crate::fences::Fences::testing(
+            root.join("fences"),
+            Arc::clone(&authorization),
+            Some(permguard_host::composition::MutationHandle::new(
+                Arc::new(engine),
+                crate::fences::DOMAIN,
+            )),
+        ),
+        mutations: super::recovered(
+            crate::handles::catalog_mutations_for_tests(&root.join("volume")),
+            &catalog,
+        ),
+        catalog,
+        recorder: None,
+        disclosure: permguard_core::Disclosure::Full,
+        audit_refusals: false,
+        metrics: permguard_core::metrics::Metrics::none(),
+        authorization,
+        host: None,
+        exports: None,
+        ledgers: None,
+    }
+}
+
+/// A zone is created under its tenant, `application` when none is named, never under
+/// `administration` (`tenant_forbidden`), and keeps it; a listing is by tenant.
+#[tokio::test]
+async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
+    let facade = facade("create");
+    let admin = administrator();
+    let refused = zones::create(
+        &facade,
+        &admin,
+        "platform",
+        Tenant::Administration,
+        &Idempotency::keyed("1"),
+    )
+    .await
+    .expect_err("administration holds no zone");
+    assert_eq!(code(refused), (codes::iam::TENANT_FORBIDDEN, 403));
+    let billing = zones::create(
+        &facade,
+        &admin,
+        "billing",
+        Tenant::Application,
+        &Idempotency::keyed("2"),
+    )
+    .await
+    .expect("created");
+    let payroll = zones::create(
+        &facade,
+        &admin,
+        "payroll",
+        other(),
+        &Idempotency::keyed("3"),
+    )
+    .await
+    .expect("created under a UUID tenant");
+    assert_eq!(
+        (billing.tenant, payroll.tenant),
+        (Tenant::Application, other())
+    );
+    let listed = |tenant| {
+        zones::list(&facade, &admin, tenant, super::ListWindow::default())
+            .expect("listed")
+            .into_iter()
+            .map(|zone| zone.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(None), vec!["billing", "payroll"]);
+    assert_eq!(listed(Some(other())), vec!["payroll"]);
+    // A principal of `application` sees its own tenant's zones only, whatever it names.
+    let lucia = holding(
+        Tenant::Application,
+        TenantType::Application,
+        &[operations::CATALOG_READ],
+        "plane/control/tenant/application/profile/native/*",
+    );
+    let seen: Vec<String> = zones::list(&facade, &lucia, None, super::ListWindow::default())
+        .expect("listed")
+        .into_iter()
+        .map(|zone| zone.name)
+        .collect();
+    assert_eq!(seen, vec!["billing"]);
+    // A creation under a tenant the caller does not reach is refused.
+    let refused = zones::create(
+        &facade,
+        &lucia,
+        "mine",
+        Tenant::Application,
+        &Idempotency::keyed("4"),
+    )
+    .await
+    .expect_err("zones.write is a platform operation");
+    assert_eq!(code(refused).1, 403);
+}
+
+/// SEC-022, SEC-048: a call names its tenant, and the zone's resource is built under it before
+/// the zone is read; a zone of another tenant answers as one that does not exist, by name and by
+/// id, so a grant on one tenant never reaches another's zone.
+#[tokio::test]
+async fn sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_exist() {
+    let facade = facade("calls");
+    let admin = administrator();
+    let payroll = zones::create(
+        &facade,
+        &admin,
+        "payroll",
+        other(),
+        &Idempotency::keyed("1"),
+    )
+    .await
+    .expect("created");
+    assert_eq!(
+        zone_resource(other(), &payroll.id).to_string(),
+        format!(
+            "plane/control/tenant/{}/profile/native/zone/{}",
+            other(),
+            payroll.id
+        )
+    );
+    // Named under its tenant: found, by name and by id.
+    for named in ["payroll", payroll.id.as_str()] {
+        let found = zones::get(&facade, &admin, ZoneRef::new(other(), named)).expect("found");
+        assert_eq!(found.id, payroll.id);
+    }
+    // Named under `application`, the default: not found, by name and by id.
+    for named in ["payroll", payroll.id.as_str()] {
+        let refused =
+            zones::get(&facade, &admin, ZoneRef::from(named)).expect_err("another tenant's zone");
+        assert_eq!(code(refused), (codes::common::NOT_FOUND, 404), "{named}");
+    }
+    // A principal of `application` with every native right of its tenant: forbidden either way.
+    let lucia = holding(
+        Tenant::Application,
+        TenantType::Application,
+        &[operations::CATALOG_READ],
+        "plane/control/tenant/application/profile/native/*",
+    );
+    for zone in [
+        ZoneRef::new(other(), &payroll.id),
+        ZoneRef::new(Tenant::Application, &payroll.id),
+    ] {
+        let refused = zones::get(&facade, &lucia, zone).expect_err("outside its tenant");
+        assert_eq!(
+            code(refused).1,
+            if zone.tenant == other() { 403 } else { 404 }
+        );
+    }
+}
+
+/// SEC-038, ARCH-005: a tenant fenced through the API is refused at the next call on its zones,
+/// with no restart: under `suspended` a change is `tenant_fenced` and an administrator's read is
+/// served; under `deleting` the deletion of a zone is served and a new zone refused.
+#[tokio::test]
+async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
+    let facade = facade("fenced");
+    let admin = administrator();
+    let tenant = other();
+    let zone = zones::create(&facade, &admin, "payroll", tenant, &Idempotency::keyed("1"))
+        .await
+        .expect("created");
+    facade
+        .fences
+        .set(
+            &admin,
+            tenant,
+            FenceState::Suspended,
+            None,
+            &Idempotency::keyed("f1"),
+        )
+        .expect("suspended");
+    let refused = zones::rename(
+        &facade,
+        &admin,
+        ZoneRef::new(tenant, &zone.id),
+        "payroll-eu",
+        zone.revision,
+        &Idempotency::keyed("2"),
+    )
+    .await
+    .expect_err("fenced");
+    assert_eq!(code(refused), (codes::iam::TENANT_FENCED, 403));
+    assert!(zones::get(&facade, &admin, ZoneRef::new(tenant, &zone.id)).is_ok());
+    let refused = zones::create(&facade, &admin, "more", tenant, &Idempotency::keyed("3"))
+        .await
+        .expect_err("fenced");
+    assert_eq!(code(refused).0, codes::iam::TENANT_FENCED);
+    // Another tenant is not fenced by this fence.
+    zones::create(
+        &facade,
+        &admin,
+        "billing",
+        Tenant::Application,
+        &Idempotency::keyed("4"),
+    )
+    .await
+    .expect("open");
+
+    facade
+        .fences
+        .set(
+            &admin,
+            tenant,
+            FenceState::Deleting,
+            None,
+            &Idempotency::keyed("f2"),
+        )
+        .expect("deleting");
+    let deleted = zones::delete(
+        &facade,
+        &admin,
+        ZoneRef::new(tenant, &zone.id),
+        zone.revision,
+        &Idempotency::keyed("5"),
+    )
+    .await
+    .expect("deleting serves the deletion");
+    assert!(facade.catalog.get_zone(&Selector::Id(deleted.id)).is_err());
+}

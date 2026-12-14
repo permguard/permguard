@@ -16,16 +16,19 @@ use std::process::ExitCode;
 
 use permguard_client::catalog;
 
-use crate::args::{Globals, LedgersAction, ZonesAction};
+use crate::args::{FenceAction, Globals, LedgersAction, TenantsAction, ZonesAction};
 use crate::failure::{EXIT_READY, Failure};
 use crate::session::{open_store, render, resolve_endpoint_url};
 use crate::trace::{self, Trace};
 use crate::workspace_out;
 
-/// The two command families that speak to the catalog, joined so they share one setup.
+/// The command families that speak to the catalog, joined so they share one setup: zones and
+/// ledgers under the tenant `--tenant` names, `application` when left out, and the tenants'
+/// fences.
 pub enum CatalogAction {
     Zones(ZonesAction),
     Ledgers(LedgersAction),
+    Tenants(TenantsAction),
 }
 
 /// Runs one catalog command against the control plane — over HTTP or gRPC,
@@ -35,6 +38,7 @@ pub enum CatalogAction {
 pub fn catalog_command(
     globals: &Globals,
     action: CatalogAction,
+    tenant: Option<&str>,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let store = open_store(globals, trace)?;
@@ -51,8 +55,13 @@ pub fn catalog_command(
     if url.starts_with("https://") && tls.skip_verify {
         trace::warn("TLS certificate verification is disabled: the endpoint is not authenticated");
     }
-    let backend = catalog::client(&url, &tls, crate::narrator::for_run(globals.verbose))
-        .map_err(Failure::usage)?;
+    let backend = catalog::client(
+        &url,
+        &tls,
+        crate::narrator::for_run(globals.verbose),
+        tenant,
+    )
+    .map_err(Failure::usage)?;
     // The one conversion every command that talks to a plane uses, so a refusal the operator can
     // fix, a plane that is not answering and a failure inside one exit as three different
     // statuses here exactly as they do from `check`. The message stays clean: the code is its own
@@ -328,6 +337,78 @@ pub fn catalog_command(
                     &workspace_out::LedgerReport {
                         action: "deleted",
                         ledger: ledger.into(),
+                    },
+                    globals.output,
+                    trace,
+                )?;
+            }
+        },
+        CatalogAction::Tenants(TenantsAction::Fence {
+            tenant,
+            state,
+            expected_revision,
+            action,
+        }) => match action {
+            Some(FenceAction::Status { tenant }) => {
+                let fence = backend.get_fence(&tenant).map_err(failed)?;
+                render(
+                    &workspace_out::FenceReport {
+                        answer: None,
+                        fence,
+                    },
+                    globals.output,
+                    trace,
+                )?;
+            }
+            Some(FenceAction::Exclude {
+                tenant,
+                data_plane,
+                host,
+                barrier,
+                plan,
+            }) => {
+                let exclusion = catalog::Exclusion {
+                    data_plane,
+                    host_id: host,
+                    barrier,
+                    plan,
+                };
+                let answered = backend.exclude(&tenant, &exclusion).map_err(failed)?;
+                render(
+                    &workspace_out::FenceReport {
+                        answer: Some(answered.answer),
+                        fence: answered.fence,
+                    },
+                    globals.output,
+                    trace,
+                )?;
+            }
+            Some(FenceAction::Approve { tenant, plan }) => {
+                let answered = backend.approve_fence_plan(&tenant, &plan).map_err(failed)?;
+                render(
+                    &workspace_out::FenceReport {
+                        answer: Some(answered.answer),
+                        fence: answered.fence,
+                    },
+                    globals.output,
+                    trace,
+                )?;
+            }
+            None => {
+                let (Some(tenant), Some(state)) = (tenant, state) else {
+                    return Err(Failure::usage(
+                        "`tenants fence` names the tenant and its `--state`: `permguard tenants \
+                         fence <tenant> --state open|suspended|deleting`, or `status` or \
+                         `exclude`",
+                    ));
+                };
+                let answered = backend
+                    .set_fence(&tenant, &state, expected_revision)
+                    .map_err(failed)?;
+                render(
+                    &workspace_out::FenceReport {
+                        answer: Some(answered.answer),
+                        fence: answered.fence,
                     },
                     globals.output,
                     trace,

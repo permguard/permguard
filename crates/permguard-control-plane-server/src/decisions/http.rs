@@ -1277,6 +1277,7 @@ mod strict {
         ));
         let _ = std::fs::remove_dir_all(&root);
         DecisionFacade {
+            fences: None,
             members: None,
             store: Some(Arc::new(DecisionStore::open(root).expect("it opens"))),
             ceiling: None,
@@ -1368,7 +1369,9 @@ mod strict {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = permguard_std::catalog::FileCatalog::new(root.join("catalog"));
-        let zone = catalog.create_zone("acme").expect("a zone");
+        let zone = catalog
+            .create_zone("acme", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let main = catalog
             .create_ledger(&Selector::Id(zone.id.clone()), "main")
             .expect("a ledger");
@@ -1379,6 +1382,7 @@ mod strict {
         let on = |selector: &str| {
             as_actor(
                 DecisionFacade {
+                    fences: None,
                     authorization: granted(selector),
                     catalog: Some(Arc::clone(&catalog)),
                     ..facade("gate-unknown")
@@ -1458,6 +1462,7 @@ mod strict {
 
         let registry = Arc::new(permguard_std::metrics::Registry::new());
         let held = DecisionFacade {
+            fences: None,
             authorization: granted("plane/data/*"),
             catalog: Some(Arc::new(crate::testing::Untouchable)),
             metrics: permguard_core::Metrics::new(

@@ -47,6 +47,9 @@ pub struct Composition {
     /// The stores below the zones directory, composed once: everything that reads and writes a
     /// ledger does it through the same store.
     stores: ComposedStores,
+    /// The tenants' fences, composed once: the catalog, NOTP and `policy.mirror` read and change
+    /// them through the same one.
+    fences: Composed<std::sync::Arc<crate::fences::Fences>>,
     /// Whether the `events.import` handler was offered to the Host, once (WP-6.2c1).
     import: std::sync::OnceLock<()>,
 }
@@ -56,6 +59,8 @@ pub struct Composition {
 pub struct ZoneStores {
     pub ledgers: std::sync::Arc<dyn crate::store::Ledgers>,
     pub archives: std::sync::Arc<dyn crate::catalog::archives::ArchiveStore>,
+    /// The tenants' fences (`req1-iam-community.md`, Tenants), beside the zones they fence.
+    pub fences: std::sync::Arc<dyn crate::fences::FenceStore>,
 }
 
 /// The zone stores this plane composed, once per zones directory, for every surface and every
@@ -66,6 +71,13 @@ pub struct ZoneStores {
 pub struct ComposedStores(
     std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ZoneStores>>>,
 );
+
+/// Where a volume keeps the fences: `fences` beside the zones directory, `data/fences`.
+pub fn fences_directory(zones: &std::path::Path) -> std::path::PathBuf {
+    zones
+        .parent()
+        .map_or_else(|| zones.join("fences"), |data| data.join("fences"))
+}
 
 impl ComposedStores {
     /// The stores of the zones directory the configuration names; on a backend that is not a
@@ -83,8 +95,11 @@ impl ComposedStores {
             .or_insert_with(|| ZoneStores {
                 ledgers: std::sync::Arc::new(crate::store::FileLedgers::new(directory.clone())),
                 archives: std::sync::Arc::new(crate::catalog::archives::FileArchives::new(
-                    directory,
+                    directory.clone(),
                 )),
+                fences: std::sync::Arc::new(crate::fences::FileFences::new(fences_directory(
+                    &directory,
+                ))),
             })
             .clone()
     }
@@ -147,15 +162,33 @@ impl Composition {
         let directory = config.event_store_directory();
 
         composed(&self.events, directory.clone(), || {
-            build_event_facade(context, &directory, &self.event_store, &self.event_trust)
+            build_event_facade(
+                context,
+                &directory,
+                &self.event_store,
+                &self.event_trust,
+                self.fences(context),
+            )
         })
     }
 
     /// The NOTP facade, composed once; its first composition serves the `policy.mirror` task.
+    /// The tenants' fences under `context`, composed once per zones directory.
+    pub fn fences(&self, context: &PlaneContext<'_>) -> std::sync::Arc<crate::fences::Fences> {
+        let directory = context.config().zones_directory();
+        let store = self.stores.under(context).fences;
+        let build = || std::sync::Arc::new(fences_of(context, std::sync::Arc::clone(&store)));
+        composed(&self.fences, directory, || Some(build())).unwrap_or_else(build)
+    }
+
     pub fn notp_facade(&self, context: &PlaneContext<'_>) -> Option<crate::notp::NotpFacade> {
         let directory = context.config().zones_directory();
         composed(&self.notp, directory, || {
-            let facade = notp_facade(context, self.stores.under(context).ledgers)?;
+            let facade = notp_facade(
+                context,
+                self.fences(context),
+                self.stores.under(context).ledgers,
+            )?;
             if let Some(registration) = crate::handles::registration(context) {
                 let mirror = std::sync::Arc::new(crate::notp::mirror::Mirror {
                     facade: std::sync::Arc::new(facade.clone()),
@@ -189,7 +222,12 @@ impl Composition {
         let directory = config.working_dir().join(config.decision_store_directory());
 
         composed(&self.decisions, directory.clone(), || {
-            build_decision_facade(context, &directory, &self.decision_state)
+            build_decision_facade(
+                context,
+                &directory,
+                &self.decision_state,
+                self.fences(context),
+            )
         })
     }
 
@@ -418,6 +456,7 @@ fn build_event_facade(
     directory: &std::path::Path,
     shared: &std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::events::EventStore>>>>,
     facades: &std::sync::Arc<std::sync::Mutex<Option<crate::events::facade::EventFacade>>>,
+    fences: std::sync::Arc<crate::fences::Fences>,
 ) -> Option<crate::events::facade::EventFacade> {
     let config = context.config();
     let evidence = shared_evidence(context);
@@ -468,6 +507,7 @@ fn build_event_facade(
     }
     let facade = crate::events::facade::EventFacade {
         catalog: context.catalog().map(std::sync::Arc::clone),
+        fences: Some(fences),
         store,
         host,
         cursor_key,
@@ -500,6 +540,7 @@ fn build_decision_facade(
     context: &PlaneContext<'_>,
     directory: &std::path::Path,
     shared: &std::sync::Arc<std::sync::Mutex<Option<crate::decisions::facade::DecisionFacade>>>,
+    fences: std::sync::Arc<crate::fences::Fences>,
 ) -> Option<crate::decisions::facade::DecisionFacade> {
     let config = context.config();
     let evidence = shared_evidence(context);
@@ -560,6 +601,7 @@ fn build_decision_facade(
         metrics: context.metrics().clone(),
         host,
         catalog: context.catalog().map(std::sync::Arc::clone),
+        fences: Some(fences),
         base_url: permguard_core::planes::discovery::plane_http_base(
             config,
             permguard_core::planes::discovery::PlaneId::CONTROL,
@@ -601,8 +643,31 @@ fn exports_of(
     )))
 }
 
+/// The tenants' fences over `store`: their settings, the Host's handles, and their mutation
+/// transaction once the changes a crash left open are resolved.
+fn fences_of(
+    context: &PlaneContext<'_>,
+    store: std::sync::Arc<dyn crate::fences::FenceStore>,
+) -> crate::fences::Fences {
+    let config = context.config();
+    crate::fences::Fences {
+        mutations: crate::handles::fence_mutations(context)
+            .and_then(|mutations| crate::fences::recovered(mutations, &store)),
+        store,
+        ack_timeout: config.tenants_fence_ack_timeout(),
+        max_clock_skew: config.time_max_clock_skew(),
+        dual_control: config
+            .assurance()
+            .requires(permguard_core::assurance::Control::OperationsDualControl),
+        metrics: context.metrics().clone(),
+        recorder: crate::handles::audit(context),
+        authorization: crate::handles::authorization(context),
+    }
+}
+
 fn notp_facade(
     context: &PlaneContext<'_>,
+    fences: std::sync::Arc<crate::fences::Fences>,
     ledgers: std::sync::Arc<dyn crate::store::Ledgers>,
 ) -> Option<crate::notp::NotpFacade> {
     let catalog = context.catalog()?;
@@ -652,6 +717,7 @@ fn notp_facade(
     Some(
         crate::notp::NotpFacade::new(
             std::sync::Arc::clone(catalog),
+            fences,
             ledgers,
             keys,
             authority,
@@ -714,6 +780,7 @@ pub fn catalog_facade(
         mutations: catalog_mutations(context, catalog),
         ledgers: Some(std::sync::Arc::clone(&stores.ledgers)),
         exports: exports_of(context, stores),
+        fences: composition.fences(context),
     })
 }
 

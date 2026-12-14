@@ -136,6 +136,7 @@ pub fn provision(url: &str, zone: &str, ledgers: &[&str]) {
         url,
         &permguard_client::TlsOptions::default(),
         Box::new(permguard_client::narrate::Silent),
+        None,
     )
     .expect("the catalog client connects");
     let created = catalog.create_zone(zone).expect("the zone is created");

@@ -1479,6 +1479,26 @@
       "limit": "the caller's `max_encoded`, checked before base64url decoding, and `max_entries`, enforced while the ZLIB stream decompresses: a member reads a list token of at most 1 MiB and `2^20` entries (`2-security/9` Delivery)",
       "enforced_at_decoder": true,
       "fuzz": "status_list_decode"
+    },
+    {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/fence.rs",
+      "item": "FenceState::parse",
+      "entry": "permguard_core::fence::FenceState::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: a body member or a field of the API, matched against the three states",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/fence.rs",
+      "item": "Barrier::parse",
+      "entry": "permguard_core::fence::Barrier::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: a body member or a field of the API, matched against the two barriers",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
     }
   ],
   "trusted": [

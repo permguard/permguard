@@ -511,7 +511,10 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
                     .flatten()
                     .map(|entry| entry.file_name().to_string_lossy().into_owned())
                     .filter(|name| {
-                        !(name.len() == 32 && name.chars().all(|c| c.is_ascii_hexdigit()))
+                        // The fences each coordinator confirmed are kept beside the mirrors,
+                        // `permguard_mirror::fences::FENCES_DIRECTORY`.
+                        name != "fences"
+                            && !(name.len() == 32 && name.chars().all(|c| c.is_ascii_hexdigit()))
                     })
                     .collect()
             })
@@ -535,9 +538,11 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
     assert_eq!(
         std::fs::read_dir(&mirrors)
             .expect("the mirrors root")
+            .flatten()
+            .filter(|entry| entry.file_name() != "fences")
             .count(),
         1,
-        "one authority, this Host's own"
+        "one authority, this Host's own, beside the fences it confirmed"
     );
 
     // The legacy event history is not archived: its shipper is gone with the configured link

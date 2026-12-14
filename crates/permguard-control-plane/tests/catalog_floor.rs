@@ -64,6 +64,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
     )
     .expect("nothing is left open");
     let facade = CatalogFacade {
+        fences: open_fences(),
         catalog: Arc::clone(&catalog),
         recorder: None,
         disclosure: Disclosure::Full,
@@ -83,6 +84,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         &facade,
         &actor,
         "delivery",
+        permguard_core::identifier::Tenant::Application,
         &Idempotency::keyed("request-zone"),
     )
     .await
@@ -170,10 +172,31 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         &facade,
         &actor,
         "billing",
+        permguard_core::identifier::Tenant::Application,
         &Idempotency::keyed("request-zone-2"),
     )
     .await
     .expect("and the next change too");
     gate::uninstall(&zones_root);
     drop(volume);
+}
+
+/// Every tenant open, on fences of a fresh directory of their own: this test is about something
+/// else than fences.
+fn open_fences() -> std::sync::Arc<permguard_control_plane::fences::Fences> {
+    let directory = std::env::temp_dir().join(format!(
+        "permguard-fences-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::sync::Arc::new(permguard_control_plane::fences::Fences {
+        store: std::sync::Arc::new(permguard_control_plane::fences::FileFences::new(directory)),
+        ack_timeout: std::time::Duration::from_secs(300),
+        max_clock_skew: std::time::Duration::from_secs(30),
+        dual_control: false,
+        metrics: permguard_core::metrics::Metrics::none(),
+        recorder: None,
+        mutations: None,
+        authorization: std::sync::Arc::new(permguard_host::composition::Authorization::permissive()),
+    })
 }

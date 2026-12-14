@@ -56,6 +56,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("the catalog volume exists");
         CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: std::sync::Arc::new(
                 permguard_host::composition::Authorization::permissive(),
@@ -92,6 +93,7 @@ mod tests {
             url,
             &permguard_client::tls::TlsOptions::default(),
             Box::new(permguard_client::narrate::Silent),
+            None,
         )
         .expect("the endpoint parses")
     }
@@ -330,6 +332,7 @@ mod tests {
         pub(super) async fn create_zone(facade: &CatalogFacade, name: &str) -> tonic::Status {
             crate::served::Served(facade.clone())
                 .create_zone(anonymous_request(v1::CreateZoneRequest {
+                    tenant: String::new(),
                     name: name.to_owned(),
                     idempotency_key: fresh(),
                 }))
@@ -340,6 +343,7 @@ mod tests {
         pub(super) async fn get_zone(facade: &CatalogFacade, zone: &str) -> tonic::Status {
             crate::served::Served(facade.clone())
                 .get_zone(anonymous_request(v1::GetZoneRequest {
+                    tenant: String::new(),
                     zone: zone.to_owned(),
                 }))
                 .await
@@ -349,6 +353,7 @@ mod tests {
         pub(super) async fn delete_zone(facade: &CatalogFacade, zone: &str) -> tonic::Status {
             crate::served::Served(facade.clone())
                 .delete_zone(anonymous_request(v1::DeleteZoneRequest {
+                    tenant: String::new(),
                     zone: zone.to_owned(),
                     idempotency_key: fresh(),
                     expected_revision: 1,
@@ -364,6 +369,7 @@ mod tests {
         ) -> tonic::Status {
             crate::served::Served(facade.clone())
                 .create_ledger(anonymous_request(v1::CreateLedgerRequest {
+                    tenant: String::new(),
                     zone: zone.to_owned(),
                     name: name.to_owned(),
                     idempotency_key: fresh(),
@@ -499,6 +505,7 @@ mod tests {
         };
         let grpc = |name: &str, key: &str| {
             let request = anonymous_request(v1::CreateZoneRequest {
+                tenant: String::new(),
                 name: name.to_owned(),
                 idempotency_key: key.to_owned(),
             });

@@ -698,6 +698,7 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                     database.clone(),
                     connected.bucket.clone(),
                 )),
+                fences: Arc::new(crate::control_plane::PostgresFences::new(database.clone())),
             }),
             Arc::new(evidence(&database)),
             Arc::new(permguard_authority_plane::plane::AuthorityStores {

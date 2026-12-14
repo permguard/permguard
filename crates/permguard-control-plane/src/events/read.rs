@@ -1297,7 +1297,9 @@ mod tests {
         std::fs::create_dir_all(&root).expect("the catalog root is created");
 
         let catalog = FileCatalog::new(&root);
-        let zone = catalog.create_zone("acme").expect("the zone is created");
+        let zone = catalog
+            .create_zone("acme", permguard_core::identifier::Tenant::Application)
+            .expect("the zone is created");
         let ledger = catalog
             .create_ledger(&Selector::Id(zone.id.clone()), "agent-governance")
             .expect("the ledger is created");

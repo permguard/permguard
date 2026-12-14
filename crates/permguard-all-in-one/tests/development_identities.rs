@@ -246,6 +246,7 @@ fn the_development_people_are_attested_by_the_local_authority() {
                 ..presenting(&scratch.0, Some("developer"))
             },
             Box::new(Silent),
+            None,
         )
         .expect("the catalog's client")
         .list_zones(None, None)

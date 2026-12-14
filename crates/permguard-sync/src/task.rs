@@ -73,6 +73,7 @@ pub async fn list(
     session: &Shared,
     task: &MirrorTask,
     held: &[LedgerIds],
+    round: &permguard_notp::Round,
 ) -> Result<ListLedgersAnswer, Unlisted> {
     let ask = |body: Vec<u8>| async move {
         let message = MirrorRequest {
@@ -100,17 +101,20 @@ pub async fn list(
         ledgers: Vec::new(),
         complete: false,
         deleted: (!held.is_empty()).then(Vec::new),
+        fences: None,
     };
     let mut after: Option<LedgerIds> = None;
+    let mut first = true;
     loop {
         let part = parts.next();
         let paging = after.is_some();
-        let page = if part.is_none() && !paging {
-            ask(Vec::new()).await?
-        } else {
+        // The round's first listing carries what the replica reports (Tenants).
+        let reporting = std::mem::take(&mut first);
+        let page = {
             let body = ListLedgersRequest {
                 held: part.clone().unwrap_or_default(),
                 after: after.clone(),
+                round: reporting.then(|| round.clone()),
             }
             .encode()
             .map_err(|error| Unlisted::from(format!("encoding the listing: {error}")))?;
@@ -143,6 +147,9 @@ pub async fn list(
                 }
             }
         };
+        if reporting {
+            whole.fences.clone_from(&page.fences);
+        }
         match (&mut whole.deleted, page.deleted) {
             (Some(deleted), Some(found)) => deleted.extend(found),
             (deleted, None) if part.is_some() => *deleted = None,
@@ -620,6 +627,7 @@ mod tests {
             .encode(),
             MirrorOperation::KeyRing => panic!("a task mirror never asks the session for keys"),
             MirrorOperation::ListLedgers => ListLedgersAnswer {
+                fences: None,
                 ledgers: Vec::new(),
                 complete: true,
                 deleted: None,
@@ -1013,7 +1021,9 @@ mod tests {
             let request = MirrorRequest::decode(&body).expect("a mirror message");
             let answered = if request.operation == MirrorOperation::ListLedgers {
                 Ok(ListLedgersAnswer {
+                    fences: None,
                     ledgers: vec![permguard_notp::ListedLedger {
+                        tenant: permguard_core::identifier::Tenant::Application,
                         zone_id: "zone-id".into(),
                         zone_name: "acme".into(),
                         ledger_id: "ledger-id".into(),
@@ -1101,6 +1111,8 @@ mod tests {
         let root = scratch("round-journal");
         let reported: Reported = Default::default();
         let context = std::sync::Arc::new(super::super::round::Context {
+            expire_after: None,
+            data_plane: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
                 answer: std::sync::Arc::clone(&answer),
@@ -1214,6 +1226,8 @@ mod tests {
         let reported: Reported = Default::default();
         let revision = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(5));
         let context = std::sync::Arc::new(super::super::round::Context {
+            expire_after: None,
+            data_plane: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
                 answer: std::sync::Arc::clone(&answer),
@@ -1326,6 +1340,8 @@ mod tests {
         answer: &std::sync::Arc<Mutex<Answer>>,
     ) -> std::sync::Arc<super::super::round::Context> {
         std::sync::Arc::new(super::super::round::Context {
+            expire_after: None,
+            data_plane: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
                 answer: std::sync::Arc::clone(answer),
@@ -1690,6 +1706,7 @@ mod tests {
             let answer: Answer = Box::new(move |request: &MirrorRequest| {
                 if request.body.is_empty() {
                     return Ok(ListLedgersAnswer {
+                        fences: None,
                         ledgers: Vec::new(),
                         complete: true,
                         deleted: None,
@@ -1705,6 +1722,7 @@ mod tests {
                 }
                 let asked = ListLedgersRequest::decode(&request.body).expect("a listing body");
                 Ok(ListLedgersAnswer {
+                    fences: None,
                     ledgers: Vec::new(),
                     complete: true,
                     deleted: Some(asked.held.into_iter().take(1).collect()),
@@ -1717,7 +1735,12 @@ mod tests {
                 answer,
             })));
             let listing = runtime
-                .block_on(list(&session, &task, &held))
+                .block_on(list(
+                    &session,
+                    &task,
+                    &held,
+                    &permguard_notp::Round::default(),
+                ))
                 .expect("listed");
             let carried = carried.lock().expect("the log");
             let first = ListLedgersRequest::decode(&carried[0].body).expect("asked with a body");
@@ -1757,6 +1780,7 @@ mod tests {
             ledger_id: format!("{at:04}"),
         };
         let listed = |at: usize| permguard_notp::ListedLedger {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone_id: "z".into(),
             zone_name: "acme".into(),
             ledger_id: format!("{at:04}"),
@@ -1794,6 +1818,7 @@ mod tests {
                 });
                 let page: Vec<_> = (from..7).take(3).map(listed).collect();
                 Ok(ListLedgersAnswer {
+                    fences: None,
                     complete: from + page.len() >= 7,
                     ledgers: page,
                     deleted: Some(
@@ -1812,7 +1837,12 @@ mod tests {
                 answer,
             })));
             let listing = runtime
-                .block_on(list(&session, &task, &held))
+                .block_on(list(
+                    &session,
+                    &task,
+                    &held,
+                    &permguard_notp::Round::default(),
+                ))
                 .expect("listed");
             let carried = carried.lock().expect("the log");
             for request in carried.iter() {

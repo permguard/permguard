@@ -378,11 +378,8 @@ impl HostLog {
         let Some(keys) = decided.keys.clone().or_else(|| self.keys()) else {
             return Ok((Written::Refused(NO_ZONE_KEYS.to_owned()), None));
         };
-        let resource = crate::authz::gate::ledger_resource(
-            crate::authz::gate::ZONE_TENANT,
-            decided.zone_id,
-            decided.ledger_id,
-        );
+        let resource =
+            crate::authz::gate::ledger_resource(decided.tenant, decided.zone_id, decided.ledger_id);
         let key = resource.to_string();
         if let Some(reason) = self.pressure_of(&resource, &key) {
             return Ok((Written::Refused(reason.to_owned()), None));
@@ -845,10 +842,16 @@ mod pressure_tests {
             },
             Metrics::none(),
         );
-        let one =
-            crate::authz::gate::ledger_resource(crate::authz::gate::ZONE_TENANT, "zone", "one");
-        let two =
-            crate::authz::gate::ledger_resource(crate::authz::gate::ZONE_TENANT, "zone", "two");
+        let one = crate::authz::gate::ledger_resource(
+            permguard_core::identifier::Tenant::Application,
+            "zone",
+            "one",
+        );
+        let two = crate::authz::gate::ledger_resource(
+            permguard_core::identifier::Tenant::Application,
+            "zone",
+            "two",
+        );
         assert_eq!(log.unrecordable(), None, "nothing recorded yet");
 
         let full = permguard_core::codes::stream::SPOOL_FULL;
@@ -901,8 +904,11 @@ mod pressure_tests {
             },
             Metrics::none(),
         );
-        let one =
-            crate::authz::gate::ledger_resource(crate::authz::gate::ZONE_TENANT, "zone", "one");
+        let one = crate::authz::gate::ledger_resource(
+            permguard_core::identifier::Tenant::Application,
+            "zone",
+            "one",
+        );
         assert_eq!(log.pressure_of(&one, &one.to_string()), None);
         let appended = |log: &HostLog| lock(&log.pressure)[&one.to_string()].appended;
         // Two appends charged; the first ended, the second is still under way.
@@ -1048,6 +1054,7 @@ mod key_tests {
 
     fn decided<'a>(id: &'a str, keys: Option<Arc<RecordKeys>>) -> Decided<'a> {
         Decided {
+            tenant: permguard_core::identifier::Tenant::Application,
             id,
             at: "2026-12-13T10:00:00Z".to_owned(),
             zone: "acme",

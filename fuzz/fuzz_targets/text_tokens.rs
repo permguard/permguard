@@ -17,7 +17,8 @@ use permguard_stream::name::StreamPosition;
 
 // Every short text token a request can carry: a digest, a version or a range, a history scope,
 // a stream position, a zone or ledger selector, a resource, a selector or a scope of the rights
-// table, a workload identifier, a prefix or a reference, a tenant, a rights key, an authority's
+// table, a workload identifier, a prefix or a reference, a tenant, a fence's state and an exclusion's
+// barrier, a rights key, an authority's
 // state, and the error class an answer names.
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
@@ -36,6 +37,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = Prefix::parse(text);
     let _ = Reference::parse(text);
     let _ = Tenant::parse(text);
+    let _ = permguard_core::fence::FenceState::parse(text);
+    let _ = permguard_core::fence::Barrier::parse(text);
     let _ = permguard_authority_plane::key::Key::parse(text);
     let _ = permguard_authority_plane::authorities::State::parse(text);
     let _ = ErrorClass::from_str(text);

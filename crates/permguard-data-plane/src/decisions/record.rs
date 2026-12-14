@@ -26,9 +26,11 @@ pub struct Decided<'a> {
     pub zone: &'a str,
     /// The ledger that answered.
     pub ledger: &'a str,
-    /// The zone's id: with the ledger's, the resource of the Host stream the record lands on
-    /// (WP-6.1).
+    /// The zone's id: with the ledger's and the zone's tenant, the resource of the Host stream the
+    /// record lands on (WP-6.1).
     pub zone_id: &'a str,
+    /// The tenant of the zone, as its coordinator listed it.
+    pub tenant: permguard_core::identifier::Tenant,
     /// The ledger's id.
     pub ledger_id: &'a str,
     /// The zone and the ledger as their 16 UUID bytes: the scope input tags are keyed by

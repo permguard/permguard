@@ -275,7 +275,9 @@ mod tests {
     /// A catalog with one zone and one ledger, and that ledger's directory.
     fn catalog(root: &Path) -> (Arc<dyn Catalog>, PathBuf) {
         let catalog = permguard_std::catalog::FileCatalog::new(root.join("zones"));
-        let zone = catalog.create_zone("delivery").expect("a zone");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let ledger = catalog
             .create_ledger(&Selector::Id(zone.id.clone()), "policies")
             .expect("a ledger");

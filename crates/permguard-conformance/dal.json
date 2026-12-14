@@ -61,6 +61,10 @@
       "reason": "the event store a release before the Host's consumer wrote on a volume: read, and swept, never written; no other backend has one"
     },
     {
+      "path": "crates/permguard-control-plane/src/fences/files.rs",
+      "reason": "the file implementation of `fences::FenceStore`: the tenants' fences and the replicas' last mirror rounds"
+    },
+    {
       "path": "crates/permguard-control-plane/src/plane.rs",
       "reason": "the Control Plane's composition: makes its file stores below the configured directories and declares its tree to deep verification"
     },

@@ -696,6 +696,15 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("catalog.ledger.deleted", CONTROL),
     mutation("catalog.ledger.archived", CONTROL),
     mutation("catalog.ledger.restored", CONTROL),
+    // A tenant's fence set, a replica excluded from a deletion (`req1-iam-community.md`, Tenants),
+    // and a participant replica listed past `tenants.fence.ack_timeout`.
+    mutation("tenants.fence.set", CONTROL),
+    mutation("tenants.fence.excluded", CONTROL),
+    // A `stopped` exclusion planned under `operations.dual_control`, and a second principal's
+    // approval of it.
+    mutation("tenants.fence.planned", CONTROL),
+    mutation("tenants.fence.plan_approved", CONTROL),
+    action("fence.unacknowledged", Class::Security, CONTROL),
     // A ref update (WP-7.12): a phase of one mutation transaction (WP-3.6).
     mutation("ledger.pushed", CONTROL),
     action("notp.push.negotiate.refused", Class::Security, CONTROL),

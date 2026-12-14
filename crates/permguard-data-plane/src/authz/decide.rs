@@ -568,6 +568,9 @@ pub struct Decider {
     /// How old a mirror's last verified synchronization may grow before this
     /// plane refuses to answer from it. `None`: no bound.
     expire_after: Option<std::time::Duration>,
+    /// `tenants.fence.ack_timeout`: how long a round's confirmation of its coordinator's fences
+    /// keeps a mirror served (Tenants).
+    fence_timeout: std::time::Duration,
     /// How old it may grow before an answer from it is counted as stale (WP-7.2d). `None`: no
     /// bound.
     stale_after: Option<std::time::Duration>,
@@ -640,6 +643,7 @@ impl Decider {
             #[cfg(feature = "decision-evidence")]
             subjects: None,
             expire_after: None,
+            fence_timeout: permguard_core::config::DEFAULT_TENANTS_FENCE_ACK_TIMEOUT,
             stale_after: None,
             budget: None,
             // Everything this build carries, unless a deployment says otherwise. A decider built
@@ -806,6 +810,24 @@ impl Decider {
         self.expire_after = expire_after;
 
         self
+    }
+
+    /// How long a round's confirmation of a coordinator's fences keeps its mirrors served,
+    /// `tenants.fence.ack_timeout` (Tenants).
+    pub fn with_fence_timeout(mut self, fence_timeout: std::time::Duration) -> Self {
+        self.fence_timeout = fence_timeout;
+
+        self
+    }
+
+    /// The bound past which a mirror is refused: every call on its zone, not only a decision.
+    pub fn expire_after(&self) -> Option<std::time::Duration> {
+        self.expire_after
+    }
+
+    /// `tenants.fence.ack_timeout`, as this decider serves under it.
+    pub fn fence_timeout(&self) -> std::time::Duration {
+        self.fence_timeout
     }
 
     /// The staleness bound every request checks (WP-7.2d, F-14): an answer from a mirror past it
@@ -1828,6 +1850,7 @@ struct OwnedDecided {
     ledger: String,
     zone_id: String,
     ledger_id: String,
+    tenant: permguard_core::identifier::Tenant,
     scope: Option<permguard_decisions::commitment::Scope>,
     commit: String,
     counter: u64,
@@ -2072,6 +2095,7 @@ impl OwnedDecided {
             ledger: self.ledger.as_str(),
             zone_id: self.zone_id.as_str(),
             ledger_id: self.ledger_id.as_str(),
+            tenant: self.tenant,
             scope: self.scope,
             commit: self.commit.as_str(),
             counter: self.counter,
@@ -2194,6 +2218,7 @@ impl Decider {
                 // The ids name the Host stream the record lands on (WP-6.1).
                 zone_id: mirror.identity.zone_id.clone(),
                 ledger_id: mirror.identity.ledger_id.clone(),
+                tenant: mirror.identity.tenant,
                 scope,
                 commit: head.commit.clone(),
                 counter: head.counter,
@@ -2299,6 +2324,7 @@ impl Decider {
             ledger: at.mirror.identity.ledger_name.clone(),
             zone_id: at.mirror.identity.zone_id.clone(),
             ledger_id: at.mirror.identity.ledger_id.clone(),
+            tenant: at.mirror.identity.tenant,
             scope,
             commit: at.head.commit.clone(),
             counter: at.head.counter,

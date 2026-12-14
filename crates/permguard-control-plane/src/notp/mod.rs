@@ -62,6 +62,9 @@ const WIRE_BYTES: Metric = Metric::counter(
 #[derive(Clone)]
 pub struct NotpFacade {
     pub catalog: Arc<dyn Catalog>,
+    /// The tenants' fences, read at every call about a tenant (`req1-iam-community.md`, Tenants),
+    /// and carried to the Data Planes with `policy.mirror`.
+    pub fences: Arc<crate::fences::Fences>,
     /// What hands out the store of each ledger: one a ledger, shared with everything else that
     /// reads and writes it, so that they meet in its holds.
     pub ledgers: Arc<dyn Ledgers>,
@@ -110,6 +113,7 @@ impl NotpFacade {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         catalog: Arc<dyn Catalog>,
+        fences: Arc<crate::fences::Fences>,
         ledgers: Arc<dyn Ledgers>,
         keys: permguard_host::composition::Signer<permguard_host::composition::HeadStatementV1>,
         authority: [u8; 16],
@@ -127,6 +131,7 @@ impl NotpFacade {
     ) -> Self {
         Self {
             catalog,
+            fences,
             ledgers,
             keys,
             authority,
@@ -192,8 +197,10 @@ impl NotpFacade {
         crate::catalog::gate::Gate {
             authorization: &self.authorization,
             catalog: self.catalog.as_ref(),
+            fences: &self.fences,
+            deletion: false,
         }
-        .ledger(actor, operation, zone, ledger)
+        .ledger_in_its_tenant(actor, operation, zone, ledger)
         .map(|_| ())
     }
 
@@ -575,12 +582,20 @@ impl NotpFacade {
     /// Tells the watches of the ledger that a ref moved (`WatchRefs`, WP-7.12): coalesced by the
     /// Host per ref, the newest counter winning. A hint grants nothing: the member pulls.
     fn hint(&self, zone_id: &str, ledger_id: &str, name: &str, committed: &CommitPushResponse) {
+        // The zone's tenant names the resource its watches are on; a zone gone meanwhile has no
+        // watch left to tell.
+        let Ok(zone) = self
+            .catalog
+            .get_zone(&permguard_core::catalog::Selector::Id(zone_id.to_owned()))
+        else {
+            return;
+        };
         if let Some(hints) = &self.hints {
             hints.publish(
                 permguard_host::membership::record::TaskType::PolicyMirror,
                 &permguard_core::authz::Resource::ledger(
                     crate::PLANE,
-                    permguard_core::identifier::Tenant::Application,
+                    zone.tenant,
                     zone_id,
                     ledger_id,
                 ),
@@ -939,6 +954,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let facade = NotpFacade::new(
             Arc::new(FileCatalog::new(root.join("zones"))),
+            crate::fences::Fences::open_for_tests(),
             Arc::new(crate::store::FileLedgers::new(root.join("zones"))),
             signer,
             [0x11; 16],

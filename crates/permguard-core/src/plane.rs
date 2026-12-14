@@ -44,6 +44,12 @@ impl<'a> PlaneContext<'a> {
         self.plane
     }
 
+    /// What the Plane answers as, its attestation's identifier; `None` when the composition read
+    /// no attestation for it.
+    pub fn identifier(&self) -> Option<&crate::identifier::Identifier> {
+        self.server.identifier(self.plane)
+    }
+
     /// The identity of the product the Plane belongs to.
     pub fn identity(&self) -> &ProductIdentity {
         self.server.identity()

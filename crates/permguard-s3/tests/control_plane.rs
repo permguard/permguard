@@ -41,6 +41,22 @@ fn the_ledgers_keep_their_contract_on_postgresql_and_s3() {
     );
 }
 
+/// The tenants' fences pass the contract's suite on PostgreSQL, each case on a database of its own:
+/// read at every call from the shared state, one serializable update after another (Tenants).
+#[test]
+fn the_fences_keep_their_contract_on_postgresql() {
+    let test = "the_fences_keep_their_contract_on_postgresql";
+    let Some(server) = server(test) else {
+        return;
+    };
+    let cases = Cases::new(server);
+    permguard_control_plane::fences::suite::run(&|| {
+        Arc::new(permguard_s3::control_plane::PostgresFences::new(
+            cases.next(),
+        ))
+    });
+}
+
 /// BUG-0452: a bucket that does not answer leaves the ledger store unavailable, not failed: a
 /// push or a pull meeting it is answered `unavailable`, which a retry later serves, as the
 /// instance's readiness already says; an object the store does hold is read again once it answers.
@@ -230,7 +246,9 @@ fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
     let cases = Cases::new(server);
     let database = cases.next();
     let catalog = permguard_postgres::catalog::PostgresCatalog::new(database.clone());
-    let zone = catalog.create_zone("payments").expect("created");
+    let zone = catalog
+        .create_zone("payments", permguard_core::identifier::Tenant::Application)
+        .expect("created");
     let ledger = catalog
         .create_ledger(&Selector::Id(zone.id.clone()), "orders")
         .expect("created");

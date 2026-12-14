@@ -590,7 +590,9 @@ fn the_catalog_is_imported_as_it_was() {
         std::env::temp_dir().join(format!("permguard-import-catalog-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let files = FileCatalog::new(&root);
-    let zone = files.create_zone("payments").expect("created");
+    let zone = files
+        .create_zone("payments", permguard_core::identifier::Tenant::Application)
+        .expect("created");
     let by_id = Selector::Id(zone.id.clone());
     files.create_ledger(&by_id, "orders").expect("created");
     let gone = files.create_ledger(&by_id, "refunds").expect("created");
@@ -600,11 +602,15 @@ fn the_catalog_is_imported_as_it_was() {
     files
         .delete_ledger(&by_id, &Selector::Name("refunds".to_owned()))
         .expect("deleted");
-    let doomed = files.create_zone("scratch").expect("created");
+    let doomed = files
+        .create_zone("scratch", permguard_core::identifier::Tenant::Application)
+        .expect("created");
     files
         .delete_zone(&Selector::Id(doomed.id.clone()))
         .expect("deleted");
-    files.create_zone("billing").expect("created");
+    files
+        .create_zone("billing", permguard_core::identifier::Tenant::Application)
+        .expect("created");
 
     let cases = Cases::new(server);
     let target = PostgresCatalog::new(cases.next());

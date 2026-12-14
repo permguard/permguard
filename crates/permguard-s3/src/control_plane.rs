@@ -8,7 +8,9 @@
 //! network client (`1-architecture/11`, Target dependency layers), and this package is one.
 
 pub mod archives;
+pub mod fences;
 pub mod ledgers;
 
 pub use archives::PostgresArchives;
+pub use fences::PostgresFences;
 pub use ledgers::PostgresLedgers;

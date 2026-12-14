@@ -156,10 +156,13 @@ impl PlaneModule for ControlPlaneModule {
                 Some(facade) => {
                     // The holdings gauges start truthful, not at zero.
                     facade.refresh_holdings();
-                    routes.merge(crate::catalog::http::routes(
-                        facade,
-                        context.config().limits().body_bytes(),
-                    ))
+                    let body_bytes = context.config().limits().body_bytes();
+                    routes
+                        .merge(permguard_transport::bound_body(
+                            crate::catalog::fences::routes(facade.clone()),
+                            body_bytes,
+                        ))
+                        .merge(crate::catalog::http::routes(facade, body_bytes))
                 }
                 None => routes,
             };
@@ -220,6 +223,11 @@ impl PlaneModule for ControlPlaneModule {
         if let Some(facade) =
             permguard_control_plane::plane::catalog_facade(&self.composition, context)
         {
+            grpc.add_service(
+                crate::v1::tenant_fence_service_server::TenantFenceServiceServer::new(
+                    crate::served::Served(facade.clone()),
+                ),
+            );
             grpc.add_service(ZoneCatalogServer::new(crate::served::Served(facade)));
         }
 

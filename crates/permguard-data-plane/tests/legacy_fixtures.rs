@@ -135,6 +135,8 @@ async fn test_the_v1_mirror_fixture_is_never_served_and_the_first_round_removes_
     );
     let outcome = permguard_data_plane::mirrors::round::run(std::sync::Arc::new(
         permguard_data_plane::mirrors::round::Context {
+            expire_after: None,
+            data_plane: String::new(),
             tasks: None,
             selections: Default::default(),
             decider: None,

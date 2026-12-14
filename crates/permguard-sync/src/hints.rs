@@ -324,6 +324,7 @@ mod tests {
             permguard_mirror::held::record(
                 &path,
                 &permguard_mirror::held::Identity {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     zone_id: "zone-z".into(),
                     zone_name: "acme".into(),
                     ledger_id: ledger.into(),

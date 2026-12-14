@@ -97,8 +97,12 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     let storage: &'static MemoryStorage = Box::leak(Box::new(MemoryStorage::new()));
     let audit: &'static RecordingAuditSink = Box::leak(Box::new(RecordingAuditSink::new()));
     let catalog = Arc::new(FileCatalog::new(config.zones_directory()));
-    let billing_zone = catalog.create_zone("billing").expect("billing");
-    let people_zone = catalog.create_zone("people").expect("people");
+    let billing_zone = catalog
+        .create_zone("billing", permguard_core::identifier::Tenant::Application)
+        .expect("billing");
+    let people_zone = catalog
+        .create_zone("people", permguard_core::identifier::Tenant::Application)
+        .expect("people");
     for zone in [&billing_zone, &people_zone] {
         catalog
             .create_ledger(

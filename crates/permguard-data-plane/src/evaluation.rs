@@ -209,6 +209,7 @@ pub async fn evaluate(
                 services.authorization,
                 actor,
                 services.decider.root(),
+                services.decider.fence_timeout(),
                 wire.zone.as_deref(),
                 wire.ledger.as_deref(),
             )
@@ -237,9 +238,23 @@ pub async fn evaluate(
             {
                 // Authorization before anything is read or written, and the source the occurrence
                 // is recorded under: the principal the gate authorized (WP-6.2a).
-                let (source, authorized) =
-                    crate::temporal::gate(services.authorization, actor, submitter.root(), &wire)
-                        .map_err(Refused::Denied)?;
+                let (source, authorized) = crate::temporal::gate(
+                    services.authorization,
+                    actor,
+                    submitter.decider(),
+                    &wire,
+                )
+                .map_err(Refused::Denied)?;
+                // Past `expire_after` every call on the zone is refused, a submission, which reads
+                // the zone's keys, as a decision is (Revocation bounds).
+                if let Some(ids) = &authorized {
+                    crate::authz::gate::unexpired(
+                        submitter.root(),
+                        ids,
+                        submitter.decider().expire_after(),
+                    )
+                    .map_err(Refused::Failed)?;
+                }
                 let token_status = actor.token_status();
                 submitter
                     .submit(&wire, &source, token_status.as_ref(), authorized.as_ref())

@@ -31,7 +31,7 @@ fn only_the_catalog_facade_writes_the_catalog() {
 fn a_seeded_write_is_found_however_it_is_called() {
     let seeded = r#"
         fn direct(catalog: &dyn Catalog) {
-            catalog.create_zone("billing");
+            catalog.create_zone("billing", permguard_core::identifier::Tenant::Application);
         }
 
         fn qualified(catalog: &FileCatalog) {
@@ -77,7 +77,7 @@ fn a_seeded_write_is_found_however_it_is_called() {
         #[cfg(test)]
         mod tests {
             fn seeds(catalog: &dyn Catalog) {
-                catalog.create_zone("billing");
+                catalog.create_zone("billing", permguard_core::identifier::Tenant::Application);
             }
         }
     "#;

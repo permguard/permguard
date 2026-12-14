@@ -203,6 +203,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn create_zone_with(
         &self,
         _: &str,
+        _: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -334,7 +335,9 @@ pub mod exports {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("delivery").expect("a zone");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let ledger = catalog
             .create_ledger(&Selector::Id(zone.id.clone()), "release")
             .expect("a ledger");
@@ -663,6 +666,7 @@ pub mod events {
     /// The facade a test serves its reads and signers from, over the fixture's store and consumer.
     pub fn facade(fixture: &Fixture) -> permguard_control_plane::events::facade::EventFacade {
         permguard_control_plane::events::facade::EventFacade {
+            fences: None,
             members: None,
             store: Some(Arc::clone(&fixture.store)),
             host: Some(fixture.consumer.clone()),

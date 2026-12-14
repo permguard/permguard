@@ -16,20 +16,49 @@
 //! ledger's name.
 //!
 //! Every gate of this Plane builds its resource through [`zone_resource`] and
-//! [`ledger_resource`], so the tenant a call names reaches every check through one door.
+//! [`ledger_resource`], so the tenant a call names reaches every check through one door. The
+//! tenant is the call's, [`ZoneRef`], `application` when the call names none: a zone read is
+//! checked to be of that tenant, and one of another answers as one that does not exist. Once the
+//! call is authorized, the fence of its tenant is read and must serve it (Tenants).
 
 use permguard_core::authz::{Actor, Resource};
 use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_core::fence::FencedCall;
 use permguard_core::identifier::Tenant;
 use permguard_core::{Ledger, Zone};
 use permguard_host::composition::Authorization;
 
+use crate::fences::Fences;
 use crate::refusal::Refusal;
 
-/// The tenant every zone of this Control Plane is under: `application`, as every zone of today
-/// moves under it, until zones carry the tenant they are created under (WP-39, D-037), which a
-/// call then names and its zone is checked against.
-pub const ZONE_TENANT: Tenant = Tenant::Application;
+/// A zone as a call names it: the tenant the call names, `application` when it names none, and
+/// the zone by id or by name. A zone of another tenant is, to that call, a zone that does not
+/// exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneRef<'a> {
+    pub tenant: Tenant,
+    pub zone: &'a str,
+}
+
+impl<'a> ZoneRef<'a> {
+    pub fn new(tenant: Tenant, zone: &'a str) -> Self {
+        Self { tenant, zone }
+    }
+}
+
+/// A zone a call names with no tenant: `application`'s, as a call that leaves the tenant out
+/// names (Tenants).
+impl<'a> From<&'a str> for ZoneRef<'a> {
+    fn from(zone: &'a str) -> Self {
+        Self::new(Tenant::Application, zone)
+    }
+}
+
+impl<'a> From<&'a String> for ZoneRef<'a> {
+    fn from(zone: &'a String) -> Self {
+        Self::new(Tenant::Application, zone)
+    }
+}
 
 /// This Plane, the scope of every first stage.
 pub fn plane_resource() -> Resource {
@@ -54,50 +83,63 @@ pub(crate) enum Reach {
     Within,
 }
 
-/// The gate of one call: the Host's authorization and the catalog it reads once it may.
+/// The gate of one call: the Host's authorization, the tenants' fences, and the catalog it reads
+/// once it may.
 pub(crate) struct Gate<'a> {
     pub authorization: &'a Authorization,
     pub catalog: &'a dyn Catalog,
+    pub fences: &'a Fences,
+    /// Whether the call is a step of a tenant's deletion, which `deleting` serves.
+    pub deletion: bool,
+}
+
+/// What a zone of another tenant than the call's is answered: a zone that does not exist.
+fn not_this_tenants(zone: &str) -> CatalogError {
+    CatalogError::NotFound {
+        kind: "zone",
+        selector: zone.to_owned(),
+    }
 }
 
 impl Gate<'_> {
     /// The zone `zone` names, by id or by name, once `actor` is authorized for `operation` on it
-    /// (`Reach::Zone`) or on something in it (`Reach::Within`).
-    pub fn zone(
+    /// (`Reach::Zone`) or on something in it (`Reach::Within`), and the tenant's fence serves the
+    /// call.
+    pub fn zone<'z>(
         &self,
         actor: &Actor,
         operation: &str,
-        zone: &str,
+        zone: impl Into<ZoneRef<'z>>,
         reach: Reach,
     ) -> Result<Zone, Refusal> {
+        let zone = zone.into();
         self.authorization
             .may_act_under(actor, operation, &plane_resource())?;
         let (zone_id, named) = self.zone_id(actor, operation, zone)?;
-        let resource = zone_resource(ZONE_TENANT, &zone_id);
+        let resource = zone_resource(zone.tenant, &zone_id);
         match reach {
             Reach::Zone => self.authorization.authorize(actor, operation, &resource)?,
             Reach::Within => self
                 .authorization
                 .may_act_under(actor, operation, &resource)?,
         }
+        self.fenced(actor, operation, zone.tenant)?;
         match named {
             Some(found) => Ok(found),
-            None => self
-                .catalog
-                .get_zone(&Selector::Id(zone_id))
-                .map_err(|error| super::api_error(error).into()),
+            None => self.read_zone(zone.tenant, &zone_id),
         }
     }
 
     /// The zone and the ledger `zone` and `ledger` name, by id or by name, once `actor` is
-    /// authorized for `operation` on that ledger exactly.
-    pub fn ledger(
+    /// authorized for `operation` on that ledger exactly, and the tenant's fence serves the call.
+    pub fn ledger<'z>(
         &self,
         actor: &Actor,
         operation: &str,
-        zone: &str,
+        zone: impl Into<ZoneRef<'z>>,
         ledger: &str,
     ) -> Result<(Zone, Ledger), Refusal> {
+        let zone = zone.into();
         self.authorization
             .may_act_under(actor, operation, &plane_resource())?;
         let (zone_id, named_zone) = self.zone_id(actor, operation, zone)?;
@@ -106,7 +148,7 @@ impl Gate<'_> {
             name @ Selector::Name(_) => {
                 // A ledger's name is resolved inside its zone, asked of a caller holding the
                 // operation somewhere in that zone.
-                let scope = zone_resource(ZONE_TENANT, &zone_id);
+                let scope = zone_resource(zone.tenant, &zone_id);
                 self.authorization.may_act_under(actor, operation, &scope)?;
                 match self
                     .catalog
@@ -125,15 +167,13 @@ impl Gate<'_> {
         self.authorization.authorize(
             actor,
             operation,
-            &ledger_resource(ZONE_TENANT, &zone_id, &ledger_id),
+            &ledger_resource(zone.tenant, &zone_id, &ledger_id),
         )?;
+        self.fenced(actor, operation, zone.tenant)?;
         let unread = |error| -> Refusal { super::api_error(error).into() };
         let zone = match named_zone {
             Some(found) => found,
-            None => self
-                .catalog
-                .get_zone(&Selector::Id(zone_id.clone()))
-                .map_err(unread)?,
+            None => self.read_zone(zone.tenant, &zone_id)?,
         };
         let ledger = match named_ledger {
             Some(found) => found,
@@ -145,28 +185,80 @@ impl Gate<'_> {
         Ok((zone, ledger))
     }
 
-    /// The id of the zone `zone` names: the id itself, read nowhere, or the id its name resolves
-    /// to, with the zone that read found.
-    fn zone_id(
+    /// [`Self::ledger`] for a call whose route names no tenant (NOTP): the zone's own tenant, read
+    /// with it, is the call's. To a caller without standing the answer is the same whether the
+    /// zone exists or not, as for any zone it is not granted.
+    pub fn ledger_in_its_tenant(
         &self,
         actor: &Actor,
         operation: &str,
         zone: &str,
+        ledger: &str,
+    ) -> Result<(Zone, Ledger), Refusal> {
+        self.authorization
+            .may_act_under(actor, operation, &plane_resource())?;
+        let tenant = match self.catalog.get_zone(&Selector::parse(zone)) {
+            Ok(found) => found.tenant,
+            Err(error @ CatalogError::NotFound { .. }) => {
+                self.authorization
+                    .not_found_or_forbidden(actor, operation, &plane_resource())?;
+                return Err(super::api_error(error).into());
+            }
+            Err(error) => return Err(super::api_error(error).into()),
+        };
+        self.ledger(actor, operation, ZoneRef::new(tenant, zone), ledger)
+    }
+
+    /// Whether the fence of `tenant`, read at this call, serves it: checked on the call's
+    /// resource, never on the token's selector.
+    fn fenced(&self, actor: &Actor, operation: &str, tenant: Tenant) -> Result<(), Refusal> {
+        let call = if self.deletion {
+            FencedCall::Deletion
+        } else {
+            FencedCall::of(operation, actor.tenant_type())
+        };
+        self.fences.check(tenant, call)
+    }
+
+    /// The zone of id `zone_id`, read once the call is authorized: one of another tenant than
+    /// the call's is not found.
+    fn read_zone(&self, tenant: Tenant, zone_id: &str) -> Result<Zone, Refusal> {
+        match self.catalog.get_zone(&Selector::Id(zone_id.to_owned())) {
+            Ok(found) if found.tenant == tenant => Ok(found),
+            Ok(_) => Err(super::api_error(not_this_tenants(zone_id)).into()),
+            Err(error) => Err(super::api_error(error).into()),
+        }
+    }
+
+    /// The id of the zone `zone` names: the id itself, read nowhere, or the id its name resolves
+    /// to in the call's tenant, with the zone that read found.
+    fn zone_id(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        zone: ZoneRef<'_>,
     ) -> Result<(String, Option<Zone>), Refusal> {
-        match Selector::parse(zone) {
+        match Selector::parse(zone.zone) {
             Selector::Id(id) => Ok((id, None)),
-            name @ Selector::Name(_) => match self.catalog.get_zone(&name) {
-                Ok(found) => Ok((found.id.clone(), Some(found))),
-                Err(error @ CatalogError::NotFound { .. }) => {
-                    self.authorization.not_found_or_forbidden(
-                        actor,
-                        operation,
-                        &plane_resource(),
-                    )?;
-                    Err(super::api_error(error).into())
+            name @ Selector::Name(_) => {
+                let found = match self.catalog.get_zone(&name) {
+                    Ok(found) if found.tenant == zone.tenant => Ok(found),
+                    Ok(_) => Err(not_this_tenants(zone.zone)),
+                    Err(error) => Err(error),
+                };
+                match found {
+                    Ok(found) => Ok((found.id.clone(), Some(found))),
+                    Err(error @ CatalogError::NotFound { .. }) => {
+                        self.authorization.not_found_or_forbidden(
+                            actor,
+                            operation,
+                            &plane_resource(),
+                        )?;
+                        Err(super::api_error(error).into())
+                    }
+                    Err(error) => Err(super::api_error(error).into()),
                 }
-                Err(error) => Err(super::api_error(error).into()),
-            },
+            }
         }
     }
 }
@@ -226,16 +318,16 @@ mod tests {
     #[test]
     fn sec_048_a_call_names_its_zone_and_ledger_in_the_native_form() {
         assert_eq!(
-            zone_resource(ZONE_TENANT, ZONE).to_string(),
+            zone_resource(Tenant::Application, ZONE).to_string(),
             format!("plane/control/tenant/application/profile/native/zone/{ZONE}")
         );
         assert_eq!(
-            ledger_resource(ZONE_TENANT, ZONE, LEDGER).to_string(),
+            ledger_resource(Tenant::Application, ZONE, LEDGER).to_string(),
             format!("plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}")
         );
         assert_eq!(
-            Resource::parse(&ledger_resource(ZONE_TENANT, ZONE, LEDGER).to_string()),
-            Ok(ledger_resource(ZONE_TENANT, ZONE, LEDGER))
+            Resource::parse(&ledger_resource(Tenant::Application, ZONE, LEDGER).to_string()),
+            Ok(ledger_resource(Tenant::Application, ZONE, LEDGER))
         );
     }
 
@@ -246,9 +338,12 @@ mod tests {
     fn sec_048_an_id_is_authorized_before_the_zone_is_read() {
         let authorization = Authorization::closed();
         let untouched = crate::evidence::Untouchable;
+        let fences = Fences::open_for_tests();
         let gate = Gate {
             authorization: &authorization,
             catalog: &untouched,
+            fences: &fences,
+            deletion: false,
         };
         let elsewhere = holding(
             operations::CATALOG_READ,
@@ -298,8 +393,12 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = FileCatalog::new(&root);
-        let billing = catalog.create_zone("billing").expect("a zone");
-        let people = catalog.create_zone("people").expect("a zone");
+        let billing = catalog
+            .create_zone("billing", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
+        let people = catalog
+            .create_zone("people", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let main = catalog
             .create_ledger(&Selector::Id(billing.id.clone()), "main")
             .expect("a ledger");
@@ -307,9 +406,12 @@ mod tests {
             .create_ledger(&Selector::Id(billing.id.clone()), "other")
             .expect("a ledger");
         let authorization = Authorization::closed();
+        let fences = Fences::open_for_tests();
         let gate = Gate {
             authorization: &authorization,
             catalog: &catalog,
+            fences: &fences,
+            deletion: false,
         };
         let read = operations::CATALOG_READ;
 

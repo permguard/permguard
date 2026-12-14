@@ -777,6 +777,8 @@ fn when(seconds: impl TryInto<i64>) -> String {
 pub struct ZoneView {
     pub id: String,
     pub name: String,
+    /// The tenant the zone belongs to.
+    pub tenant: String,
     pub created_at: String,
     pub updated_at: String,
     /// What a rename or a delete names as `--expected-revision` (WP-7.3a).
@@ -788,6 +790,7 @@ impl From<Zone> for ZoneView {
         Self {
             id: zone.id,
             name: zone.name,
+            tenant: zone.tenant,
             created_at: when(zone.created_at),
             updated_at: when(zone.updated_at),
             revision: zone.revision,
@@ -890,6 +893,7 @@ impl Report for ZoneReport {
             style::dim("id:     "),
             style::id(&self.zone.id)
         )?;
+        writeln!(out, "  {} {}", style::dim("tenant: "), self.zone.tenant)?;
         writeln!(out, "  {} {}", style::dim("created:"), self.zone.created_at)?;
         writeln!(out, "  {} {}", style::dim("updated:"), self.zone.updated_at)?;
         writeln!(out, "  {} {}", style::dim("revision:"), self.zone.revision)
@@ -928,9 +932,19 @@ impl Report for ZoneListReport {
             };
         }
 
-        writeln!(out, "{}", style::dim(&format!("{:<38} name", "id")))?;
+        writeln!(
+            out,
+            "{}",
+            style::dim(&format!("{:<38} {:<38} name", "id", "tenant"))
+        )?;
         for zone in &self.zones {
-            writeln!(out, "{:<38} {}", style::id(&zone.id), zone.name)?;
+            writeln!(
+                out,
+                "{:<38} {:<38} {}",
+                style::id(&zone.id),
+                zone.tenant,
+                zone.name
+            )?;
         }
         writeln!(out)?;
         let summary = match self.page {
@@ -938,6 +952,111 @@ impl Report for ZoneListReport {
             None => format!("{} zone(s).", self.zones.len()),
         };
         writeln!(out, "{}", style::bold(&summary))
+    }
+}
+
+/// A tenant's fence, and the change that left it when one did.
+#[derive(Debug, Serialize)]
+pub struct FenceReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<permguard_client::catalog::ManagementAnswer>,
+    pub fence: permguard_client::catalog::Fence,
+}
+
+impl Report for FenceReport {
+    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        let fence = &self.fence;
+        writeln!(
+            out,
+            "{} {}",
+            style::bold(&format!("tenant {}", fence.tenant)),
+            style::dim(&format!("fenced {}", fence.state)),
+        )?;
+        writeln!(out, "  {} {}", style::dim("generation:"), fence.generation)?;
+        writeln!(
+            out,
+            "  {} {}",
+            style::dim("in force:  "),
+            if fence.in_force { "yes" } else { "no" }
+        )?;
+        if let Some(deletion) = &fence.deletion {
+            writeln!(out, "  {} {deletion}", style::dim("deletion:  "))?;
+        }
+        if let Some(answer) = &self.answer {
+            writeln!(
+                out,
+                "  {} {}",
+                style::dim("propagation:"),
+                answer.propagation
+            )?;
+        }
+        if fence.participants.is_empty() {
+            return writeln!(out, "no participant replica");
+        }
+        writeln!(
+            out,
+            "{}",
+            style::dim(&format!(
+                "{:<34} {:<38} {:>12}  {:<9} data plane",
+                "host_id", "plane_id", "acknowledged", "cleanup"
+            ))
+        )?;
+        for participant in &fence.participants {
+            let plane_id = if participant.plane_id.is_empty() {
+                "-"
+            } else {
+                participant.plane_id.as_str()
+            };
+            writeln!(
+                out,
+                "{:<34} {:<38} {:>12}  {:<9} {}",
+                participant.host_id,
+                plane_id,
+                participant.acknowledged_generation,
+                participant.cleanup.as_deref().unwrap_or("-"),
+                participant.data_plane,
+            )?;
+            if let Some(exclusion) = &participant.exclusion {
+                writeln!(
+                    out,
+                    "  {} {} by {} at {}",
+                    style::dim("excluded:"),
+                    exclusion.barrier,
+                    exclusion.stated_by,
+                    exclusion.at
+                )?;
+                if let Some(approval) = &exclusion.approval {
+                    writeln!(
+                        out,
+                        "  {} plan {} by {}, approved by {} at {}",
+                        style::dim("under dual control:"),
+                        approval.plan_id,
+                        approval.planned_by,
+                        approval.approved_by.join(", "),
+                        approval.approved_at
+                    )?;
+                }
+            }
+        }
+        for plan in &fence.plans {
+            writeln!(
+                out,
+                "{} {} {} of {}{} by {}, until {}, approvals {}/{}",
+                style::dim("plan"),
+                plan.plan_id,
+                plan.barrier,
+                plan.data_plane,
+                plan.host_id
+                    .as_deref()
+                    .map(|host| format!(" on {host}"))
+                    .unwrap_or_default(),
+                plan.planned_by,
+                plan.expires,
+                plan.approvals.len(),
+                plan.approvals_required
+            )?;
+        }
+        Ok(())
     }
 }
 

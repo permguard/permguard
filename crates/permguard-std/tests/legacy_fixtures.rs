@@ -110,7 +110,9 @@ fn test_the_v1_catalog_fixture_is_read_by_the_current_code() {
     let work = scratch("catalog");
     stage("catalog", &work, |directory| {
         let catalog = FileCatalog::new(directory);
-        catalog.create_zone("billing").expect("the zone is created");
+        catalog
+            .create_zone("billing", permguard_core::identifier::Tenant::Application)
+            .expect("the zone is created");
         catalog
             .create_ledger(&Selector::parse("billing"), "invoices")
             .expect("the ledger is created");

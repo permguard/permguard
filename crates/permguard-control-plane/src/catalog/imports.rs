@@ -173,12 +173,13 @@ pub type Check<'a> = &'a (dyn Fn(&[u8]) -> Result<exports::Verified, String> + S
 /// Imports an archive into `zone` under `zones.write` and `policy.push` on it (WP-7.10): a zone
 /// operation of the platform, which writes policy heads too, so `policy.push` is kept beside it.
 #[tracing::instrument(name = "zone.import", skip_all)]
-pub async fn import(
+pub async fn import<'z>(
     facade: &CatalogFacade,
     actor: &Actor,
-    zone: &str,
+    zone: impl Into<super::ZoneRef<'z>>,
     request: Request<'_>,
 ) -> Result<Imported, Refusal> {
+    let zone = zone.into();
     let check = |envelope: &[u8]| {
         exports::verify(
             envelope,
@@ -191,18 +192,19 @@ pub async fn import(
 }
 
 /// [`import`], the manifest verified by `check`.
-pub(crate) async fn import_with(
+pub(crate) async fn import_with<'z>(
     facade: &CatalogFacade,
     actor: &Actor,
-    zone: &str,
+    zone: impl Into<super::ZoneRef<'z>>,
     request: &Request<'_>,
     check: Check<'_>,
 ) -> Result<Imported, Refusal> {
+    let zone = zone.into();
     let zone = facade.resolve_zone(actor, operations::ZONES_WRITE, zone)?;
     facade.authorize(
         actor,
         operations::POLICY_PUSH,
-        &zone_resource(super::ZONE_TENANT, &zone.id),
+        &zone_resource(zone.tenant, &zone.id),
     )?;
     // Refused under a backup barrier like every catalog change, archive or re-home, before
     // anything is written (BUG-0208).
@@ -240,7 +242,7 @@ pub(crate) async fn import_with(
         Mode::Archive => {
             // One request id names one import, whichever mode used it first and in whichever
             // zone (BUG-0187).
-            refuse_if_rehomed(facade, actor, request).await?;
+            refuse_if_rehomed(facade, actor, zone.tenant, request).await?;
             refuse_if_kept_elsewhere(exports.archives.as_ref(), &zone, request)?;
             let (record, replayed) = keep(exports.archives.as_ref(), &zone, request, &verified)?;
             // A retry answered with the archive it kept records nothing again.
@@ -495,10 +497,12 @@ fn keep(
 async fn refuse_if_rehomed(
     facade: &CatalogFacade,
     actor: &Actor,
+    tenant: permguard_core::identifier::Tenant,
     request: &Request<'_>,
 ) -> Result<(), Refusal> {
     let probe = super::Change {
         idempotency: request.idempotency,
+        tenant,
         request: serde_json::json!({ "archive": request.request_id() }),
         name: None,
         part: Some(0),
@@ -654,6 +658,7 @@ async fn rehome(
     // (BUG-0349).
     let change = |index: usize| super::Change {
         idempotency: request.idempotency,
+        tenant: zone.tenant,
         request: serde_json::json!({
             "zone": zone.id,
             "name": names[index],
@@ -829,11 +834,14 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("target").expect("a zone");
+        let zone = catalog
+            .create_zone("target", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let ring = crate::handles::ring_for_tests(&root.join("ring"));
         let ledgers: Arc<dyn crate::store::Ledgers> =
             Arc::new(crate::store::FileLedgers::new(root.join("zones")));
         let target = CatalogFacade {
+            fences: crate::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: Some(crate::handles::catalog_mutations_for_tests(
@@ -1190,7 +1198,7 @@ mod tests {
         let other = fixture
             .target
             .catalog
-            .create_zone("another")
+            .create_zone("another", permguard_core::identifier::Tenant::Application)
             .expect("another zone");
         let import = |zone: &str, mode: Mode, name: &'static str, id: &'static str| {
             let (fixture, check, zone) = (&fixture, &check, zone.to_owned());

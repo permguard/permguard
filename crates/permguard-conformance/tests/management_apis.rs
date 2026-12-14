@@ -202,7 +202,7 @@ fn arch_006_every_management_change_takes_expected_revision_and_answers_how_far_
             "{package}.ManagementAnswer is common.json's"
         );
     }
-    assert_eq!(changes, 14, "every change of the five services was checked");
+    assert_eq!(changes, 15, "every change of the five services was checked");
     for rpc in REVISED {
         assert!(
             methods(&set).iter().any(|(held, ..)| held == rpc),

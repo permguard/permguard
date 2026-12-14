@@ -1398,6 +1398,18 @@ impl TokenGrant {
 }
 
 impl Actor {
+    /// The type of the tenant the actor's token carries (`permguard_tenant`): `None` for a
+    /// workload, whose token carries none, and for an actor that acted by no token.
+    pub fn tenant_type(&self) -> Option<crate::identifier::TenantType> {
+        match self {
+            Self::Authenticated(context) => context
+                .token()
+                .and_then(|grant| grant.tenant.as_ref())
+                .map(|claim| claim.r#type),
+            _ => None,
+        }
+    }
+
     /// The status list version the actor's access token was checked against, when it acted by one.
     pub fn token_status(&self) -> Option<TokenStatusRef> {
         match self {

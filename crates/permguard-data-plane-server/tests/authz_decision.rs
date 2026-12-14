@@ -337,6 +337,7 @@ fn provision(
     .expect("the checkpoint is written");
 
     let identity = Identity {
+        tenant: permguard_core::identifier::Tenant::Application,
         task: Some(MIRROR_TASK.to_owned()),
         authority: Some(MIRROR_AUTHORITY.to_owned()),
         zone_id: uuid_of(zone),
@@ -346,6 +347,7 @@ fn provision(
         server: "http://127.0.0.1:6443".to_owned(),
     };
     permguard_data_plane::authz::store::record(&path, &identity).expect("the identity is recorded");
+    confirm_fences(&path, MIRROR_AUTHORITY);
 
     Mirror { path, identity }
 }
@@ -1338,6 +1340,7 @@ async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     permguard_data_plane::authz::store::record(
         &path,
         &Identity {
+            tenant: permguard_core::identifier::Tenant::Application,
             task: Some(MIRROR_TASK.to_owned()),
             authority: Some(MIRROR_AUTHORITY.to_owned()),
             zone_id: uuid_of("acme"),
@@ -1348,6 +1351,7 @@ async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
         },
     )
     .expect("the identity is recorded");
+    confirm_fences(&path, MIRROR_AUTHORITY);
     let decider = decider(&root);
 
     let refused = decider
@@ -1358,7 +1362,7 @@ async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     assert_eq!(refused.class(), permguard_core::ErrorClass::Unavailable);
 
     // A round's coordinator answered that the ledger has no history.
-    permguard_data_plane::authz::store::touch_synced(&path);
+    permguard_data_plane::authz::store::touch_synced(&path, std::time::SystemTime::now());
     let refused = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
@@ -1813,7 +1817,7 @@ async fn sec_012_no_decision_is_made_on_a_mirror_older_than_its_expire_after() {
     );
 
     // Freshly confirmed: served.
-    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    permguard_data_plane::authz::store::touch_synced(&mirror.path, std::time::SystemTime::now());
     let answer = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
@@ -1851,7 +1855,7 @@ async fn a_mirror_past_its_tasks_offline_grace_is_refused_until_leased_again() {
         None,
         256,
     ));
-    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    permguard_data_plane::authz::store::touch_synced(&mirror.path, std::time::SystemTime::now());
     permguard_data_plane::authz::store::mark_lapsed(
         &mirror.path,
         "its coordinator has not leased its task `policy-mirror` since the offline grace ended",
@@ -1890,7 +1894,7 @@ async fn a_diverged_mirror_is_refused_until_it_verifies_again() {
         None,
         256,
     ));
-    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    permguard_data_plane::authz::store::touch_synced(&mirror.path, std::time::SystemTime::now());
     let answer = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
@@ -2869,6 +2873,7 @@ mod adversarial_ids {
         permguard_data_plane::authz::store::record(
             &mirror.path,
             &Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 task: Some(MIRROR_TASK.to_owned()),
                 authority: Some(MIRROR_AUTHORITY.to_owned()),
                 zone_id: uuid_of("acme"),
@@ -2879,6 +2884,7 @@ mod adversarial_ids {
             },
         )
         .expect("the identity is recorded");
+        confirm_fences(&mirror.path, MIRROR_AUTHORITY);
 
         let registry = Arc::new(permguard_std::metrics::Registry::new());
         // With a journal, so the line that leads from a log to the audit record is exercised too.
@@ -3758,6 +3764,7 @@ mod host_log {
 
     fn decided(id: &str, permit: bool) -> Decided<'_> {
         Decided {
+            tenant: permguard_core::identifier::Tenant::Application,
             id,
             at: "2026-10-18T10:00:00Z".to_owned(),
             zone: "acme",
@@ -5033,7 +5040,7 @@ async fn every_request_from_a_stale_mirror_is_answered_and_counted() {
         &manifest(&[("app", "cedar", false)], ">=0.0.0"),
         &[("app", vec![&CEDAR_READ], None)],
     );
-    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    permguard_data_plane::authz::store::touch_synced(&mirror.path, std::time::SystemTime::now());
     let registry = Arc::new(permguard_std::metrics::Registry::new());
     let decider = Decider::new(
         root.clone(),
@@ -5125,6 +5132,7 @@ async fn two_coordinators_with_one_name_are_refused_until_an_alias_names_one() {
             },
         )
         .expect("the identity");
+        confirm_fences(&target, authority);
     }
     let alice = ask("acme", "main-ledger", "alice", "read");
 
@@ -6861,4 +6869,23 @@ async fn an_empty_profile_over_grpc_is_refused_naming_the_ledgers_profiles() {
         .expect("an absent profile is `default`")
         .into_inner();
     assert!(answered.decision, "and `default` permits reading");
+}
+
+/// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
+/// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
+fn confirm_fences(path: &std::path::Path, authority: &str) {
+    let root = path
+        .ancestors()
+        .nth(3)
+        .expect("a mirror lives at <root>/<authority>/<zone>/<ledger>");
+    permguard_mirror::fences::write(
+        root,
+        authority,
+        &permguard_mirror::fences::Held {
+            boot: permguard_mirror::fences::boot().to_owned(),
+            confirmed_at: permguard_core::time::unix_now(),
+            fences: Vec::new(),
+        },
+    )
+    .expect("the fences are kept");
 }

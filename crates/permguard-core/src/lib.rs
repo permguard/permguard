@@ -37,6 +37,7 @@ pub mod encoding;
 pub mod error;
 pub mod extension;
 pub mod fault;
+pub mod fence;
 pub mod frontier;
 pub mod future;
 pub mod idempotency;

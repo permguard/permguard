@@ -27,6 +27,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::identifier::Tenant;
+
 /// The shortest and longest a name may be.
 const NAME_SHORTEST: usize = 3;
 const NAME_LONGEST: usize = 63;
@@ -38,6 +40,12 @@ pub struct Zone {
     pub id: String,
     /// The human name, unique across the deployment, free to change.
     pub name: String,
+    /// The tenant the zone belongs to, given at its creation and never changed: `application`
+    /// unless another was named, never `administration` (`req1-iam-community.md`, Partitions and
+    /// tenants, Data has a tenant). A record written before zones carried a tenant reads as
+    /// `application`'s, as every zone of today moves under it.
+    #[serde(default = "application")]
+    pub tenant: Tenant,
     /// When it was created, seconds since the Unix epoch.
     pub created_at: u64,
     /// When it last changed.
@@ -202,6 +210,11 @@ fn first_revision() -> u64 {
     FIRST_REVISION
 }
 
+/// The tenant of a zone recorded before zones carried one.
+fn application() -> Tenant {
+    Tenant::Application
+}
+
 /// What a mutation of the catalog is held to (WP-7.3a): the revision it expects the record at,
 /// refused as [`CatalogError::RevisionConflict`] otherwise, and the WP-3.6 operation that writes
 /// it, kept in the record for recovery. The default holds it to nothing.
@@ -331,13 +344,19 @@ pub trait Catalog: Send + Sync {
     /// Names the implementation, for records.
     fn name(&self) -> &'static str;
 
-    /// Creates a zone. Fails with [`CatalogError::NameTaken`] when the name exists.
-    fn create_zone(&self, name: &str) -> Result<Zone, CatalogError> {
-        self.create_zone_with(name, &Write::default())
+    /// Creates a zone of `tenant`. Fails with [`CatalogError::NameTaken`] when the name exists.
+    fn create_zone(&self, name: &str, tenant: Tenant) -> Result<Zone, CatalogError> {
+        self.create_zone_with(name, tenant, &Write::default())
     }
 
-    /// Creates a zone, held to `write` (WP-7.3a).
-    fn create_zone_with(&self, name: &str, write: &Write<'_>) -> Result<Zone, CatalogError>;
+    /// Creates a zone of `tenant`, held to `write` (WP-7.3a). Which tenant may hold a zone is the
+    /// Control Plane's to check; the store keeps the one it is given.
+    fn create_zone_with(
+        &self,
+        name: &str,
+        tenant: Tenant,
+        write: &Write<'_>,
+    ) -> Result<Zone, CatalogError>;
 
     /// Lists every zone, ordered by creation.
     fn list_zones(&self) -> Result<Vec<Zone>, CatalogError>;

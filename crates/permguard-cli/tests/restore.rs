@@ -675,7 +675,7 @@ fn the_holds_of_a_forensic_volume_are_listed_and_never_written() {
         use permguard_core::Catalog as _;
 
         permguard_std::catalog::FileCatalog::new(snapshot.volume.join("data").join("zones"))
-            .create_zone("incident")
+            .create_zone("incident", permguard_core::identifier::Tenant::Application)
             .expect("a zone")
             .id
     };

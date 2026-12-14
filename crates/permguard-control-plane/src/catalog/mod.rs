@@ -116,6 +116,8 @@ pub mod gate;
 pub mod imports;
 pub mod ledgers;
 pub mod serving;
+#[cfg(test)]
+mod tenants;
 pub mod zones;
 
 use permguard_core::idempotency::Idempotency;
@@ -167,6 +169,8 @@ pub struct CatalogFacade {
     /// Every ledger's store, from which a re-homed ledger its re-home has not filled is told
     /// (BUG-0390); `None` in a composition that holds no ledger, where none can be.
     pub ledgers: Option<Arc<dyn crate::store::Ledgers>>,
+    /// The tenants' fences, read at every call about a tenant (`req1-iam-community.md`, Tenants).
+    pub fences: Arc<crate::fences::Fences>,
 }
 
 /// The domain of the catalog's mutations (WP-7.3a): what recovery asks of zones and ledgers.
@@ -243,6 +247,8 @@ pub(crate) const LEDGER_RESTORE: Mutation = Mutation {
 /// rename gives, validated before any intent.
 pub struct Change<'a> {
     pub idempotency: &'a Idempotency,
+    /// The tenant the call names, under which a repeat is authorized again.
+    pub tenant: permguard_core::identifier::Tenant,
     pub request: serde_json::Value,
     pub name: Option<&'a str>,
     /// The part of a request that makes several changes, a re-home's ledger by its index: the
@@ -445,14 +451,18 @@ pub fn recovered(
     }
 }
 
-pub use gate::{ZONE_TENANT, ledger_resource, plane_resource, zone_resource};
+pub use crate::fences::tenant_of;
+pub use gate::{ZoneRef, ledger_resource, plane_resource, zone_resource};
 
-/// The resource of a record a change named by its target ([`target`]): a zone, or a ledger in
-/// one; anything else, the Plane.
-fn target_resource(target: &str) -> permguard_core::authz::Resource {
+/// The resource of a record a change of `tenant` named by its target ([`target`]): a zone, or a
+/// ledger in one; anything else, the Plane.
+fn target_resource(
+    tenant: permguard_core::identifier::Tenant,
+    target: &str,
+) -> permguard_core::authz::Resource {
     match target.split('/').collect::<Vec<_>>().as_slice() {
-        ["zone", zone] => zone_resource(ZONE_TENANT, zone),
-        ["ledger", zone, ledger] => ledger_resource(ZONE_TENANT, zone, ledger),
+        ["zone", zone] => zone_resource(tenant, zone),
+        ["ledger", zone, ledger] => ledger_resource(tenant, zone, ledger),
         _ => plane_resource(),
     }
 }
@@ -549,7 +559,7 @@ impl CatalogFacade {
         self.authorize(
             actor,
             mutation.authorized,
-            &target_resource(&answered.target()),
+            &target_resource(change.tenant, &answered.target()),
         )?;
         Ok(Some(answered))
     }
@@ -686,6 +696,8 @@ impl CatalogFacade {
         gate::Gate {
             authorization: &self.authorization,
             catalog: self.catalog.as_ref(),
+            fences: &self.fences,
+            deletion: false,
         }
     }
 
@@ -694,9 +706,39 @@ impl CatalogFacade {
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
-        zone: &str,
+        zone: ZoneRef<'_>,
     ) -> Result<Zone, crate::refusal::Refusal> {
         self.gate().zone(actor, operation, zone, gate::Reach::Zone)
+    }
+
+    /// [`Self::resolve_zone`] for the zone's deletion, a step of a tenant's deletion sequence,
+    /// which a fence `deleting` serves.
+    pub(crate) fn resolve_zone_for_deletion(
+        &self,
+        actor: &permguard_core::authz::Actor,
+        operation: &str,
+        zone: ZoneRef<'_>,
+    ) -> Result<Zone, crate::refusal::Refusal> {
+        gate::Gate {
+            deletion: true,
+            ..self.gate()
+        }
+        .zone(actor, operation, zone, gate::Reach::Zone)
+    }
+
+    /// [`Self::resolve_ledger`] for the ledger's deletion, a step of a tenant's deletion sequence.
+    pub(crate) fn resolve_ledger_for_deletion(
+        &self,
+        actor: &permguard_core::authz::Actor,
+        operation: &str,
+        zone: ZoneRef<'_>,
+        ledger: &str,
+    ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
+        gate::Gate {
+            deletion: true,
+            ..self.gate()
+        }
+        .ledger(actor, operation, zone, ledger)
     }
 
     /// The zone `zone` names, once `actor` is authorized for `operation` on something in it: the
@@ -705,7 +747,7 @@ impl CatalogFacade {
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
-        zone: &str,
+        zone: ZoneRef<'_>,
     ) -> Result<Zone, crate::refusal::Refusal> {
         self.gate()
             .zone(actor, operation, zone, gate::Reach::Within)
@@ -717,7 +759,7 @@ impl CatalogFacade {
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
-        zone: &str,
+        zone: ZoneRef<'_>,
         ledger: &str,
     ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
         self.gate().ledger(actor, operation, zone, ledger)
@@ -898,7 +940,9 @@ mod recovery_tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("delivery").expect("a zone");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let domain = CatalogDomain {
             catalog: Arc::clone(&catalog),
         };

@@ -61,7 +61,9 @@ fn catalogued(volume: &Path, zone: &str) -> (String, String) {
     use permguard_core::Catalog as _;
 
     let catalog = permguard_std::catalog::FileCatalog::new(volume.join("data").join("zones"));
-    let zone = catalog.create_zone(zone).expect("a zone");
+    let zone = catalog
+        .create_zone(zone, permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let ledger = catalog
         .create_ledger(
             &permguard_core::catalog::Selector::Id(zone.id.clone()),

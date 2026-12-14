@@ -629,6 +629,13 @@
           "name": "ledger_name",
           "type": "text",
           "occurs": "required"
+        },
+        {
+          "label": 5,
+          "name": "tenant",
+          "type": "text",
+          "occurs": "required",
+          "note": "the tenant of the ledger's zone: `administration`, `application` or a UUID in lower case"
         }
       ],
       "grpc_message": null,
@@ -643,6 +650,13 @@
           "type": "array<map:ledger_ids>",
           "occurs": "required",
           "note": "the ledgers the member mirrors under the task, sorted by zone and ledger id, each once, at most 4096 (BUG-0192)"
+        },
+        {
+          "label": 3,
+          "name": "round",
+          "type": "map:mirror_round",
+          "occurs": "optional",
+          "note": "what the replica reports in the first listing of its mirror round (Tenants)"
         }
       ],
       "grpc_message": null,
@@ -671,6 +685,101 @@
           "type": "array<map:ledger_ids>",
           "occurs": "optional",
           "note": "the ledgers the request named that the coordinator deleted, under the session's resource only; present exactly when the request carried a `list_ledgers_request` (BUG-0192)"
+        },
+        {
+          "label": 4,
+          "name": "fences",
+          "type": "array<map:mirrored_fence>",
+          "occurs": "optional",
+          "note": "the fence of every tenant the session reaches that was ever fenced, sorted by tenant, each once, at most 4096; present exactly when the request carried a `round`"
+        }
+      ],
+      "grpc_message": null,
+      "grpc_note": "a `policy.mirror` Host task message (WP-7.12): never on the public gRPC surface"
+    },
+    "mirror_round": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "data_plane",
+          "type": "text",
+          "occurs": "required",
+          "note": "the Data Plane's identifier"
+        },
+        {
+          "label": 2,
+          "name": "plane_id",
+          "type": "text",
+          "occurs": "required",
+          "note": "the replica's space on its Host"
+        },
+        {
+          "label": 3,
+          "name": "expire_after",
+          "type": "uint",
+          "occurs": "optional",
+          "note": "`dataPlane.mirrors.expire_after`, in seconds; absent when the replica runs with none"
+        },
+        {
+          "label": 4,
+          "name": "fences",
+          "type": "array<map:fence_acknowledgement>",
+          "occurs": "required",
+          "note": "per tenant whose fence the replica holds of the coordinator, sorted by tenant, each once, at most 4096"
+        }
+      ],
+      "grpc_message": null,
+      "grpc_note": "a `policy.mirror` Host task message (WP-7.12): never on the public gRPC surface"
+    },
+    "fence_acknowledgement": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "tenant",
+          "type": "text",
+          "occurs": "required"
+        },
+        {
+          "label": 2,
+          "name": "generation",
+          "type": "uint",
+          "occurs": "required",
+          "note": "the generation of the fence the replica holds"
+        },
+        {
+          "label": 3,
+          "name": "cleaned",
+          "type": "bool",
+          "occurs": "required",
+          "note": "under `deleting`: the replica holds nothing of the tenant any more"
+        }
+      ],
+      "grpc_message": null,
+      "grpc_note": "a `policy.mirror` Host task message (WP-7.12): never on the public gRPC surface"
+    },
+    "mirrored_fence": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "tenant",
+          "type": "text",
+          "occurs": "required"
+        },
+        {
+          "label": 2,
+          "name": "state",
+          "type": "text",
+          "occurs": "required",
+          "note": "`open`, `suspended` or `deleting`"
+        },
+        {
+          "label": 3,
+          "name": "generation",
+          "type": "uint",
+          "occurs": "required"
         }
       ],
       "grpc_message": null,

@@ -93,6 +93,7 @@ fn zone(id: &str, name: &str) -> proto::Zone {
     proto::Zone {
         id: id.into(),
         name: name.into(),
+        tenant: "application".into(),
         created_at: 1,
         updated_at: 1,
         revision: 1,
@@ -491,6 +492,7 @@ fn the_catalog_answers_over_grpc() {
     let admin = grpc::GrpcAdmin(
         grpc::GrpcChannel::connect(&url, &TlsOptions::default(), Box::new(Silent))
             .expect("the endpoint parses"),
+        String::new(),
     );
 
     let zones = admin.list_zones(None, None).expect("zones list");
@@ -812,6 +814,7 @@ fn a_server_that_never_answers_ends_the_call_within_its_limit() {
     let admin = grpc::GrpcAdmin(
         grpc::GrpcChannel::connect_within(&url, &TlsOptions::default(), Box::new(Silent), limits)
             .expect("the endpoint parses"),
+        String::new(),
     );
     let started = std::time::Instant::now();
     let answered = admin.list_zones(None, None);

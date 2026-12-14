@@ -798,6 +798,29 @@ pub const MIGRATIONS: &[Migration] = &[
         CREATE INDEX permguard_authority_tokens_key ON permguard_authority_tokens (key);
     ",
     },
+    Migration {
+        version: 28,
+        name: "zones by tenant and the tenants' fences",
+        // A zone carries the tenant it was created under (`req1-iam-community.md`, Partitions and
+        // tenants); every zone before it is `application`'s, as the specification moves them. A
+        // tenant's fence on the Control Plane is one record a tenant, read in each call's
+        // transaction, and a replica's last mirror round one record a replica (Tenants).
+        statements: "
+        ALTER TABLE permguard_zones ADD COLUMN tenant text NOT NULL DEFAULT 'application';
+        ALTER TABLE permguard_zones ALTER COLUMN tenant DROP DEFAULT;
+        CREATE TABLE permguard_fences (
+            tenant text PRIMARY KEY,
+            generation bigint NOT NULL CHECK (generation >= 0),
+            record text NOT NULL
+        );
+        CREATE TABLE permguard_fence_rounds (
+            host_id text NOT NULL,
+            plane_id text NOT NULL,
+            record text NOT NULL,
+            PRIMARY KEY (host_id, plane_id)
+        );
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

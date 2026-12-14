@@ -480,11 +480,20 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Check(args) => commands::check::check(&globals, &args),
         Command::Decisions { action } => commands::decisions::decisions(&globals, &action),
         Command::Events { action } => commands::events::events(&globals, &action),
-        Command::Zones { action } => {
-            catalog_command(&globals, CatalogAction::Zones(action), &trace)
-        }
-        Command::Ledgers { action } => {
-            catalog_command(&globals, CatalogAction::Ledgers(action), &trace)
+        Command::Zones { tenant, action } => catalog_command(
+            &globals,
+            CatalogAction::Zones(action),
+            tenant.as_deref(),
+            &trace,
+        ),
+        Command::Ledgers { tenant, action } => catalog_command(
+            &globals,
+            CatalogAction::Ledgers(action),
+            tenant.as_deref(),
+            &trace,
+        ),
+        Command::Tenants { action } => {
+            catalog_command(&globals, CatalogAction::Tenants(action), None, &trace)
         }
     }
 }
@@ -509,6 +518,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
         Command::Check(_) => ("check", Class::Data),
         Command::Zones { .. } => ("zones", Class::Control),
         Command::Ledgers { .. } => ("ledgers", Class::Control),
+        Command::Tenants { .. } => ("tenants", Class::Control),
         Command::Decisions { .. } => ("decisions", Class::Control),
         Command::Events { .. } => ("events", Class::Control),
         Command::Remote { .. } => ("remote", Class::Control),

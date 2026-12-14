@@ -13,6 +13,7 @@ pub mod decisions;
 pub mod engine;
 pub mod events;
 pub mod evidence;
+pub mod fences;
 pub mod gc;
 pub mod handles;
 pub mod inventory;

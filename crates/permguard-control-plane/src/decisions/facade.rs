@@ -39,6 +39,9 @@ pub struct DecisionFacade {
     /// The catalog, turning a tenant route's names into the ids the consumer's streams are keyed
     /// by (owner decision of 2026-10-18).
     pub catalog: Option<Arc<dyn permguard_core::catalog::Catalog>>,
+    /// The tenants' fences, composed with the catalog: a read of a zone's evidence is served
+    /// only as its tenant's fence serves it (Tenants).
+    pub fences: Option<Arc<crate::fences::Fences>>,
     /// Where this plane is reached, what its discovery document's endpoints are built on.
     pub base_url: String,
     /// Who serves the interface, its build and its phase: the discovery document's common header
@@ -250,14 +253,24 @@ impl DecisionFacade {
             Err(error) => return Err(Gated::Refused(error)),
         };
         let allowed = match &scope {
-            Scope::Tenant { zone, ledger } => {
-                evidence::on_ledger(&self.authorization, actor, zone, ledger)
-            }
+            Scope::Tenant { zone, ledger } => evidence::on_ledger(
+                &self.authorization,
+                self.catalog.as_deref(),
+                self.fences.as_deref(),
+                actor,
+                zone,
+                ledger,
+            ),
             Scope::Stream { pdp_id, instance } => {
                 match self.run_ledger(pdp_id, instance).map_err(Gated::Refused)? {
-                    Some((zone_id, ledger_id)) => {
-                        evidence::on_ledger(&self.authorization, actor, &zone_id, &ledger_id)
-                    }
+                    Some((zone_id, ledger_id)) => evidence::on_ledger(
+                        &self.authorization,
+                        self.catalog.as_deref(),
+                        self.fences.as_deref(),
+                        actor,
+                        &zone_id,
+                        &ledger_id,
+                    ),
                     None => evidence::on_plane(&self.authorization, actor),
                 }
             }

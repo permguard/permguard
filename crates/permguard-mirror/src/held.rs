@@ -45,6 +45,9 @@ pub struct Identity {
     /// task's complete listing is evidence it is no longer served. Absent for a URL's mirror.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The tenant of the ledger's zone, as its coordinator listed it: what the resource of a
+    /// call on it names, and whose fence it is served under.
+    pub tenant: permguard_core::identifier::Tenant,
 }
 
 /// The file that carries it, inside the mirror.
@@ -92,8 +95,8 @@ pub fn record(mirror_path: &Path, identity: &Identity) -> Result<(), String> {
         .map_err(|error| format!("writing the ledger identity: {error}"))
 }
 
-/// The freshness marker: its modification time is the moment this mirror was
-/// last confirmed against its control plane.
+/// The freshness marker: its modification time is the moment the round that last confirmed this
+/// mirror against its control plane started.
 ///
 /// Touched by the synchronization loop on every round that ends in a verified
 /// answer — advanced, unchanged, or legitimately empty — because freshness is
@@ -101,13 +104,28 @@ pub fn record(mirror_path: &Path, identity: &Identity) -> Result<(), String> {
 /// fresh as long as somebody keeps asking. Never touched on failure, which is
 /// what lets its age mean something. Beside no ref, it is what tells a ledger
 /// confirmed empty from one never mirrored (BUG-0435).
+///
+/// A mirror's age counts from the start of the round that confirmed it, the instant its first
+/// request was sent, never from the answer's arrival (`req1-iam-community.md`, Revocation
+/// bounds): an answer delayed in transit, or held back on the path, never makes a mirror fresher
+/// than its request.
 pub const SYNCED_FILE: &str = "SYNCED";
 
-/// Marks this mirror as confirmed now.
-pub fn touch_synced(mirror_path: &Path) {
-    // Content-free on purpose: the mtime is the datum, and rewriting one byte
-    // updates it atomically enough for a marker nothing parses.
-    let _ = std::fs::write(mirror_path.join(SYNCED_FILE), b"");
+/// Marks this mirror as confirmed by the round that started at `round_started`.
+pub fn touch_synced(mirror_path: &Path, round_started: std::time::SystemTime) {
+    // Content-free on purpose: the mtime is the datum. Written, then dated back to the round's
+    // start; a marker that cannot be dated keeps the time of its write, the later one, which a
+    // bound reads as fresher: so it is removed instead, and the mirror reads as never confirmed.
+    let marker = mirror_path.join(SYNCED_FILE);
+    let dated = std::fs::write(&marker, b"").and_then(|()| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .and_then(|file| file.set_modified(round_started))
+    });
+    if dated.is_err() {
+        let _ = std::fs::remove_file(&marker);
+    }
 }
 
 /// How long ago this mirror was last confirmed, when it ever was.
@@ -408,6 +426,7 @@ mod tests {
             ledger_id: format!("{ledger}-id"),
             ledger_name: ledger.to_owned(),
             server: format!("host:{AUTHORITY}"),
+            tenant: permguard_core::identifier::Tenant::Application,
         }
     }
 

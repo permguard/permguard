@@ -369,13 +369,25 @@ pub enum Command {
     Version,
     /// Manage zones — the isolation boundary everything else lives inside.
     Zones {
+        /// The tenant of the zones: `application` when left out, or a UUID; a zone is never
+        /// created under `administration`. On `list`, keeps that tenant's zones.
+        #[arg(long, global = true, value_name = "TENANT")]
+        tenant: Option<String>,
         #[command(subcommand)]
         action: ZonesAction,
     },
     /// Manage ledgers — the named containers inside a zone.
     Ledgers {
+        /// The tenant of the zone `--zone` names: `application` when left out, or a UUID.
+        #[arg(long, global = true, value_name = "TENANT")]
+        tenant: Option<String>,
         #[command(subcommand)]
         action: LedgersAction,
+    },
+    /// Fence a tenant on the Control Plane, and read its fence (`tenants fence`).
+    Tenants {
+        #[command(subcommand)]
+        action: TenantsAction,
     },
     /// Read and write the CLI's own configuration.
     Config {
@@ -1135,6 +1147,78 @@ pub enum ConfigAction {
     Reset {
         /// The setting to reset. Every setting, when left out.
         key: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TenantsAction {
+    /// Fence a tenant on the Control Plane `control-plane.endpoint` reaches.
+    #[command(
+        args_conflicts_with_subcommands = true,
+        after_help = "`open` and `suspended` go to each other, either to `deleting`, which is final. The generation rises; each Data Plane replica acknowledges it in its next mirror round. `status` reads the fence, `exclude` takes a replica out of a deletion.
+
+Examples:\n  permguard tenants fence application --state suspended\n  permguard tenants fence application --state open --expected-revision 3 -o json\n  permguard tenants fence status application"
+    )]
+    Fence {
+        /// The tenant: `administration`, `application` or a UUID.
+        tenant: Option<String>,
+        /// `open`, `suspended` or `deleting`.
+        #[arg(long, value_parser = ["open", "suspended", "deleting"])]
+        state: Option<String>,
+        /// The generation the change is made against; another is refused `revision_conflict`.
+        #[arg(long, value_name = "N")]
+        expected_revision: Option<u64>,
+        #[command(subcommand)]
+        action: Option<FenceAction>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FenceAction {
+    /// Show a tenant's fence and every participant replica.
+    #[command(
+        after_help = "Each replica, the generation it acknowledged and, under `deleting`, whether it is cleaned, excluded or pending.
+
+Examples:\n  permguard tenants fence status application\n  permguard tenants fence status application -o json"
+    )]
+    Status {
+        /// The tenant: `administration`, `application` or a UUID.
+        tenant: String,
+    },
+    /// Exclude a replica that has not acknowledged its cleanup from a tenant's deletion.
+    #[command(
+        after_help = "Under `deleting` only, and no membership is revoked. `stopped`: the replica is stopped, as you state it, recorded with your name. `expired`: its last mirror round is older than the `expire_after` it reported plus `time.max_clock_skew`.\n\nUnder `operations.dual_control` (`regulated`) `stopped` takes a second principal: without `--plan` the exclusion is planned and refused `plan_approvals_missing` naming the plan; another principal holding `tenants.fence` approves it with `tenants fence approve`; then run the same exclusion again with `--plan`.
+
+Examples:\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --barrier expired\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --host 01a264374af87cdfa8629ef8d58f9abf --barrier stopped\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --host 01a264374af87cdfa8629ef8d58f9abf --barrier stopped --plan 0198f2b0-0000-7000-8000-000000000043"
+    )]
+    Exclude {
+        /// The tenant: a UUID or `application`.
+        tenant: String,
+        /// The Data Plane's identifier.
+        #[arg(long, value_name = "IDENTIFIER")]
+        data_plane: String,
+        /// One replica's Host; every pending replica of the Data Plane when left out.
+        #[arg(long, value_name = "HOST_ID")]
+        host: Option<String>,
+        /// `stopped` or `expired`.
+        #[arg(long, value_parser = ["stopped", "expired"])]
+        barrier: String,
+        /// With `stopped` under `operations.dual_control`: the plan the refusal named, once
+        /// another principal approved it.
+        #[arg(long, value_name = "PLAN")]
+        plan: Option<String>,
+    },
+    /// Approve another principal's planned `stopped` exclusion, under `operations.dual_control`.
+    #[command(
+        after_help = "Holding `tenants.fence` on the tenant; never your own plan, and once each. `tenants fence status` lists the plans with the exclusion each holds.
+
+Examples:\n  permguard tenants fence status 0198f2aa-0000-7000-8000-0000000000aa\n  permguard tenants fence approve 0198f2aa-0000-7000-8000-0000000000aa 0198f2b0-0000-7000-8000-000000000043"
+    )]
+    Approve {
+        /// The tenant: a UUID or `application`.
+        tenant: String,
+        /// The plan, as the refusal `plan_approvals_missing` named it.
+        plan: String,
     },
 }
 

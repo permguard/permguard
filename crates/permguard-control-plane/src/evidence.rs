@@ -61,18 +61,42 @@ pub fn unknown(authorization: &Authorization, actor: &Actor) -> Result<(), Acces
     authorization.not_found_or_forbidden(actor, operations::EVIDENCE_READ, &plane())
 }
 
-/// Authorizes a read of the ledger `zone_id`/`ledger_id`, exactly.
+/// Authorizes a read of the ledger `zone_id`/`ledger_id`, exactly, under its zone's tenant, and as
+/// that tenant's fence serves the read. A zone the catalog no longer holds, whose evidence stays
+/// readable by its ids, is read under the tenant its evidence is kept under: the runs it received
+/// are keyed by `application` until they are filed by tenant (WP-40). Without a catalog composed
+/// there are no fences either.
 pub(crate) fn on_ledger(
     authorization: &Authorization,
+    catalog: Option<&dyn permguard_core::catalog::Catalog>,
+    fences: Option<&crate::fences::Fences>,
     actor: &Actor,
     zone_id: &str,
     ledger_id: &str,
 ) -> Result<(), AccessDenial> {
+    let tenant = catalog
+        .and_then(|catalog| {
+            catalog
+                .get_zone(&permguard_core::catalog::Selector::Id(zone_id.to_owned()))
+                .ok()
+        })
+        .map_or(permguard_core::identifier::Tenant::Application, |zone| {
+            zone.tenant
+        });
     authorization.authorize(
         actor,
         operations::EVIDENCE_READ,
-        &crate::catalog::ledger_resource(crate::catalog::ZONE_TENANT, zone_id, ledger_id),
-    )
+        &crate::catalog::ledger_resource(tenant, zone_id, ledger_id),
+    )?;
+    match fences {
+        Some(fences) => fences
+            .serves(actor, operations::EVIDENCE_READ, tenant)
+            .map_err(|refusal| match refusal {
+                crate::refusal::Refusal::Denied(denial) => denial,
+                crate::refusal::Refusal::Api(error) => AccessDenial::pending(error.to_string()),
+            }),
+        None => Ok(()),
+    }
 }
 
 /// Authorizes a read only a grant covering the whole plane may make: a legacy decision stream,
@@ -102,6 +126,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn create_zone_with(
         &self,
         _: &str,
+        _: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -246,18 +271,65 @@ mod tests {
         assert!(admitted(&granted("plane/data/*"), &actor()).is_err());
     }
 
+    /// A catalog holding the zones `z1` and `z2` of `application`, each with the ledgers `l1` and
+    /// `l2`, and its ids by name.
+    fn held() -> (
+        std::sync::Arc<dyn permguard_core::catalog::Catalog>,
+        std::collections::BTreeMap<String, String>,
+    ) {
+        use permguard_core::catalog::Selector as Named;
+        let root = std::env::temp_dir().join(format!(
+            "permguard-evidence-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let catalog: std::sync::Arc<dyn permguard_core::catalog::Catalog> =
+            std::sync::Arc::new(permguard_std::catalog::FileCatalog::new(root));
+        let mut ids = std::collections::BTreeMap::new();
+        for zone in ["zone-z1", "zone-z2"] {
+            let created = catalog
+                .create_zone(zone, permguard_core::identifier::Tenant::Application)
+                .expect("a zone");
+            ids.insert(zone.to_owned(), created.id.clone());
+            for ledger in ["ledger-l1", "ledger-l2"] {
+                let made = catalog
+                    .create_ledger(&Named::Id(created.id.clone()), ledger)
+                    .expect("a ledger");
+                ids.insert(format!("{zone}/{ledger}"), made.id);
+            }
+        }
+        (catalog, ids)
+    }
+
     /// WP-6.3c, owner decision of 2026-10-20: a ledger grant reads that ledger exactly, nothing else
     /// and no legacy stream; an unknown scope answers the same denial as a foreign ledger.
     #[test]
     fn a_ledger_grant_reads_its_ledger_and_nothing_else() {
-        let ledger = granted("plane/control/tenant/application/profile/native/zone/z1/ledger/l1");
+        let (catalog, ids) = held();
+        let fences = crate::fences::Fences::open_for_tests();
+        let (z1, z2) = (&ids["zone-z1"], &ids["zone-z2"]);
+        let (l1, l2) = (&ids["zone-z1/ledger-l1"], &ids["zone-z1/ledger-l2"]);
+        let ledger = granted(&format!(
+            "plane/control/tenant/application/profile/native/zone/{z1}/ledger/{l1}"
+        ));
+        let read = |zone: &str, ledger_id: &str, authorization: &Authorization| {
+            on_ledger(
+                authorization,
+                Some(catalog.as_ref()),
+                Some(&fences),
+                &actor(),
+                zone,
+                ledger_id,
+            )
+        };
         assert!(
             admitted(&ledger, &actor()).is_ok(),
             "something under the plane"
         );
-        assert!(on_ledger(&ledger, &actor(), "z1", "l1").is_ok());
-        assert!(on_ledger(&ledger, &actor(), "z1", "l2").is_err());
-        assert!(on_ledger(&ledger, &actor(), "z2", "l1").is_err());
+        assert!(read(z1, l1, &ledger).is_ok());
+        assert!(read(z1, l2, &ledger).is_err());
+        assert!(read(z2, l1, &ledger).is_err());
         assert!(on_plane(&ledger, &actor()).is_err(), "a legacy stream");
         // The plane's own node alone covers no ledger and no legacy stream (after the review).
         let node = granted("plane/control");
@@ -267,10 +339,14 @@ mod tests {
             unknown(&ledger, &actor())
                 .expect_err("indistinguishable from a foreign ledger")
                 .http_status(),
-            on_ledger(&ledger, &actor(), "z1", "l2")
-                .expect_err("foreign")
-                .http_status()
+            read(z1, l2, &ledger).expect_err("foreign").http_status()
         );
+        // A zone the catalog does not hold is read under the tenant its evidence is kept under.
+        assert!(read("0198f2aa-0000-7000-8000-0000000000ff", l1, &ledger).is_err());
+        let kept = granted(
+            "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-0000000000ff/*",
+        );
+        assert!(read("0198f2aa-0000-7000-8000-0000000000ff", l1, &kept).is_ok());
     }
 
     /// WP-6.3c: a grant covering the whole plane reads every ledger and every legacy stream, and is
@@ -279,7 +355,7 @@ mod tests {
     fn a_whole_plane_grant_reads_everything_and_learns_what_does_not_exist() {
         let plane = granted("plane/control/*");
         assert!(admitted(&plane, &actor()).is_ok());
-        assert!(on_ledger(&plane, &actor(), "z9", "l9").is_ok());
+        assert!(on_ledger(&plane, None, None, &actor(), "z9", "l9").is_ok());
         assert!(on_plane(&plane, &actor()).is_ok());
         assert!(unknown(&plane, &actor()).is_ok(), "its own not_found");
     }

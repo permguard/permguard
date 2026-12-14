@@ -177,6 +177,24 @@ impl fmt::Display for Tenant {
     }
 }
 
+/// Kept and carried as its canonical text, the only spelling read back.
+impl serde::Serialize for Tenant {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Tenant {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "`{text}` is not a tenant: `administration`, `application` or a UUID in lower case"
+            ))
+        })
+    }
+}
+
 /// How far a tenant reaches: every check reads it, never the tenant's name. Not a role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TenantType {

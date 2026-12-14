@@ -165,6 +165,7 @@ fn zone(id: &str, name: &str) -> proto::Zone {
     proto::Zone {
         id: id.into(),
         name: name.into(),
+        tenant: "application".into(),
         created_at: 1,
         updated_at: 1,
         revision: 1,
@@ -209,7 +210,7 @@ fn incomplete_ledger() -> proto::Ledger {
 }
 
 fn rest() -> Router {
-    let zones = r#"[{"id":"z-1","name":"acme","created_at":1,"updated_at":1,"revision":1},{"id":"z-2","name":"beta","created_at":1,"updated_at":1,"revision":1}]"#;
+    let zones = r#"[{"id":"z-1","name":"acme","tenant":"application","created_at":1,"updated_at":1,"revision":1},{"id":"z-2","name":"beta","tenant":"application","created_at":1,"updated_at":1,"revision":1}]"#;
     let ledgers = r#"[{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"},{"id":"l-2","zone_id":"z-1","name":"copy-crash","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active","provenance":{"manifest_digest":"sha256:ef","source_host_id":"09c5","source_zone_id":"z-src","source_ledger_id":"l-src","exported_at":1790000000,"heads":[{"ref":"main","head":"sha256:12"}]},"import_incomplete":true}]"#;
     let json = |body: String| {
         move || {

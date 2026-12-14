@@ -514,6 +514,7 @@ pub fn provision_with_artifacts(
     permguard_data_plane::authz::store::record(
         &path,
         &Identity {
+            tenant: permguard_core::identifier::Tenant::Application,
             task: Some(MIRROR_TASK.to_owned()),
             authority: Some(MIRROR_AUTHORITY.to_owned()),
             zone_id: zone_id.to_owned(),
@@ -524,6 +525,7 @@ pub fn provision_with_artifacts(
         },
     )
     .expect("the identity is recorded");
+    confirm_fences(&path, MIRROR_AUTHORITY);
 
     manifest
 }
@@ -673,4 +675,23 @@ pub fn timeline(name: &str, ends_before_now: i64) -> Vec<Occurrence> {
             occurrence
         })
         .collect()
+}
+
+/// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
+/// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
+fn confirm_fences(path: &std::path::Path, authority: &str) {
+    let root = path
+        .ancestors()
+        .nth(3)
+        .expect("a mirror lives at <root>/<authority>/<zone>/<ledger>");
+    permguard_mirror::fences::write(
+        root,
+        authority,
+        &permguard_mirror::fences::Held {
+            boot: permguard_mirror::fences::boot().to_owned(),
+            confirmed_at: permguard_core::time::unix_now(),
+            fences: Vec::new(),
+        },
+    )
+    .expect("the fences are kept");
 }

@@ -358,6 +358,7 @@ fn sec_020_a_certificate_its_token_and_its_connection_rotate_together() {
                 ..anchors
             },
             Box::new(Silent),
+            None,
         )
         .expect("the catalog's client");
 

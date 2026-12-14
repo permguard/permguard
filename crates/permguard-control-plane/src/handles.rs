@@ -50,6 +50,7 @@ impl AuditSchema for ControlPlaneAudit {
         "notp.upload.refused",
         "notp.push.commit.refused",
         "store.swept",
+        crate::fences::UNACKNOWLEDGED,
     ];
 }
 
@@ -76,6 +77,8 @@ pub fn declaration() -> Declaration {
         .mutates(crate::store::REFS_DOMAIN)
         // Every catalog mutation is an operation of the transaction (WP-7.3a).
         .mutates(crate::catalog::CATALOG_DOMAIN)
+        // Every fence change is an operation of the transaction (Tenants).
+        .mutates(crate::fences::DOMAIN)
         // The garbage collection keeps what a hold names (WP-7.3c).
         .reads_holds()
         // The operator's object sweep on the Host API (WP-7.11b).
@@ -191,6 +194,16 @@ pub(crate) fn catalog_mutations(
 ) -> Option<permguard_host::composition::MutationHandle> {
     registration(context)?
         .mutations(crate::catalog::CATALOG_DOMAIN)
+        .ok()
+        .flatten()
+}
+
+/// The fences' mutation transaction, when the Host composes one.
+pub(crate) fn fence_mutations(
+    context: &PlaneContext<'_>,
+) -> Option<permguard_host::composition::MutationHandle> {
+    registration(context)?
+        .mutations(crate::fences::DOMAIN)
         .ok()
         .flatten()
 }

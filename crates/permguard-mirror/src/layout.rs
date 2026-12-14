@@ -88,6 +88,10 @@ pub fn on_disk(root: &Path) -> Result<Vec<Mirror>> {
             continue;
         }
         let name = zone.file_name().to_string_lossy().into_owned();
+        // What the coordinators said of their fences, beside the mirrors: no mirror.
+        if name == crate::fences::FENCES_DIRECTORY {
+            continue;
+        }
         if is_authority(&name) {
             let Ok(zones) = std::fs::read_dir(zone.path()) else {
                 continue;

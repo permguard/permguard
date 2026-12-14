@@ -461,14 +461,15 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
 pub(crate) fn gate(
     authorization: &permguard_host::composition::Authorization,
     actor: &permguard_core::authz::Actor,
-    root: &std::path::Path,
+    decider: &crate::authz::decide::Decider,
     request: &permguard_languages::temporal::SubmitRequest,
 ) -> Result<(String, Option<(String, String)>), permguard_core::AccessDenial> {
     let store = request.store.as_ref();
     let authorized = crate::authz::gate::submission(
         authorization,
         actor,
-        root,
+        decider.root(),
+        decider.fence_timeout(),
         store.and_then(|store| store.zone.as_deref()),
         store.and_then(|store| store.ledger.as_deref()),
     )?;

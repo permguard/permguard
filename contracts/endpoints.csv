@@ -37,6 +37,10 @@ control,policy (notp),POST,/notp/v1/zones/{zone}/ledgers/{ledger}/push/negotiate
 control,policy (notp),GET,/notp/v1/zones/{zone}/ledgers/{ledger}/refs/{name},access token,catalog.read,plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
 control,public keys,GET,/control-plane/v1/keys,no,,
 control,public keys,GET,/control-plane/v1/ring-statement,no,,
+control,tenant fences,GET,/catalog/v1/tenants/{tenant}/fence,access token,tenants.fence,plane/control/tenant/<tenant>
+control,tenant fences,PUT,/catalog/v1/tenants/{tenant}/fence,access token,tenants.fence,plane/control/tenant/<tenant>
+control,tenant fences,POST,/catalog/v1/tenants/{tenant}/fence/exclusions,access token,tenants.fence,plane/control/tenant/<tenant>
+control,tenant fences,POST,/catalog/v1/tenants/{tenant}/fence/plans/{plan}:approve,access token,tenants.fence,plane/control/tenant/<tenant>
 authority,access keys,GET,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,accounts.read,plane/authority/tenant/<tenant>
 authority,access keys,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,accounts.write,plane/authority/tenant/<tenant>
 authority,access keys,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key},access token,accounts.write,plane/authority/tenant/<tenant>

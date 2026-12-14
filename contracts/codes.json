@@ -791,11 +791,8 @@
     "iam.FENCE_TRANSITION": {
       "code": "fence_transition",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "conflict"
-      }
+      "kind": "refusal",
+      "class": "conflict"
     },
     "iam.GRANT_OUTSIDE_LINEAGE": {
       "code": "grant_outside_lineage",

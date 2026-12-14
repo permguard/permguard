@@ -181,6 +181,7 @@ fn answer(
             url,
             &TlsOptions::default(),
             Box::new(permguard_client::narrate::Silent),
+            None,
         )
         .map_err(failed)?;
         let mut ledgers = Vec::new();
@@ -200,6 +201,7 @@ fn answer(
                     continue;
                 }
                 ledgers.push(ListedLedger {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     zone_id: zone.id.clone(),
                     zone_name: zone.name.clone(),
                     ledger_id: ledger.id,
@@ -222,6 +224,7 @@ fn answer(
                     .collect()
             });
         return ListLedgersAnswer {
+            fences: None,
             ledgers,
             complete: !incomplete,
             deleted,

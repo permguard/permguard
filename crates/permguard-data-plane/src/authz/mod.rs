@@ -221,6 +221,7 @@ pub fn decider(context: &PlaneContext<'_>) -> Arc<Decider> {
                 }),
         )
         .with_expiry(config.mirrors_expire_after())
+        .with_fence_timeout(config.tenants_fence_ack_timeout())
         .with_staleness(config.mirrors_stale_after())
         // A little under the transport's own request timeout, so the work stops before the
         // answer is abandoned rather than after it — the gap is what makes the difference

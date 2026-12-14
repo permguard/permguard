@@ -298,7 +298,7 @@ fn zones(endpoint: &str, tls: &TlsOptions, token: &str) -> Result<usize, String>
         token: Some(Credential::new(token.as_bytes().to_vec())),
         ..tls.clone()
     };
-    permguard_client::catalog::client(endpoint, &tls, Box::new(Silent))
+    permguard_client::catalog::client(endpoint, &tls, Box::new(Silent), None)
         .expect("the catalog's client")
         .list_zones(None, None)
         .map(|zones| zones.len())

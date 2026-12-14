@@ -572,6 +572,7 @@ fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Tra
             &target.endpoint,
             &target::tls(globals, &store, trace).ok()?,
             crate::narrator::for_run(globals.verbose),
+            None,
         )
         .ok()?;
         let held = catalog.get_ledger(&zone, &ledger).ok()?;

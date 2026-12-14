@@ -1,0 +1,104 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The tenants' fences in a mirror round (`req1-iam-community.md`, Tenants): what this replica
+//! reports to each coordinator, and what it keeps of the fences a round answered.
+//!
+//! A round's first listing reports the Data Plane, the replica's space, the `expire_after` its
+//! mirrors run with and, for each tenant whose fence it holds of that coordinator, the generation
+//! and, under `deleting`, whether it holds nothing of the tenant any more. What the round answers
+//! is kept, with the round's start and this process's boot, as what the decision path serves
+//! under ([`permguard_mirror::fences`]); a round that answered no fences confirms nothing.
+
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use permguard_core::fence::FenceState;
+use permguard_mirror::fences::{Held, HeldFence};
+use tracing::warn;
+
+const COMPONENT: &str = "sync";
+
+/// What this replica reports to the coordinator `authority` in the first listing of a round.
+pub(crate) fn report(context: &super::round::Context, authority: &str) -> permguard_notp::Round {
+    let held = permguard_mirror::fences::read(&context.root, authority);
+    let mirrored: Vec<_> = permguard_mirror::held::mirrors(&context.root)
+        .into_iter()
+        .filter(|mirror| mirror.identity.authority.as_deref() == Some(authority))
+        .collect();
+    let mut fences: Vec<permguard_notp::Acknowledged> = held
+        .map(|held| held.fences)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|fence| permguard_notp::Acknowledged {
+            tenant: fence.tenant,
+            generation: fence.generation,
+            // Cleaned once nothing of the tenant from this coordinator is mirrored here.
+            cleaned: fence.state == FenceState::Deleting
+                && !mirrored
+                    .iter()
+                    .any(|mirror| mirror.identity.tenant == fence.tenant),
+        })
+        .collect();
+    fences.sort_by_key(|fence| fence.tenant);
+    fences.dedup_by_key(|fence| fence.tenant);
+    permguard_notp::Round {
+        data_plane: context.data_plane.clone(),
+        // A Host runs one Data Plane until each space has a plane id of its own (WP-15).
+        plane_id: String::new(),
+        expire_after: context.expire_after.map(|bound| bound.as_secs()),
+        fences,
+    }
+}
+
+/// Keeps what the round that started at `round_started` answered of the coordinator
+/// `authority`'s fences, when every listing answered them: the highest generation of each tenant.
+pub(crate) fn confirmed(
+    root: &std::path::Path,
+    authority: &str,
+    answered: Option<Vec<permguard_notp::MirroredFence>>,
+    round_started: SystemTime,
+) {
+    let Some(answered) = answered else {
+        warn!(
+            event.name = "sync.fences_unconfirmed",
+            component = COMPONENT,
+            server = super::round::source_key(authority).as_str(),
+            "the coordinator answered no fences this round: this plane serves none of the zones \
+             it mirrors from it until a round does"
+        );
+        return;
+    };
+    let mut fences: BTreeMap<_, HeldFence> = BTreeMap::new();
+    for fence in answered {
+        let held = fences.entry(fence.tenant).or_insert(HeldFence {
+            tenant: fence.tenant,
+            state: fence.state,
+            generation: fence.generation,
+        });
+        if fence.generation > held.generation {
+            *held = HeldFence {
+                tenant: fence.tenant,
+                state: fence.state,
+                generation: fence.generation,
+            };
+        }
+    }
+    let confirmed_at = round_started
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let held = Held {
+        boot: permguard_mirror::fences::boot().to_owned(),
+        confirmed_at,
+        fences: fences.into_values().collect(),
+    };
+    if let Err(error) = permguard_mirror::fences::write(root, authority, &held) {
+        warn!(
+            event.name = "sync.fences_unkept",
+            component = COMPONENT,
+            error = error.as_str(),
+            "the fences a round answered could not be kept: the zones of that coordinator are \
+             not served until a round keeps them"
+        );
+    }
+}
