@@ -124,16 +124,30 @@ impl DefaultServerHost {
             let Some(plane) = service.plane() else {
                 continue;
             };
+            // Each Plane of the kind, under its key: its id, or each space's beside others of its
+            // kind (`req1-iam-community.md` Host, several Planes of one kind).
+            let keys: Vec<&str> = match context.plane_instances(plane) {
+                [] => vec![plane],
+                instances => instances.iter().map(|instance| instance.key).collect(),
+            };
             // A Plane the configuration does not select is not listed: its services are still
             // taken through their lifecycle, and each says it has nothing to do. A failed Plane's
             // remaining services are not started: what they would serve is gone.
-            match lifecycle.phase(plane) {
-                Some(Phase::Failed) => continue,
-                Some(Phase::Bootstrap) => lifecycle.advance(plane, Phase::Load),
-                None | Some(_) => {}
+            if keys
+                .iter()
+                .any(|key| lifecycle.phase(key) == Some(Phase::Failed))
+            {
+                continue;
+            }
+            for key in &keys {
+                if lifecycle.phase(key) == Some(Phase::Bootstrap) {
+                    lifecycle.advance(key, Phase::Load);
+                }
             }
             if let Err(error) = self.start_one(context, service.as_ref()).await {
-                lifecycle.fail(plane, format!("{error:#}"));
+                for key in &keys {
+                    lifecycle.fail(key, format!("{error:#}"));
+                }
                 for done in started
                     .iter()
                     .rev()
@@ -172,9 +186,11 @@ impl DefaultServerHost {
                         );
                     }
                 }
-                let required = lifecycle
-                    .component(plane)
-                    .is_some_and(|component| component.required);
+                let required = keys.iter().any(|key| {
+                    lifecycle
+                        .component(key)
+                        .is_some_and(|component| component.required)
+                });
                 if required {
                     // The process fails with it: the Host says so before it exits non-zero.
                     lifecycle.fail(HOST, format!("the required {plane} plane failed to start"));

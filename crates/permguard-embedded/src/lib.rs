@@ -157,13 +157,10 @@ impl Builder {
             let streams = permguard_data_plane::embedded::streams(config);
             #[cfg(not(any(feature = "decision-evidence", feature = "event-evidence")))]
             let streams = Vec::new();
-            register_streams(
-                config,
-                vec![DeclaredStreams {
-                    description: "embedded Data Plane",
-                    streams,
-                }],
-            )
+            register_streams(vec![DeclaredStreams {
+                description: "embedded Data Plane",
+                streams,
+            }])
         })
         .with_startup_check(permguard_data_plane::embedded::startup_check)
         // The Host's rings are kept: a first key when a ring has none, its rotation on schedule.

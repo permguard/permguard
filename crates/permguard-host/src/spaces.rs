@@ -475,7 +475,8 @@ pub fn remove_tenant(
 /// The space of the Plane of `kind` on the volume at `root`, as the Host's registry holds it:
 /// `None` when the Host never ran such a Plane. What an offline command, run with every instance
 /// stopped, finds a Plane's state through; the registry is one view, replaced whole, so reading it
-/// takes no lock.
+/// takes no lock. A Host that runs several Planes of `kind` is refused: which one is the command's
+/// to name, never this function's to guess.
 pub fn space_at(root: &std::path::Path, kind: Kind) -> Result<Option<Space>, String> {
     let host = root.join(crate::storage::volume::HOST);
     if !host.is_dir() {
@@ -488,7 +489,42 @@ pub fn space_at(root: &std::path::Path, kind: Kind) -> Result<Option<Space>, Str
         return Ok(None);
     };
     let spaces = Spaces::decode(&body).map_err(|error| format!("host/{FILE}: {error}"))?;
-    Ok(spaces.iter().find(|space| space.kind() == kind).cloned())
+    let mut of_kind = spaces.iter().filter(|space| space.kind() == kind);
+    let space = of_kind.next().cloned();
+    if of_kind.next().is_some() {
+        return Err(format!(
+            "this Host runs several Planes of the kind `{}`, each in a space of its own: \
+             name the one this command is about",
+            kind.as_str()
+        ));
+    }
+    Ok(space)
+}
+
+/// A name of a space's own, `<name>/<plane_id>`: what a Host claims by name for a Plane, its key
+/// among the Planes it runs and a mutation domain, given per plane id once it runs several Planes
+/// of one kind, so two of them never claim one name (`req1-iam-community.md` Host Space
+/// Capabilities, Today and target). Made once per process and kept for its life, as the static
+/// names it stands beside are.
+pub fn qualified(name: &str, plane_id: PlaneId) -> &'static str {
+    static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let wanted = format!("{name}/{plane_id}");
+    let mut names = NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(held) = names.get(wanted.as_str()) {
+        return held;
+    }
+    let made: &'static str = Box::leak(wanted.into_boxed_str());
+    names.insert(made);
+    made
+}
+
+/// The plane id a [`qualified`] name ends with; `None` for a name of no space.
+pub fn qualified_space(name: &str) -> Option<PlaneId> {
+    let (_, plane_id) = name.rsplit_once('/')?;
+    crate::secrets::parse_uuid(plane_id).map(PlaneId::from_bytes)
 }
 
 /// Where the state of the Plane of `kind` is on the volume at `root`, `spaces/<plane_id>/data/`:

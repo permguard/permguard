@@ -2289,3 +2289,94 @@ fn sec_023_each_space_keeps_its_own_trails_and_every_record_names_its_space() {
     assert_eq!(reopened.found_lost, vec![format!("security:{CONTROL}")]);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Host Space Capabilities, Audit (`req1-iam-community.md`): two Planes of one kind on one Host,
+/// `control-plane/billing` and `control-plane/payments`, each keep their own trails in their own
+/// space, reached by the plane id their records name, since their resources, `plane/control/…`,
+/// are the same; two Planes never share a trail. A record of the kind naming no space is the
+/// Host's own, never one of theirs; a sweep and the checkpoints of the stop reach every trail.
+#[test]
+fn sec_018_two_planes_of_one_kind_keep_their_own_trails_by_plane_id() {
+    let root = scratch("two-of-a-kind");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let identifier = |name: &str| {
+        permguard_core::identifier::Identifier::parse(&format!(
+            "permguard://localhost/global/local/control-plane/{name}"
+        ))
+        .expect("an identifier")
+    };
+    let (billing, payments) = (identifier("billing"), identifier("payments"));
+    let opened = crate::spaces::open(
+        &crate::spaces::VolumeSpaces::new(&volume),
+        &[billing.clone(), payments.clone()],
+        1_800_000_000_000,
+    )
+    .expect("the registry");
+    let billing = opened.spaces.of(&billing).expect("its space").clone();
+    let payments = opened.spaces.of(&payments).expect("its space").clone();
+    let (_, time) = guard();
+    let engine = Engine::with_registry(&volume, TEST_REGISTRY, stamp(), Arc::clone(&time), None)
+        .expect("two spaces of one kind open");
+    for space in [&billing, &payments] {
+        engine
+            .append(
+                &AuditEvent::new("zone.created", Subject::System("catalog"))
+                    .in_space(*space.plane_id().as_bytes()),
+                None,
+            )
+            .expect("a Plane's record, in its space");
+    }
+    engine
+        .append(
+            &AuditEvent::new("zone.created", Subject::System("catalog")),
+            None,
+        )
+        .expect("a record naming no space");
+    let trail_in = |space: &crate::spaces::Space| {
+        root.join(space.directory())
+            .join(DIRECTORY)
+            .join(TRAILS)
+            .join("security")
+            .join(trail::resource_digest(CONTROL))
+    };
+    let records_in = |space: &crate::spaces::Space| {
+        Trail::open(
+            &crate::storage::Dir::open(&root.join(space.directory()).join(DIRECTORY).join(TRAILS))
+                .expect("the space's trails"),
+            Class::Security,
+            CONTROL,
+            None,
+        )
+        .expect("its trail")
+        .next_seq()
+    };
+    for space in [&billing, &payments] {
+        assert!(trail_in(space).is_dir(), "{space:?}: its own trail");
+        assert_eq!(records_in(space), 1, "{space:?}: its own record alone");
+    }
+    assert!(
+        root.join("host/audit/trails/security")
+            .join(trail::resource_digest(CONTROL))
+            .is_dir(),
+        "a record naming no space is the Host's own"
+    );
+    let page = engine
+        .read(Class::Security, CONTROL, &query::Query::default())
+        .expect("the Host's trail of the resource");
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].plane_id, None, "it names no space");
+    assert_eq!(
+        engine.trails_held().expect("listed"),
+        vec![(Class::Security, CONTROL.to_owned())],
+        "a class and a resource reach the Host's trail, never a space's kept apart"
+    );
+    engine
+        .sweep()
+        .expect("every trail swept, each space's included");
+    drop(engine);
+
+    let reopened = Engine::with_registry(&volume, TEST_REGISTRY, stamp(), time, None)
+        .expect("reopens with both spaces");
+    assert!(reopened.found_lost.is_empty(), "{:?}", reopened.found_lost);
+    let _ = std::fs::remove_dir_all(root);
+}

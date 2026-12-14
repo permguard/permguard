@@ -91,6 +91,13 @@ impl PlaneModule for ControlPlaneModule {
         "control plane"
     }
 
+    /// Another Control Plane, for another space of this Host: each keeps its catalog, ledgers and
+    /// fences in its own space, composed by a module of its own (`req1-iam-community.md` Host:
+    /// `control-plane/billing` and `control-plane/payments` share a Host).
+    fn another(&self) -> Option<Box<dyn PlaneModule>> {
+        Some(module())
+    }
+
     fn section(&self) -> Option<permguard_server::plane::PlaneSection> {
         Some(permguard_server::plane::PlaneSection {
             name: "controlPlane",

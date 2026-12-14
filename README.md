@@ -715,6 +715,7 @@ cargo run -p permguard-control-plane-server --bin permguard-control-plane -- \
 
 A server reads its settings from the configuration file, then from `PERMGUARD_*` environment variables, then from these flags.
 Each plane listens at the address of its own section (`controlPlane.public`, `dataPlane.public`, `authorityPlane.public`); `--public-http-addr` and `--public-grpc-addr` set the process's own public listener, which only a composition serving a plane there uses, and the first-party servers refuse them by name rather than accept an address nothing listens on.
+A Host runs several Control Planes when `controlPlane` is a list of such mappings, one entry per Plane, each with its own `attestation` and `public` listeners: each answers as its own identifier and keeps its own zones, ledgers and audit trails in its own space, `spaces/<plane_id>/`; `dataPlane` and `authorityPlane` take one mapping.
 An environment variable named like a setting the server does not have stops the start by name, so a misspelt or retired setting is never ignored.
 The variables Permguard's own clients read are passed over: the CLI's (its endpoints, TLS files, token, `PERMGUARD_CONFIG`, `PERMGUARD_AUTHOR`), the SDKs' `PERMGUARD_PDP_URL` and the bench's, so one shell or CI environment can serve a server and the clients that talk to it.
 

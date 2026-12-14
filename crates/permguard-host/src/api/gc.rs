@@ -155,8 +155,10 @@ impl HostApi {
         Arc::clone(&self.gc)
     }
 
-    /// `job` as the Host knows it and a Plane provides it.
-    fn provided_job(&self, job: &str) -> Result<Provided, Refusal> {
+    /// `job` as the Host knows it and a Plane provides it: the Plane of the space the actor's
+    /// token is for, when it is a space's (`req1-iam-community.md` APIs: a call to the Operations
+    /// API carries a token for what it is about), or the one Plane that provides it.
+    fn provided_job(&self, actor: &Actor, job: &str) -> Result<Provided, Refusal> {
         let operation = gc::plan_operation(job).ok_or_else(|| {
             Refusal::new(
                 ErrorClass::NotFound,
@@ -167,12 +169,30 @@ impl HostApi {
                 ),
             )
         })?;
-        let (plane, handler) = self.gc.get(job).ok_or_else(|| {
-            Refusal::new(
-                ErrorClass::Unavailable,
-                codes::common::UNAVAILABLE,
-                format!("the Plane that provides the gc job `{job}` is not composed"),
-            )
+        let audience = match actor {
+            Actor::Authenticated(context) => context.audience(),
+            Actor::Anonymous | Actor::Unmapped { .. } => None,
+        };
+        let space = audience
+            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok())
+            .filter(|audience| audience.kind() != permguard_core::identifier::Kind::Host);
+        let (plane, handler) = self.gc.get(job, space.as_ref()).map_err(|unprovided| {
+            match unprovided {
+                gc::Unprovided::Missing => Refusal::new(
+                    ErrorClass::Unavailable,
+                    codes::common::UNAVAILABLE,
+                    format!("the Plane that provides the gc job `{job}` is not composed"),
+                ),
+                gc::Unprovided::Ambiguous(spaces) => invalid(format!(
+                    "the gc job `{job}` is provided in several spaces of this Host ({}): ask the \
+                 token for the space the call is about (`--space`)",
+                    spaces
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            }
         })?;
         Ok(Provided {
             operation,
@@ -183,7 +203,7 @@ impl HostApi {
 
     /// `POST /host/v1/gc/{job}/plan` (WP-7.11b).
     pub fn plan_gc(&self, actor: &Actor, job: &str, plan: PlanGc) -> Result<GcPlanned, Refusal> {
-        let provided = self.provided_job(job);
+        let provided = self.provided_job(actor, job);
         let parsed = plan.resource.as_deref().map(Resource::parse);
         // Admitted on the scope before anything is told: the Plane's when it is not named, the
         // Host's when neither the scope nor the job reads.
@@ -290,7 +310,7 @@ impl HostApi {
             .and_then(|receipt| Resource::parse(&receipt.target).ok());
         let scope = named.clone().unwrap_or_else(Resource::host);
         let admitted = self.admit_on(actor, operations::GC_MANAGE, &scope)?;
-        let provided = self.provided_job(job)?;
+        let provided = self.provided_job(actor, job)?;
         let mutation = Mutation {
             idempotency: run.idempotency.clone(),
             expected_revision: None,

@@ -438,7 +438,8 @@ pub enum CompositionError {
         first: String,
         second: String,
     },
-    /// A Plane registered twice.
+    /// A Plane registered twice under one key, or a second Plane of a kind that runs in no space:
+    /// several Planes of one kind are told apart by their plane id alone.
     AlreadyRegistered(String),
     /// A Plane registered in a space another Plane already runs in.
     SpaceTaken { plane: String, identifier: String },
@@ -542,6 +543,7 @@ pub struct Host {
     run_receipts: Option<Arc<RunReceipts>>,
     import_receipts: Option<Arc<RunReceipts>>,
     streams: Option<Arc<dyn StreamEngine>>,
+    space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
     rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
@@ -556,9 +558,15 @@ pub struct Host {
 
 #[derive(Default)]
 struct Claims {
+    /// The keys the Planes registered under.
     planes: Vec<String>,
+    /// Each kind registered, and whether its Planes run in spaces: a kind registered without one
+    /// takes no second Plane, which nothing could tell from the first.
+    kinds: BTreeMap<String, bool>,
     /// The identifiers of the spaces whose Plane registered: one identifier, one space.
     spaces: Vec<permguard_core::identifier::Identifier>,
+    /// What each kind claimed by name: the Planes of one kind share their schemas, rings and
+    /// names, each in its own space, and no other kind claims them.
     by_kind: BTreeMap<(&'static str, String), String>,
 }
 
@@ -579,6 +587,7 @@ pub struct HostBuilder {
     run_receipts: Option<Arc<RunReceipts>>,
     import_receipts: Option<Arc<RunReceipts>>,
     streams: Option<Arc<dyn StreamEngine>>,
+    space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
     rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
@@ -591,8 +600,10 @@ pub struct HostBuilder {
 }
 
 impl HostBuilder {
-    /// The space the Plane `plane` runs in, from the Host's registry (`req1-iam-community.md`
-    /// Host): set by the Host, never by the Plane, so every handle the Plane is given acts in it.
+    /// The space the Plane registered under `plane` runs in, from the Host's registry
+    /// (`req1-iam-community.md` Host): set by the Host, never by the Plane, so every handle the
+    /// Plane is given acts in it. `plane` is the key the Plane registers under, its kind's Plane id
+    /// or, beside others of its kind, one of the space's own ([`crate::spaces::qualified`]).
     pub fn space(mut self, plane: impl Into<String>, space: crate::spaces::Space) -> Self {
         self.spaces.insert(plane.into(), space);
         self
@@ -668,6 +679,17 @@ impl HostBuilder {
     /// declared through it.
     pub fn streams(mut self, streams: Arc<dyn StreamEngine>) -> Self {
         self.streams = Some(streams);
+        self
+    }
+
+    /// The streams of the space `plane_id` (Host Space Capabilities, Streams): only the Plane that
+    /// runs in that space reaches them, whatever Planes of its kind run beside it.
+    pub fn space_streams(
+        mut self,
+        plane_id: crate::spaces::PlaneId,
+        streams: Arc<dyn StreamEngine>,
+    ) -> Self {
+        self.space_streams.insert(plane_id, streams);
         self
     }
 
@@ -757,6 +779,7 @@ impl HostBuilder {
             run_receipts: self.run_receipts,
             import_receipts: self.import_receipts,
             streams: self.streams,
+            space_streams: self.space_streams,
             rings: self.rings,
             recorder: self.recorder,
             authorization: self.authorization,
@@ -811,13 +834,29 @@ impl Host {
         HostBuilder::default()
     }
 
-    /// Registers a Plane's declaration and answers its handles. A Plane holds no secret: what it
-    /// MACs under is a zone key handle the Host holds (WP-3.3).
-    ///
-    /// Refuses a Plane registered before, and any declaration that collides with one already
-    /// registered: an artifact type, a ring signed by two Planes, an audit schema, a stream
-    /// descriptor, a task type or a scope schema.
+    /// Registers a Plane's declaration under its kind's Plane id and answers its handles: what a
+    /// Host running one Plane of the kind does. See [`Host::register_in`].
     pub fn register(&self, declaration: Declaration) -> Result<Registration, CompositionError> {
+        let key = declaration.plane.clone();
+        self.register_in(&key, declaration)
+    }
+
+    /// Registers a Plane's declaration under `key`, the key the Host gave its space
+    /// ([`HostBuilder::space`]), and answers its handles, each acting in that space. A Plane holds
+    /// no secret: what it MACs under is a zone key handle the Host holds (WP-3.3).
+    ///
+    /// Several Planes of one kind register, each under its own key and in its own space, told
+    /// apart by their plane id (`req1-iam-community.md` Host Space Capabilities, Today and
+    /// target): they share what the kind claims by name, its artifact types, rings, schemas,
+    /// streams, jobs and domains, each a copy in its space. Refuses a key registered before, a
+    /// second Plane of a kind that runs in no space, a space whose identifier another space
+    /// holds, and any declaration that collides with another kind's: an artifact type, a ring
+    /// signed by two Planes, an audit schema, a stream descriptor, a task type or a scope schema.
+    pub fn register_in(
+        &self,
+        key: &str,
+        declaration: Declaration,
+    ) -> Result<Registration, CompositionError> {
         let plane = declaration.plane.clone();
         if let Some((artifact, _)) = declaration
             .signers
@@ -944,11 +983,21 @@ impl Host {
                 .claimed
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if claims.planes.contains(&plane) {
+            if claims.planes.iter().any(|registered| registered == key) {
+                return Err(CompositionError::AlreadyRegistered(key.to_owned()));
+            }
+            let space = self.spaces.get(key);
+            // A second Plane of a kind is told from the first by its plane id: neither may run
+            // without a space.
+            if claims
+                .kinds
+                .get(&plane)
+                .is_some_and(|spaced| !spaced || space.is_none())
+            {
                 return Err(CompositionError::AlreadyRegistered(plane));
             }
             // One space runs one Plane: two spaces of one Host never hold the same identifier.
-            if let Some(space) = self.spaces.get(&plane)
+            if let Some(space) = space
                 && claims.spaces.contains(space.identifier())
             {
                 return Err(CompositionError::SpaceTaken {
@@ -1023,6 +1072,8 @@ impl Host {
             claimed.dedup_by(|left, right| left.0 == "signing ring" && left == right);
             for (at, (what, name)) in claimed.iter().enumerate() {
                 let first = match claims.by_kind.get(&(*what, name.clone())) {
+                    // Another Plane of this kind claimed it: the same name, a copy in each space.
+                    Some(first) if *first == plane => None,
                     Some(first) => Some(first.clone()),
                     None => claimed[..at]
                         .contains(&(*what, name.clone()))
@@ -1040,11 +1091,27 @@ impl Host {
             for (what, name) in claimed {
                 claims.by_kind.insert((what, name), plane.clone());
             }
-            claims.planes.push(plane.clone());
-            if let Some(space) = self.spaces.get(&plane) {
+            claims.planes.push(key.to_owned());
+            claims.kinds.insert(plane.clone(), space.is_some());
+            if let Some(space) = space {
                 claims.spaces.push(space.identifier().clone());
             }
         }
+        let space = self.spaces.get(key).cloned();
+        // The membership sides of a Host's tasks are one per Host today: the Plane a Host runs
+        // alone of its kind serves them; beside others of its kind, none does until the Host
+        // routes each membership to its space (WP-24).
+        let alone = space.as_ref().is_none_or(|space| {
+            self.spaces
+                .values()
+                .filter(|other| other.kind() == space.kind())
+                .count()
+                == 1
+        });
+        let streams = space
+            .as_ref()
+            .and_then(|space| self.space_streams.get(&space.plane_id()))
+            .or(self.streams.as_ref());
 
         let owned = |stream: &&String| {
             stream
@@ -1057,8 +1124,7 @@ impl Host {
             // A Plane reaches the producers of its own streams only, `<plane>/<type>`.
             .filter(owned)
             .filter_map(|stream| {
-                self.streams
-                    .as_ref()
+                streams
                     .and_then(|engine| engine.producer(stream))
                     .map(|producer| (stream.clone(), producer))
             })
@@ -1067,8 +1133,7 @@ impl Host {
             .read_streams
             .iter()
             .filter_map(|stream| {
-                self.streams
-                    .as_ref()
+                streams
                     .and_then(|engine| engine.consumer(stream))
                     .map(|consumer| (stream.clone(), consumer))
             })
@@ -1079,17 +1144,17 @@ impl Host {
             .filter(|contract| contract.role == crate::membership::record::ContractRole::Provider)
             .map(|contract| (contract.task_type, contract.version))
             .collect();
-        let space = self.spaces.get(&plane).cloned();
         Ok(Registration {
             task_slots: provided
                 .iter()
+                .filter(|_| alone)
                 .filter_map(|key| {
                     self.task_slots
                         .get(key)
                         .map(|slot| (*key, Arc::clone(slot)))
                 })
                 .collect(),
-            hints: self.hub.as_ref().map(|hub| Hints {
+            hints: self.hub.as_ref().filter(|_| alone).map(|hub| Hints {
                 hub: Arc::clone(hub),
                 tasks: provided.iter().map(|(task, _)| *task).collect(),
             }),
@@ -1123,7 +1188,11 @@ impl Host {
                 .collect(),
             declared_public: declaration.public_rings.clone(),
             audit: declaration.audit.iter().map(|(name, _)| *name).collect(),
-            recorder: self.recorder.clone(),
+            // Every record the Plane writes names its space, and is kept in that space's trails.
+            recorder: self.recorder.clone().map(|recorder| match &space {
+                Some(space) => recorder.in_space(*space.plane_id().as_bytes()),
+                None => recorder,
+            }),
             zone_keys: Arc::clone(&self.zone_keys),
             declared_zone_keys: declaration.zone_keys.clone(),
             producers,
@@ -1147,7 +1216,8 @@ impl Host {
                     ) && contract.role == crate::membership::record::ContractRole::Provider
                 })
                 .then(|| self.memberships.clone())
-                .flatten(),
+                .flatten()
+                .filter(|_| alone),
             mirror_tasks: declaration
                 .tasks
                 .iter()
@@ -1156,7 +1226,8 @@ impl Host {
                         && contract.role == crate::membership::record::ContractRole::Consumer
                 })
                 .then(|| self.mirror_tasks.clone())
-                .flatten(),
+                .flatten()
+                .filter(|_| alone),
             presenter: (!declaration.presented.is_empty())
                 .then(|| self.presenter.clone())
                 .flatten(),
@@ -1172,11 +1243,13 @@ impl Host {
             run_receipts: declaration
                 .receives_runs
                 .then(|| self.run_receipts.clone())
-                .flatten(),
+                .flatten()
+                .filter(|_| alone),
             import_receipts: declaration
                 .receives_imports
                 .then(|| self.import_receipts.clone())
-                .flatten(),
+                .flatten()
+                .filter(|_| alone),
             authority_trust: declaration
                 .feeds_trust
                 .then(|| self.authority_trust.clone())
@@ -1746,6 +1819,7 @@ impl Registration {
         Ok(self.mutations.as_ref().map(|engine| MutationHandle {
             engine: Arc::clone(engine),
             domain,
+            space: self.space.as_ref().map(crate::spaces::Space::plane_id),
             subsystem: None,
             security: self.security_seq(),
         }))
@@ -1776,7 +1850,12 @@ impl Registration {
         }
         match &self.gc_jobs {
             Some(jobs) => jobs
-                .provide(job, &self.plane, handler)
+                .provide(
+                    job,
+                    &self.plane,
+                    self.space.as_ref().map(crate::spaces::Space::identifier),
+                    handler,
+                )
                 .map(|()| true)
                 .map_err(|error| CompositionError::Collision {
                     what: "gc job",
@@ -2416,6 +2495,10 @@ pub struct MutationHandle {
     /// which.
     engine: Arc<dyn crate::operations::mutation::Engine>,
     domain: &'static str,
+    /// The space whose copy of the domain this handle applies, when the Plane runs in one: its
+    /// operations are journalled and recovered under the domain's name in that space, so two
+    /// Planes of one kind never recover each other's (Host Space Capabilities, Mutations and jobs).
+    space: Option<crate::spaces::PlaneId>,
     /// The subsystem whose gate every operation of this handle holds while it applies.
     subsystem: Option<crate::operations::mutation::Subsystem>,
     /// The `security_seq` of the Plane's space, when its Host keeps one.
@@ -2444,8 +2527,18 @@ impl MutationHandle {
         Self {
             engine,
             domain,
+            space: None,
             subsystem: None,
             security: None,
+        }
+    }
+
+    /// The name the engine journals and recovers this handle's operations under: the domain's,
+    /// in the space of the Plane when it runs in one.
+    fn journaled(&self) -> &'static str {
+        match self.space {
+            Some(space) => crate::spaces::qualified(self.domain, space),
+            None => self.domain,
         }
     }
 
@@ -2486,6 +2579,7 @@ impl MutationHandle {
         Self {
             engine: Arc::clone(&self.engine),
             domain,
+            space: self.space,
             subsystem: self.subsystem.clone(),
             security: self.security.clone(),
         }
@@ -2542,6 +2636,10 @@ impl MutationHandle {
                 ),
             ));
         }
+        let begin = crate::operations::mutation::Begin {
+            domain: self.journaled(),
+            ..begin
+        };
         use crate::operations::mutation::run_checked_on;
         match &self.subsystem {
             Some(subsystem) => {
@@ -2583,7 +2681,11 @@ impl MutationHandle {
                 ),
             ));
         }
-        crate::operations::mutation::replayed_on(self.engine.as_ref(), begin)
+        let begin = crate::operations::mutation::Begin {
+            domain: self.journaled(),
+            ..begin.clone()
+        };
+        crate::operations::mutation::replayed_on(self.engine.as_ref(), &begin)
     }
 
     /// Resolves the open operations this domain left at a crash.
@@ -2599,8 +2701,31 @@ impl MutationHandle {
             )));
         }
         self.engine
-            .recover(domain)
+            .recover(&InSpace {
+                domain,
+                name: self.journaled(),
+            })
             .map_err(crate::storage::StorageError::Refused)
+    }
+}
+
+/// A domain as the engine journals it: under its name in the space of the Plane that applies it.
+struct InSpace<'a> {
+    domain: &'a dyn crate::operations::mutation::Domain,
+    name: &'static str,
+}
+
+impl crate::operations::mutation::Domain for InSpace<'_> {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn observe(
+        &self,
+        operation_id: &crate::operations::journal::OperationId,
+        target: Option<&str>,
+    ) -> Result<Option<crate::operations::mutation::Observed>, String> {
+        self.domain.observe(operation_id, target)
     }
 }
 
@@ -4284,6 +4409,227 @@ mod tests {
         const ACTIONS: &'static [&'static str] = &["zone.created", "zone.deleted"];
     }
 
+    /// A space of the Plane attested as `identifier`, its plane id all `byte`.
+    fn space_of(byte: u8, identifier: &str) -> crate::spaces::Space {
+        crate::spaces::Space::new(
+            crate::spaces::PlaneId::from_bytes([byte; 16]),
+            permguard_core::identifier::Identifier::parse(identifier).expect("an identifier"),
+        )
+        .expect("a Plane's space")
+    }
+
+    /// Host Space Capabilities, Today and target (`req1-iam-community.md`): several Planes of one
+    /// kind register on one Host, each under its own key and in its own space, told apart by their
+    /// plane id; the "registered twice" refusal holds only for one key twice, a kind that runs in
+    /// no space, and an identifier another space holds; another kind still never claims what this
+    /// one does. Each Plane's handles act in its own space: its mutation domain is journalled
+    /// under the domain's name in its space.
+    #[test]
+    fn sec_018_several_planes_of_one_kind_register_each_in_its_space() {
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+        let (billing, payments) = (space_of(1, BILLING), space_of(2, PAYMENTS));
+        let billing_key = crate::spaces::qualified("control", billing.plane_id());
+        let payments_key = crate::spaces::qualified("control", payments.plane_id());
+        let host = Host::builder()
+            .ring(CONTROL_ATTEST, Arc::new(TaggedRing("control")))
+            .space(billing_key, billing.clone())
+            .space(payments_key, payments.clone())
+            .space("again", space_of(3, BILLING))
+            .build();
+        let declared = || {
+            Declaration::new("control")
+                .signs::<HeadStatementV1>()
+                .audits::<CatalogActions>()
+                .mutates("catalog")
+                .owns_scope_schema("zone")
+        };
+
+        let first = host
+            .register_in(billing_key, declared())
+            .expect("the first Control Plane");
+        let second = host
+            .register_in(payments_key, declared())
+            .expect("a second Control Plane, in its own space");
+        assert_eq!(first.space(), Some(&billing));
+        assert_eq!(second.space(), Some(&payments));
+        assert_ne!(
+            billing_key, payments_key,
+            "each under a key of its own space"
+        );
+        assert_eq!(
+            crate::spaces::qualified_space(billing_key),
+            Some(billing.plane_id()),
+            "the key names its space"
+        );
+
+        let refused = host
+            .register_in(billing_key, declared())
+            .expect_err("one key twice");
+        assert!(matches!(refused, CompositionError::AlreadyRegistered(_)));
+        let refused = host
+            .register_in("again", declared())
+            .expect_err("a second space of one identifier");
+        assert!(
+            matches!(&refused, CompositionError::SpaceTaken { identifier, .. } if identifier == BILLING),
+            "{refused}"
+        );
+        let refused = host
+            .register(declared())
+            .expect_err("a Plane of the kind in no space");
+        assert!(matches!(refused, CompositionError::AlreadyRegistered(_)));
+        let refused = host
+            .register(Declaration::new("data").owns_scope_schema("zone"))
+            .expect_err("another kind claims what this one does");
+        assert!(
+            matches!(
+                &refused,
+                CompositionError::Collision {
+                    what: "scope schema",
+                    ..
+                }
+            ),
+            "{refused}"
+        );
+
+        // A kind that runs in no space takes no second Plane.
+        let unspaced = self::host();
+        unspaced.register(declared()).expect("one Plane, no space");
+        let refused = unspaced
+            .register_in("control/other", declared())
+            .expect_err("a second Plane of a kind in no space");
+        assert!(matches!(refused, CompositionError::AlreadyRegistered(_)));
+    }
+
+    /// What an engine was asked to journal and recover, by domain name.
+    #[derive(Default)]
+    struct Journaled(std::sync::Mutex<Vec<String>>);
+
+    impl crate::operations::mutation::Engine for Journaled {
+        fn run_bytes(
+            &self,
+            begin: crate::operations::mutation::Begin,
+            _check: &mut dyn FnMut() -> bool,
+            _apply: &mut dyn FnMut(
+                &crate::operations::mutation::Applying<'_>,
+            ) -> Result<
+                crate::operations::mutation::AppliedBytes,
+                crate::operations::mutation::Declined,
+            >,
+        ) -> Result<crate::operations::mutation::Ended, crate::operations::mutation::Stopped>
+        {
+            self.0.lock().expect("held").push(begin.domain.to_owned());
+            Err(crate::operations::mutation::Stopped::Refused)
+        }
+
+        fn replayed_bytes(
+            &self,
+            _begin: &crate::operations::mutation::Begin,
+        ) -> Result<Option<crate::operations::mutation::Ended>, crate::operations::mutation::Stopped>
+        {
+            Ok(None)
+        }
+
+        fn recover(
+            &self,
+            domain: &dyn crate::operations::mutation::Domain,
+        ) -> Result<crate::operations::mutation::Recovered, String> {
+            self.0.lock().expect("held").push(domain.name().to_owned());
+            Ok(crate::operations::mutation::Recovered::default())
+        }
+
+        fn subsystem(&self, name: &str) -> crate::operations::mutation::Subsystem {
+            let _ = name;
+            crate::operations::mutation::Subsystem::default()
+        }
+
+        fn project(&self, _event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// A domain that shows nothing applied.
+    struct Catalog;
+
+    impl crate::operations::mutation::Domain for Catalog {
+        fn name(&self) -> &'static str {
+            "catalog"
+        }
+
+        fn observe(
+            &self,
+            _operation_id: &crate::operations::journal::OperationId,
+            _target: Option<&str>,
+        ) -> Result<Option<crate::operations::mutation::Observed>, String> {
+            Ok(None)
+        }
+    }
+
+    /// Host Space Capabilities, Mutations and jobs: the Planes of one kind declare one mutation
+    /// domain, and each runs and recovers it in its own space, under the domain's name there, so
+    /// neither ever recovers an operation the other left open; a Plane in no space keeps the name.
+    #[test]
+    fn sec_018_each_plane_of_a_kind_journals_its_domain_in_its_space() {
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+        let (billing, payments) = (space_of(1, BILLING), space_of(2, PAYMENTS));
+        let engine = Arc::new(Journaled::default());
+        let host = Host::builder()
+            .mutations(Arc::clone(&engine) as Arc<dyn crate::operations::mutation::Engine>)
+            .space("control/billing", billing.clone())
+            .space("control/payments", payments.clone())
+            .build();
+        for key in ["control/billing", "control/payments"] {
+            let handle = host
+                .register_in(key, Declaration::new("control").mutates("catalog"))
+                .expect("registers")
+                .mutations("catalog")
+                .expect("declared")
+                .expect("composed");
+            handle.recover(&Catalog).expect("recovers");
+            let _ = handle.run_checked::<(), String>(
+                crate::operations::mutation::Begin {
+                    domain: "catalog",
+                    operation: "catalog.zone.create",
+                    action: "catalog.zone.created",
+                    initiator: crate::operations::journal::Initiator::System("test".to_owned()),
+                    request: None,
+                    target: None,
+                },
+                || Ok(()),
+                |_| unreachable!("the engine refuses before applying"),
+            );
+        }
+        let in_space = |space: &crate::spaces::Space| {
+            crate::spaces::qualified("catalog", space.plane_id()).to_owned()
+        };
+        assert_eq!(
+            *engine.0.lock().expect("held"),
+            vec![
+                in_space(&billing),
+                in_space(&billing),
+                in_space(&payments),
+                in_space(&payments),
+            ]
+        );
+
+        let unspaced = Arc::new(Journaled::default());
+        Host::builder()
+            .mutations(Arc::clone(&unspaced) as Arc<dyn crate::operations::mutation::Engine>)
+            .build()
+            .register(Declaration::new("control").mutates("catalog"))
+            .expect("registers")
+            .mutations("catalog")
+            .expect("declared")
+            .expect("composed")
+            .recover(&Catalog)
+            .expect("recovers");
+        assert_eq!(
+            *unspaced.0.lock().expect("held"),
+            vec!["catalog".to_owned()]
+        );
+    }
+
     fn host() -> Host {
         Host::builder()
             .ring(CONTROL_ATTEST, Arc::new(TaggedRing("control")))
@@ -4940,13 +5286,16 @@ mod tests {
             matches!(&refused, CompositionError::Collision { what: "gc job", .. }),
             "{refused:?}"
         );
-        assert!(jobs.get(crate::gc::OBJECTS).is_none(), "not provided yet");
+        assert!(
+            jobs.get(crate::gc::OBJECTS, None).is_err(),
+            "not provided yet"
+        );
         assert!(
             control
                 .provide_gc_job(crate::gc::OBJECTS, Arc::new(NoJob))
                 .expect("provided")
         );
-        let (plane, _) = jobs.get(crate::gc::OBJECTS).expect("provided");
+        let (plane, _) = jobs.get(crate::gc::OBJECTS, None).expect("provided");
         assert_eq!(plane, "control");
         assert!(
             control

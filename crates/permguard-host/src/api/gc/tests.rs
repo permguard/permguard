@@ -68,7 +68,12 @@ fn provided(api: &HostApi, fail: bool) -> Arc<Fake> {
         ..Fake::default()
     });
     api.gc_jobs()
-        .provide(gc::OBJECTS, PLANE, Arc::clone(&fake) as Arc<dyn GcJob>)
+        .provide(
+            gc::OBJECTS,
+            PLANE,
+            None,
+            Arc::clone(&fake) as Arc<dyn GcJob>,
+        )
         .expect("provided");
     fake
 }
@@ -339,7 +344,12 @@ async fn a_run_that_fails_is_refused_and_a_plan_and_a_run_are_audited() {
         ..Fake::default()
     });
     api.gc_jobs()
-        .provide(gc::OBJECTS, PLANE, Arc::clone(&failing) as Arc<dyn GcJob>)
+        .provide(
+            gc::OBJECTS,
+            PLANE,
+            None,
+            Arc::clone(&failing) as Arc<dyn GcJob>,
+        )
         .expect("provided");
     let planned = api
         .plan_gc(&sweeper(), gc::OBJECTS, plan("p", None))

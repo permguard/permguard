@@ -2168,6 +2168,16 @@ impl ConfigFile {
         self.sections.get(name)
     }
 
+    /// This file with the section `name` given as `value`: the file one Plane of a kind reads, its
+    /// kind's section, a list in the file, the entry of its own space.
+    #[must_use]
+    pub fn with_section(&self, name: &str, value: Value) -> Self {
+        let mut file = self.clone();
+        file.sections.insert(name.to_owned(), value);
+
+        file
+    }
+
     /// Returns the `storage` section, validated: every qualified tuple names all four parts and its
     /// evidence, no tuple is listed twice, and the floors read as sizes and counts.
     /// The `host.authz.public[]` grants, typed and checked: a public grant names registered

@@ -213,6 +213,7 @@ pub struct AuditEvent<'a> {
     outcome: Option<AuditOutcome>,
     facts: &'a [(&'a str, Fact<'a>)],
     operation: Option<(&'a [u8; 16], AuditPhase)>,
+    space: Option<[u8; 16]>,
 }
 
 /// How the recorded action ended (WP-3.5).
@@ -280,7 +281,22 @@ impl<'a> AuditEvent<'a> {
             outcome: None,
             facts: &[],
             operation: None,
+            space: None,
         }
+    }
+
+    /// Names the space that acted, by its plane id: set by the Host on every record of a Plane it
+    /// runs, never by the Plane, so the record is kept in that space's trails whatever Plane of
+    /// its kind the Host runs beside it (`req1-iam-community.md` Host Space Capabilities, Audit).
+    pub fn in_space(mut self, plane_id: [u8; 16]) -> Self {
+        self.space = Some(plane_id);
+
+        self
+    }
+
+    /// The space that acted, by its plane id, when the Host named one.
+    pub fn space(&self) -> Option<[u8; 16]> {
+        self.space
     }
 
     /// Names who vouched for a principal subject: the issuer of the token that names it, beside

@@ -240,6 +240,8 @@ pub struct Composition {
     claimed_sections: Vec<String>,
     section_readers: Vec<(String, SectionReader)>,
     section_parsers: Vec<(&'static str, SectionParser)>,
+    /// The sections a list may give, one entry per space, each with the Plane kind it configures.
+    instanced_sections: Vec<(&'static str, &'static str)>,
     /// The process's own stop signals, when whoever owns the process listens for them.
     process_shutdown: Option<ShutdownFactory>,
     hangup_listener: Option<HangupListener>,
@@ -292,6 +294,7 @@ impl Composition {
             claimed_sections: Vec::new(),
             section_readers: Vec::new(),
             section_parsers: Vec::new(),
+            instanced_sections: Vec::new(),
             process_shutdown: None,
             hangup_listener: None,
             peer_connector: None,
@@ -732,6 +735,24 @@ impl Composition {
         self.section_parsers.push((name, Box::new(apply)));
 
         self
+    }
+
+    /// Lets the section `name`, the one Plane of the kind `plane` reads, be a list: one entry per
+    /// space, each Plane of the kind configured by its entry alone, which [`Config::plane_instances`]
+    /// answers (`req1-iam-community.md` Host, several Planes of one kind).
+    pub fn with_instanced_section(mut self, name: &'static str, plane: &'static str) -> Self {
+        self.instanced_sections.push((name, plane));
+
+        self
+    }
+
+    /// Whether `value`, the section `name`, is a list of spaces, read entry by entry.
+    fn instanced(&self, name: &str, value: &Value) -> bool {
+        value.is_sequence()
+            && self
+                .instanced_sections
+                .iter()
+                .any(|(instanced, _)| *instanced == name)
     }
 
     /// Supplies the process's own stop signals: what the start waits for when no shutdown signal
@@ -1365,29 +1386,97 @@ impl Composition {
             Some(path) => Some((path, self.load(path)?)),
             None => None,
         };
+        let environment: Vec<(String, String)> = env::vars().collect();
+        let command_line: Vec<(String, String)> = command_line.into_iter().collect();
+        let layered =
+            |file: Option<(&Path, &ConfigFile)>| self.layered(file, &environment, &command_line);
+        let mut config = layered(file.as_ref().map(|(path, parsed)| (*path, parsed)))?;
 
+        // A kind's section given as a list runs one Plane per entry, each in its own space
+        // (`req1-iam-community.md` Host, several Planes of one kind): each entry is that Plane's
+        // configuration, resolved as the file would be with the kind's section that entry alone.
+        let mut instances: Vec<Config> = Vec::new();
+        if let Some((path, parsed)) = &file {
+            for (name, plane) in &self.instanced_sections {
+                let Some(Value::Sequence(entries)) = parsed.section(name) else {
+                    continue;
+                };
+                if entries.is_empty() {
+                    bail!(
+                        "in the configuration file {}: `{name}` is an empty list, which runs no \
+                         Plane: give one entry per space, or leave the section out",
+                        path.display()
+                    );
+                }
+                let mut each = Vec::new();
+                for (at, entry) in entries.iter().enumerate() {
+                    let one = parsed.with_section(name, entry.clone());
+                    each.push(layered(Some((path, &one))).with_context(|| {
+                        format!("in entry {at} of `{name}`, the configuration of one space")
+                    })?);
+                }
+                instances.extend(each.iter().cloned());
+                config = config.with_plane_instances(plane, each);
+            }
+        }
+
+        // A `PERMGUARD_*` variable no setting reads is a typo or a retired name: refused by name
+        // rather than ignored (WP-2.9). After the realms, whose secret prefixes it exempts.
+        let names: Vec<String> = env::vars().map(|(name, _)| name).collect();
+        config.check_environment(names.iter().map(String::as_str))?;
+
+        // A plane's own checks read settings too, and name a file value by its key the same way
+        // (BUG-0422): on the process's configuration, and on each space's own.
         let file_inputs = match &file {
             Some((path, parsed)) => self.file_inputs(path, parsed)?,
             None => Vec::new(),
         };
+        for checked in std::iter::once(&config).chain(&instances) {
+            for check in &self.startup_checks {
+                check(checked).map_err(|error| {
+                    named_by_file(
+                        error,
+                        file.as_ref().map(|(path, _)| *path),
+                        &file_inputs,
+                        &environment,
+                        &command_line,
+                    )
+                })?;
+            }
+        }
 
-        let environment: Vec<(String, String)> = env::vars().collect();
-        let command_line: Vec<(String, String)> = command_line.into_iter().collect();
+        Ok(config)
+    }
+
+    /// The configuration of every precedence layer, `file` read as its sections say: what
+    /// [`Composition::config_from`] resolves once for the process and once for each space of a
+    /// kind whose section is a list.
+    fn layered(
+        &self,
+        file: Option<(&Path, &ConfigFile)>,
+        environment: &[(String, String)],
+        command_line: &[(String, String)],
+    ) -> Result<Config> {
+        let file_inputs = match file {
+            Some((path, parsed)) => self.file_inputs(path, parsed)?,
+            None => Vec::new(),
+        };
+
         let mut config = Config::from_layers(
             self.build_settings,
             self.declared_settings.clone(),
             Layers::new()
                 .with_file(file_inputs.clone())
-                .with_environment(environment.clone())
-                .with_command_line(command_line.clone()),
+                .with_environment(environment.to_vec())
+                .with_command_line(command_line.to_vec()),
         )
         .map_err(|error| {
             named_by_file(
                 error,
-                file.as_ref().map(|(path, _)| *path),
+                file.map(|(path, _)| path),
                 &file_inputs,
-                &environment,
-                &command_line,
+                environment,
+                command_line,
             )
         })?;
         if let Some(planes) = &self.planes {
@@ -1399,7 +1488,7 @@ impl Composition {
         // same seam tomorrow. Resolution against the server's values happens inside `with_realms`.
         // Anything else structured — the tasks a mirroring plane narrows — arrives through
         // `with_structured_section`, claimed by whoever owns the section.
-        if let Some((path, parsed)) = &file {
+        if let Some((path, parsed)) = file {
             config = config
                 .with_realms(parsed.realms())
                 .with_context(|| format!("in the configuration file {}", path.display()))?;
@@ -1417,31 +1506,10 @@ impl Composition {
             }
         }
 
-        let config = match &file {
-            Some((path, parsed)) => self.apply_sections(config, path, parsed)?,
-            None => config,
-        };
-
-        // A `PERMGUARD_*` variable no setting reads is a typo or a retired name: refused by name
-        // rather than ignored (WP-2.9). After the realms, whose secret prefixes it exempts.
-        let names: Vec<String> = env::vars().map(|(name, _)| name).collect();
-        config.check_environment(names.iter().map(String::as_str))?;
-
-        // A plane's own checks read settings too, and name a file value by its key the same way
-        // (BUG-0422).
-        for check in &self.startup_checks {
-            check(&config).map_err(|error| {
-                named_by_file(
-                    error,
-                    file.as_ref().map(|(path, _)| *path),
-                    &file_inputs,
-                    &environment,
-                    &command_line,
-                )
-            })?;
+        match file {
+            Some((path, parsed)) => self.apply_sections(config, path, parsed),
+            None => Ok(config),
         }
-
-        Ok(config)
     }
 
     /// The Host's authorization (`2-security/8` Authorization): the access tokens of the
@@ -1568,34 +1636,62 @@ impl Composition {
         })
     }
 
-    /// The identifier of the Host, `…/host/<host_id>`, and of each Plane this Host serves, each the
-    /// one URI SAN of its attestation; in development, under `autogenerate`, the one provisioning
-    /// wrote when none is configured. Every space needs one at start (`req1-iam-community.md` Run a
-    /// Plane with its attestation): a space without an attestation, or a Host whose attestation names
-    /// another `host_id`, stops the start.
-    fn attested(
+    /// The Planes this Host runs under `config`, each with its configuration and its space's
+    /// attestation settings: one for a kind whose section is a mapping, one per entry of a kind
+    /// whose section is a list (`req1-iam-community.md` Host, several Planes of one kind).
+    fn plane_configs(
         &self,
         config: &Config,
-        host_id: &str,
-    ) -> Result<Vec<(&'static str, permguard_core::identifier::Identifier)>> {
-        use permguard_host::attestation::{HOST, Space, attested_identifier, check_key};
+    ) -> Vec<(
+        &'static str,
+        permguard_host::attestation::Space,
+        Arc<Config>,
+    )> {
+        use permguard_host::attestation::Space;
+
+        let mut planes = Vec::new();
+        for plane in ["platform", "authority", "control", "data"] {
+            let Some(space) = Space::of_plane(plane) else {
+                continue;
+            };
+            if !self.runs_plane(config, plane)
+                || !permguard_core::planes::discovery::plane_enabled(config, plane)
+            {
+                continue;
+            }
+            match config.plane_instances(plane) {
+                [] => planes.push((plane, space, Arc::new(config.clone()))),
+                instances => planes.extend(
+                    instances
+                        .iter()
+                        .map(|instance| (plane, space, Arc::new(instance.clone()))),
+                ),
+            }
+        }
+        planes
+    }
+
+    /// The identifier of the Host, `…/host/<host_id>`, and of each Plane this Host serves, each the
+    /// one URI SAN of its attestation, with the configuration it is read from; in development,
+    /// under `autogenerate`, the one provisioning wrote when none is configured. Every space needs
+    /// one at start (`req1-iam-community.md` Run a Plane with its attestation): a space without an
+    /// attestation, or a Host whose attestation names another `host_id`, stops the start.
+    fn attested(&self, config: &Config, host_id: &str) -> Result<Vec<Attested>> {
+        use permguard_host::attestation::{HOST, attested_identifier, check_key};
 
         if let Some(provisioner) = &self.host_attestation {
             provisioner(config, host_id).context("preparing the Host's development attestation")?;
         }
-        let mut spaces = vec![(permguard_core::server::HOST_IDENTIFIER, HOST)];
-        for plane in ["platform", "authority", "control", "data"] {
-            if let Some(space) = Space::of_plane(plane)
-                && self.runs_plane(config, plane)
-                && permguard_core::planes::discovery::plane_enabled(config, plane)
-            {
-                spaces.push((plane, space));
-            }
-        }
+        let mut spaces = vec![(
+            permguard_core::server::HOST_IDENTIFIER,
+            HOST,
+            Arc::new(config.clone()),
+        )];
+        spaces.extend(self.plane_configs(config));
         let mut attested = Vec::new();
-        for (key, space) in spaces {
+        for (key, space, config) in spaces {
             let Some(identifier) =
-                attested_identifier(config, &space).map_err(anyhow::Error::msg)?
+                attested_identifier(&config, &space).map_err(anyhow::Error::msg)?
             else {
                 bail!(
                     "{} has no attestation: every space starts with its own, its certificate and \
@@ -1631,7 +1727,7 @@ impl Composition {
                 .map_err(anyhow::Error::msg)?;
             }
             // No private key is readable by anyone but its owner, on every platform (SEC-015).
-            if let Some(report) = check_key(config, &space, config.assurance().profile())
+            if let Some(report) = check_key(&config, &space, config.assurance().profile())
                 .map_err(anyhow::Error::msg)?
             {
                 tracing::warn!(
@@ -1641,7 +1737,12 @@ impl Composition {
                     "{report}"
                 );
             }
-            attested.push((key, identifier));
+            attested.push(Attested {
+                plane: key,
+                space,
+                config,
+                identifier,
+            });
         }
         Ok(attested)
     }
@@ -1650,20 +1751,17 @@ impl Composition {
     /// provisioned, watched for their end (`req1-iam-community.md` Run a Plane with its
     /// attestation).
     fn attestations(&self, config: &Config) -> Result<crate::attestation::Attestations> {
-        use permguard_host::attestation::{HOST, Space, certificate_of};
+        use permguard_host::attestation::{HOST, certificate_of};
 
-        let mut spaces = vec![HOST];
-        for plane in ["platform", "authority", "control", "data"] {
-            if let Some(space) = Space::of_plane(plane)
-                && self.runs_plane(config, plane)
-                && permguard_core::planes::discovery::plane_enabled(config, plane)
-            {
-                spaces.push(space);
-            }
-        }
+        let mut spaces = vec![(HOST, Arc::new(config.clone()))];
+        spaces.extend(
+            self.plane_configs(config)
+                .into_iter()
+                .map(|(_, space, config)| (space, config)),
+        );
         let mut certificates = Vec::new();
-        for space in spaces {
-            if let Some(path) = certificate_of(config, &space).map_err(anyhow::Error::msg)? {
+        for (space, config) in spaces {
+            if let Some(path) = certificate_of(&config, &space).map_err(anyhow::Error::msg)? {
                 certificates.push((space.what, path));
             }
         }
@@ -1691,6 +1789,9 @@ impl Composition {
             let Some(value) = file.section(name) else {
                 continue;
             };
+            if self.instanced(name, value) {
+                continue;
+            }
 
             config = parse(config, value)
                 .with_context(|| format!("in the configuration file {}", config_file.display()))?;
@@ -1707,6 +1808,10 @@ impl Composition {
             let Some(section) = file.section(name) else {
                 continue;
             };
+            // A list of spaces is read entry by entry, each into a configuration of its own.
+            if self.instanced(name, section) {
+                continue;
+            }
 
             settings.extend(reader(section).with_context(|| {
                 format!(
@@ -1999,25 +2104,53 @@ impl Composition {
         // state opens: every space starts with its own (`req1-iam-community.md` Run a Plane with
         // its attestation).
         let attested = self.attested(config, &host_identity.host_id_text())?;
+        let host_attested = attested
+            .iter()
+            .find(|attested| attested.plane == permguard_core::server::HOST_IDENTIFIER)
+            .context("the Host's own attestation is read first")?;
         // The Host's spaces (`req1-iam-community.md` Host, Configuration and runtime state): the
         // registry, reconciled with the Planes this configuration runs, the one record every
         // component reads them from: `host/spaces.cbor` on the volume, a table of the Host's
         // shared state on `postgresql-s3`, written under the Host's lease; a start whose
         // configuration names other spaces is refused `spaces_mismatch`.
-        let spaces = match (&volume, &shared) {
-            (Some(volume), _) => Some(opened_spaces(
+        let registry = match (&volume, &shared) {
+            (Some(volume), _) => opened_spaces(
                 &permguard_host::spaces::VolumeSpaces::new(volume),
                 &attested,
                 &time,
-            )?),
-            (None, Some(shared)) => Some(opened_spaces(&*(shared.spaces)(), &attested, &time)?),
+            )?,
+            (None, Some(shared)) => opened_spaces(&*(shared.spaces)(), &attested, &time)?,
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
+        // Each Plane under its key and in its space: several of one kind, each in its own.
+        let placed = placed(&attested, &registry, shared.is_some())?;
+        // Several Control Planes beside a Data Plane need the Data Plane to follow one of them by
+        // its own membership, which the Host routes by space with WP-24.
+        if placed
+            .iter()
+            .filter(|placed| placed.attested.plane == "control")
+            .count()
+            > 1
+            && placed.iter().any(|placed| placed.attested.plane == "data")
+        {
+            bail!(
+                "this Host runs several Control Planes and a Data Plane: a Data Plane follows one \
+                 Control Plane through a membership of its own space, which this release does not \
+                 route yet; run the Data Plane on a Host of its own"
+            );
+        }
+        let spaces: Option<
+            std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>,
+        > = Some(
+            placed
+                .iter()
+                .map(|placed| (placed.key, placed.space.clone()))
+                .collect(),
+        );
         // Each space's attestation as the Host serves and shows it, a key the custody holds opened
         // and matched to its certificate now, so one the custody does not hold stops the start
         // (`req1-iam-community.md` The key is the identity).
-        let space_attestations =
-            space_attestations(config, &attested, spaces.as_ref(), &custodian)?;
+        let space_attestations = space_attestations(host_attested, &placed, &custodian)?;
 
         tracing::info!(
             event.name = "host.identity_opened",
@@ -2292,6 +2425,26 @@ impl Composition {
             )?,
             (None, _, _) => None,
         };
+        // Beside other Control Planes, each keeps its catalog in its own space.
+        let mut catalogs: std::collections::BTreeMap<&'static str, Arc<dyn Catalog>> =
+            std::collections::BTreeMap::new();
+        if let Some(volume) = &volume {
+            for placed in &placed {
+                if placed.attested.plane != "control" || placed.key == "control" {
+                    continue;
+                }
+                let space = &placed.space;
+                if let Some(catalog) = self.catalog_for(
+                    &placed.attested.config,
+                    &volume
+                        .root()
+                        .join(space.directory())
+                        .join(permguard_host::spaces::DATA),
+                )? {
+                    catalogs.insert(placed.key, catalog);
+                }
+            }
+        }
         // Which stream runs this Host keeps of what it receives: the Plane that receives them, its
         // Control Plane, decides once it registers (Tenants on the volume, Filed on receipt).
         let run_receipts = Arc::new(permguard_host::composition::RunReceipts::default());
@@ -2713,8 +2866,12 @@ impl Composition {
         }
         // Who this Host and each Plane it runs are, from their attestations: what a token's `aud`
         // must name for their listeners to admit it (One audience a Plane).
-        for (key, identifier) in &attested {
-            context = context.with_identifier(key, identifier.clone());
+        context = context.with_identifier(
+            permguard_core::server::HOST_IDENTIFIER,
+            host_attested.identifier.clone(),
+        );
+        for placed in &placed {
+            context = context.with_identifier(placed.key, placed.attested.identifier.clone());
         }
         // The spaces the Peer API serves, each by its attestation.
         context = context.with_extension(Arc::new(permguard_host::attestation::PeerApiSpaces::of(
@@ -3430,8 +3587,18 @@ impl Composition {
                 import_slot,
             )
             .watch_hub(watch_hub);
-        if let Some(streams) = streams {
-            host = host.streams(streams);
+        // On a volume each stream lives in its space (Host Space Capabilities, Streams): the
+        // producers in the Data Plane's, the consumers in the Control Plane's, and only the Plane
+        // of that space reaches them; on a shared backend the one engine serves every Plane.
+        match (streams, stream_spaces) {
+            (Some(streams), Some((producing, consuming))) => {
+                let streams: Arc<dyn permguard_host::composition::StreamEngine> = streams;
+                host = host
+                    .space_streams(producing, Arc::clone(&streams))
+                    .space_streams(consuming, streams);
+            }
+            (Some(streams), None) => host = host.streams(streams),
+            (None, _) => {}
         }
         // The zone keys this Host received as a member as its receipts stand now, and those its
         // coordinator root derives for every purpose none delivered: a Data Plane keys with its
@@ -3576,23 +3743,52 @@ impl Composition {
             }
         }
         // Every selected Plane registers before any service starts, so its state opens with its
-        // handles in place, and two Planes claiming one thing stop the start.
+        // handles in place, and two Planes claiming one thing stop the start. A kind whose
+        // section is a list registers once per entry, each Plane under its key and in its space.
         for declare in &self.plane_declarations {
-            let Some((plane, required, declaration)) = declare(config) else {
+            let Some((plane, _, _)) = declare(config) else {
                 continue;
             };
-            // Listed from here on, in Bootstrap: a Plane is never omitted from what the Host
-            // reports, whatever it binds later.
-            context.health().lifecycle().enter(
-                plane,
-                permguard_core::lifecycle::Kind::Plane,
-                required,
-                permguard_core::lifecycle::Phase::Bootstrap,
-            );
-            let registration = host
-                .register(declaration)
-                .with_context(|| format!("registering the {plane} plane with the Host"))?;
-            context = context.with_plane_handles(plane, Arc::new(registration));
+            let mut instances: Vec<permguard_core::PlaneInstance> = placed
+                .iter()
+                .filter(|placed| placed.attested.plane == plane)
+                .map(|placed| permguard_core::PlaneInstance {
+                    key: placed.key,
+                    config: Arc::clone(&placed.attested.config),
+                    catalog: catalogs
+                        .get(placed.key)
+                        .cloned()
+                        .or_else(|| catalog.clone()),
+                })
+                .collect();
+            // A Plane this release gives no space, an extension's, runs once, as the process.
+            if instances.is_empty() {
+                instances.push(permguard_core::PlaneInstance {
+                    key: plane,
+                    config: Arc::new(config.clone()),
+                    catalog: catalog.clone(),
+                });
+            }
+            for instance in instances {
+                let Some((_, required, declaration)) = declare(&instance.config) else {
+                    continue;
+                };
+                let key = instance.key;
+                // Listed from here on, in Bootstrap: a Plane is never omitted from what the Host
+                // reports, whatever it binds later.
+                context.health().lifecycle().enter(
+                    key,
+                    permguard_core::lifecycle::Kind::Plane,
+                    required,
+                    permguard_core::lifecycle::Phase::Bootstrap,
+                );
+                let registration = host
+                    .register_in(key, declaration)
+                    .with_context(|| format!("registering the {key} plane with the Host"))?;
+                context = context
+                    .with_plane_handles(key, Arc::new(registration))
+                    .with_plane_instance(plane, instance);
+            }
         }
 
         let outcome = self.server.run(&context, shutdown).await;
@@ -3703,48 +3899,114 @@ fn objectives_checked(
     })
 }
 
+/// A space this Host serves, the Host's own or a Plane's: what its attestation names, read from the
+/// configuration of that space.
+struct Attested {
+    /// The kind's Plane id (`control`), or [`permguard_core::server::HOST_IDENTIFIER`].
+    plane: &'static str,
+    space: permguard_host::attestation::Space,
+    config: Arc<Config>,
+    identifier: permguard_core::identifier::Identifier,
+}
+
+/// A Plane this Host runs: the key its handles, identifier and lifecycle are kept under, the kind's
+/// Plane id when the Host runs one Plane of the kind, else one of its space's own; and its space,
+/// from the registry.
+struct Placed<'a> {
+    attested: &'a Attested,
+    key: &'static str,
+    space: permguard_host::spaces::Space,
+}
+
+/// The Planes `attested` names, each given its key and its space in `registry`. Several Planes of
+/// one kind are told apart by their plane id alone; on the shared backend, `shared`, they are
+/// refused, since its stores do not keep each Plane's state under its plane id yet.
+fn placed<'a>(
+    attested: &'a [Attested],
+    registry: &permguard_host::spaces::Spaces,
+    shared: bool,
+) -> Result<Vec<Placed<'a>>> {
+    let planes: Vec<&Attested> = attested
+        .iter()
+        .filter(|attested| attested.plane != permguard_core::server::HOST_IDENTIFIER)
+        .collect();
+    planes
+        .iter()
+        .map(|attested| {
+            let space = registry
+                .of(&attested.identifier)
+                .cloned()
+                .with_context(|| {
+                    format!(
+                        "{} has no space in the Host's registry",
+                        attested.space.what
+                    )
+                })?;
+            let several = planes
+                .iter()
+                .filter(|other| other.plane == attested.plane)
+                .count()
+                > 1;
+            let key = match (several, shared) {
+                (false, _) => attested.plane,
+                (true, false) => {
+                    permguard_host::spaces::qualified(attested.plane, space.plane_id())
+                }
+                (true, true) => bail!(
+                    "{} is configured as a list, several Planes of one kind: on `postgresql-s3` \
+                     each Plane keeps its state under its own plane id, which this release's \
+                     shared stores do not do yet, so give the section one mapping",
+                    attested.space.what
+                ),
+            };
+            Ok(Placed {
+                attested,
+                key,
+                space,
+            })
+        })
+        .collect()
+}
+
 /// Each space's attestation, the Host's first: `attested` read again with its source and key, in
-/// the space the registry `spaces` holds for it, a key `custodian` holds opened and matched to its
-/// certificate.
+/// the space the registry holds for it, a key `custodian` holds opened and matched to its certificate.
 fn space_attestations(
-    config: &Config,
-    attested: &[(&'static str, permguard_core::identifier::Identifier)],
-    spaces: Option<&std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>>,
+    host: &Attested,
+    planes: &[Placed<'_>],
     custodian: &permguard_host::keys::custody::Custodian,
 ) -> Result<Vec<permguard_host::attestation::SpaceAttestation>> {
-    use permguard_host::attestation::{HOST, Space, SpaceAttestation};
+    use permguard_host::attestation::SpaceAttestation;
 
-    attested
-        .iter()
-        .map(|(key, identifier)| {
-            let space = if *key == permguard_core::server::HOST_IDENTIFIER {
-                HOST
-            } else {
-                Space::of_plane(key).context("a Plane this release gives no space")?
-            };
-            let plane_id = spaces
-                .and_then(|spaces| spaces.get(key))
-                .map(permguard_host::spaces::Space::plane_id);
-            SpaceAttestation::read(config, &space, plane_id, identifier.clone(), custodian)
-                .map_err(anyhow::Error::msg)
+    std::iter::once((host, None))
+        .chain(
+            planes
+                .iter()
+                .map(|placed| (placed.attested, Some(placed.space.plane_id()))),
+        )
+        .map(|(attested, plane_id)| {
+            SpaceAttestation::read(
+                &attested.config,
+                &attested.space,
+                plane_id,
+                attested.identifier.clone(),
+                custodian,
+            )
+            .map_err(anyhow::Error::msg)
         })
         .collect()
 }
 
 /// The Host's spaces kept in `registry`: reconciled with the Planes `attested` names, each added
-/// space recorded in the log, and every Plane's space by the name it registers under.
+/// space recorded in the log.
 fn opened_spaces(
     registry: &dyn permguard_host::spaces::SpaceStore,
-    attested: &[(&'static str, permguard_core::identifier::Identifier)],
+    attested: &[Attested],
     time: &permguard_host::time::TimeGuard,
-) -> Result<std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>> {
-    let planes: Vec<_> = attested
+) -> Result<permguard_host::spaces::Spaces> {
+    let configured: Vec<_> = attested
         .iter()
-        .filter(|(key, _)| *key != permguard_core::server::HOST_IDENTIFIER)
-        .collect();
-    let configured: Vec<_> = planes
-        .iter()
-        .map(|(_, identifier)| identifier.clone())
+        .filter(|attested| attested.plane != permguard_core::server::HOST_IDENTIFIER)
+        .map(|attested| attested.identifier.clone())
         .collect();
     let reconciled =
         permguard_host::spaces::open(registry, &configured, time.now_secs().saturating_mul(1000))
@@ -3758,15 +4020,7 @@ fn opened_spaces(
             "a new space, recorded in the Host's registry"
         );
     }
-    Ok(planes
-        .into_iter()
-        .filter_map(|(key, identifier)| {
-            reconciled
-                .spaces
-                .of(identifier)
-                .map(|space| (*key, space.clone()))
-        })
-        .collect())
+    Ok(reconciled.spaces)
 }
 
 /// When the volume was created, in seconds: its `VOLUME_ID`, written once, at creation. Read from

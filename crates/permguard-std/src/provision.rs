@@ -113,11 +113,6 @@ impl Volume {
         self.root.join("tls")
     }
 
-    /// Returns where the server writes what it keeps.
-    pub fn data(&self) -> PathBuf {
-        self.root.join("data")
-    }
-
     /// Returns the server's operations directory: the record-keeping subsystem, in one place.
     ///
     /// Its keys, secret, trail and state all live under here, so the whole thing backs up as a unit.
@@ -156,7 +151,9 @@ pub fn prepare(config: &Config) -> Result<()> {
 
     // `operations/` is created before its children so the container that holds the trail, the keys
     // that seal it and the pseudonymisation secret is itself `0700`, not left at the umask default.
-    for directory in [volume.data(), volume.operations(), volume.state()] {
+    // Every Plane keeps its own files in its space, which the Host creates: the volume has no
+    // `data/` (`req1-iam-community.md` Files on the volume).
+    for directory in [volume.operations(), volume.state()] {
         create_directory(&directory)?;
     }
 

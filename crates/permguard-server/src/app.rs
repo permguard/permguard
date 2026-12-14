@@ -543,4 +543,13 @@ impl App {
 
         self
     }
+
+    /// Lets the section `name`, the one the Plane kind `plane` reads, be a list: one entry per
+    /// space, each Plane of the kind configured by its entry alone (`req1-iam-community.md` Host,
+    /// several Planes of one kind).
+    pub fn with_instanced_section(mut self, name: &'static str, plane: &'static str) -> Self {
+        self.composition = self.composition.with_instanced_section(name, plane);
+
+        self
+    }
 }

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::Resource;
+use permguard_core::identifier::Identifier;
 
 use crate::operations::plan;
 
@@ -113,12 +114,28 @@ pub trait GcJob: Send + Sync {
     fn run(&self, scope: &Resource, plan_id: &str) -> Result<Report, GcError>;
 }
 
-/// The jobs the Planes provide: filled at registration, read by the Host API.
+/// The jobs the Planes provide: filled at registration, read by the Host API. Each Plane of a kind
+/// provides the jobs it declared in its own space, so a Host running several of one kind holds a
+/// job once per space (`req1-iam-community.md` Host Space Capabilities, Mutations and jobs).
 #[derive(Default)]
-pub struct Jobs(Mutex<BTreeMap<&'static str, Provider>>);
+pub struct Jobs(Mutex<BTreeMap<&'static str, Vec<Provider>>>);
 
-/// The Plane that provides a job, and its handler.
-type Provider = (String, Arc<dyn GcJob>);
+/// The Plane that provides a job, the space it runs in, and its handler.
+#[derive(Clone)]
+struct Provider {
+    plane: String,
+    space: Option<Identifier>,
+    handler: Arc<dyn GcJob>,
+}
+
+/// Why no Plane answers for a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unprovided {
+    /// No Plane provides it, or none in the space named.
+    Missing,
+    /// Several spaces provide it, and the call named none of them.
+    Ambiguous(Vec<Identifier>),
+}
 
 impl std::fmt::Debug for Jobs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -133,32 +150,122 @@ impl std::fmt::Debug for Jobs {
 }
 
 impl Jobs {
-    /// `plane` provides `job` with `handler`; a job is provided once.
+    /// `plane`, in the space `space` when it runs in one, provides `job` with `handler`; a job is
+    /// provided once in each space.
     pub fn provide(
         &self,
         job: &'static str,
         plane: &str,
+        space: Option<&Identifier>,
         handler: Arc<dyn GcJob>,
     ) -> Result<(), String> {
         let mut jobs = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((first, _)) = jobs.get(job) {
+        let providers = jobs.entry(job).or_default();
+        if let Some(first) = providers.iter().find(|provider| {
+            provider.space.is_none() || space.is_none() || provider.space.as_ref() == space
+        }) {
             return Err(format!(
-                "the gc job `{job}` is provided by `{first}` already"
+                "the gc job `{job}` is provided by `{}` already",
+                first.plane
             ));
         }
-        jobs.insert(job, (plane.to_owned(), handler));
+        providers.push(Provider {
+            plane: plane.to_owned(),
+            space: space.cloned(),
+            handler,
+        });
         Ok(())
     }
 
-    /// The Plane that provides `job`, and its handler.
-    pub fn get(&self, job: &str) -> Option<(String, Arc<dyn GcJob>)> {
-        self.0
+    /// The Plane that provides `job`, and its handler: the one of the space `space` when the call
+    /// names one, the only one otherwise.
+    pub fn get(
+        &self,
+        job: &str,
+        space: Option<&Identifier>,
+    ) -> Result<(String, Arc<dyn GcJob>), Unprovided> {
+        let jobs = self
+            .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(job)
-            .map(|(plane, handler)| (plane.clone(), Arc::clone(handler)))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let providers = jobs.get(job).map_or(&[][..], Vec::as_slice);
+        let chosen: Vec<&Provider> = match space {
+            Some(space) => providers
+                .iter()
+                .filter(|provider| provider.space.as_ref() == Some(space))
+                .collect(),
+            None => providers.iter().collect(),
+        };
+        match chosen.as_slice() {
+            [] => Err(Unprovided::Missing),
+            [one] => Ok((one.plane.clone(), Arc::clone(&one.handler))),
+            several => Err(Unprovided::Ambiguous(
+                several
+                    .iter()
+                    .filter_map(|provider| provider.space.clone())
+                    .collect(),
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    struct Nothing;
+
+    impl GcJob for Nothing {
+        fn plan(&self, _scope: &Resource) -> Result<Report, GcError> {
+            Err(GcError::NotFound("nothing".to_owned()))
+        }
+
+        fn run(&self, _scope: &Resource, _plan_id: &str) -> Result<Report, GcError> {
+            Err(GcError::NotFound("nothing".to_owned()))
+        }
+    }
+
+    fn identifier(name: &str) -> Identifier {
+        Identifier::parse(&format!(
+            "permguard://acme.com/global/eu-west-1/control-plane/{name}"
+        ))
+        .expect("an identifier")
+    }
+
+    /// Host Space Capabilities, Mutations and jobs: each Plane of a kind provides its jobs in its
+    /// own space; a call reaches the one of the space it names, and one that names none reaches a
+    /// job only one space provides, never a guess among several.
+    #[test]
+    fn sec_018_each_space_provides_its_own_jobs() {
+        let jobs = Jobs::default();
+        let (billing, payments) = (identifier("billing"), identifier("payments"));
+        jobs.provide(TENANT, "control", Some(&billing), Arc::new(Nothing))
+            .expect("billing's");
+        assert_eq!(
+            jobs.get(TENANT, None).map(|(plane, _)| plane),
+            Ok("control".to_owned()),
+            "one space provides it"
+        );
+        jobs.provide(TENANT, "control", Some(&payments), Arc::new(Nothing))
+            .expect("payments' too, in its own space");
+        jobs.provide(TENANT, "control", Some(&billing), Arc::new(Nothing))
+            .expect_err("once in each space");
+        jobs.provide(TENANT, "control", None, Arc::new(Nothing))
+            .expect_err("never beside spaces, in none");
+        assert!(jobs.get(TENANT, Some(&billing)).is_ok(), "the space named");
+        assert!(matches!(
+            jobs.get(TENANT, None),
+            Err(Unprovided::Ambiguous(spaces)) if spaces == vec![billing.clone(), payments.clone()]
+        ));
+        assert!(matches!(
+            jobs.get(TENANT, Some(&identifier("other"))),
+            Err(Unprovided::Missing)
+        ));
+        assert!(matches!(jobs.get(OBJECTS, None), Err(Unprovided::Missing)));
     }
 }

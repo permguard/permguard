@@ -999,6 +999,11 @@ pub struct Stamp {
 struct Inner {
     /// The trails of the Host, on whatever backend keeps them.
     trails: Arc<dyn Trails>,
+    /// The trails of each space whose Plane runs beside others of its kind, by plane id: a record
+    /// names its Plane by its resource, `plane/<plane>/…`, which several Planes of one kind share,
+    /// so the record of such a space reaches its trails by the plane id it names (Host Space
+    /// Capabilities, Audit).
+    apart: BTreeMap<[u8; 16], Arc<dyn Trails>>,
     registry: Arc<[ActionSchema]>,
     stamp: Stamp,
     time: Arc<TimeGuard>,
@@ -1025,6 +1030,9 @@ struct Inner {
     /// The trails the witness left a checkpoint of unanswered: `audit_witness` likewise.
     unwitnessed: Mutex<std::collections::BTreeSet<(Class, String)>>,
 }
+
+/// A trail the Host holds, with the plane id of the space it is kept apart in, when it is.
+type SpacedTrail = (Option<[u8; 16]>, Listed);
 
 /// What the export of a trail allows retention to delete (WP-5.9, owner decision of 2026-10-16).
 pub trait EgressFloor: Send + Sync {
@@ -1155,6 +1163,7 @@ impl Engine {
     ) -> Result<Self, Refused> {
         let engine = Self::over_with_queue(
             trails,
+            BTreeMap::new(),
             lost,
             registry,
             stamp,
@@ -1166,8 +1175,10 @@ impl Engine {
         Ok(engine)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn over_with_queue(
         trails: Arc<dyn Trails>,
+        apart: BTreeMap<[u8; 16], Arc<dyn Trails>>,
         found_lost: Vec<String>,
         registry: impl Into<Arc<[ActionSchema]>>,
         stamp: Stamp,
@@ -1187,6 +1198,7 @@ impl Engine {
         }
         let inner = Arc::new(Inner {
             trails,
+            apart,
             registry,
             stamp,
             time,
@@ -1265,9 +1277,26 @@ impl Engine {
             .expect("the engine of a test is on the file backend")
     }
 
-    /// Every trail the Host holds.
-    fn trails(&self) -> Result<Vec<Listed>, Refused> {
-        self.inner.trails.held().map_err(Refused::Storage)
+    /// Every trail the Host holds, with the space it is kept apart in when it is.
+    fn trails(&self) -> Result<Vec<SpacedTrail>, Refused> {
+        let mut held: Vec<SpacedTrail> = self
+            .inner
+            .trails
+            .held()
+            .map_err(Refused::Storage)?
+            .into_iter()
+            .map(|listed| (None, listed))
+            .collect();
+        for (space, trails) in &self.inner.apart {
+            held.extend(
+                trails
+                    .held()
+                    .map_err(Refused::Storage)?
+                    .into_iter()
+                    .map(|listed| (Some(*space), listed)),
+            );
+        }
+        Ok(held)
     }
 
     /// Seals every ended day of every trail on the volume that no seal closed yet, deletes what
@@ -1277,7 +1306,7 @@ impl Engine {
         let today = trail::day_name(self.inner.time.now_secs());
         let mut written = Vec::new();
         let mut visited = Vec::new();
-        for (class, digest, resource) in self.trails()? {
+        for (space, (class, digest, resource)) in self.trails()? {
             let resource = match resource {
                 Ok(resource) => resource,
                 Err(error) => {
@@ -1294,7 +1323,7 @@ impl Engine {
             };
             // What the last run of the work wrote is what the sweep wrote.
             let mut swept = Vec::new();
-            let held = self.inner.trails.hold(
+            let held = self.inner.trails_in(space).hold(
                 class,
                 &resource,
                 self.inner.retention_of(class),
@@ -1313,12 +1342,15 @@ impl Engine {
                     "an audit trail could not be swept"
                 ),
             }
-            visited.push((class, resource));
+            visited.push((space, class, resource));
         }
         self.inner.ask_witness(&visited);
         // What no trail changes any more goes where the backend keeps it for good; a failure is
         // said, and the next sweep moves it.
-        if let Err(error) = self.inner.trails.settle() {
+        let settled = std::iter::once(&self.inner.trails)
+            .chain(self.inner.apart.values())
+            .try_for_each(|trails| trails.settle().map(|_| ()));
+        if let Err(error) = settled {
             tracing::error!(
                 event.name = "audit.settle_failed",
                 component = "host",
@@ -1330,11 +1362,14 @@ impl Engine {
     }
 
     /// Every trail on the volume, by class and resource (WP-5.9: what an export ships); a trail
-    /// whose `META.cbor` cannot be read refuses the listing rather than being skipped.
+    /// whose `META.cbor` cannot be read refuses the listing rather than being skipped. The trails
+    /// a space keeps apart, beside another Plane of its kind, are not among them: a class and a
+    /// resource do not tell them from that Plane's.
     pub fn trails_held(&self) -> Result<Vec<(Class, String)>, Refused> {
         self.trails()?
             .into_iter()
-            .map(|(class, digest, resource)| {
+            .filter(|(space, _)| space.is_none())
+            .map(|(_, (class, digest, resource))| {
                 resource.map(|resource| (class, resource)).map_err(|error| {
                     Refused::Storage(format!(
                         "the {} trail {digest} cannot be read: {error}",
@@ -1368,14 +1403,14 @@ impl Engine {
     /// before it keep their checkpoints, which only add to what a trail proves.
     pub fn checkpoint_all(&self) -> Result<Vec<String>, Refused> {
         let mut written = Vec::new();
-        for (class, digest, resource) in self.trails()? {
+        for (space, (class, digest, resource)) in self.trails()? {
             let resource = resource.map_err(|error| {
                 Refused::Storage(format!(
                     "the {} trail {digest} cannot be checkpointed: {error}",
                     class.as_str()
                 ))
             })?;
-            written.extend(self.checkpoint(class, &resource)?);
+            written.extend(self.checkpoint_in(space, class, &resource)?);
         }
         Ok(written)
     }
@@ -1384,13 +1419,23 @@ impl Engine {
     /// its last record; answers the newest checkpoint's file name, `None` when the trail holds
     /// no record. Refused when no signer is registered or the trail does not exist.
     pub fn checkpoint(&self, class: Class, resource: &str) -> Result<Option<String>, Refused> {
+        self.checkpoint_in(None, class, resource)
+    }
+
+    /// [`Engine::checkpoint`] of the trail of `(class, resource)` the space `space` keeps apart,
+    /// or the Host's when `None`.
+    fn checkpoint_in(
+        &self,
+        space: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Result<Option<String>, Refused> {
+        let trails = self.inner.trails_in(space);
         let signer = self.inner.signer.get().ok_or_else(|| {
             Refused::Storage("no checkpoint signer is registered in this process".to_owned())
         })?;
         // A checkpoint is of a trail that exists: asking for one never creates it.
-        if self
-            .inner
-            .trails
+        if trails
             .view(class, resource)
             .map_err(Refused::Storage)?
             .is_none()
@@ -1402,8 +1447,7 @@ impl Engine {
         }
         let today = trail::day_name(self.inner.time.now_secs());
         let mut sealed = Err("the trail was not held".to_owned());
-        self.inner
-            .trails
+        trails
             .hold(
                 class,
                 resource,
@@ -1431,7 +1475,8 @@ impl Engine {
                 return Err(Refused::Storage(error));
             }
         };
-        self.inner.ask_witness(&[(class, resource.to_owned())]);
+        self.inner
+            .ask_witness(&[(space, class, resource.to_owned())]);
         Ok(newest)
     }
 
@@ -1692,6 +1737,14 @@ impl Stamp {
 }
 
 impl Inner {
+    /// The trails a record of the space `space` is kept in: the space's own, when it keeps them
+    /// apart beside another Plane of its kind, else the Host's, which find a space by resource.
+    fn trails_in(&self, space: Option<[u8; 16]>) -> &Arc<dyn Trails> {
+        space
+            .and_then(|space| self.apart.get(&space))
+            .unwrap_or(&self.trails)
+    }
+
     fn build(
         &self,
         schema: &ActionSchema,
@@ -1756,7 +1809,7 @@ impl Inner {
             phase,
             host_id: self.stamp.host_id,
             boot_id: self.stamp.boot_id,
-            plane_id: self.trails.space_of(&resource),
+            plane_id: event.space().or_else(|| self.trails.space_of(&resource)),
             component: component.to_owned(),
             action: schema.action.to_owned(),
             principal,
@@ -1819,7 +1872,7 @@ impl Inner {
         // What the last run of the work answered is the answer: a backend may run it again
         // when it could not keep what the first run did.
         let mut outcome = Err("the trail was not held".to_owned());
-        self.trails.hold(
+        self.trails_in(record.plane_id).hold(
             class,
             &resource,
             self.retention_of(class),
@@ -1923,14 +1976,14 @@ impl Inner {
     /// co-signature yet, outside every trail's lock; the first one unanswered stops the round and
     /// leaves the rest to the next sweep. `audit_witness` is degraded while any trail has a
     /// checkpoint the witness left unanswered, and restored once none has.
-    fn ask_witness(&self, trails: &[(Class, String)]) {
+    fn ask_witness(&self, trails: &[(Option<[u8; 16]>, Class, String)]) {
         let Some(witness) = self.witness.get() else {
             return;
         };
         let mut unanswered = None;
         let mut answered = Vec::new();
-        'trails: for (class, resource) in trails {
-            let Ok(Some(held)) = self.trails.view(*class, resource) else {
+        'trails: for (space, class, resource) in trails {
+            let Ok(Some(held)) = self.trails_in(*space).view(*class, resource) else {
                 continue;
             };
             let Ok(names) = held.checkpoint_names() else {

@@ -403,6 +403,7 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                 .provide(
                     permguard_host::gc::OBJECTS,
                     "control",
+                    None,
                     Arc::new(Sweep) as Arc<dyn permguard_host::gc::GcJob>,
                 )
                 .expect("the sweep is provided");

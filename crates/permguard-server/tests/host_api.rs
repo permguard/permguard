@@ -359,6 +359,7 @@ fn facade(tag: &str) -> Arc<HostApi> {
         .provide(
             permguard_host::gc::OBJECTS,
             "control",
+            None,
             Arc::new(FixedSweep) as Arc<dyn permguard_host::gc::GcJob>,
         )
         .expect("the object sweep is provided");

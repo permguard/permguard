@@ -118,12 +118,11 @@ impl PlaneDescriptor {
 ///
 /// The **scheme** comes from that endpoint's own TLS settings, never from a global one: a plane
 /// serving HTTPS while its document says `http://` is a document that cannot be followed either.
+///
+/// A kind the Host runs several Planes of publishes each, from the configuration of its space.
 pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
     let mut planes = Vec::new();
-    for plane in config.planes() {
-        if !plane_enabled(config, plane.id().as_str()) {
-            continue;
-        }
+    for (plane, config) in served(config) {
         let addresses = plane.addresses();
         let Ok(Some(addr)) = addresses.http().resolve(config) else {
             continue;
@@ -149,10 +148,7 @@ pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
 /// The endpoint's scheme follows its own TLS settings, like every published address here.
 pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
     let mut planes = Vec::new();
-    for plane in config.planes() {
-        if !plane_enabled(config, plane.id().as_str()) {
-            continue;
-        }
+    for (plane, config) in served(config) {
         let addresses = plane.addresses();
         let Ok(Some(addr)) = addresses.grpc().resolve(config) else {
             continue;
@@ -180,6 +176,21 @@ pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
     }
 
     planes
+}
+
+/// Every Plane this process serves, each with the configuration of its own space: one per kind,
+/// or one per entry of a kind whose section is a list (`req1-iam-community.md` Host, several Planes
+/// of one kind).
+fn served(config: &Config) -> Vec<(&PlaneDescriptor, &Config)> {
+    config
+        .planes()
+        .iter()
+        .filter(|plane| plane_enabled(config, plane.id().as_str()))
+        .flat_map(|plane| match config.plane_instances(plane.id().as_str()) {
+            [] => vec![(plane, config)],
+            instances => instances.iter().map(|instance| (plane, instance)).collect(),
+        })
+        .collect()
 }
 
 /// What this plane was told to advertise, when it was told anything.

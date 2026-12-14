@@ -192,6 +192,14 @@ pub trait PlaneModule: Send + Sync + 'static {
         None
     }
 
+    /// A new module of this plane's kind, for another space of it: a Host runs several Planes of a
+    /// kind whose module gives one, each in its own space, its section in the configuration a list
+    /// with one entry per space (`req1-iam-community.md` Host, several Planes of one kind). `None`,
+    /// the default: the kind runs once per Host, its section one mapping.
+    fn another(&self) -> Option<Box<dyn PlaneModule>> {
+        None
+    }
+
     /// Whether this plane, though selected, has nothing to serve under `config`: it is then not
     /// declared to the Host, and runs no check and no service. The default is never dormant.
     fn dormant(&self, config: &permguard_core::Config) -> bool {
@@ -275,6 +283,15 @@ pub struct PlaneService {
     module: std::sync::Arc<dyn PlaneModule>,
     addresses: PlaneAddresses,
     running: Mutex<Vec<Surface>>,
+    /// The Planes of this kind beyond the first, when the Host runs several, each a module of its
+    /// own and its background work, under the key of its space.
+    others: Mutex<Vec<Other>>,
+}
+
+/// A Plane of a kind the Host runs beside the first: its key and its background work.
+struct Other {
+    key: &'static str,
+    tasks: Vec<Box<dyn PlaneTask>>,
 }
 
 impl PlaneService {
@@ -284,6 +301,7 @@ impl PlaneService {
             module: std::sync::Arc::from(module),
             addresses,
             running: Mutex::new(Vec::new()),
+            others: Mutex::new(Vec::new()),
         }
     }
 
@@ -324,98 +342,48 @@ impl Service for PlaneService {
                 return Ok(());
             }
 
-            let plane_context = PlaneContext::new(context, self.module.id());
-            let endpoints = self
-                .addresses
-                .endpoints(context.config(), self.module.description())?;
-            match endpoints.as_slice() {
-                [] => {
-                    info!(
-                        event.name = "plane.disabled",
-                        component = self.module.component(),
-                        plane = self.module.id(),
-                        "no plane address is configured"
-                    );
-                    // Still watched: its background work runs, and its phase is what discovery
-                    // and readiness report.
-                }
-                [http, grpc] => {
-                    // One plane, one role port is the documented shape; two addresses is a
-                    // deliberate override and stays one, but it should never be an accident a
-                    // deployment discovers from a firewall rule.
-                    warn!(
-                        event.name = "plane.split_ports",
-                        component = self.module.component(),
-                        plane = self.module.id(),
-                        http = %http.addr,
-                        grpc = %grpc.addr,
-                        "this plane splits HTTP and gRPC across two addresses; the canonical \
-                         shape is one role port serving both"
-                    );
-                }
-                _ => {}
+            // One Plane of the kind, under its id, unless the Host runs several, each in its
+            // space under its own key (`req1-iam-community.md` Host, several Planes of one kind).
+            let instances = context.plane_instances(self.module.id());
+            if instances.is_empty() {
+                return self
+                    .start_instance(context, self.module.id(), &self.module)
+                    .await;
             }
-            // Every closed route of the plane, as its contract states it, is asked only by a
-            // caller with standing under it, before the route reads anything: the Host's
-            // authorization decides, a closed one for a plane the Host did not register.
-            let admission: Arc<dyn permguard_core::authz::Admission> = plane_context
-                .handles::<permguard_host::composition::Registration>()
-                .map_or_else(
-                    || Arc::new(permguard_host::composition::Authorization::closed()),
-                    |registration| registration.authorization(),
-                );
-            let surfaces: Vec<_> = endpoints
-                .into_iter()
-                .map(|endpoint| {
-                    let router = match endpoint.protocol {
-                        listeners::SHARED => shared_port(
-                            self.module.http_routes(&plane_context),
-                            self.module.grpc_routes(&plane_context),
-                        ),
-                        listeners::HTTP => self.module.http_routes(&plane_context),
-                        _ => self.module.grpc_routes(&plane_context),
-                    };
-                    let router =
-                        admission::admitted(router, self.module.id(), Arc::clone(&admission));
-                    (
-                        endpoint.addr,
-                        endpoint.protocol,
-                        router,
-                        endpoint.tls,
-                        endpoint.terminated_upstream,
-                    )
-                })
-                .collect();
-
-            // Initialize: the listeners bind, and until the plane is Ready every domain route
-            // they serve refuses with the phase. A plane still waiting for a requirement stays in
-            // Load, listed as such, and refuses the same way.
-            let lifecycle = context.health().lifecycle().clone();
-            lifecycle.initialize(self.module.id());
-            for (configured, protocol, router, tls, terminated_upstream) in surfaces {
-                let router = gated(router, lifecycle.clone(), self.module.id());
-                let surface = self
-                    .start_surface(
-                        context,
-                        configured,
-                        protocol,
-                        router,
-                        tls,
-                        terminated_upstream,
-                    )
-                    .await?;
-                self.running
+            for (at, instance) in instances.iter().enumerate() {
+                if at == 0 {
+                    self.start_instance(context, instance.key, &self.module)
+                        .await?;
+                    continue;
+                }
+                let module: std::sync::Arc<dyn PlaneModule> =
+                    std::sync::Arc::from(self.module.another().ok_or_else(|| {
+                        anyhow!(
+                            "the {} runs once per Host: its section is one mapping",
+                            self.module.description()
+                        )
+                    })?);
+                // Its background work first, as the first Plane's: it starts before the
+                // listeners it feeds, and stops after them.
+                let tasks = module.services();
+                let plane_context = PlaneContext::new(context, instance.key);
+                for task in &tasks {
+                    task.start(&plane_context).await?;
+                }
+                self.others
                     .lock()
                     .map_err(|_| {
-                        anyhow!("the {} surface lock is poisoned", self.module.description())
+                        anyhow!(
+                            "the {} instances lock is poisoned",
+                            self.module.description()
+                        )
                     })?
-                    .push(surface);
+                    .push(Other {
+                        key: instance.key,
+                        tasks,
+                    });
+                self.start_instance(context, instance.key, &module).await?;
             }
-
-            // The plane's start is complete: Ready now, or as soon as its services report the last
-            // requirement satisfied. Its services started before this, so what they wait for is
-            // already recorded.
-            lifecycle.settle(self.module.id());
 
             Ok(())
         })
@@ -431,7 +399,7 @@ impl Service for PlaneService {
 
     fn drain<'a>(
         &'a self,
-        _context: &'a ServerContext<'a>,
+        context: &'a ServerContext<'a>,
         deadline: std::time::Instant,
     ) -> BoxFuture<'a, Result<permguard_core::Drained>> {
         let surfaces = match self.running.lock() {
@@ -444,11 +412,36 @@ impl Service for PlaneService {
             }
         };
 
-        Box::pin(crate::host::drain_surfaces(
-            self.module.component(),
-            surfaces,
-            deadline,
-        ))
+        let others = match self.others.lock() {
+            Ok(mut others) => std::mem::take(&mut *others),
+            Err(_) => {
+                return ready(Err(anyhow!(
+                    "the {} instances lock is poisoned",
+                    self.module.description()
+                )));
+            }
+        };
+
+        Box::pin(async move {
+            let mut drained =
+                crate::host::drain_surfaces(self.module.component(), surfaces, deadline).await?;
+            // The background work of the Planes beside the first, once their listeners drained,
+            // kept for their stop.
+            for other in &others {
+                let plane_context = PlaneContext::new(context, other.key);
+                for task in &other.tasks {
+                    if let permguard_core::Drained::Incomplete(why) =
+                        task.drain(&plane_context, deadline).await?
+                    {
+                        drained = permguard_core::Drained::Incomplete(why);
+                    }
+                }
+            }
+            if let Ok(mut held) = self.others.lock() {
+                *held = others;
+            }
+            Ok(drained)
+        })
     }
 
     fn stop<'a>(&'a self, context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
@@ -457,6 +450,15 @@ impl Service for PlaneService {
             Err(_) => {
                 return ready(Err(anyhow!(
                     "the {} surface lock is poisoned",
+                    self.module.description()
+                )));
+            }
+        };
+        let others = match self.others.lock() {
+            Ok(mut others) => std::mem::take(&mut *others),
+            Err(_) => {
+                return ready(Err(anyhow!(
+                    "the {} instances lock is poisoned",
                     self.module.description()
                 )));
             }
@@ -482,6 +484,13 @@ impl Service for PlaneService {
                     "stopped listening"
                 );
             }
+            // The background work of the Planes beside the first, after their listeners.
+            for other in others {
+                let plane_context = PlaneContext::new(context, other.key);
+                for task in &other.tasks {
+                    task.stop(&plane_context).await?;
+                }
+            }
 
             Ok(())
         })
@@ -489,20 +498,124 @@ impl Service for PlaneService {
 }
 
 impl PlaneService {
-    async fn start_surface(
+    /// Binds the listeners of the Plane `module` serves under `key`, from that Plane's own
+    /// configuration, and settles its phase once they are up.
+    async fn start_instance(
         &self,
         context: &ServerContext<'_>,
+        key: &'static str,
+        module: &std::sync::Arc<dyn PlaneModule>,
+    ) -> Result<()> {
+        let plane_context = PlaneContext::new(context, key);
+        let config = plane_context.config();
+        let endpoints = self.addresses.endpoints(config, module.description())?;
+        match endpoints.as_slice() {
+            [] => {
+                info!(
+                    event.name = "plane.disabled",
+                    component = module.component(),
+                    plane = key,
+                    "no plane address is configured"
+                );
+                // Still watched: its background work runs, and its phase is what discovery
+                // and readiness report.
+            }
+            [http, grpc] => {
+                // One plane, one role port is the documented shape; two addresses is a
+                // deliberate override and stays one, but it should never be an accident a
+                // deployment discovers from a firewall rule.
+                warn!(
+                    event.name = "plane.split_ports",
+                    component = module.component(),
+                    plane = key,
+                    http = %http.addr,
+                    grpc = %grpc.addr,
+                    "this plane splits HTTP and gRPC across two addresses; the canonical \
+                     shape is one role port serving both"
+                );
+            }
+            _ => {}
+        }
+        // Every closed route of the plane, as its contract states it, is asked only by a
+        // caller with standing under it, before the route reads anything: the Host's
+        // authorization decides, a closed one for a plane the Host did not register.
+        let admission: Arc<dyn permguard_core::authz::Admission> = plane_context
+            .handles::<permguard_host::composition::Registration>()
+            .map_or_else(
+                || Arc::new(permguard_host::composition::Authorization::closed()),
+                |registration| registration.authorization(),
+            );
+        let surfaces: Vec<_> = endpoints
+            .into_iter()
+            .map(|endpoint| {
+                let router = match endpoint.protocol {
+                    listeners::SHARED => shared_port(
+                        module.http_routes(&plane_context),
+                        module.grpc_routes(&plane_context),
+                    ),
+                    listeners::HTTP => module.http_routes(&plane_context),
+                    _ => module.grpc_routes(&plane_context),
+                };
+                let router = admission::admitted(router, module.id(), Arc::clone(&admission));
+                (
+                    endpoint.addr,
+                    endpoint.protocol,
+                    router,
+                    endpoint.tls,
+                    endpoint.terminated_upstream,
+                )
+            })
+            .collect();
+
+        // Initialize: the listeners bind, and until the plane is Ready every domain route
+        // they serve refuses with the phase. A plane still waiting for a requirement stays in
+        // Load, listed as such, and refuses the same way.
+        let lifecycle = context.health().lifecycle().clone();
+        lifecycle.initialize(key);
+        for (configured, protocol, router, tls, terminated_upstream) in surfaces {
+            let router = gated(router, lifecycle.clone(), key);
+            let surface = self
+                .start_surface(
+                    context,
+                    &plane_context,
+                    module,
+                    configured,
+                    protocol,
+                    router,
+                    tls,
+                    terminated_upstream,
+                )
+                .await?;
+            self.running
+                .lock()
+                .map_err(|_| anyhow!("the {} surface lock is poisoned", module.description()))?
+                .push(surface);
+        }
+
+        // The plane's start is complete: Ready now, or as soon as its services report the last
+        // requirement satisfied. Its services started before this, so what they wait for is
+        // already recorded.
+        lifecycle.settle(key);
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_surface(
+        &self,
+        server: &ServerContext<'_>,
+        context: &PlaneContext<'_>,
+        module: &std::sync::Arc<dyn PlaneModule>,
         configured: String,
         protocol: &'static str,
         router: Router,
         secured: Option<TlsSettings>,
         terminated_upstream: bool,
     ) -> Result<Surface> {
+        let config = context.config();
         // What a presented client certificate is verified against, on a listener that asks for one
         // without requiring it: the Authority Plane's own.
-        let client_trust = self
-            .module
-            .client_trust(&PlaneContext::new(context, self.module.id()));
+        let client_trust = module.client_trust(context);
         if let Some(settings) = &secured {
             settings
                 .validate()
@@ -514,44 +627,38 @@ impl PlaneService {
             listeners::GRPC => self.addresses.grpc_public_url_setting(),
             _ => self.addresses.http_public_url_setting(),
         }
-        .and_then(|setting| context.config().setting(setting))
+        .and_then(|setting| config.setting(setting))
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .map(|url| url.trim_end_matches('/').to_owned());
 
-        let surface = Surface::listener(self.module.component(), configured.as_str(), router)
+        let surface = Surface::listener(module.component(), configured.as_str(), router)
             .tls(secured.as_ref())
-            .limits(self.module.limits(context.config()))
-            .metrics(context.metrics().clone())
-            .authenticator(context.authenticator())
+            .limits(module.limits(config))
+            .metrics(server.metrics().clone())
+            .authenticator(server.authenticator())
             // A token for this Plane alone: its `aud` the identifier of the Plane's attestation.
-            .serving(
-                context
-                    .identifier(self.module.id())
-                    .cloned()
-                    .into_iter()
-                    .collect(),
-            )
+            .serving(context.identifier().cloned().into_iter().collect())
             .public_url(public_url)
-            .client_authentication(self.module.client_authentication_paths())
-            .readable_by_anyone(self.module.open_paths())
+            .client_authentication(module.client_authentication_paths())
+            .readable_by_anyone(module.open_paths())
             .client_trust(client_trust)
             // A TLS terminator declared for this listener, in its own block, or for every one
             // (BUG-0322): the bearer rule reads the declaration the start check accepted.
-            .upstream_tls(terminated_upstream || context.config().public_tls_terminated_upstream())
+            .upstream_tls(terminated_upstream || config.public_tls_terminated_upstream())
             // The client a proxy of the deployment names, in place of the proxy (Iteration 06,
             // D12): every Plane listener reads the one list.
-            .trusted_proxies(context.config().public_trusted_proxies().clone())
+            .trusted_proxies(config.public_trusted_proxies().clone())
             .start()
             .await
-            .with_context(|| format!("starting the {} surface", self.module.description()))?;
+            .with_context(|| format!("starting the {} surface", module.description()))?;
 
         let bound = surface.address();
 
         info!(
             event.name = "plane.listening",
-            component = self.module.component(),
-            plane = self.module.id(),
+            component = module.component(),
+            plane = context.plane(),
             protocol,
             address = %bound,
             tls = secured.is_some(),
@@ -570,16 +677,16 @@ impl PlaneService {
         // configuration is still being assembled — before the log subscriber exists, so nobody
         // hears them.
         if protocol.contains("http")
-            && let Some(plane) = context.config().plane(self.module.id())
-            && let Some(published) = discovery::plane_http_base(context.config(), plane.id())
+            && let Some(plane) = config.plane(module.id())
+            && let Some(published) = discovery::plane_http_base(config, plane.id())
             && published
                 .split_once("://")
                 .is_some_and(|(_, rest)| discovery::is_wildcard_address(rest))
         {
             tracing::warn!(
                 event.name = "plane.unroutable_advertisement",
-                component = self.module.component(),
-                plane = self.module.id(),
+                component = module.component(),
+                plane = context.plane(),
                 published = published.as_str(),
                 "this plane publishes an address nothing can dial: it binds every interface and \
                  was told none to advertise, so every client that follows a discovery link goes \
@@ -722,8 +829,21 @@ impl PlaneServer {
         // resolved, its shape checked while somebody is watching.
         for (section, module) in sections_of(&self.planes) {
             let reader = Arc::clone(&module);
+            // A kind whose module gives another for another space takes a list, one entry per
+            // space, each read into a configuration of its own (`req1-iam-community.md` Host,
+            // several Planes of one kind); any other kind's section is one mapping.
+            if module.another().is_some() {
+                app = app.with_instanced_section(section.name, module.id());
+            }
             app = app
                 .with_section_settings(section.name, move |value| {
+                    if value.is_sequence() {
+                        anyhow::bail!(
+                            "`{}` is one mapping: a Host runs one {} in this release",
+                            section.name,
+                            reader.description()
+                        );
+                    }
                     reader.section_settings(value, section.keys)
                 })
                 .with_structured_section(section.name, move |config, value| {
@@ -760,7 +880,6 @@ impl PlaneServer {
             self.planes.iter().map(PlaneService::module).collect();
         app = app.with_startup_check(move |config| {
             permguard_runtime::planes::register_streams(
-                config,
                 modules
                     .iter()
                     .filter(|module| plane_enabled(config, module.id()))
@@ -845,9 +964,10 @@ impl Service for SelectedService {
             return Box::pin(std::future::ready(Ok(())));
         }
 
-        // The plane's view of the Host, built here and nowhere a plane can reach (P1).
+        // The plane's view of the Host, built here and nowhere a plane can reach (P1): the first
+        // Plane of its kind, whose module this work is.
         Box::pin(async move {
-            let plane_context = PlaneContext::new(context, self.plane);
+            let plane_context = PlaneContext::new(context, self.key(context));
             self.inner.start(&plane_context).await?;
             // A task that reported its own state keeps it; the rest are running once started.
             if lifecycle.component(self.name()).is_none() {
@@ -873,7 +993,7 @@ impl Service for SelectedService {
             return Box::pin(std::future::ready(Ok(permguard_core::Drained::Complete)));
         }
         Box::pin(async move {
-            let plane_context = PlaneContext::new(context, self.plane);
+            let plane_context = PlaneContext::new(context, self.key(context));
             self.inner.drain(&plane_context, deadline).await
         })
     }
@@ -882,9 +1002,20 @@ impl Service for SelectedService {
         // Delegated unconditionally: a service that never started has nothing to release and
         // must say so gracefully, and one that did start must always be given its stop.
         Box::pin(async move {
-            let plane_context = PlaneContext::new(context, self.plane);
+            let plane_context = PlaneContext::new(context, self.key(context));
             self.inner.stop(&plane_context).await
         })
+    }
+}
+
+impl SelectedService {
+    /// The key of the Plane this work is the first of its kind's: its kind's id, unless the Host
+    /// runs several, each under the key of its space.
+    fn key(&self, context: &ServerContext<'_>) -> &'static str {
+        context
+            .plane_instances(self.plane)
+            .first()
+            .map_or(self.plane, |instance| instance.key)
     }
 }
 

@@ -343,6 +343,17 @@ authorityPlane:
         cert: tls/control-server.pem
         key: tls/control-server.key
 
+# One Control Plane, this mapping; several on one Host, each in its own space, a list of such
+# mappings, every entry with its own `attestation` and `public` listeners, each Plane holding its
+# own zones and ledgers under `spaces/<plane_id>/` (a Data Plane and an Authority Plane take one
+# mapping):
+# controlPlane:
+#   - attestation: { cert: /etc/permguard/attestation/billing.pem, key: /etc/permguard/attestation/billing.key }
+#     public:
+#       http: { enabled: true, addr: 0.0.0.0:6443 }
+#   - attestation: { cert: /etc/permguard/attestation/payments.pem, key: /etc/permguard/attestation/payments.key }
+#     public:
+#       http: { enabled: true, addr: 0.0.0.0:6453 }
 controlPlane:
   # The plane's own attestation (target), as the Host's `attestation`: the certificate whose URI
   # SAN is its identifier, or its SVID.

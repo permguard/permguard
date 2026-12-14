@@ -1919,6 +1919,11 @@ impl Mutations {
         if let Some(target) = target.or(intent.target.as_deref()) {
             event = event.on(target);
         }
+        // Kept in the trails of the space whose domain applies it, when the domain is a space's
+        // own: the records of two Planes of one kind never meet in one trail.
+        if let Some(space) = crate::spaces::qualified_space(&intent.domain) {
+            event = event.in_space(*space.as_bytes());
+        }
         // Its outcome record carries the number when the action keeps it there: a Plane that
         // records its security mutation whole in a record of its own carries it in that one.
         let numbered = numbered.filter(|_| {

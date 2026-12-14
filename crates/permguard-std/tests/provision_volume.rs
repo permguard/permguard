@@ -64,9 +64,11 @@ fn test_the_volume_is_created_even_when_nothing_may_be_generated() {
 
     prepare(&config).expect("the volume is prepared");
 
-    // The directory is where the server keeps what it keeps; creating it grants no trust.
+    // The directory is where the server keeps what it keeps; creating it grants no trust. Every
+    // Plane keeps its files in its space, which the Host creates: no `data/` (Files on the volume).
     assert!(root.is_dir());
-    assert!(root.join("data").is_dir());
+    assert!(root.join("operations/state").is_dir());
+    assert!(!root.join("data").exists(), "no directory of a Plane kind");
     assert!(!root.join("tls").exists(), "nothing was generated");
 }
 

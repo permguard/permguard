@@ -1781,6 +1781,10 @@ pub struct Config {
     /// The planes this process registered, sorted by id: what discovery publishes and what a plane
     /// id is looked up in (HX-1).
     planes: Vec<crate::planes::discovery::PlaneDescriptor>,
+    /// The Planes of one kind this process runs side by side, by the kind's Plane id, when its
+    /// section is a list: each its own space's configuration, the process's with its kind's section
+    /// that entry alone (`req1-iam-community.md` Host, several Planes of one kind).
+    plane_instances: BTreeMap<&'static str, Vec<Config>>,
 }
 
 /// The layer an effective setting came from.
@@ -2009,6 +2013,7 @@ impl Default for Config {
             origins: BTreeMap::new(),
             sections: BTreeMap::new(),
             planes: crate::planes::discovery::PlaneDescriptor::first_party(),
+            plane_instances: BTreeMap::new(),
         }
     }
 }
@@ -4244,6 +4249,21 @@ produce: use `EdDSA` or `ES256`"
     /// The planes this process registered, sorted by id.
     pub fn planes(&self) -> &[crate::planes::discovery::PlaneDescriptor] {
         &self.planes
+    }
+
+    /// This configuration, the Planes of the kind `plane` given each its own configuration, one
+    /// per entry of the kind's section when it is a list.
+    pub fn with_plane_instances(mut self, plane: &'static str, instances: Vec<Config>) -> Self {
+        self.plane_instances.insert(plane, instances);
+
+        self
+    }
+
+    /// The configuration of each Plane of the kind `plane`, one per entry of its section when the
+    /// section is a list; empty when it is a mapping or absent, the process's configuration then
+    /// being the Plane's.
+    pub fn plane_instances(&self, plane: &str) -> &[Config] {
+        self.plane_instances.get(plane).map_or(&[], Vec::as_slice)
     }
 
     /// The registered plane named `id`, or `None` when this process registered none by that name.

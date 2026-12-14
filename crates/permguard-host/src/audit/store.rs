@@ -127,12 +127,16 @@ impl Root {
 /// Space Capabilities, Files on the volume): the Host's own under `host/audit/`, each Plane's under
 /// `spaces/<plane_id>/audit/`, as the Host's space registry names the spaces. A record's resource
 /// names the Plane that acted, `plane/<plane>/…`, and its trail is kept in that Plane's space; a
-/// resource of no space the Host runs is the Host's own.
+/// resource of no space the Host runs is the Host's own. The spaces of a kind the Host runs
+/// several Planes of are kept apart, [`FileTrails::apart`]: a resource does not tell them from one
+/// another, the plane id a record names does.
 #[derive(Debug)]
 pub struct FileTrails {
     host: Root,
     /// Each space's trails, by the Plane its resources name, with its plane id.
     spaces: BTreeMap<String, ([u8; 16], Root)>,
+    /// The trails of each space of a kind the Host runs several Planes of, by plane id.
+    apart: BTreeMap<[u8; 16], Arc<FileTrails>>,
 }
 
 fn absent(error: &StorageError) -> bool {
@@ -149,33 +153,60 @@ impl FileTrails {
     /// trails an index names that the volume lacks, by `<class>:<resource>`. A trail an index
     /// names and the volume lacks was deleted whole: it is said now, and kept said, rather than
     /// recreated at sequence 0 as if it never existed (BUG-0156). Every space of the Host's
-    /// registry keeps its own trails; one kind of Plane is one space, since a record names the
-    /// Plane by its resource (WP-43 composes several of one kind).
+    /// registry keeps its own trails: the one space of a kind reached by the resources its records
+    /// name, each space of a kind the Host runs several Planes of by its plane id.
     pub fn open(volume: &Volume, day: &str) -> Result<(Self, Vec<String>), StorageError> {
         let mut lost = Vec::new();
         let host = Root::open(&volume.host().subdir(DIRECTORY, true)?, day, &mut lost)?;
         let registry = crate::spaces::VolumeSpaces::new(volume);
         let held = crate::spaces::SpaceStore::load(&registry).map_err(StorageError::Corruption)?;
+        let held: Vec<&crate::spaces::Space> =
+            held.iter().flat_map(crate::spaces::Spaces::iter).collect();
         let mut spaces = BTreeMap::new();
-        for space in held.iter().flat_map(crate::spaces::Spaces::iter) {
+        let mut apart = BTreeMap::new();
+        for space in &held {
             let kind = space.kind().to_string();
             let Some(plane) = kind.strip_suffix("-plane") else {
                 continue;
             };
-            if spaces.contains_key(plane) {
-                return Err(StorageError::Corruption(format!(
-                    "two spaces of the kind `{kind}`: a record names its Plane by its resource, \
-                     `plane/{plane}`, so one kind is one space"
-                )));
-            }
             let audit = Dir::open(volume.root())?
                 .subdir(crate::spaces::DIRECTORY, true)?
                 .subdir(&space.plane_id().to_string(), true)?
                 .subdir(DIRECTORY, true)?;
             let root = Root::open(&audit, day, &mut lost)?;
-            spaces.insert(plane.to_owned(), (*space.plane_id().as_bytes(), root));
+            let plane_id = *space.plane_id().as_bytes();
+            if held
+                .iter()
+                .filter(|other| other.kind() == space.kind())
+                .count()
+                > 1
+            {
+                apart.insert(
+                    plane_id,
+                    Arc::new(Self {
+                        host: root,
+                        spaces: BTreeMap::new(),
+                        apart: BTreeMap::new(),
+                    }),
+                );
+            } else {
+                spaces.insert(plane.to_owned(), (plane_id, root));
+            }
         }
-        Ok((Self { host, spaces }, lost))
+        Ok((
+            Self {
+                host,
+                spaces,
+                apart,
+            },
+            lost,
+        ))
+    }
+
+    /// The trails of each space of a kind the Host runs several Planes of, by plane id: a record
+    /// of such a space reaches its own by the plane id it names, never by its resource.
+    pub fn apart(&self) -> &BTreeMap<[u8; 16], Arc<FileTrails>> {
+        &self.apart
     }
 
     /// The trails a record of `resource` is kept with.
@@ -346,11 +377,17 @@ impl Engine {
         let (trails, found_lost) = FileTrails::open(volume, &trail::day_name(time.now_secs()))
             .map_err(|error| Refused::Storage(error.to_string()))?;
         let trails = Arc::new(trails);
+        let apart = trails
+            .apart()
+            .iter()
+            .map(|(space, apart)| (*space, Arc::clone(apart) as Arc<dyn Trails>))
+            .collect();
         #[cfg(test)]
         let files = Some(Arc::clone(&trails));
         #[allow(unused_mut)]
-        let mut engine =
-            Self::over_with_queue(trails, found_lost, registry, stamp, time, pseudonyms, queue)?;
+        let mut engine = Self::over_with_queue(
+            trails, apart, found_lost, registry, stamp, time, pseudonyms, queue,
+        )?;
         #[cfg(test)]
         {
             engine.files = files;

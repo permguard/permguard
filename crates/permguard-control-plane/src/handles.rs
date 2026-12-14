@@ -522,7 +522,9 @@ mod task_contract_tests {
                 .provide_gc_job(permguard_host::gc::OBJECTS, std::sync::Arc::new(NoSweep))
                 .expect("declared")
         );
-        let (plane, _) = jobs.get(permguard_host::gc::OBJECTS).expect("provided");
+        let (plane, _) = jobs
+            .get(permguard_host::gc::OBJECTS, None)
+            .expect("provided");
         assert_eq!(plane, crate::PLANE);
     }
 }

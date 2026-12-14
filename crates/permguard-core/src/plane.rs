@@ -55,9 +55,12 @@ impl<'a> PlaneContext<'a> {
         self.server.identity()
     }
 
-    /// The effective configuration.
+    /// The effective configuration: the Plane's own, its kind's section the entry of its space,
+    /// when the Host runs it as one of several of its kind.
     pub fn config(&self) -> &Config {
-        self.server.config()
+        self.server
+            .plane_instance(self.plane)
+            .map_or_else(|| self.server.config(), |instance| &instance.config)
     }
 
     /// Where the numbers the Plane records about itself go.
@@ -65,9 +68,13 @@ impl<'a> PlaneContext<'a> {
         self.server.metrics()
     }
 
-    /// The catalog of zones and ledgers, when this build composed one.
+    /// The catalog of zones and ledgers, when this build composed one: the Plane's own, kept in
+    /// its space, when the Host runs it as one of its instances.
     pub fn catalog(&self) -> Option<&Arc<dyn Catalog>> {
-        self.server.catalog()
+        match self.server.plane_instance(self.plane) {
+            Some(instance) => instance.catalog.as_ref(),
+            None => self.server.catalog(),
+        }
     }
 
     /// The handles the Host registered for this Plane, as the type the composition stored them as.

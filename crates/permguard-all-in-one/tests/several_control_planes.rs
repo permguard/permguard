@@ -1,0 +1,618 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Several Planes of one kind on one Host, end to end (`req1-iam-community.md` Host: "two Control
+//! Planes on one Host answer on the same address"; Host Space Capabilities, Today and target; Files
+//! on the volume; SEC-018, ARCH-010).
+//!
+//! The all-in-one runs two Control Planes, `control-plane/billing` and `control-plane/payments`,
+//! its `controlPlane` section a list with one entry per space, each with its own attestation and
+//! listeners. Each answers as its own identifier: a zone created on one is held by it alone, in its
+//! own space, with its own audit trails, and a token for one is refused by the other. The Peer API,
+//! one listener, shows each space's attestation by the server name asked. On the volume no
+//! directory names a resource profile.
+
+#![allow(clippy::expect_used)]
+
+mod support;
+
+use std::io::Read as _;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
+
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+
+const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
+const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
+const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
+
+fn binary() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PERMGUARD_") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a free port")
+        .local_addr()
+        .expect("its address")
+        .port()
+}
+
+/// The scratch directory, the volume, removed at the end.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The runtime running on a scratch directory, stopped when dropped.
+struct Running(Child);
+
+impl Running {
+    /// Asked to stop as an orchestrator asks, SIGTERM, then waited for: the volume is released.
+    #[cfg(unix)]
+    fn stop(mut self) {
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            if let Ok(Some(_)) = self.0.try_wait() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The ports of the process.
+#[derive(Clone, Copy)]
+struct Ports {
+    platform: u16,
+    authority: u16,
+    billing: u16,
+    payments: u16,
+    peer: u16,
+}
+
+/// A listener over HTTP and gRPC on `port`, serving `cert`.
+fn public(port: u16, cert: &str, client_auth: &str) -> String {
+    let tls =
+        format!("tls: {{ cert: tls/{cert}.pem, key: tls/{cert}.key, client_auth: {client_auth} }}");
+    format!(
+        "http: {{ enabled: true, addr: 127.0.0.1:{port}, \
+         public_url: \"https://localhost:{port}\", {tls} }}\n      \
+         grpc: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}"
+    )
+}
+
+/// Writes the configuration: the Platform and Authority Planes, and the Control Planes `control`
+/// names, a list with one entry per space; none on the first start, which provisions the volume.
+fn configure(dir: &Path, ports: Ports, control: bool) {
+    // The Peer API serves the spaces that coordinate memberships: none before the Control Planes.
+    let (planes, peer) = if control {
+        (
+            "[platform, authority, control]",
+            format!("peer:\n  addr: 127.0.0.1:{}\n", ports.peer),
+        )
+    } else {
+        ("[platform, authority]", String::new())
+    };
+    let control = if control {
+        format!(
+            "controlPlane:\n\
+             \x20 - attestation: {{ cert: tls/billing.pem, key: tls/billing.key }}\n\
+             \x20   public:\n      {}\n\
+             \x20 - attestation: {{ cert: tls/payments.pem, key: tls/payments.key }}\n\
+             \x20   public:\n      {}\n",
+            public(ports.billing, "server", "attestation"),
+            public(ports.payments, "server", "attestation"),
+        )
+    } else {
+        String::new()
+    };
+    std::fs::write(
+        dir.join("config.yml"),
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             log:\n  level: info\n  format: json\n\
+             host:\n  addr: 127.0.0.1:{host}\n\
+             {peer}\
+             public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
+             runtime:\n  planes: {planes}\n\
+             {platform}\
+             authorityPlane:\n  public:\n    {authority}\n\
+             {control}",
+            host = free_port(),
+            platform = support::platform(
+                ports.platform,
+                &format!("https://localhost:{}", ports.authority)
+            ),
+            authority =
+                public(ports.authority, "authority-plane", "none").replace("\n      ", "\n    "),
+        ),
+    )
+    .expect("the config writes");
+}
+
+/// Starts the runtime on `dir`, configured already, and waits until it serves.
+fn start(dir: &Path) -> Running {
+    let mut child = binary()
+        .arg(dir.join("config.yml"))
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(dir.join("stderr.log")).expect("a log"))
+        .spawn()
+        .expect("the runtime starts");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut seen = String::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut buffer = [0u8; 4096];
+    while std::time::Instant::now() < deadline && !seen.contains("server.started") {
+        match stdout.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => seen.push_str(&String::from_utf8_lossy(&buffer[..read])),
+        }
+    }
+    let running = Running(child);
+    assert!(
+        seen.contains("server.started"),
+        "{seen}\n{}",
+        std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default()
+    );
+    std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
+    running
+}
+
+/// Issues the attestation of the Control Plane `identifier` under the volume's local authority,
+/// `tls/ca.pem`, to `tls/<stem>.pem` and `.key`, with its own DNS name for the Peer API.
+fn attest(dir: &Path, stem: &str, identifier: &str) {
+    let tls = dir.join("tls");
+    let authority_key = rcgen::KeyPair::from_pem(
+        &std::fs::read_to_string(tls.join("ca.key")).expect("the local authority's key"),
+    )
+    .expect("parses");
+    // The local authority as provisioning describes it, signing with its key.
+    let mut authority = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    authority.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    authority.distinguished_name.push(
+        rcgen::DnType::CommonName,
+        "permguard local development authority",
+    );
+    let issuer = rcgen::Issuer::new(authority, authority_key);
+    let mut params =
+        rcgen::CertificateParams::new(vec![format!("{stem}.localhost")]).expect("parameters");
+    params.subject_alt_names.push(rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(identifier).expect("a URI"),
+    ));
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, stem);
+    params.extended_key_usages = vec![
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+    ];
+    let key = rcgen::KeyPair::generate().expect("a key");
+    let certificate = params.signed_by(&key, &issuer).expect("signed");
+    std::fs::write(tls.join(format!("{stem}.pem")), certificate.pem()).expect("written");
+    let key_path = tls.join(format!("{stem}.key"));
+    std::fs::write(&key_path, key.serialize_pem()).expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+            .expect("owner-only");
+    }
+}
+
+/// What one command line answered.
+struct Answered {
+    status: u8,
+    report: serde_json::Value,
+    code: String,
+    said: String,
+}
+
+/// Runs the CLI with `args` as the development administrator, finding the Authority Plane through
+/// the Platform Plane, under `-o json`.
+fn cli(dir: &Path, ports: Ports, args: &[&str]) -> Answered {
+    let tls = dir.join("tls");
+    let path = |name: &str| tls.join(name).display().to_string();
+    let platform = format!("https://localhost:{}", ports.platform);
+    let config = dir.join("cli/config.yml").display().to_string();
+    let mut line: Vec<String> = [
+        "permguard",
+        "--config",
+        &config,
+        "-o",
+        "json",
+        "--tls-ca-file",
+        &path("ca.pem"),
+        "--tls-cert-file",
+        &path("administrator.pem"),
+        "--tls-key-file",
+        &path("administrator.key"),
+        "--platform-endpoint",
+        &platform,
+        "--platform-anchor",
+        &path("ca.pem"),
+        "--platform",
+        support::PLATFORM_PLANE,
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect();
+    line.extend(args.iter().map(|arg| (*arg).to_owned()));
+    let captured = permguard_cli::shell::run_captured(line, false);
+    let said = String::from_utf8_lossy(&captured.stderr).into_owned();
+    Answered {
+        status: captured.status,
+        report: serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null),
+        code: serde_json::from_str::<serde_json::Value>(&said)
+            .ok()
+            .and_then(|refusal| refusal["code"].as_str().map(str::to_owned))
+            .unwrap_or_default(),
+        said,
+    }
+}
+
+/// A command toward the Control Plane `identifier` at `port`: the first call after a change of
+/// rights may meet the token it revoked, dropped, and the next asks a new one.
+fn toward(dir: &Path, ports: Ports, identifier: &str, port: u16, args: &[&str]) -> Answered {
+    let endpoint = format!("https://localhost:{port}");
+    let mut line = vec![
+        "--control-plane",
+        identifier,
+        "--control-endpoint",
+        &endpoint,
+    ];
+    line.extend(args);
+    let first = cli(dir, ports, &line);
+    if first.status != 0 && first.code == "unauthenticated" {
+        return cli(dir, ports, &line);
+    }
+    first
+}
+
+/// Keeps the certificate a server shows, its handshake signature checked for real.
+#[derive(Debug, Default)]
+struct Shown(Mutex<Option<Vec<u8>>>);
+
+impl rustls::client::danger::ServerCertVerifier for Shown {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        *self.0.lock().expect("held") = Some(end_entity.as_ref().to_vec());
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.3 only".to_owned()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signed: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        rustls::crypto::verify_tls13_signature(
+            message,
+            certificate,
+            signed,
+            &provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        #[allow(deprecated)]
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// The URI SAN of the attestation the Peer API at `port` shows a caller asking `name`.
+fn shown(dir: &Path, port: u16, name: &str) -> Option<String> {
+    use rustls::pki_types::pem::PemObject as _;
+    use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
+
+    let verifier = Arc::new(Shown::default());
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::clone(&verifier) as _)
+        .with_client_auth_cert(
+            CertificateDer::pem_file_iter(dir.join("tls/administrator.pem"))
+                .expect("the certificate")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("reads"),
+            rustls::pki_types::PrivateKeyDer::from_pem_file(dir.join("tls/administrator.key"))
+                .expect("the key"),
+        )
+        .expect("a client identity");
+    let mut connection = rustls::ClientConnection::new(
+        Arc::new(config),
+        ServerName::try_from(name.to_owned()).expect("a name"),
+    )
+    .expect("a connection");
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).expect("connects");
+    while connection.is_handshaking() {
+        connection.complete_io(&mut tcp).ok()?;
+    }
+    let der = verifier.0.lock().expect("held").clone()?;
+    let (_, parsed) = X509Certificate::from_der(&der).expect("parses");
+    parsed
+        .subject_alternative_name()
+        .expect("reads")
+        .expect("names")
+        .value
+        .general_names
+        .iter()
+        .find_map(|name| match name {
+            GeneralName::URI(uri) => Some((*uri).to_owned()),
+            _ => None,
+        })
+}
+
+/// Every directory below `root`, whatever its depth.
+fn directories(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.push(path.clone());
+                pending.push(path);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(unix)]
+#[test]
+fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-several-control-planes-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let _scratch = Scratch(dir.clone());
+    let ports = Ports {
+        platform: free_port(),
+        authority: free_port(),
+        billing: free_port(),
+        payments: free_port(),
+        peer: free_port(),
+    };
+    // The first start provisions the volume and its local authority; each Control Plane is then
+    // given an attestation of its own under it, as an operator gives each space its certificate.
+    configure(&dir, ports, false);
+    start(&dir).stop();
+    attest(&dir, "billing", BILLING);
+    attest(&dir, "payments", PAYMENTS);
+    configure(&dir, ports, true);
+    let running = start(&dir);
+
+    // One Peer API listener, every space: the attestation shown is the space the name asks.
+    assert_eq!(
+        shown(&dir, ports.peer, "billing.localhost").as_deref(),
+        Some(BILLING)
+    );
+    assert_eq!(
+        shown(&dir, ports.peer, "payments.localhost").as_deref(),
+        Some(PAYMENTS)
+    );
+
+    // The administrator's rights toward each Control Plane, by its identifier.
+    // A change of rights revokes the tokens it changes: the next call meets the one it revoked,
+    // dropped, and asks a new one.
+    for control in [BILLING, PAYMENTS] {
+        let line = [
+            "authority",
+            "rights",
+            "set",
+            ADMINISTRATOR,
+            "--resource",
+            control,
+            "--scope",
+            "zone-manager@plane/control/*",
+        ];
+        let mut set = cli(&dir, ports, &line);
+        if set.status != 0 && set.code == "unauthenticated" {
+            set = cli(&dir, ports, &line);
+        }
+        assert_eq!(set.status, 0, "{control}: {}", set.said);
+    }
+
+    // A zone on each, through its own listener and a token for it alone.
+    let created = toward(
+        &dir,
+        ports,
+        BILLING,
+        ports.billing,
+        &["zones", "create", "invoices"],
+    );
+    assert_eq!(created.status, 0, "billing: {}", created.said);
+    let invoices = created.report["zone"]["id"]
+        .as_str()
+        .or_else(|| created.report["id"].as_str())
+        .expect("the zone's id")
+        .to_owned();
+    let created = toward(
+        &dir,
+        ports,
+        PAYMENTS,
+        ports.payments,
+        &["zones", "create", "salaries"],
+    );
+    assert_eq!(created.status, 0, "payments: {}", created.said);
+    let salaries = created.report["zone"]["id"]
+        .as_str()
+        .or_else(|| created.report["id"].as_str())
+        .expect("the zone's id")
+        .to_owned();
+
+    // Each holds its own zone alone.
+    let listed = toward(&dir, ports, BILLING, ports.billing, &["zones", "list"]);
+    assert_eq!(listed.status, 0, "{}", listed.said);
+    let billing_zones = listed.report.to_string();
+    assert!(billing_zones.contains(&invoices), "{billing_zones}");
+    assert!(!billing_zones.contains(&salaries), "{billing_zones}");
+    let listed = toward(&dir, ports, PAYMENTS, ports.payments, &["zones", "list"]);
+    assert_eq!(listed.status, 0, "{}", listed.said);
+    let payments_zones = listed.report.to_string();
+    assert!(payments_zones.contains(&salaries), "{payments_zones}");
+    assert!(!payments_zones.contains(&invoices), "{payments_zones}");
+
+    // A token for one Control Plane reaches nothing at the other, whose identifier is not its
+    // audience: refused before any route reads it.
+    let crossed = toward(&dir, ports, BILLING, ports.payments, &["zones", "list"]);
+    assert_ne!(crossed.status, 0, "{}", crossed.report);
+    assert_eq!(crossed.code, "unauthenticated", "{}", crossed.said);
+    running.stop();
+
+    // On the volume: two spaces of one kind in the registry, each with its own data and trails.
+    let (billing, billing_data) =
+        permguard_host::spaces::testing::registered(&dir, BILLING).expect("billing's space");
+    let (payments, payments_data) =
+        permguard_host::spaces::testing::registered(&dir, PAYMENTS).expect("payments' space");
+    assert_ne!(billing.plane_id(), payments.plane_id());
+    let zone = |data: &Path, zone: &str| data.join("tenants/application/zones").join(zone);
+    assert!(
+        zone(&billing_data, &invoices).is_dir(),
+        "billing's zone in its space"
+    );
+    assert!(!zone(&billing_data, &salaries).exists());
+    assert!(
+        zone(&payments_data, &salaries).is_dir(),
+        "payments' zone in its space"
+    );
+    assert!(!zone(&payments_data, &invoices).exists());
+    for space in [&billing, &payments] {
+        let trails = dir.join(space.directory()).join("audit/trails/security");
+        assert!(
+            std::fs::read_dir(&trails).is_ok_and(|mut held| held.next().is_some()),
+            "{}: the space's own security trail",
+            space.identifier()
+        );
+    }
+    // Every Plane's files are under its space: the volume keeps no `data/`, no stream layout
+    // marker of a Plane kind beside the spaces (Files on the volume).
+    assert!(!dir.join("data").exists(), "the volume keeps no data/");
+    // An offline command finds no single Control Plane to guess.
+    let several =
+        permguard_host::spaces::state_at(&dir, permguard_core::identifier::Kind::ControlPlane)
+            .expect_err("several Control Planes");
+    assert!(several.contains("several Planes"), "{several}");
+
+    // ARCH-010: the resource profile is a namespace, never a directory of any space.
+    let profiled: Vec<_> = directories(&dir.join("spaces"))
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name == "profile" || name == "native")
+        })
+        .collect();
+    assert!(profiled.is_empty(), "{profiled:?}");
+}
+
+/// The start refused under `body`, a configuration whose kind sections are as written, with what
+/// the process said.
+fn refused(tag: &str, body: &str) -> String {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-several-planes-refused-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let _scratch = Scratch(dir.clone());
+    std::fs::write(
+        dir.join("config.yml"),
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             log:\n  level: info\n  format: json\n\
+             public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
+             {platform}{body}",
+            platform = support::platform(free_port(), "https://localhost:8443"),
+        ),
+    )
+    .expect("the config writes");
+    let output = binary()
+        .arg(dir.join("config.yml"))
+        .env("PERMGUARD_WORKING_DIR", &dir)
+        .output()
+        .expect("the runtime runs");
+    assert!(!output.status.success(), "{tag}: the start is refused");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Configure (`req1-iam-community.md`): a kind's section is a mapping, or a list of mappings for a
+/// kind a Host runs several of, the Control Plane; the Data Plane, whose decider and decision log
+/// are one per process in this release, and the Authority Plane, one per partition, take one
+/// mapping; an empty list runs no Plane; several Control Planes beside a Data Plane wait for the
+/// memberships routed by space.
+#[test]
+fn sec_018_a_list_is_refused_where_a_host_runs_one_plane_of_the_kind() {
+    let said = refused(
+        "data",
+        "runtime:\n  planes: [platform, data]\n\
+         dataPlane:\n  - public:\n      http: { enabled: true, addr: 127.0.0.1:0 }\n",
+    );
+    assert!(said.contains("`dataPlane` is one mapping"), "{said}");
+
+    let said = refused(
+        "authority",
+        "runtime:\n  planes: [platform, authority]\n\
+         authorityPlane:\n  - public:\n      http: { enabled: true, addr: 127.0.0.1:0 }\n",
+    );
+    assert!(said.contains("`authorityPlane` is one mapping"), "{said}");
+
+    let said = refused(
+        "empty",
+        "runtime:\n  planes: [platform, control]\ncontrolPlane: []\n",
+    );
+    assert!(
+        said.contains("is an empty list, which runs no Plane"),
+        "{said}"
+    );
+}

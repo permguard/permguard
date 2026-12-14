@@ -46,16 +46,14 @@ pub struct DeclaredStreams {
 }
 
 /// Registers every stream every selected Plane declares, once — a validation pass, by design: the
-/// registry lives for this check and is dropped with it. What it buys is that the first directory
-/// collision is a refusal at startup rather than a runtime surprise on a volume.
+/// registry lives for this check and is dropped with it. What it buys is that the first collision
+/// between two declared streams is a refusal at startup rather than a runtime surprise on a volume.
 ///
-/// Every stream is named by the versioned layout, and a nesting between two directories is refused
-/// outright. The versioned layout is then claimed before any stream serves: the marker under `data/streams`
-/// says which rule the directories below it follow, and a root laid out by a rule this build does
-/// not know is refused rather than guessed at.
-pub fn register_streams(config: &Config, planes: Vec<DeclaredStreams>) -> Result<()> {
+/// Every stream is named by the versioned layout, and a nesting between two names is refused
+/// outright. Nothing is written: the Host's stream engine keeps each stream in its Plane's space
+/// (`req1-iam-community.md` Files on the volume).
+pub fn register_streams(planes: Vec<DeclaredStreams>) -> Result<()> {
     let mut registry = permguard_stream::StreamRegistry::new();
-    let mut serving_any = false;
     for plane in planes {
         for descriptor in plane.streams {
             // A disabled stream is declared — discovery lists it as disabled — but it owns no
@@ -63,7 +61,6 @@ pub fn register_streams(config: &Config, planes: Vec<DeclaredStreams>) -> Result
             if !descriptor.enabled {
                 continue;
             }
-            serving_any = true;
             registry.register(descriptor).map_err(|refused| {
                 anyhow::anyhow!(
                     "registering the streams of the {}: {refused}",
@@ -71,11 +68,6 @@ pub fn register_streams(config: &Config, planes: Vec<DeclaredStreams>) -> Result
                 )
             })?;
         }
-    }
-
-    if serving_any {
-        permguard_stream::layout::claim(&config.data_directory())
-            .map_err(|error| anyhow::anyhow!("claiming the stream layout: {error}"))?;
     }
 
     Ok(())
