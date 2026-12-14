@@ -180,6 +180,8 @@ A secret key is written once to a new file only its owner reads, and never print
 | `authority rights bootstrap`         | offline                     | present |     |
 | `authority roles list`               | `rights.read`               | present |     |
 | `authority roles get`                | `rights.read`               | present |     |
+| `authority plans get`                | the planner, or an approver | present |     |
+| `authority plans approve`            | the change's operation      | present |     |
 | `authority admin-key`                | offline                     | present |     |
 
 ## Offline provisioning

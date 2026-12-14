@@ -109,22 +109,34 @@ pub const AUTHORITIES: &str = crate::authority::actions::AUTHORITY_RECORDED;
 /// A security mutation of the Authority Plane, as its record replays it whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mutation {
-    /// An entry of the rights table as the change left it; `None` when it removed it.
+    /// An entry of the rights table as the change left it, `None` when it removed it; the move
+    /// of its Data Plane the change recorded, with its old Control Plane and T, and whether the
+    /// change ended the move it held (Moving a Data Plane to another cluster, steps 2 and 4).
     Rights {
         identifier: crate::key::Key,
         after: Option<crate::rights::Entry>,
+        moved: Option<Box<crate::rights::Move>>,
+        move_ended: bool,
     },
     /// An authority as the change left it, its certificates whole.
     Authority(crate::authorities::Trusted),
 }
 
-/// What a rights record replays: its `identifier` and its `after`, the entry whole or absent.
+/// What a rights record replays: its `identifier` and its `after`, the entry whole or absent;
+/// `moved_from` and `moved_at` when the change recorded its Data Plane's move, `move_ended` when
+/// it ended the one held.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RightsRecord {
     identifier: crate::key::Key,
     #[serde(default)]
     after: Option<crate::rights::Entry>,
+    #[serde(default)]
+    moved_from: Option<String>,
+    #[serde(default)]
+    moved_at: Option<u64>,
+    #[serde(default)]
+    move_ended: bool,
 }
 
 fn decode_rights(record: &[u8]) -> Result<Mutation, String> {
@@ -136,9 +148,34 @@ fn decode_rights(record: &[u8]) -> Result<Mutation, String> {
     {
         return Err("the entry recorded is not the one its record names".to_owned());
     }
+    let moved = match (read.moved_from, read.moved_at) {
+        (None, None) => None,
+        (Some(from), Some(at)) => {
+            let data_plane = match &read.identifier {
+                crate::key::Key::Identifier(identifier)
+                    if identifier.kind() == permguard_core::identifier::Kind::DataPlane =>
+                {
+                    identifier
+                }
+                _ => {
+                    return Err("a move is recorded for a Data Plane's exact entry only".to_owned());
+                }
+            };
+            let control_plane = permguard_core::identifier::Identifier::parse(&from)
+                .map_err(|error| format!("`moved_from` is not an identifier: {error}"))?;
+            Some(Box::new(crate::rights::Move {
+                data_plane: data_plane.clone(),
+                control_plane,
+                at,
+            }))
+        }
+        _ => return Err("a move is recorded with its old Control Plane and T, both".to_owned()),
+    };
     Ok(Mutation::Rights {
         identifier: read.identifier,
         after: read.after,
+        moved,
+        move_ended: read.move_ended,
     })
 }
 

@@ -79,6 +79,27 @@ impl Issuing {
         }
     }
 
+    /// Runs `publish` alone among the replicas: on a database in one serializable transaction
+    /// that first takes the row `published` of `permguard_authority_revisions` exclusively, its
+    /// stores' reads and writes in it, run again when the database could not serialize it; on a
+    /// volume, whose one writer orders it, as it comes. What the authorities' document is signed
+    /// under, once for every replica. `Err` when the database did not answer.
+    pub fn alone<T, E>(&self, publish: impl Fn() -> Result<T, E>) -> Result<Result<T, E>, String> {
+        match self {
+            Self::Volume(_) => Ok(publish()),
+            Self::Database(database) => database
+                .transaction(|unit| {
+                    unit.execute(
+                        "SELECT revision FROM permguard_authority_revisions
+                         WHERE store = 'published' FOR UPDATE",
+                        &[],
+                    )?;
+                    publish().map_err(Failure::Refused)
+                })
+                .map_err(|error| error.to_string()),
+        }
+    }
+
     /// Raises the row inside the change's own transaction, on a database: the change then waits
     /// for every issue under way, and every issue after it reads what it committed. Nothing on a
     /// volume, where [`Self::exclusive`] holds it.

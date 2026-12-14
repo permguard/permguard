@@ -17,7 +17,7 @@ use permguard_host::audit::record::{AuditRecord, FactValue};
 use permguard_host::authz::Authorization;
 
 use super::*;
-use crate::authority::{ApplyRights, Approval, DeleteGrant, Refusal, RightsDocument, SetGrant};
+use crate::authority::{ApplyRights, ApprovePlan, DeleteGrant, Refusal, RightsDocument, SetGrant};
 use crate::rights::Move;
 
 const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
@@ -273,6 +273,8 @@ fn sec_027_every_change_takes_the_next_security_seq_in_its_record() {
         crate::security::Mutation::Rights {
             identifier: Key::parse(LUCIA).expect("a key"),
             after: bench.authority.rights().table().get(LUCIA).expect("read"),
+            moved: None,
+            move_ended: false,
         }
     );
     let unknown = registry.decode("authority.rights.recorded", 2, b"{}");
@@ -305,7 +307,7 @@ fn an_authority_change_is_recorded_whole_before_and_after_in_its_owners_trail() 
                 tenant: None,
                 expected_revision: None,
                 allow_widen: false,
-                approval: None,
+                plan: None,
                 idempotency: Idempotency::none(),
             },
         )
@@ -727,13 +729,205 @@ fn sec_028_and_sec_040_one_control_plane_moved_only_through_its_barrier() {
         .expect("toward payments now");
 }
 
-/// The `stopped` barrier, and under `regulated` its operator's approval (`operations.dual_control`).
+/// The bytes a rights record replays from: the members its decoder reads, from its facts.
+fn replayable(record: &AuditRecord) -> Vec<u8> {
+    let mut members = serde_json::Map::new();
+    for (name, value) in &record.facts {
+        let value = match (name.as_str(), value) {
+            ("after", FactValue::Text(text)) => serde_json::from_str(text).expect("JSON"),
+            ("identifier" | "moved_from", FactValue::Text(text)) => serde_json::json!(text),
+            ("moved_at", FactValue::Uint(at)) => serde_json::json!(at),
+            ("move_ended", FactValue::Bool(ended)) => serde_json::json!(ended),
+            _ => continue,
+        };
+        members.insert(name.clone(), value);
+    }
+    serde_json::to_vec(&members).expect("bytes")
+}
+
+/// Replays `records`, as the registered decoder reads them, into `bench`'s state.
+fn replay(bench: &Bench, records: &[AuditRecord]) {
+    let mut registry = permguard_core::security::MutationRegistry::default();
+    crate::security::register(&mut registry).expect("registered");
+    for record in records {
+        let mutation = registry
+            .decode(crate::security::RIGHTS, 1, &replayable(record))
+            .expect("every rights record replays");
+        let crate::security::Mutation::Rights {
+            identifier,
+            after,
+            moved,
+            move_ended,
+        } = mutation
+        else {
+            panic!("a rights record decodes as a rights mutation");
+        };
+        let removed = |key: String| state::Written {
+            key,
+            owner: state::PLATFORM.to_owned(),
+            item: None,
+        };
+        let written = match after {
+            Some(entry) => state::Written::put(entry),
+            None => removed(identifier.to_string()),
+        };
+        let table = bench.authority.rights().table();
+        table
+            .change(None, vec![written], "replay", now())
+            .expect("the entry replayed");
+        if let Some(moved) = moved {
+            bench
+                .authority
+                .moves()
+                .change(None, vec![state::Written::put(*moved)], "replay", now())
+                .expect("the move replayed");
+        }
+        if move_ended {
+            bench
+                .authority
+                .moves()
+                .change(
+                    None,
+                    vec![state::Written {
+                        key: identifier.to_string(),
+                        owner: state::PLATFORM.to_owned(),
+                        item: None,
+                    }],
+                    "replay",
+                    now(),
+                )
+                .expect("the move's end replayed");
+        }
+    }
+}
+
+/// SEC-040 and SEC-027 (Moving a Data Plane, step 2; Restore and clone): the move, its old Control
+/// Plane and T, and its end are in the security mutation itself, so a replay of the records into a
+/// fresh state keeps the barrier the next `rights set` meets, and ends it where the change did.
 #[test]
-fn a_stopped_barrier_under_regulated_takes_dual_control() {
+fn sec_040_and_sec_027_a_move_and_its_barrier_survive_a_replay() {
+    let bench = bench("rights-move-replay");
+    let member = format!("data-plane-member@{}", zone("control"));
+    bench
+        .authority
+        .set_grant(&admin(), set(DP, CP, &[&member]))
+        .expect("billing");
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(DP, AUDIT_PLANE, &["audit-member@plane/audit/*"]),
+        )
+        .expect("its Audit Plane");
+    bench
+        .authority
+        .delete_grant(&admin(), delete(DP, Some(CP)))
+        .expect("step 2");
+    let held = bench
+        .authority
+        .moves()
+        .get(DP)
+        .expect("read")
+        .expect("the move recorded");
+    let records = bench.recorded(
+        "plane/authority/tenant/administration",
+        crate::authority::rights_actions::RECORDED,
+    );
+    let last = records.last().expect("the move's record");
+    assert_eq!(text(last, "moved_from"), CP);
+    assert_eq!(uint(last, "moved_at"), held.at, "T travels in the mutation");
+
+    let fresh = super::bench("rights-move-replay-fresh");
+    replay(&fresh, &records);
+    assert_eq!(
+        fresh.authority.moves().get(DP).expect("read"),
+        Some(held.clone()),
+        "the replay rebuilds the move whole"
+    );
+    assert_eq!(
+        refused(
+            fresh
+                .authority
+                .set_grant(&admin(), set(DP, PAYMENTS, &[&member]))
+        ),
+        codes::iam::BARRIER_UNMET,
+        "the barrier holds after the replay"
+    );
+
+    // Through the barrier on the bench, then a replay of every record: the move is over there too.
+    bench
+        .authority
+        .moves()
+        .change(
+            None,
+            vec![state::Written::put(Move {
+                at: now() - 5_400,
+                ..held
+            })],
+            "bench",
+            now(),
+        )
+        .expect("aged");
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            SetGrant {
+                barrier: Some("expired".to_owned()),
+                expire_after: Some(600),
+                max_session: Some(600),
+                ..set(DP, PAYMENTS, &[&member])
+            },
+        )
+        .expect("through the barrier");
+    let records = bench.recorded(
+        "plane/authority/tenant/administration",
+        crate::authority::rights_actions::RECORDED,
+    );
+    assert_eq!(
+        fact(records.last().expect("the end's record"), "move_ended"),
+        Some(&FactValue::Bool(true))
+    );
+    let again = super::bench("rights-move-replay-again");
+    replay(&again, &records);
+    assert!(again.authority.moves().get(DP).expect("read").is_none());
+    let entry = again
+        .authority
+        .rights()
+        .table()
+        .get(DP)
+        .expect("read")
+        .expect("the entry");
+    assert!(
+        entry
+            .grants
+            .iter()
+            .any(|grant| grant.resource.to_string() == PAYMENTS)
+    );
+}
+
+/// The one plan `planner` holds of the changes under dual control.
+fn plan_of(bench: &Bench, planner: &str) -> String {
+    let held: Vec<_> = bench
+        .authority
+        .plans()
+        .all()
+        .expect("read")
+        .into_iter()
+        .filter(|held| held.plan.principal == planner && !held.consumed)
+        .collect();
+    assert_eq!(held.len(), 1, "one plan of {planner}");
+    held[0].plan.plan_id.clone()
+}
+
+/// The `stopped` barrier is the operator's statement: under `regulated`, `operations.dual_control`
+/// takes a second principal's approval of it, never the caller's own.
+#[test]
+fn a_stopped_barrier_under_regulated_takes_a_second_principal() {
     let bench = bench_with(
         "rights-stopped",
         AssuranceProfile::Regulated,
-        Authorization::permissive(),
+        Authorization::closed(),
     );
     let member = format!("data-plane-member@{}", zone("control"));
     bench
@@ -757,20 +951,33 @@ fn a_stopped_barrier_under_regulated_takes_dual_control() {
     };
     assert_eq!(
         refused(bench.authority.set_grant(&admin(), stopped.clone())),
-        codes::host::ASSURANCE_REFUSED
+        codes::host::PLAN_APPROVALS_MISSING,
+        "one administrator alone does not cross the barrier"
+    );
+    let plan = plan_of(&bench, ADMIN);
+    let run = SetGrant {
+        plan: Some(plan.clone()),
+        ..stopped
+    };
+    assert_eq!(
+        refused(bench.authority.set_grant(&admin(), run.clone())),
+        codes::host::PLAN_APPROVALS_MISSING
+    );
+    assert_eq!(
+        refused(
+            bench
+                .authority
+                .approve_plan(&admin(), &plan, ApprovePlan::default())
+        ),
+        codes::host::PLAN_SELF_APPROVAL
     );
     bench
         .authority
-        .set_grant(
-            &admin(),
-            SetGrant {
-                approval: Some(Approval {
-                    reason: "every replica of billing-dp-01 stopped, sessions checked".to_owned(),
-                    expires_at: permguard_core::time::to_rfc3339(now() as i64 + 600),
-                }),
-                ..stopped
-            },
-        )
+        .approve_plan(&giver(MARIO), &plan, ApprovePlan::default())
+        .expect("a second principal approves");
+    bench
+        .authority
+        .set_grant(&admin(), run)
         .expect("stopped, approved");
     let records = bench.recorded(
         "plane/authority/tenant/administration",
@@ -778,19 +985,24 @@ fn a_stopped_barrier_under_regulated_takes_dual_control() {
     );
     let last = records.last().expect("a record");
     assert_eq!(text(last, "barrier"), "stopped");
-    assert!(text(last, "approval_reason").contains("stopped"));
+    assert_eq!(text(last, "plan_id"), plan);
+    assert_eq!(text(last, "planned_by"), ADMIN);
+    assert_eq!(text(last, "approved_by"), MARIO);
+    assert!(uint(last, "approved_at") > 0);
 }
 
-/// Trust the CA, Who: under `regulated`, `attestations.write` takes `operations.dual_control`.
+/// Trust the CA, Who: under `regulated`, `attestations.write` takes `operations.dual_control`, an
+/// approval by a principal other than the caller holding `attestations.write` on the owner; the
+/// change runs once, only as it was planned, and its record names the plan and who approved it.
 #[test]
-fn under_regulated_an_authority_change_takes_dual_control() {
+fn under_regulated_an_authority_change_takes_a_second_principals_approval() {
     let bench = bench_with(
         "rights-dual",
         AssuranceProfile::Regulated,
-        Authorization::permissive(),
+        Authorization::closed(),
     );
-    let disable = |approval| StateChange {
-        approval,
+    let disable = |plan: Option<&str>| StateChange {
+        plan: plan.map(str::to_owned),
         ..StateChange::default()
     };
     assert_eq!(
@@ -799,41 +1011,94 @@ fn under_regulated_an_authority_change_takes_dual_control() {
                 .authority
                 .set_authority_state(&admin(), "acme-ca", false, disable(None))
         ),
-        codes::host::ASSURANCE_REFUSED
+        codes::host::PLAN_APPROVALS_MISSING,
+        "one administrator alone is refused"
     );
+    let plan = plan_of(&bench, ADMIN);
+    let planned = bench
+        .authority
+        .get_plan(&giver(MARIO), &plan)
+        .expect("an approver reads what it approves");
+    assert_eq!(planned.status, "pending");
+    assert_eq!(planned.target, "platform/acme-ca");
     assert_eq!(
         refused(bench.authority.set_authority_state(
             &admin(),
             "acme-ca",
             false,
-            disable(Some(Approval {
-                reason: "rotation".to_owned(),
-                expires_at: "2001-01-01T00:00:00Z".to_owned()
-            }))
+            disable(Some(&plan))
         )),
-        codes::common::INVALID_ARGUMENT,
-        "an approval already expired"
+        codes::host::PLAN_APPROVALS_MISSING,
+        "its own declaration is no approval"
+    );
+    assert_eq!(
+        refused(
+            bench
+                .authority
+                .approve_plan(&admin(), &plan, ApprovePlan::default())
+        ),
+        codes::host::PLAN_SELF_APPROVAL
+    );
+    let reader = bearer(
+        ANNA,
+        &[(&[operations::ATTESTATIONS_READ], "plane/authority")],
+    );
+    assert!(
+        matches!(
+            bench
+                .authority
+                .approve_plan(&reader, &plan, ApprovePlan::default()),
+            Err(Refusal::Denied(_))
+        ),
+        "an approver holds attestations.write on the owner"
+    );
+    let approved = bench
+        .authority
+        .approve_plan(&giver(MARIO), &plan, ApprovePlan::default())
+        .expect("a distinct principal approves");
+    assert_eq!(approved.status, "ready");
+    assert_eq!(
+        refused(
+            bench
+                .authority
+                .approve_plan(&giver(MARIO), &plan, ApprovePlan::default())
+        ),
+        codes::host::PLAN_APPROVAL_REFUSED,
+        "once each"
+    );
+    assert_eq!(
+        refused(bench.authority.set_authority_state(
+            &admin(),
+            "acme-ca",
+            true,
+            disable(Some(&plan))
+        )),
+        codes::host::PLAN_DIGEST_MISMATCH,
+        "a plan runs only the change it was made for"
     );
     bench
         .authority
-        .set_authority_state(
+        .set_authority_state(&admin(), "acme-ca", false, disable(Some(&plan)))
+        .expect("approved");
+    assert_eq!(
+        refused(bench.authority.set_authority_state(
             &admin(),
             "acme-ca",
             false,
-            disable(Some(Approval {
-                reason: "the CA's key is being rotated".to_owned(),
-                expires_at: permguard_core::time::to_rfc3339(now() as i64 + 600),
-            })),
-        )
-        .expect("approved");
+            disable(Some(&plan))
+        )),
+        codes::host::PLAN_EXPIRED,
+        "a plan runs once"
+    );
     let records = bench.recorded(
         "plane/authority/tenant/administration",
         crate::authority::actions::AUTHORITY_RECORDED,
     );
-    assert_eq!(
-        text(records.last().expect("a record"), "approval_reason"),
-        "the CA's key is being rotated"
-    );
+    let last = records.last().expect("a record");
+    assert_eq!(text(last, "plan_id"), plan);
+    assert_eq!(text(last, "planned_by"), ADMIN);
+    assert_eq!(text(last, "approved_by"), MARIO);
+    assert!(text(last, "after").contains("disabled"));
 }
 
 /// SEC-029: removing an entry or a destination never widens what another gives without
@@ -890,6 +1155,50 @@ fn sec_029_removing_an_entry_never_widens_without_allow_widen() {
         change.after,
         vec!["evaluator@plane/data/tenant/application/profile/native/*".to_owned()]
     );
+    // The shorter entry reaches a destination the removed one never named: invoices, given only
+    // the Data Planes, would reach the Control Plane through it.
+    let native_data = "evaluator@plane/data/tenant/application/profile/native/*";
+    bench
+        .authority
+        .set_grant(&admin(), set(INVOICES, dataplanes, &[native_data]))
+        .expect("invoices, as every application toward the Data Planes");
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(APPS, CP, &[&format!("ledger-reader@{NATIVE}")]),
+        )
+        .expect("every application reads billing's ledgers");
+    let refusal = bench
+        .authority
+        .delete_grant(&admin(), delete(INVOICES, None))
+        .expect_err("it widens toward billing");
+    assert_eq!(code(&refusal), codes::iam::RIGHTS_WIDENING);
+    assert!(
+        format!("{refusal:?}").contains(CP),
+        "it names the destination newly reached: {refusal:?}"
+    );
+    let widened = bench
+        .authority
+        .delete_grant(
+            &admin(),
+            DeleteGrant {
+                allow_widen: true,
+                ..delete(INVOICES, None)
+            },
+        )
+        .expect("allowed");
+    let toward_billing = widened
+        .changes
+        .iter()
+        .find(|change| change.resource == CP)
+        .expect("billing, before and after");
+    assert!(toward_billing.before.is_empty());
+    assert_eq!(
+        toward_billing.after,
+        vec![format!("ledger-reader@{NATIVE}")]
+    );
+    assert_eq!(toward_billing.replaced_by, APPS);
     // A destination taken away, a shorter one of the same entry widening.
     bench
         .authority
@@ -1500,7 +1809,7 @@ fn two_authorities_with_one_prefix_are_refused_naming_no_owner() {
                 tenant: None,
                 expected_revision: None,
                 allow_widen: false,
-                approval: None,
+                plan: None,
                 idempotency: Idempotency::none(),
             },
         )
@@ -1716,14 +2025,31 @@ fn a_tenant_scoped_caller_manages_its_own_accounts_keys_and_tokens_only() {
             },
         )
         .expect("its own account's key");
-    let listed = bench.authority.list_accounts(&tenant).expect("listed");
-    assert!(listed.iter().all(|account| account.tenant == "application"));
+    let listed = bench
+        .authority
+        .list_accounts(&tenant, None, None)
+        .expect("listed");
+    assert!(
+        listed
+            .accounts
+            .iter()
+            .all(|account| account.tenant == "application")
+    );
     bench
         .authority
-        .list_tokens(&tenant, Some((Tenant::Application, "billing")), None)
+        .list_tokens(
+            &tenant,
+            Some((Tenant::Application, "billing")),
+            None,
+            None,
+            None,
+        )
         .expect("its own account's tokens");
     assert!(
-        bench.authority.list_tokens(&tenant, None, None).is_err(),
+        bench
+            .authority
+            .list_tokens(&tenant, None, None, None, None)
+            .is_err(),
         "every token is the platform's"
     );
 }
@@ -1874,5 +2200,293 @@ fn arch_004_every_credential_and_token_is_in_its_standard_form() {
     assert!(
         metadata.get("permguard_authority_plane").is_none(),
         "no member nothing reads"
+    );
+}
+
+/// What every change of a management API answers (Management APIs): its operation, committed,
+/// `bounded` with `bounded_at`, never `witnessed` in Community.
+fn bounded(answer: &crate::authority::ManagementAnswer, what: &str) {
+    assert!(!answer.operation_id.is_empty(), "{what}: an operation id");
+    assert_eq!(answer.state, "committed", "{what}");
+    assert_eq!(answer.propagation, "bounded", "{what}");
+    assert!(answer.bounded_at.is_some(), "{what}: bounded_at");
+    assert!(!answer.witnessed, "{what}");
+}
+
+/// ARCH-006: every management API of the Authority Plane, service accounts, access keys, token
+/// revocation and the authorities beside the rights, answers how far its change went, lists by
+/// page, and in `production` bounds a revoked token that allowed `decision.evaluate` by its end.
+#[test]
+fn arch_006_every_management_api_of_the_authority_plane_keeps_the_contract() {
+    use crate::authority::{CreateAccount, CreateKey, RevokeToken, UpdateAccount};
+
+    let bench = bench_with(
+        "arch-006-every",
+        AssuranceProfile::Production,
+        Authorization::permissive(),
+    );
+    let exp_of = |claims: &serde_json::Value| claims["exp"].as_u64().expect("exp");
+    let end = |exp: u64| Some(permguard_core::time::to_rfc3339(exp as i64));
+    let create = |name: &str| CreateAccount {
+        idempotency: Idempotency::none(),
+        name: name.to_owned(),
+        description: String::new(),
+    };
+    let created = bench
+        .authority
+        .create_account(&operator(), Tenant::Application, create("billing"))
+        .expect("created");
+    bounded(&created.answer, "create");
+    assert_eq!(created.answer.revision, created.account.revision);
+    bench
+        .authority
+        .create_account(&operator(), Tenant::Application, create("orders"))
+        .expect("another");
+    let updated = bench
+        .authority
+        .update_account(
+            &operator(),
+            Tenant::Application,
+            "billing",
+            UpdateAccount {
+                idempotency: Idempotency::none(),
+                description: "the billing service".to_owned(),
+                expected_revision: Some(created.account.revision),
+            },
+        )
+        .expect("updated");
+    bounded(&updated.answer, "update");
+    assert!(updated.answer.revision > created.answer.revision);
+    let new_key = || CreateKey {
+        idempotency: Idempotency::none(),
+        expires_at: None,
+    };
+    let key = bench
+        .authority
+        .create_key(&operator(), Tenant::Application, "billing", new_key())
+        .expect("a key");
+    bounded(&key.answer, "create key");
+    bench.seed(billing_entry());
+    let token_of = |access_key: &str, secret: &str| {
+        let mut asked = request(access_key, &Zeroizing::new(secret.to_owned()));
+        asked.resource = Some(DP.to_owned());
+        bench.issue(&asked).expect("a token allowing decisions")
+    };
+
+    // Suspended: its token that allowed decisions bounds the change by its end.
+    let token = token_of(&key.key.access_key, &key.secret_key);
+    let suspended = bench
+        .authority
+        .set_account_status(&operator(), Tenant::Application, "billing", true, change(1))
+        .expect("suspended");
+    bounded(&suspended.answer, "suspend");
+    assert_eq!(suspended.answer.tokens_revoked, 1);
+    assert_eq!(suspended.answer.bounded_at, end(exp_of(&token)));
+    let resumed = bench
+        .authority
+        .set_account_status(
+            &operator(),
+            Tenant::Application,
+            "billing",
+            false,
+            change(2),
+        )
+        .expect("resumed");
+    bounded(&resumed.answer, "resume");
+
+    // A key deleted, and a token revoked, the same.
+    let token = token_of(&key.key.access_key, &key.secret_key);
+    let deleted = bench
+        .authority
+        .delete_key(
+            &operator(),
+            Tenant::Application,
+            "billing",
+            &key.key.access_key,
+            change(3),
+        )
+        .expect("deleted");
+    bounded(&deleted.answer, "delete key");
+    assert_eq!(deleted.answer.tokens_revoked, 1);
+    assert_eq!(deleted.answer.bounded_at, end(exp_of(&token)));
+    let key = bench
+        .authority
+        .create_key(&operator(), Tenant::Application, "billing", new_key())
+        .expect("another key");
+    let token = token_of(&key.key.access_key, &key.secret_key);
+    let revoked = bench
+        .authority
+        .revoke_token(
+            &operator(),
+            token["jti"].as_str().expect("a jti"),
+            RevokeToken {
+                idempotency: Idempotency::none(),
+            },
+        )
+        .expect("revoked");
+    bounded(&revoked.answer, "revoke");
+    assert_eq!(revoked.answer.tokens_revoked, 1);
+    assert_eq!(revoked.answer.bounded_at, end(exp_of(&token)));
+    assert_eq!(revoked.token.status, "invalid");
+
+    // Lists by page: 100 by default, 1 to 1 000, the next page from its token.
+    let first = bench
+        .authority
+        .list_accounts(&operator(), Some(1), None)
+        .expect("a page");
+    assert_eq!(first.accounts.len(), 1);
+    assert!(!first.next_page_token.is_empty());
+    let second = bench
+        .authority
+        .list_accounts(&operator(), Some(1), Some(&first.next_page_token))
+        .expect("the next page");
+    assert_ne!(first.accounts[0].name, second.accounts[0].name);
+    for size in [0, 1_001] {
+        assert_eq!(
+            refused(bench.authority.list_accounts(&operator(), Some(size), None)),
+            codes::common::INVALID_ARGUMENT
+        );
+    }
+    let tenant = bench
+        .authority
+        .list_tenant_accounts(&operator(), Tenant::Application, Some(1), None)
+        .expect("a tenant's page");
+    assert!(!tenant.next_page_token.is_empty());
+    let keys = bench
+        .authority
+        .list_keys(&operator(), Tenant::Application, "billing", None, None)
+        .expect("its keys");
+    assert_eq!(keys.keys.len(), 1);
+    assert!(keys.next_page_token.is_empty());
+    let tokens = bench
+        .authority
+        .list_tokens(&operator(), None, None, Some(1), None)
+        .expect("a page of tokens");
+    assert_eq!(tokens.tokens.len(), 1);
+    assert!(!tokens.next_page_token.is_empty());
+
+    let gone = bench
+        .authority
+        .delete_account(&operator(), Tenant::Application, "orders", change(4))
+        .expect("deleted");
+    bounded(&gone.answer, "delete account");
+
+    // The authorities' too: a CA disabled bounds its change by the end of the longest token it
+    // revoked that allowed decisions, as the rights do.
+    let orders = "permguard://acme.com/global/eu-west-1/application/orders";
+    bench.seed(entry(
+        orders,
+        &[(
+            "permguard://acme.com/global/eu-west-1/data-plane/",
+            &[&format!(
+                "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+            )],
+        )],
+    ));
+    let attested = bench
+        .issue(&Bench::attested(&bench.ca, orders, Some(DP)))
+        .expect("a workload's token");
+    let disabled = bench
+        .authority
+        .set_authority_state(&operator(), "acme-ca", false, StateChange::default())
+        .expect("disabled");
+    bounded(&disabled.answer, "disable");
+    assert_eq!(disabled.answer.tokens_revoked, 1);
+    assert_eq!(disabled.answer.bounded_at, end(exp_of(&attested)));
+}
+
+/// A tenant's reader lists and exports its tenant's entries, none yet included, and a principal
+/// that manages one tenant's entries applies a document of them (Manage the rights, Who).
+#[test]
+fn a_tenant_reader_lists_its_tenant_and_a_tenant_manager_applies_its_entries() {
+    let bench = bench_with(
+        "rights-tenant-manager",
+        AssuranceProfile::Development,
+        Authorization::closed(),
+    );
+    let reader = bearer(
+        ANNA,
+        &[(
+            &[operations::RIGHTS_READ],
+            "plane/authority/tenant/application",
+        )],
+    );
+    let listed = bench
+        .authority
+        .list_rights(&reader, None, None, None)
+        .expect("an empty list, not a refusal");
+    assert!(listed.entries.is_empty());
+    let exported = bench
+        .authority
+        .export_rights(&reader)
+        .expect("an empty document");
+    assert!(exported.rights.is_empty());
+    let outsider = bearer(ANNA, &[(&[operations::RIGHTS_READ], "plane/control/*")]);
+    assert!(matches!(
+        bench.authority.list_rights(&outsider, None, None, None),
+        Err(Refusal::Denied(_))
+    ));
+
+    // anna manages the tenant `application`'s entries, and reads billing's ledgers herself.
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(
+                ANNA,
+                AP,
+                &["rights.write,rights.read@plane/authority/tenant/application"],
+            ),
+        )
+        .expect("anna's rights");
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(ANNA, CP, &[&format!("ledger-reader@{NATIVE}")]),
+        )
+        .expect("anna's ceiling");
+    let manager = bearer(
+        ANNA,
+        &[(
+            &[operations::RIGHTS_READ, operations::RIGHTS_WRITE],
+            "plane/authority/tenant/application",
+        )],
+    );
+    let mut document = bench.authority.export_rights(&manager).expect("exported");
+    document.rights.push(crate::authority::EntryBody {
+        identifier: LUCIA.to_owned(),
+        grants: vec![crate::authority::GrantBody {
+            resource: CP.to_owned(),
+            scopes: vec![format!("ledger-reader@{NATIVE}")],
+        }],
+    });
+    let applied = bench
+        .authority
+        .apply_rights(
+            &manager,
+            ApplyRights {
+                document,
+                prune: false,
+                dry_run: false,
+                allow_widen: false,
+                idempotency: Idempotency::none(),
+            },
+        )
+        .expect("applied for its tenant");
+    assert!(
+        applied
+            .changes
+            .iter()
+            .any(|change| change.identifier == LUCIA && change.action == "added")
+    );
+    assert!(
+        bench
+            .authority
+            .rights()
+            .table()
+            .get(LUCIA)
+            .expect("read")
+            .is_some()
     );
 }

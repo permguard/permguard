@@ -34,7 +34,21 @@ use crate::tokens::{TokenDraft, TokenStore, status};
 
 /// An Authority Plane of one instance over `database`, signing with `rings`, the Host's.
 fn instance(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
-    instance_feeding(database, rings, None)
+    instance_feeding(database, rings, None, None)
+}
+
+/// [`instance`], its changes run by a mutation engine over `database`: one that writes.
+fn writer(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
+    let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
+    instance_feeding(
+        database,
+        rings,
+        None,
+        Some(
+            permguard_host::composition::MutationHandle::over(engine, crate::accounts::DOMAIN)
+                .in_subsystem(PLANE),
+        ),
+    )
 }
 
 /// [`instance`], feeding the trust `trust` of its Host when one is given.
@@ -42,6 +56,7 @@ fn instance_feeding(
     database: &permguard_postgres::Database,
     rings: &AuthorityRings,
     trust: Option<Arc<permguard_host::authz::authority::AuthorityTrust>>,
+    mutations: Option<permguard_host::composition::MutationHandle>,
 ) -> Authority {
     let registration = Host::builder()
         .ring(
@@ -72,6 +87,10 @@ fn instance_feeding(
         .expect("a signer")
         .expect("the ring is composed");
     let publishing = crate::authority::Publishing {
+        published: Arc::new(PostgresTable::new(
+            database.clone(),
+            crate::authority::PUBLISHED_STORE,
+        )),
         signer: registration
             .signer::<AuthoritiesV1>()
             .expect("a signer")
@@ -95,6 +114,10 @@ fn instance_feeding(
         rights: Arc::new(PostgresTable::new(database.clone(), crate::rights::STORE)),
         moves: Arc::new(PostgresTable::new(database.clone(), crate::rights::MOVES)),
         security: Arc::new(PostgresTable::new(database.clone(), crate::security::STORE)),
+        plans: Arc::new(PostgresTable::new(
+            database.clone(),
+            crate::authority::PLANS_STORE,
+        )),
         authorities: Arc::new(PostgresTable::new(
             database.clone(),
             crate::authorities::STORE,
@@ -106,7 +129,7 @@ fn instance_feeding(
         issuer: "https://authority.example:8443".to_owned(),
         profile: AssuranceProfile::Development,
         authorization: Arc::new(Authorization::permissive()),
-        mutations: None,
+        mutations,
         audit: None,
         trust,
         time: Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
@@ -293,7 +316,7 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
         Some(issuer),
         "permguard",
     ));
-    let this = instance_feeding(&database, &rings, Some(Arc::clone(&trust)));
+    let this = instance_feeding(&database, &rings, Some(Arc::clone(&trust)), None);
     this.feed_trust();
     assert!(!this.trust_wanted(), "nothing wanted yet");
     // Another instance issues, through the store both keep, from a list it opens.
@@ -324,5 +347,165 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
     assert!(
         trust.lists().list(issuer, &uri).is_some(),
         "the feed hands the list over"
+    );
+}
+
+/// The authorities' document as it says it: its revision and `issued_at`.
+fn document(compact: &str) -> (u64, u64) {
+    let payload = compact.split('.').nth(1).expect("a payload");
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .expect("base64url");
+    let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    (
+        payload["revision"].as_u64().expect("a revision"),
+        payload["issued_at"].as_u64().expect("an issued_at"),
+    )
+}
+
+/// Who the server is (SEC-013): two replicas over one database serve one authorities' document,
+/// signed once for both whichever asks first, even both at once, and the same again after a
+/// change of the authorities: a Plane reading from either never meets one revision issued twice.
+#[test]
+fn two_replicas_serve_one_authorities_document_on_postgresql() {
+    let Some(server) = server("two_replicas_serve_one_authorities_document_on_postgresql") else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-published-{}", std::process::id())),
+    );
+    let (one, other) = (instance(&database, &rings), instance(&database, &rings));
+    let both = || {
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| one.authorities_document().expect("served"));
+            let second = scope.spawn(|| other.authorities_document().expect("served"));
+            (
+                first.join().expect("the first replica answered"),
+                second.join().expect("the second replica answered"),
+            )
+        })
+    };
+    let (first, second) = both();
+    assert_eq!(first, second, "one document, signed once for both replicas");
+    assert_eq!(one.authorities_document().expect("served"), first);
+    assert_eq!(other.authorities_document().expect("served"), first);
+    let (revision, issued_at) = document(&first);
+
+    // A change of the authorities, committed by either: both serve the one new document.
+    let authorities: PostgresTable<crate::authorities::Trusted> =
+        PostgresTable::new(database.clone(), crate::authorities::STORE);
+    let ca = crate::x509::testing::Ca::new("acme CA", None);
+    crate::state::Table::change(
+        &authorities,
+        None,
+        vec![crate::state::Written::put(crate::authorities::Trusted {
+            owner: crate::state::PLATFORM.to_owned(),
+            id: "acme-ca".to_owned(),
+            state: crate::authorities::State::Active,
+            format: crate::authorities::X509.to_owned(),
+            anchors: vec![ca.pem()],
+            crl: None,
+            prefixes: vec![
+                crate::key::Key::parse("permguard://acme.com/global/eu-west-1/").expect("a prefix"),
+            ],
+        })],
+        "test",
+        permguard_core::time::unix_now(),
+    )
+    .expect("an authority");
+    let (first, second) = both();
+    assert_eq!(first, second);
+    let (changed, changed_at) = document(&first);
+    assert!(changed > revision);
+    assert!(changed_at >= issued_at);
+}
+
+/// The rights' write path on PostgreSQL (Manage the rights, One check; SEC-028): the one check
+/// runs at commit under the revision row, so two writers giving one Data Plane two Control Planes
+/// at once leave it one, the other refused `cluster_conflict`; its removal records the move in the
+/// shared state, and the next `rights set` meets the barrier.
+#[test]
+fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
+    use permguard_core::authz::operations;
+
+    use crate::authority::{DeleteGrant, Refusal, SetGrant};
+
+    let Some(server) = server("sec_028_two_writers_racing_leave_one_control_plane_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-racing-{}", std::process::id())),
+    );
+    let (one, other) = (writer(&database, &rings), writer(&database, &rings));
+    let admin = crate::bench::bearer(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+        &[(
+            &[operations::RIGHTS_READ, operations::RIGHTS_WRITE],
+            "plane/authority",
+        )],
+    );
+    let dp = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    let member = "data-plane-member@plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let toward = |resource: &str| SetGrant {
+        identifier: dp.to_owned(),
+        resource: resource.to_owned(),
+        scopes: vec![member.to_owned()],
+        ..SetGrant::default()
+    };
+    let billing = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let payments = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| one.set_grant(&admin, toward(billing)));
+        let second = scope.spawn(|| other.set_grant(&admin, toward(payments)));
+        (
+            first.join().expect("the first writer answered"),
+            second.join().expect("the second writer answered"),
+        )
+    });
+    let code = |result: &Result<_, Refusal>| match result {
+        Err(Refusal::Api(error)) => error.code().to_owned(),
+        Err(Refusal::Denied(denial)) => denial.code().to_owned(),
+        Ok(_) => "ok".to_owned(),
+    };
+    let mut codes = [code(&first), code(&second)];
+    codes.sort();
+    assert_eq!(
+        codes,
+        [
+            permguard_core::codes::iam::CLUSTER_CONFLICT.to_owned(),
+            "ok".to_owned()
+        ],
+        "one writer wins, the other is refused at commit"
+    );
+    let held = one
+        .rights()
+        .table()
+        .get(dp)
+        .expect("read")
+        .expect("the entry");
+    assert_eq!(held.grants.len(), 1, "one Control Plane");
+    let kept = held.grants[0].resource.to_string();
+
+    // Its removal records the move in the shared state: the other replica meets the barrier.
+    one.delete_grant(
+        &admin,
+        DeleteGrant {
+            identifier: dp.to_owned(),
+            resource: Some(kept.clone()),
+            ..DeleteGrant::default()
+        },
+    )
+    .expect("step 2");
+    let moved = other.moves().get(dp).expect("read").expect("the move");
+    assert_eq!(moved.control_plane.to_string(), kept);
+    let next = if kept == billing { payments } else { billing };
+    assert_eq!(
+        code(&other.set_grant(&admin, toward(next))),
+        permguard_core::codes::iam::BARRIER_UNMET
     );
 }

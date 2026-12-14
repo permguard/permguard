@@ -346,6 +346,27 @@
             },
             "description": "Only the tokens in this status: `valid`, `invalid` or `suspended`.",
             "x-grpc-field": "status"
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "At most this many, 1 to 1000; 100 when absent.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the previous page ended.",
+            "x-grpc-field": "page_token"
           }
         ],
         "responses": {
@@ -454,11 +475,11 @@
         },
         "responses": {
           "200": {
-            "description": "The token, now `invalid`.",
+            "description": "The token, now `invalid`, and how far the revocation went.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Token"
+                  "$ref": "#/components/schemas/TokenRevoked"
                 }
               }
             }
@@ -574,6 +595,16 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`page_size` outside 1 to 1000, or a `page_token` this listing did not give (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
           }
         },
         "x-grpc-rpc": "permguard.authority.v1.ServiceAccountService/ListServiceAccounts",
@@ -587,7 +618,30 @@
         "x-grpc-only": [
           "tenant"
         ],
-        "x-grpc-note": "`tenant` is left empty: every tenant."
+        "x-grpc-note": "`tenant` is left empty: every tenant.",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "At most this many, 1 to 1000; 100 when absent.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the previous page ended.",
+            "x-grpc-field": "page_token"
+          }
+        ]
       }
     },
     "/authority/v1/tenants/{tenant}/service-accounts": {
@@ -662,6 +716,27 @@
             },
             "description": "The tenant the account belongs to: `administration` or `application` in Community.",
             "x-grpc-field": "tenant"
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "At most this many, 1 to 1000; 100 when absent.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the previous page ended.",
+            "x-grpc-field": "page_token"
           }
         ]
       },
@@ -686,7 +761,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServiceAccount"
+                  "$ref": "#/components/schemas/AccountAnswer"
                 }
               }
             }
@@ -933,7 +1008,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServiceAccount"
+                  "$ref": "#/components/schemas/AccountAnswer"
                 }
               }
             }
@@ -1209,7 +1284,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServiceAccount"
+                  "$ref": "#/components/schemas/AccountAnswer"
                 }
               }
             }
@@ -1348,7 +1423,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServiceAccount"
+                  "$ref": "#/components/schemas/AccountAnswer"
                 }
               }
             }
@@ -1456,6 +1531,27 @@
             },
             "description": "The account's name.",
             "x-grpc-field": "name"
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "At most this many, 1 to 1000; 100 when absent.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the previous page ended.",
+            "x-grpc-field": "page_token"
           }
         ],
         "responses": {
@@ -1848,6 +1944,27 @@
             },
             "description": "Only the tokens in this status: `valid`, `invalid` or `suspended`.",
             "x-grpc-field": "status"
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "At most this many, 1 to 1000; 100 when absent.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the previous page ended.",
+            "x-grpc-field": "page_token"
           }
         ],
         "responses": {
@@ -3094,7 +3211,7 @@
           "barrier": "barrier",
           "expire_after": "expire_after",
           "max_session": "max_session",
-          "approval": "approval"
+          "plan": "plan"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -3704,6 +3821,191 @@
           "target": "plane/authority | plane/authority/tenant/<tenant>"
         }
       }
+    },
+    "/authority/v1/plans/{id}": {
+      "get": {
+        "operationId": "getAuthorityPlan",
+        "summary": "Read a plan",
+        "description": "To its planner, and to whoever holds the change's operation on its owner: what an approver approves.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The plan, as the refusal `plan_approvals_missing` named it.",
+            "x-grpc-field": "plan_id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The plan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller that is neither the planner nor holds the change's operation on its owner.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No plan of that id (`plan_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.PlanService/GetPlan",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "plans",
+          "credential": "access token",
+          "operation": "attestations.write | rights.write",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/plans/{id}:approve": {
+      "post": {
+        "operationId": "approveAuthorityPlan",
+        "summary": "Approve a plan",
+        "description": "`operations.dual_control`: one approval by a principal other than the planner, holding the change's operation on its owner, `attestations.write` for an authority's change, `rights.write` for a `stopped` barrier; once each, judged as the Host judges a plan's approval.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The plan, as the refusal `plan_approvals_missing` named it.",
+            "x-grpc-field": "plan_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Nothing but the request.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovePlanBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The plan with the approval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A caller without the change's operation on its owner.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No plan of that id (`plan_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The planner itself (`plan_self_approval`), an approval it gave already or one past those required (`plan_approval_refused`), a plan run or expired (`plan_expired`), or the key with another request (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.PlanService/ApprovePlan",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "plans",
+          "credential": "access token",
+          "operation": "attestations.write | rights.write",
+          "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      }
     }
   },
   "components": {
@@ -3838,13 +4140,19 @@
             },
             "description": "Every account.",
             "x-grpc-field": "accounts"
+          },
+          "next_page_token": {
+            "type": "string",
+            "description": "Where the next page starts; empty after the last.",
+            "x-grpc-field": "next_page_token"
           }
         },
         "required": [
-          "accounts"
+          "accounts",
+          "next_page_token"
         ],
         "additionalProperties": false,
-        "description": "The service accounts.",
+        "description": "The service accounts: one page.",
         "x-grpc-message": "permguard.authority.v1.ListServiceAccountsResponse"
       },
       "CreateServiceAccountBody": {
@@ -3945,16 +4253,15 @@
             "description": "The account deleted.",
             "x-grpc-field": "name"
           },
-          "tokens_revoked": {
-            "type": "integer",
-            "description": "Its live tokens, marked `INVALID` with it.",
-            "minimum": 0,
-            "x-grpc-field": "tokens_revoked"
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "How far it went, with the live tokens marked `INVALID` with it.",
+            "x-grpc-field": "answer"
           }
         },
         "required": [
           "name",
-          "tokens_revoked"
+          "answer"
         ],
         "additionalProperties": false,
         "description": "What a deletion answers.",
@@ -3970,13 +4277,19 @@
             },
             "description": "Its keys.",
             "x-grpc-field": "keys"
+          },
+          "next_page_token": {
+            "type": "string",
+            "description": "Where the next page starts; empty after the last.",
+            "x-grpc-field": "next_page_token"
           }
         },
         "required": [
-          "keys"
+          "keys",
+          "next_page_token"
         ],
         "additionalProperties": false,
-        "description": "An account's access keys.",
+        "description": "An account's access keys: one page.",
         "x-grpc-message": "permguard.authority.v1.ListAccessKeysResponse"
       },
       "CreateAccessKeyBody": {
@@ -4009,11 +4322,17 @@
             "type": "string",
             "description": "`pgsk_` and 43 base64url characters, answered this once; empty on a retry answered from what the first attempt committed.",
             "x-grpc-field": "secret_key"
+          },
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "How far the change went.",
+            "x-grpc-field": "answer"
           }
         },
         "required": [
           "key",
-          "secret_key"
+          "secret_key",
+          "answer"
         ],
         "additionalProperties": false,
         "description": "A key and its secret, once.",
@@ -4047,16 +4366,15 @@
             "description": "The key deleted.",
             "x-grpc-field": "access_key"
           },
-          "tokens_revoked": {
-            "type": "integer",
-            "description": "The live tokens it obtained, marked `INVALID` with it.",
-            "minimum": 0,
-            "x-grpc-field": "tokens_revoked"
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "How far it went, with the live tokens marked `INVALID` with it.",
+            "x-grpc-field": "answer"
           }
         },
         "required": [
           "access_key",
-          "tokens_revoked"
+          "answer"
         ],
         "additionalProperties": false,
         "description": "What a key's deletion answers.",
@@ -4161,13 +4479,19 @@
             },
             "description": "The tokens asked for.",
             "x-grpc-field": "tokens"
+          },
+          "next_page_token": {
+            "type": "string",
+            "description": "Where the next page starts; empty after the last.",
+            "x-grpc-field": "next_page_token"
           }
         },
         "required": [
-          "tokens"
+          "tokens",
+          "next_page_token"
         ],
         "additionalProperties": false,
-        "description": "The tokens issued.",
+        "description": "The tokens issued: one page.",
         "x-grpc-message": "permguard.authority.v1.ListTokensResponse"
       },
       "RevokeTokenBody": {
@@ -4550,10 +4874,10 @@
             "description": "Let a shorter authority attest what a prefix taken away covered.",
             "x-grpc-field": "allow_widen"
           },
-          "approval": {
-            "$ref": "#/components/schemas/DualControlApproval",
-            "description": "Under `regulated`, the operator's approval of `operations.dual_control`; refused without it (`assurance_refused`).",
-            "x-grpc-field": "approval"
+          "plan": {
+            "type": "string",
+            "description": "Under `operations.dual_control`: the plan another principal approved for this change. Without it, the change is planned and refused `plan_approvals_missing`, naming the plan.",
+            "x-grpc-field": "plan"
           }
         },
         "required": [
@@ -4581,10 +4905,10 @@
             "x-grpc-field": "expected_revision",
             "minimum": 0
           },
-          "approval": {
-            "$ref": "#/components/schemas/DualControlApproval",
-            "description": "Under `regulated`, the operator's approval of `operations.dual_control`; refused without it (`assurance_refused`).",
-            "x-grpc-field": "approval"
+          "plan": {
+            "type": "string",
+            "description": "Under `operations.dual_control`: the plan another principal approved for this change. Without it, the change is planned and refused `plan_approvals_missing`, naming the plan.",
+            "x-grpc-field": "plan"
           }
         },
         "additionalProperties": false,
@@ -4619,10 +4943,10 @@
             "x-grpc-field": "expected_revision",
             "minimum": 0
           },
-          "approval": {
-            "$ref": "#/components/schemas/DualControlApproval",
-            "description": "Under `regulated`, the operator's approval of `operations.dual_control`; refused without it (`assurance_refused`).",
-            "x-grpc-field": "approval"
+          "plan": {
+            "type": "string",
+            "description": "Under `operations.dual_control`: the plan another principal approved for this change. Without it, the change is planned and refused `plan_approvals_missing`, naming the plan.",
+            "x-grpc-field": "plan"
           }
         },
         "additionalProperties": false,
@@ -4812,10 +5136,10 @@
             "description": "Let a shorter authority attest what a prefix taken away covered.",
             "x-grpc-field": "allow_widen"
           },
-          "approval": {
-            "$ref": "#/components/schemas/DualControlApproval",
-            "description": "Under `regulated`, the operator's approval of `operations.dual_control`; refused without it (`assurance_refused`).",
-            "x-grpc-field": "approval"
+          "plan": {
+            "type": "string",
+            "description": "Under `operations.dual_control`: the plan another principal approved for this change. Without it, the change is planned and refused `plan_approvals_missing`, naming the plan.",
+            "x-grpc-field": "plan"
           }
         },
         "required": [
@@ -4883,28 +5207,6 @@
         "additionalProperties": false,
         "description": "What an apply answers.",
         "x-grpc-message": "permguard.authority.v1.ApplyAuthoritiesResponse"
-      },
-      "DualControlApproval": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string",
-            "description": "Why, 1 to 256 printable bytes.",
-            "x-grpc-field": "reason"
-          },
-          "expires_at": {
-            "type": "string",
-            "description": "RFC 3339, ahead of now.",
-            "x-grpc-field": "expires_at"
-          }
-        },
-        "required": [
-          "reason",
-          "expires_at"
-        ],
-        "additionalProperties": false,
-        "description": "An operator's approval of `operations.dual_control`, required while it is in force (`regulated`); the principal is the caller's.",
-        "x-grpc-message": "permguard.authority.v1.DualControlApproval"
       },
       "RightsGrant": {
         "type": "object",
@@ -5055,10 +5357,10 @@
             "x-grpc-field": "max_session",
             "minimum": 0
           },
-          "approval": {
-            "$ref": "#/components/schemas/DualControlApproval",
-            "description": "With `stopped` under `regulated`, the operator's approval of `operations.dual_control`.",
-            "x-grpc-field": "approval"
+          "plan": {
+            "type": "string",
+            "description": "Under `operations.dual_control`: the plan another principal approved for this change. Without it, the change is planned and refused `plan_approvals_missing`, naming the plan.",
+            "x-grpc-field": "plan"
           }
         },
         "required": [
@@ -5393,24 +5695,178 @@
         "additionalProperties": false,
         "description": "One page of the built-in roles.",
         "x-grpc-message": "permguard.authority.v1.ListRolesResponse"
+      },
+      "AccountAnswer": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "How far the change went.",
+            "x-grpc-field": "answer"
+          },
+          "account": {
+            "$ref": "#/components/schemas/ServiceAccount",
+            "description": "The account as the change left it.",
+            "x-grpc-field": "account"
+          }
+        },
+        "required": [
+          "answer",
+          "account"
+        ],
+        "additionalProperties": false,
+        "description": "What a change of a service account answers.",
+        "x-grpc-message": "permguard.authority.v1.ServiceAccountResponse"
+      },
+      "TokenRevoked": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "How far the revocation went.",
+            "x-grpc-field": "answer"
+          },
+          "token": {
+            "$ref": "#/components/schemas/Token",
+            "description": "The token, now `invalid`.",
+            "x-grpc-field": "token"
+          }
+        },
+        "required": [
+          "answer",
+          "token"
+        ],
+        "additionalProperties": false,
+        "description": "What a token's revocation answers.",
+        "x-grpc-message": "permguard.authority.v1.RevokeTokenResponse"
+      },
+      "PlanApproval": {
+        "type": "object",
+        "properties": {
+          "principal": {
+            "type": "string",
+            "description": "Who approved.",
+            "x-grpc-field": "principal"
+          },
+          "approved_at": {
+            "type": "string",
+            "description": "RFC 3339.",
+            "x-grpc-field": "approved_at"
+          },
+          "lapsed": {
+            "type": "boolean",
+            "description": "Whether it no longer stands, and so counts for nothing.",
+            "x-grpc-field": "lapsed"
+          }
+        },
+        "required": [
+          "principal",
+          "approved_at",
+          "lapsed"
+        ],
+        "additionalProperties": false,
+        "description": "One approval of a plan.",
+        "x-grpc-message": "permguard.authority.v1.PlanApproval"
+      },
+      "Plan": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "description": "The plan.",
+            "x-grpc-field": "plan_id"
+          },
+          "operation": {
+            "type": "string",
+            "description": "The change planned: the audit action it is recorded under.",
+            "x-grpc-field": "operation"
+          },
+          "approved_with": {
+            "type": "string",
+            "description": "What an approver holds, the change's operation, on `resource`.",
+            "x-grpc-field": "approved_with"
+          },
+          "resource": {
+            "type": "string",
+            "description": "The owner's resource: `plane/authority` or `plane/authority/tenant/<tenant>`.",
+            "x-grpc-field": "resource"
+          },
+          "target": {
+            "type": "string",
+            "description": "What it changes: an authority's `<owner>/<id>`, a Data Plane's identifier.",
+            "x-grpc-field": "target"
+          },
+          "request": {
+            "description": "The change asked, but its plan; a JSON string over gRPC.",
+            "x-grpc-field": "request"
+          },
+          "principal": {
+            "type": "string",
+            "description": "The planner, who alone runs it.",
+            "x-grpc-field": "principal"
+          },
+          "expires": {
+            "type": "string",
+            "description": "RFC 3339.",
+            "x-grpc-field": "expires"
+          },
+          "approvals_required": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many principals other than the planner approve it.",
+            "x-grpc-field": "approvals_required"
+          },
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanApproval"
+            },
+            "description": "Each approval, in the order given.",
+            "x-grpc-field": "approvals"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "ready",
+              "consumed",
+              "expired"
+            ],
+            "description": "`ready` once its approvals stand.",
+            "x-grpc-field": "status"
+          }
+        },
+        "required": [
+          "plan_id",
+          "operation",
+          "approved_with",
+          "resource",
+          "target",
+          "request",
+          "principal",
+          "expires",
+          "approvals_required",
+          "approvals",
+          "status"
+        ],
+        "additionalProperties": false,
+        "description": "A change `operations.dual_control` holds until a principal other than the one that asked it approves it.",
+        "x-grpc-message": "permguard.authority.v1.Plan"
+      },
+      "ApprovePlanBody": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "description": "Nothing but the request: the approver is the caller.",
+        "x-grpc-message": "permguard.authority.v1.ApprovePlanRequest",
+        "x-grpc-only": [
+          "plan_id",
+          "idempotency_key"
+        ]
       }
     }
   },
   "x-grpc-unmapped": [
-    {
-      "message": "permguard.authority.v1.ServiceAccountResponse",
-      "note": "REST answers the account itself as the body",
-      "fields": [
-        "account"
-      ]
-    },
-    {
-      "message": "permguard.authority.v1.RevokeTokenResponse",
-      "note": "REST answers the token itself as the body",
-      "fields": [
-        "token"
-      ]
-    },
     {
       "message": "permguard.authority.v1.GetKeysResponse",
       "note": "`jwks_json` holds the key sets REST answers as the body",
@@ -5529,6 +5985,13 @@
       "note": "REST answers the role itself as the body",
       "fields": [
         "role"
+      ]
+    },
+    {
+      "message": "permguard.authority.v1.PlanResponse",
+      "note": "REST answers the plan itself as the body",
+      "fields": [
+        "plan"
       ]
     }
   ],

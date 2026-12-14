@@ -82,8 +82,6 @@ pub struct Change {
     pub after: Vec<String>,
     /// The entry that applies in its place, for a removal a shorter one takes over.
     pub replaced_by: String,
-    /// Whether it makes reachable what was not.
-    pub widens: bool,
 }
 
 /// What the check found of a change it passed.
@@ -655,109 +653,32 @@ pub fn check(
                     before: held.map(|held| texts(&held.scopes)).unwrap_or_default(),
                     after: texts(&grant.scopes),
                     replaced_by: String::new(),
-                    widens: false,
                 });
             }
         }
-        // What a removal leaves reachable, through a shorter entry or destination.
-        let removed: Vec<&Grant> = before_entry
-            .map(|before| {
-                before
-                    .grants
-                    .iter()
-                    .filter(|grant| {
-                        after_entry.is_none_or(|after| {
-                            after
-                                .grants
-                                .iter()
-                                .all(|kept| kept.resource != grant.resource)
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        for gone in removed {
-            let replacement = match after_entry {
-                // A destination taken from an entry: a shorter destination of the same entry.
-                Some(entry) => entry
-                    .grants
-                    .iter()
-                    .filter(|grant| grant.resource.covers_key(&gone.resource))
-                    .max_by_key(|grant| grant.resource.depth())
-                    .map(|grant| (entry.identifier.to_string(), grant)),
-                // An entry taken away: the shorter entry that applies in its place.
-                None => shorter_entry(&result, entry_key).and_then(|shorter| {
-                    shorter
-                        .grants
-                        .iter()
-                        .filter(|grant| {
-                            grant.resource.covers_key(&gone.resource)
-                                || gone.resource.covers_key(&grant.resource)
-                        })
-                        .max_by_key(|grant| grant.resource.depth())
-                        .map(|grant| (shorter.identifier.to_string(), grant))
-                }),
+        if let Some(before) = before_entry {
+            let removal = Removal {
+                before,
+                after: after_entry,
+                applying: after_entry.or_else(|| shorter_entry(&result, entry_key)),
             };
-            let removed_details = resolved(&gone.scopes);
-            let widened: Vec<(String, Selector)> = replacement
-                .iter()
-                .flat_map(|(_, grant)| resolved(&grant.scopes))
-                .flat_map(|detail| {
-                    detail
-                        .actions
-                        .iter()
-                        .map(|operation| (operation.clone(), detail.selector.clone()))
-                        .collect::<Vec<_>>()
-                })
-                .filter(|(operation, selector)| !holds(&removed_details, operation, selector))
-                .collect();
-            if let Some((by, grant)) = replacement.as_ref().filter(|_| !widened.is_empty()) {
-                if !allow_widen {
-                    return Err(Refused::Conflict(
-                        codes::iam::RIGHTS_WIDENING,
-                        format!(
-                            "{by} would apply in its place\n  before:  {}\n  after:   {}\n  give \
-                             --allow-widen to apply it",
-                            texts(&gone.scopes).join(", "),
-                            texts(&grant.scopes).join(", ")
-                        ),
-                    ));
-                }
-                for (operation, selector) in &widened {
-                    let delegates = standing.offline
-                        || (standing.tenant.is_some_and(|(tenant, tenant_type)| {
-                            rules
-                                .policy
-                                .delegates(tenant, tenant_type, operation, selector)
-                        }) && standing.covers(
-                            rules.policy,
-                            &grant.resource,
-                            operation,
-                            selector,
-                        ));
-                    if !delegates {
-                        return Err(Refused::Conflict(
-                            codes::iam::RIGHTS_WIDENING,
-                            format!(
-                                "--allow-widen: `{operation}` on `{selector}` through {by} is \
-                                 beyond what the caller may delegate"
-                            ),
-                        ));
-                    }
-                }
+            for reach in removal.reaches() {
+                reach.judge(rules, &standing, allow_widen)?;
+                changes.push(Change {
+                    action: "removed",
+                    identifier: key.clone(),
+                    resource: reach.destination.to_string(),
+                    before: reach
+                        .was
+                        .map(|grant| texts(&grant.scopes))
+                        .unwrap_or_default(),
+                    after: reach
+                        .now
+                        .map(|grant| texts(&grant.scopes))
+                        .unwrap_or_default(),
+                    replaced_by: reach.by.clone(),
+                });
             }
-            changes.push(Change {
-                action: "removed",
-                identifier: key.clone(),
-                resource: gone.resource.to_string(),
-                before: texts(&gone.scopes),
-                after: replacement
-                    .as_ref()
-                    .map(|(_, grant)| texts(&grant.scopes))
-                    .unwrap_or_default(),
-                replaced_by: replacement.map(|(by, _)| by).unwrap_or_default(),
-                widens: !widened.is_empty(),
-            });
         }
     }
     let before_administrators = attested_administrators(rules.own, &committed, rules.authorities);
@@ -781,6 +702,169 @@ fn shorter_entry<'a>(entries: &'a [Entry], key: &Key) -> Option<&'a Entry> {
         .iter()
         .filter(|entry| entry.identifier != *key && entry.identifier.covers_key(key))
         .max_by_key(|entry| entry.identifier.depth())
+}
+
+/// The destination of `entry` a token for what `destination` covers is given by: the longest
+/// that covers it, alone (Rights, Longest destination).
+fn reaching<'a>(entry: &'a Entry, destination: &Key) -> Option<&'a Grant> {
+    entry
+        .grants
+        .iter()
+        .filter(|grant| grant.resource.covers_key(destination))
+        .max_by_key(|grant| grant.resource.depth())
+}
+
+/// Every (operation, selector) `grant` puts in a token toward what `destination` covers: its
+/// roles resolved, those that fit the destination's Plane when its kind is known, every one when
+/// it covers several kinds.
+fn carried(grant: &Grant, destination: &Key) -> Vec<(String, Selector)> {
+    let details = match destination.kind() {
+        Some(kind) if plane_of(kind).is_some() => effective(&grant.scopes, kind, |_, _| true),
+        _ => resolved(&grant.scopes),
+    };
+    details
+        .into_iter()
+        .flat_map(|detail| {
+            detail
+                .actions
+                .iter()
+                .map(|operation| (operation.clone(), detail.selector.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// A key a change takes an entry or destinations from (Manage the rights, Widening): what the
+/// identifiers it covered reached before, through `before`, and reach after, through `applying`,
+/// the entry itself when it stays, the shorter entry that takes its place when it goes.
+struct Removal<'a> {
+    before: &'a Entry,
+    after: Option<&'a Entry>,
+    applying: Option<&'a Entry>,
+}
+
+/// What a token toward `destination` is given before and after a removal.
+struct Reached<'a> {
+    destination: &'a Key,
+    was: Option<&'a Grant>,
+    now: Option<&'a Grant>,
+    /// The key of the entry that gives `now`.
+    by: String,
+    /// Every (operation, selector) `now` reaches that `was` did not.
+    widened: Vec<(String, Selector)>,
+}
+
+impl<'a> Removal<'a> {
+    /// Whether `grant` of the entry as it stood is gone after the change.
+    fn removed(&self, grant: &Grant) -> bool {
+        self.after.is_none_or(|after| {
+            after
+                .grants
+                .iter()
+                .all(|kept| kept.resource != grant.resource)
+        })
+    }
+
+    /// For every destination of the entry before or of the one applying after, what a token
+    /// toward it carried and carries: every region of the destinations is one of them, the longest
+    /// destination that covers it deciding, so no (destination, operation, selector) newly
+    /// reachable through a shorter entry or destination goes unseen. An entry that stays is
+    /// compared only where a destination it lost decided.
+    fn reaches(&self) -> Vec<Reached<'a>> {
+        let mut destinations: Vec<&'a Key> = Vec::new();
+        for grant in self
+            .before
+            .grants
+            .iter()
+            .chain(self.applying.iter().flat_map(|entry| entry.grants.iter()))
+        {
+            if !destinations.contains(&&grant.resource) {
+                destinations.push(&grant.resource);
+            }
+        }
+        destinations
+            .into_iter()
+            .filter_map(|destination| {
+                let was = reaching(self.before, destination);
+                if self.after.is_some() && !was.is_some_and(|grant| self.removed(grant)) {
+                    return None;
+                }
+                let now = self.applying.and_then(|entry| reaching(entry, destination));
+                if was.is_none() && now.is_none() {
+                    return None;
+                }
+                let held = was.map(|grant| resolved(&grant.scopes)).unwrap_or_default();
+                let widened = now
+                    .map(|grant| carried(grant, destination))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(operation, selector)| !holds(&held, operation, selector))
+                    .collect();
+                Some(Reached {
+                    destination,
+                    was,
+                    now,
+                    by: match (now, self.applying) {
+                        (Some(_), Some(entry)) => entry.identifier.to_string(),
+                        _ => String::new(),
+                    },
+                    widened,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Reached<'_> {
+    /// Refuses what the removal makes reachable unless `allow_widen`, and then unless the giver
+    /// may delegate each of it, `RolePolicy`'s delegation check for the caller and its ceiling.
+    fn judge(
+        &self,
+        rules: &Rules<'_>,
+        standing: &Standing<'_>,
+        allow_widen: bool,
+    ) -> Result<(), Refused> {
+        let Some(now) = self.now.filter(|_| !self.widened.is_empty()) else {
+            return Ok(());
+        };
+        if !allow_widen {
+            let scopes = |grant: Option<&Grant>| {
+                grant
+                    .map(|grant| texts(&grant.scopes).join(", "))
+                    .unwrap_or_else(|| "nothing".to_owned())
+            };
+            return Err(Refused::Conflict(
+                codes::iam::RIGHTS_WIDENING,
+                format!(
+                    "{} would apply in its place toward {}\n  before:  {}\n  after:   {}\n  give \
+                     --allow-widen to apply it",
+                    self.by,
+                    self.destination,
+                    scopes(self.was),
+                    scopes(Some(now))
+                ),
+            ));
+        }
+        for (operation, selector) in &self.widened {
+            let delegates = standing.offline
+                || (standing.tenant.is_some_and(|(tenant, tenant_type)| {
+                    rules
+                        .policy
+                        .delegates(tenant, tenant_type, operation, selector)
+                }) && standing.covers(rules.policy, &now.resource, operation, selector));
+            if !delegates {
+                return Err(Refused::Conflict(
+                    codes::iam::RIGHTS_WIDENING,
+                    format!(
+                        "--allow-widen: `{operation}` on `{selector}` toward {} through {} is \
+                         beyond what the caller may delegate",
+                        self.destination, self.by
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

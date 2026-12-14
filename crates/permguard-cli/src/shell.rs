@@ -531,7 +531,11 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
         Command::Migrate { .. } => ("migrate", Class::Volume),
         Command::Discover { .. } => ("discover", Class::Local),
         Command::Authority {
-            action: crate::args::AuthorityAction::AdminKey { .. },
+            action:
+                crate::args::AuthorityAction::AdminKey { .. }
+                | crate::args::AuthorityAction::Rights {
+                    action: crate::args::RightsAction::Bootstrap { .. },
+                },
         } => ("authority", Class::Volume),
         Command::Authority { .. } => ("authority", Class::Host),
         Command::Host { action, .. } => {

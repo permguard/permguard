@@ -113,6 +113,16 @@ service RightsService {
   rpc ApplyRights(ApplyRightsRequest) returns (ApplyRightsResponse);
 }
 
+// The plans of the changes `operations.dual_control` holds: read by their planner and by whoever
+// may approve them, approved by a principal other than the planner holding the change's operation
+// on its owner.
+service PlanService {
+  // `GET /authority/v1/plans/{id}`.
+  rpc GetPlan(GetPlanRequest) returns (PlanResponse);
+  // `POST /authority/v1/plans/{id}:approve`.
+  rpc ApprovePlan(ApprovePlanRequest) returns (PlanResponse);
+}
+
 // The built-in roles (Roles), under `rights.read` on `plane/authority`: listed and read, never
 // written.
 service RolesService {
@@ -271,6 +281,9 @@ message ListTokensRequest {
   // `valid`, `invalid` or `suspended`; every status when empty.
   string status = 2;
   string tenant = 3;
+  // 100 when 0, at most 1 000.
+  uint32 page_size = 4;
+  string page_token = 5;
 }
 
 // One token the Authority Plane issued; never the token itself.
@@ -299,6 +312,8 @@ message TokenSummary {
 
 message ListTokensResponse {
   repeated TokenSummary tokens = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
 }
 
 message RevokeTokenRequest {
@@ -308,6 +323,7 @@ message RevokeTokenRequest {
 
 message RevokeTokenResponse {
   TokenSummary token = 1;
+  ManagementAnswer answer = 2;
 }
 
 // One access key; never its secret.
@@ -343,10 +359,15 @@ message ServiceAccount {
 message ListServiceAccountsRequest {
   // A tenant: its accounts; every tenant's the caller reads when empty.
   string tenant = 1;
+  // 100 when 0, at most 1 000.
+  uint32 page_size = 2;
+  string page_token = 3;
 }
 
 message ListServiceAccountsResponse {
   repeated ServiceAccount accounts = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
 }
 
 message GetServiceAccountRequest {
@@ -356,6 +377,8 @@ message GetServiceAccountRequest {
 
 message ServiceAccountResponse {
   ServiceAccount account = 1;
+  // For a change: how far it went; none for a read.
+  ManagementAnswer answer = 2;
 }
 
 message CreateServiceAccountRequest {
@@ -382,8 +405,9 @@ message DeleteServiceAccountRequest {
 
 message DeleteServiceAccountResponse {
   string name = 1;
-  // The live tokens marked `INVALID` with it.
-  uint64 tokens_revoked = 2;
+  reserved 2;
+  // How far it went, with the live tokens marked `INVALID` with it.
+  ManagementAnswer answer = 3;
 }
 
 message ServiceAccountStatusRequest {
@@ -396,10 +420,15 @@ message ServiceAccountStatusRequest {
 message ListAccessKeysRequest {
   string tenant = 1;
   string name = 2;
+  // 100 when 0, at most 1 000.
+  uint32 page_size = 3;
+  string page_token = 4;
 }
 
 message ListAccessKeysResponse {
   repeated AccessKey keys = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
 }
 
 message CreateAccessKeyRequest {
@@ -414,6 +443,7 @@ message CreateAccessKeyResponse {
   AccessKey key = 1;
   // The secret key, answered once by the call that made it.
   string secret_key = 2;
+  ManagementAnswer answer = 3;
 }
 
 message DeleteAccessKeyRequest {
@@ -426,18 +456,55 @@ message DeleteAccessKeyRequest {
 
 message DeleteAccessKeyResponse {
   string access_key = 1;
-  // The live tokens it obtained, marked `INVALID` with it.
-  uint64 tokens_revoked = 2;
+  reserved 2;
+  // How far it went, with the live tokens it obtained marked `INVALID` with it.
+  ManagementAnswer answer = 3;
 }
 
-// An operator's approval of `operations.dual_control`, as a membership's approval carries it: the
-// principal is the caller's. Required while dual control is in force (`regulated`): by every
-// change of the authorities, and by a moved Data Plane's `stopped` barrier.
-message DualControlApproval {
-  // 1 to 256 printable bytes.
-  string reason = 1;
-  // RFC 3339, ahead of now.
-  string expires_at = 2;
+// A change `operations.dual_control` holds until a principal other than the one that asked it
+// approves it (Trust the CA at the Authority Plane, Who; Moving a Data Plane, step 4): asked
+// without its plan, the change is planned and refused `plan_approvals_missing`, naming the plan;
+// approved, the planner sends the change again with it, and it runs once.
+message Plan {
+  string plan_id = 1;
+  // The change planned: the audit action it is recorded under.
+  string operation = 2;
+  // What an approver holds, the change's operation, on `resource`.
+  string approved_with = 3;
+  string resource = 4;
+  // The key of what it changes: an authority's `<owner>/<id>`, a Data Plane's identifier.
+  string target = 5;
+  // The change asked, but its plan: JSON.
+  string request = 6;
+  // The planner, who alone runs it.
+  string principal = 7;
+  // RFC 3339.
+  string expires = 8;
+  uint64 approvals_required = 9;
+  repeated PlanApproval approvals = 10;
+  // `pending`, `ready`, `consumed` or `expired`.
+  string status = 11;
+}
+
+message PlanApproval {
+  string principal = 1;
+  // RFC 3339.
+  string approved_at = 2;
+  // Whether it no longer stands, and so counts for nothing.
+  bool lapsed = 3;
+}
+
+message GetPlanRequest {
+  string plan_id = 1;
+}
+
+message ApprovePlanRequest {
+  string idempotency_key = 1;
+  string plan_id = 2;
+}
+
+message PlanResponse {
+  Plan plan = 1;
 }
 
 // What every change of a management API answers (Management APIs): how far it went.
@@ -534,8 +601,10 @@ message SetGrantRequest {
   // seconds, as the caller states it; one hour when absent.
   optional uint64 max_session = 7;
   string idempotency_key = 8;
-  // With `stopped` under `regulated`, the operator's approval of `operations.dual_control`.
-  DualControlApproval approval = 9;
+  reserved 9;
+  // With `stopped` under `operations.dual_control`: the plan another principal approved for this
+  // change.
+  string plan = 10;
 }
 
 message SetGrantResponse {
@@ -732,8 +801,9 @@ message SetAuthorityRequest {
   // Whether a prefix taken away may pass to a shorter authority (`trust_widening`).
   bool allow_widen = 5;
   string idempotency_key = 6;
-  // Under `regulated`, the operator's approval of `operations.dual_control`.
-  DualControlApproval approval = 7;
+  reserved 7;
+  // Under `operations.dual_control`: the plan another principal approved for this change.
+  string plan = 17;
 }
 
 message AuthorityStateRequest {
@@ -741,8 +811,9 @@ message AuthorityStateRequest {
   string tenant = 2;
   optional uint64 expected_revision = 3;
   string idempotency_key = 4;
-  // Under `regulated`, the operator's approval of `operations.dual_control`.
-  DualControlApproval approval = 5;
+  reserved 5;
+  // Under `operations.dual_control`: the plan another principal approved for this change.
+  string plan = 15;
 }
 
 message RetireAuthorityRequest {
@@ -753,8 +824,9 @@ message RetireAuthorityRequest {
   bool allow_widen = 4;
   optional uint64 expected_revision = 5;
   string idempotency_key = 6;
-  // Under `regulated`, the operator's approval of `operations.dual_control`.
-  DualControlApproval approval = 7;
+  reserved 7;
+  // Under `operations.dual_control`: the plan another principal approved for this change.
+  string plan = 17;
 }
 
 message AuthorityResponse {
@@ -793,8 +865,9 @@ message ApplyAuthoritiesRequest {
   bool dry_run = 4;
   bool allow_widen = 5;
   string idempotency_key = 6;
-  // Under `regulated`, the operator's approval of `operations.dual_control`.
-  DualControlApproval approval = 7;
+  reserved 7;
+  // Under `operations.dual_control`: the plan another principal approved for this change.
+  string plan = 17;
 }
 
 message ApplyAuthoritiesResponse {

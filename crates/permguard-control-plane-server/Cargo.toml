@@ -83,6 +83,12 @@ permguard-data-plane = { workspace = true, features = ["sync", "decision-evidenc
 # The file catalog and the key manager the tests compose stores and signers with.
 permguard-std = { workspace = true, features = ["audit", "catalog", "keys", "metrics", "storage"] }
 ring.workspace = true
+# A real server on TLS, its certificate made for the test, asked over REST by hand: a DPoP proof
+# goes in headers no client of this release sends yet.
+rcgen.workspace = true
+rustls.workspace = true
+permguard-tls.workspace = true
+tokio-rustls.workspace = true
 tower.workspace = true
 http.workspace = true
 # Reading a router's answer, for the discovery chain walked the way a client walks it.

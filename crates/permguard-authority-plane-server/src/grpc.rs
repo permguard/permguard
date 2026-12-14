@@ -11,15 +11,16 @@ use tonic::{Request, Response, Status};
 use permguard_core::Disclosure;
 
 use crate::authority::{
-    AccountView, AnchorBody, ApplyAuthorities, ApplyRights, Approval, AuthoritiesDocument,
-    Authority, AuthorityAnswer, AuthorityBody, Change, CreateAccount, CreateKey, DeleteGrant,
-    EntryBody, GrantBody, KeyView, Refusal, RetireAuthority, RevokeToken, RightsChange,
-    RightsDocument, RoleView, SetAuthority, SetGrant, StateChange, TokenRefusal, TokenView,
-    UpdateAccount,
+    AccountAnswer, AccountView, AnchorBody, ApplyAuthorities, ApplyRights, ApprovePlan,
+    AuthoritiesDocument, Authority, AuthorityAnswer, AuthorityBody, Change, CreateAccount,
+    CreateKey, DeleteGrant, EntryBody, GrantBody, KeyView, Refusal, RetireAuthority, RevokeToken,
+    RightsChange, RightsDocument, RoleView, SetAuthority, SetGrant, StateChange, TokenRefusal,
+    TokenView, UpdateAccount,
 };
 use crate::v1;
 use crate::wire;
 use permguard_authority_plane::authorities::Crl;
+use permguard_authority_plane::authority::PlanView;
 use permguard_core::authz::AuthorizationDetail;
 
 /// The gRPC path of the token endpoint, which a caller asks without being authenticated first.
@@ -214,12 +215,43 @@ fn tenant_of(tenant: String) -> Option<String> {
     (!tenant.trim().is_empty()).then_some(tenant)
 }
 
-/// The approval a request carries, when it carries one.
-fn approval_of(approval: Option<v1::DualControlApproval>) -> Option<Approval> {
-    approval.map(|approval| Approval {
-        reason: approval.reason,
-        expires_at: approval.expires_at,
-    })
+/// The plan a request names, when it names one.
+fn plan_of(plan: String) -> Option<String> {
+    Some(plan).filter(|plan| !plan.is_empty())
+}
+
+/// What a list asks of its page: 100 when no size is given.
+fn page_size_of(size: u32) -> Option<usize> {
+    (size > 0).then_some(size as usize)
+}
+
+/// What a page token says: none on the first page.
+fn page_token_of(token: &str) -> Option<&str> {
+    Some(token).filter(|token| !token.is_empty())
+}
+
+fn plan_out(plan: PlanView) -> v1::Plan {
+    v1::Plan {
+        plan_id: plan.plan_id,
+        operation: plan.operation,
+        approved_with: plan.approved_with,
+        resource: plan.resource,
+        target: plan.target,
+        request: plan.request.to_string(),
+        principal: plan.principal,
+        expires: plan.expires,
+        approvals_required: plan.approvals_required,
+        approvals: plan
+            .approvals
+            .into_iter()
+            .map(|approval| v1::PlanApproval {
+                principal: approval.principal,
+                approved_at: approval.approved_at,
+                lapsed: approval.lapsed,
+            })
+            .collect(),
+        status: plan.status,
+    }
 }
 
 fn entry_out(entry: EntryBody) -> v1::RightsEntry {
@@ -465,10 +497,13 @@ impl v1::token_service_server::TokenService for Served {
                     .as_ref()
                     .map(|(tenant, name)| (*tenant, name.as_str())),
                 Some(&asked.status),
+                page_size_of(asked.page_size),
+                page_token_of(&asked.page_token),
             )
-            .map(|tokens| {
+            .map(|listed| {
                 Response::new(v1::ListTokensResponse {
-                    tokens: tokens.into_iter().map(token_out).collect(),
+                    tokens: listed.tokens.into_iter().map(token_out).collect(),
+                    next_page_token: listed.next_page_token,
                 })
             })
             .map_err(|refusal| self.refuse(&refusal))
@@ -484,20 +519,22 @@ impl v1::token_service_server::TokenService for Served {
             &request.get_ref().idempotency_key,
         );
         let asked = request.into_inner();
-        let token = self
+        let revoked = self
             .blocking(move |authority| {
                 authority.revoke_token(&actor, &asked.jti, RevokeToken { idempotency })
             })
             .await?;
         Ok(Response::new(v1::RevokeTokenResponse {
-            token: Some(token_out(token)),
+            token: Some(token_out(revoked.token)),
+            answer: Some(answer_out(revoked.answer)),
         }))
     }
 }
 
-fn account_response(account: AccountView) -> Response<v1::ServiceAccountResponse> {
+fn account_response(changed: AccountAnswer) -> Response<v1::ServiceAccountResponse> {
     Response::new(v1::ServiceAccountResponse {
-        account: Some(account_out(account)),
+        account: Some(account_out(changed.account)),
+        answer: Some(answer_out(changed.answer)),
     })
 }
 
@@ -508,17 +545,23 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         request: Request<v1::ListServiceAccountsRequest>,
     ) -> Answer<v1::ListServiceAccountsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let listed = match tenant_of(request.into_inner().tenant) {
-            Some(tenant) => self
-                .authority
-                .tenant(&tenant)
-                .and_then(|tenant| self.authority.list_tenant_accounts(&actor, tenant)),
-            None => self.authority.list_accounts(&actor),
+        let asked = request.into_inner();
+        let (size, token) = (
+            page_size_of(asked.page_size),
+            page_token_of(&asked.page_token),
+        );
+        let listed = match tenant_of(asked.tenant.clone()) {
+            Some(tenant) => self.authority.tenant(&tenant).and_then(|tenant| {
+                self.authority
+                    .list_tenant_accounts(&actor, tenant, size, token)
+            }),
+            None => self.authority.list_accounts(&actor, size, token),
         };
         listed
-            .map(|accounts| {
+            .map(|listed| {
                 Response::new(v1::ListServiceAccountsResponse {
-                    accounts: accounts.into_iter().map(account_out).collect(),
+                    accounts: listed.accounts.into_iter().map(account_out).collect(),
+                    next_page_token: listed.next_page_token,
                 })
             })
             .map_err(|refusal| self.refuse(&refusal))
@@ -533,7 +576,12 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         self.authority
             .tenant(&asked.tenant)
             .and_then(|tenant| self.authority.get_account(&actor, tenant, &asked.name))
-            .map(account_response)
+            .map(|account| {
+                Response::new(v1::ServiceAccountResponse {
+                    account: Some(account_out(account)),
+                    answer: None,
+                })
+            })
             .map_err(|refusal| self.refuse(&refusal))
     }
 
@@ -608,7 +656,7 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
             .await?;
         Ok(Response::new(v1::DeleteServiceAccountResponse {
             name: deleted.name,
-            tokens_revoked: deleted.tokens_revoked,
+            answer: Some(answer_out(deleted.answer)),
         }))
     }
 
@@ -634,10 +682,19 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         let asked = request.into_inner();
         self.authority
             .tenant(&asked.tenant)
-            .and_then(|tenant| self.authority.list_keys(&actor, tenant, &asked.name))
-            .map(|keys| {
+            .and_then(|tenant| {
+                self.authority.list_keys(
+                    &actor,
+                    tenant,
+                    &asked.name,
+                    page_size_of(asked.page_size),
+                    page_token_of(&asked.page_token),
+                )
+            })
+            .map(|listed| {
                 Response::new(v1::ListAccessKeysResponse {
-                    keys: keys.into_iter().map(key_out).collect(),
+                    keys: listed.keys.into_iter().map(key_out).collect(),
+                    next_page_token: listed.next_page_token,
                 })
             })
             .map_err(|refusal| self.refuse(&refusal))
@@ -667,6 +724,7 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         Ok(Response::new(v1::CreateAccessKeyResponse {
             key: Some(key_out(created.key.clone())),
             secret_key: created.secret_key.clone(),
+            answer: Some(answer_out(created.answer.clone())),
         }))
     }
 
@@ -693,7 +751,7 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
             .await?;
         Ok(Response::new(v1::DeleteAccessKeyResponse {
             access_key: deleted.access_key,
-            tokens_revoked: deleted.tokens_revoked,
+            answer: Some(answer_out(deleted.answer)),
         }))
     }
 }
@@ -721,6 +779,41 @@ impl Served {
         })
         .await
         .map(account_response)
+    }
+}
+
+#[tonic::async_trait]
+impl v1::plan_service_server::PlanService for Served {
+    async fn get_plan(&self, request: Request<v1::GetPlanRequest>) -> Answer<v1::PlanResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        self.authority
+            .get_plan(&actor, &request.into_inner().plan_id)
+            .map(|plan| {
+                Response::new(v1::PlanResponse {
+                    plan: Some(plan_out(plan)),
+                })
+            })
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn approve_plan(
+        &self,
+        request: Request<v1::ApprovePlanRequest>,
+    ) -> Answer<v1::PlanResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
+        let plan_id = request.into_inner().plan_id;
+        let plan = self
+            .blocking(move |authority| {
+                authority.approve_plan(&actor, &plan_id, ApprovePlan { idempotency })
+            })
+            .await?;
+        Ok(Response::new(v1::PlanResponse {
+            plan: Some(plan_out(plan)),
+        }))
     }
 }
 
@@ -784,7 +877,7 @@ impl v1::attestation_service_server::AttestationService for Served {
             expected_revision: asked.expected_revision,
             allow_widen: asked.allow_widen,
             idempotency,
-            approval: approval_of(asked.approval),
+            plan: plan_of(asked.plan),
         };
         self.blocking(move |authority| authority.set_authority(&actor, &id, set))
             .await
@@ -822,7 +915,7 @@ impl v1::attestation_service_server::AttestationService for Served {
             allow_widen: asked.allow_widen,
             expected_revision: asked.expected_revision,
             idempotency,
-            approval: approval_of(asked.approval),
+            plan: plan_of(asked.plan),
         };
         self.blocking(move |authority| authority.retire_authority(&actor, &id, retire))
             .await
@@ -870,7 +963,7 @@ impl v1::attestation_service_server::AttestationService for Served {
             dry_run: asked.dry_run,
             allow_widen: asked.allow_widen,
             idempotency,
-            approval: approval_of(asked.approval),
+            plan: plan_of(asked.plan),
         };
         let applied = self
             .blocking(move |authority| authority.apply_authorities(&actor, apply))
@@ -907,7 +1000,7 @@ impl Served {
             tenant: tenant_of(asked.tenant),
             expected_revision: asked.expected_revision,
             idempotency,
-            approval: approval_of(asked.approval),
+            plan: plan_of(asked.plan),
         };
         self.blocking(move |authority| authority.set_authority_state(&actor, &id, enable, change))
             .await
@@ -976,7 +1069,7 @@ impl v1::rights_service_server::RightsService for Served {
             barrier: asked.barrier,
             expire_after: asked.expire_after,
             max_session: asked.max_session,
-            approval: approval_of(asked.approval),
+            plan: plan_of(asked.plan),
             idempotency,
         };
         let answered = self

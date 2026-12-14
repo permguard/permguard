@@ -40,6 +40,8 @@ pub const ATTESTATIONS_PATH: &str = "/authority/v1/attestations";
 pub const RIGHTS_PATH: &str = "/authority/v1/rights";
 /// The built-in roles, `RolesService`'s REST side.
 pub const ROLES_PATH: &str = "/authority/v1/roles";
+/// The plans of the changes under `operations.dual_control`, `PlanService`'s REST side.
+pub const PLANS_PATH: &str = "/authority/v1/plans";
 /// The most bytes a token request's form takes.
 const MAX_TOKEN_FORM_BYTES: usize = 16 * 1024;
 
@@ -114,6 +116,10 @@ pub(crate) fn routes(served: Served) -> Router {
         .route(&format!("{RIGHTS_PATH}/apply"), post(apply_rights))
         .route(ROLES_PATH, get(list_roles))
         .route(&format!("{ROLES_PATH}/{{role}}"), get(get_role))
+        .route(
+            &format!("{PLANS_PATH}/{{id}}"),
+            get(get_plan).post(plan_action),
+        )
         .with_state(served)
 }
 
@@ -485,15 +491,13 @@ async fn list_tokens(
     ActorOf(actor): ActorOf,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let found = query_members(query.as_deref(), &["status"]);
-    answer(
-        &served,
-        StatusCode::OK,
+    let found = query_members(query.as_deref(), &["status", "page_size", "page_token"]);
+    let result = page_size(found[1].as_deref()).and_then(|size| {
         served
             .authority
-            .list_tokens(&actor, None, found[0].as_deref())
-            .map(|tokens| serde_json::json!({ "tokens": tokens })),
-    )
+            .list_tokens(&actor, None, found[0].as_deref(), size, found[2].as_deref())
+    });
+    answer(&served, StatusCode::OK, result)
 }
 
 async fn list_account_tokens(
@@ -502,17 +506,17 @@ async fn list_account_tokens(
     Path((tenant, name)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let found = query_members(query.as_deref(), &["status"]);
+    let found = query_members(query.as_deref(), &["status", "page_size", "page_token"]);
     let result = served.authority.tenant(&tenant).and_then(|tenant| {
-        served
-            .authority
-            .list_tokens(&actor, Some((tenant, &name)), found[0].as_deref())
+        served.authority.list_tokens(
+            &actor,
+            Some((tenant, &name)),
+            found[0].as_deref(),
+            page_size(found[1].as_deref())?,
+            found[2].as_deref(),
+        )
     });
-    answer(
-        &served,
-        StatusCode::OK,
-        result.map(|tokens| serde_json::json!({ "tokens": tokens })),
-    )
+    answer(&served, StatusCode::OK, result)
 }
 
 async fn revoke_token(
@@ -535,31 +539,38 @@ async fn revoke_token(
     answer(&served, StatusCode::OK, result)
 }
 
-async fn list_accounts(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(
-        &served,
-        StatusCode::OK,
+/// `GET /authority/v1/service-accounts[?page_size=…&page_token=…]`.
+async fn list_accounts(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["page_size", "page_token"]);
+    let result = page_size(found[0].as_deref()).and_then(|size| {
         served
             .authority
-            .list_accounts(&actor)
-            .map(|accounts| serde_json::json!({ "accounts": accounts })),
-    )
+            .list_accounts(&actor, size, found[1].as_deref())
+    });
+    answer(&served, StatusCode::OK, result)
 }
 
+/// `GET /authority/v1/tenants/{tenant}/service-accounts[?page_size=…&page_token=…]`.
 async fn list_tenant_accounts(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(tenant): Path<String>,
+    RawQuery(query): RawQuery,
 ) -> Response {
-    let result = served
-        .authority
-        .tenant(&tenant)
-        .and_then(|tenant| served.authority.list_tenant_accounts(&actor, tenant));
-    answer(
-        &served,
-        StatusCode::OK,
-        result.map(|accounts| serde_json::json!({ "accounts": accounts })),
-    )
+    let found = query_members(query.as_deref(), &["page_size", "page_token"]);
+    let result = served.authority.tenant(&tenant).and_then(|tenant| {
+        served.authority.list_tenant_accounts(
+            &actor,
+            tenant,
+            page_size(found[0].as_deref())?,
+            found[1].as_deref(),
+        )
+    });
+    answer(&served, StatusCode::OK, result)
 }
 
 async fn create_account(
@@ -680,20 +691,24 @@ async fn status_change(
     answer(&served, StatusCode::OK, result)
 }
 
+/// `GET /authority/v1/tenants/{tenant}/service-accounts/{name}/keys[?page_size=…&page_token=…]`.
 async fn list_keys(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path((tenant, name)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
 ) -> Response {
-    let result = served
-        .authority
-        .tenant(&tenant)
-        .and_then(|tenant| served.authority.list_keys(&actor, tenant, &name));
-    answer(
-        &served,
-        StatusCode::OK,
-        result.map(|keys| serde_json::json!({ "keys": keys })),
-    )
+    let found = query_members(query.as_deref(), &["page_size", "page_token"]);
+    let result = served.authority.tenant(&tenant).and_then(|tenant| {
+        served.authority.list_keys(
+            &actor,
+            tenant,
+            &name,
+            page_size(found[0].as_deref())?,
+            found[1].as_deref(),
+        )
+    });
+    answer(&served, StatusCode::OK, result)
 }
 
 async fn create_key(
@@ -1051,6 +1066,43 @@ fn invalid_argument(message: impl Into<String>) -> Refusal {
         codes::common::INVALID_ARGUMENT,
         message,
     ))
+}
+
+/// `GET /authority/v1/plans/{id}`.
+async fn get_plan(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+) -> Response {
+    answer(
+        &served,
+        StatusCode::OK,
+        served.authority.get_plan(&actor, &id),
+    )
+}
+
+/// `POST /authority/v1/plans/{id}:approve`: the path's last segment holds the action.
+async fn plan_action(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+    Idempotent(idempotency): Idempotent,
+    bytes: Bytes,
+) -> Response {
+    let Some(id) = id.strip_suffix(":approve").map(str::to_owned) else {
+        return wire::http_refusal(&invalid_argument("POST `{id}:approve`"), served.disclosure);
+    };
+    let result = match body::<permguard_authority_plane::authority::ApprovePlan>(&bytes) {
+        Ok(mut approve) => {
+            approve.idempotency = idempotency;
+            blocking(&served, move |authority| {
+                authority.approve_plan(&actor, &id, approve)
+            })
+            .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
 }
 
 #[cfg(test)]

@@ -774,6 +774,18 @@ pub const MIGRATIONS: &[Migration] = &[
             VALUES ('moves', 0), ('security', 0);
     ",
     },
+    Migration {
+        version: 26,
+        name: "the authority plane's published authorities and its dual control plans",
+        // Two more tables of the Authority Plane's state (`req1-iam-community.md` Who the server
+        // is, Trust the CA at the Authority Plane, Who): the one authorities' document every
+        // replica serves, signed under its row, and the plans `operations.dual_control` holds
+        // until a second principal approves them.
+        statements: "
+        INSERT INTO permguard_authority_revisions (store, revision)
+            VALUES ('published', 0), ('plans', 0);
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

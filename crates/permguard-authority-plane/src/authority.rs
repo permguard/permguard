@@ -17,6 +17,7 @@
 //! | tokens           | listed and revoked, a revocation one mutation of `authority.tokens`           |
 
 mod attestations;
+mod plans;
 mod publication;
 mod rights;
 mod token;
@@ -26,7 +27,13 @@ pub use attestations::{
     AuthorityChange, AuthorityGot, AuthorityList, ManagementAnswer, PrefixChange, RetireAuthority,
     SetAuthority, StateChange,
 };
-pub use publication::Publishing;
+pub use plans::{
+    ApprovalView, ApprovePlan, DIRECTORY as PLANS_DIRECTORY, DOMAIN as PLANS_DOMAIN, HeldPlan,
+    PlanView, STORE as PLANS_STORE,
+};
+pub use publication::{
+    DIRECTORY as PUBLISHED_DIRECTORY, Published, Publishing, STORE as PUBLISHED_STORE,
+};
 pub use rights::actions as rights_actions;
 pub use rights::{
     ApplyRights, Bootstrapped, DEFAULT_MAX_SESSION, DeleteGrant, EntryBody, Explained, GrantBody,
@@ -422,16 +429,6 @@ fn mutation_refusal(error: MutationError<AccountsError>) -> Refusal {
     }
 }
 
-/// An operator's approval of `operations.dual_control` (Trust the CA, Who; Moving a Data Plane,
-/// step 4), as a membership's approval carries it: the principal is the caller's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Approval {
-    pub reason: String,
-    /// RFC 3339, ahead of now.
-    pub expires_at: String,
-}
-
 /// One access key, as the API shows it: never its secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyView {
@@ -542,6 +539,7 @@ pub struct CreateKey {
 /// What a key creation answers: the secret once, by the call that made it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyCreated {
+    pub answer: ManagementAnswer,
     pub key: KeyView,
     /// Empty on a retry answered from what the first attempt committed.
     pub secret_key: String,
@@ -550,23 +548,97 @@ pub struct KeyCreated {
 impl std::fmt::Debug for KeyCreated {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KeyCreated")
+            .field("answer", &self.answer)
             .field("key", &self.key)
             .finish_non_exhaustive()
     }
 }
 
-/// What an account's deletion answers.
+/// What a change of a service account answers (Management APIs): how far it went, and the account
+/// as it left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Deleted {
-    pub name: String,
-    pub tokens_revoked: u64,
+pub struct AccountAnswer {
+    pub answer: ManagementAnswer,
+    pub account: AccountView,
 }
 
-/// What an access key's deletion answers.
+/// What an account's deletion answers: what it revoked is in `answer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleted {
+    pub answer: ManagementAnswer,
+    pub name: String,
+}
+
+/// What an access key's deletion answers: what it revoked is in `answer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyDeleted {
+    pub answer: ManagementAnswer,
     pub access_key: String,
-    pub tokens_revoked: u64,
+}
+
+/// What a token's revocation answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRevoked {
+    pub answer: ManagementAnswer,
+    pub token: TokenView,
+}
+
+/// `GET /authority/v1/service-accounts` and `…/tenants/{tenant}/service-accounts`: one page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountList {
+    pub accounts: Vec<AccountView>,
+    pub next_page_token: String,
+}
+
+/// `GET …/service-accounts/{name}/keys`: one page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyList {
+    pub keys: Vec<KeyView>,
+    pub next_page_token: String,
+}
+
+/// `GET /authority/v1/tokens` and `…/service-accounts/{name}/tokens`: one page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenList {
+    pub tokens: Vec<TokenView>,
+    pub next_page_token: String,
+}
+
+/// The most items a page of a list holds, and the page when none is asked (Management APIs, List).
+pub(crate) const MAX_PAGE: usize = 1_000;
+pub(crate) const DEFAULT_PAGE: usize = 100;
+
+/// One page of `items`, in the order of `key`: those after `page_token`, at most `page_size`, and
+/// the token of the next page, empty on the last.
+fn page<T>(
+    mut items: Vec<T>,
+    key: impl Fn(&T) -> String,
+    page_size: Option<usize>,
+    page_token: Option<&str>,
+) -> Result<(Vec<T>, String), Refusal> {
+    let size = page_size.unwrap_or(DEFAULT_PAGE);
+    if size == 0 || size > MAX_PAGE {
+        return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
+    }
+    items.sort_by_key(|item| key(item));
+    if let Some(after) = page_token.filter(|token| !token.is_empty()) {
+        items.retain(|item| key(item).as_str() > after);
+    }
+    let next = if items.len() > size {
+        items.truncate(size);
+        items.last().map(&key).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok((items, next))
+}
+
+/// The tokens a change revoked: how many, and the end of the longest of them that allowed
+/// `decision.evaluate`, which bounds a decision in `production` (Revocation).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Revoked {
+    pub count: u64,
+    pub longest: u64,
 }
 
 /// `POST /authority/v1/tokens/{jti}/revoke`.
@@ -679,6 +751,8 @@ pub struct Parts {
     pub authorities: Arc<dyn Table<Trusted>>,
     /// The space's `security_seq`, until the Host keeps its row (WP-15, WP-17).
     pub security: Arc<dyn Table<security::Taken>>,
+    /// The plans of the changes `operations.dual_control` holds until a second principal approves.
+    pub plans: Arc<dyn Table<plans::HeldPlan>>,
     pub issuing: Issuing,
     pub tokens: Option<Signer<AccessTokenV1>>,
     pub lists: Option<Signer<StatusListTokenV1>>,
@@ -721,6 +795,7 @@ pub struct Authority {
     rights: Rights,
     moves: Arc<dyn Table<Move>>,
     authorities: Arc<dyn Table<Trusted>>,
+    plans: Arc<dyn Table<plans::HeldPlan>>,
     counter: Counter,
     /// What its own listener verifies a client certificate against: the authorities, followed.
     listener: Arc<crate::listener::ListenerTrust>,
@@ -728,8 +803,8 @@ pub struct Authority {
     tokens: Option<Signer<AccessTokenV1>>,
     lists: Option<Signer<StatusListTokenV1>>,
     publishing: Option<Publishing>,
-    /// The authorities' document last signed.
-    published: Mutex<Option<publication::Signed>>,
+    /// One publication of the authorities at a time in this process.
+    publishing_order: Mutex<()>,
     issuer: String,
     profile: AssuranceProfile,
     timing: ListTiming,
@@ -802,12 +877,13 @@ impl Authority {
             accounts: parts.accounts,
             registry: parts.registry,
             authorities: parts.authorities,
+            plans: parts.plans,
             listener,
             issuing: parts.issuing,
             tokens: parts.tokens,
             lists: parts.lists,
             publishing: parts.publishing,
-            published: Mutex::default(),
+            publishing_order: Mutex::default(),
             issuer: permguard_host::authz::authority::normalized(&parts.issuer),
             timing: ListTiming::of(parts.profile),
             profile: parts.profile,
@@ -902,6 +978,11 @@ impl Authority {
         &self.moves
     }
 
+    /// The plans of the changes under `operations.dual_control`.
+    pub fn plans(&self) -> &Arc<dyn Table<HeldPlan>> {
+        &self.plans
+    }
+
     /// Projects a security record of the change `applying` makes into the trail of `tenant`, the
     /// owner's, `administration` for the platform's, before the change writes anything: a record
     /// the trail does not take refuses the change, nothing written.
@@ -934,39 +1015,68 @@ impl Authority {
         })
     }
 
-    /// The operator's approval of `operations.dual_control`, as a membership's approval takes it:
-    /// a reason and an expiry ahead. Required while dual control is in force (`regulated`).
-    fn dual_control(
-        &self,
-        approval: Option<&Approval>,
-        now: u64,
-    ) -> Result<Option<(String, u64)>, Refusal> {
-        let read = approval
-            .map(|approval| {
-                let reason = approval.reason.trim();
-                if reason.is_empty() || reason.len() > 256 || reason.chars().any(char::is_control) {
-                    return Err(invalid("an approval's reason is 1 to 256 printable bytes"));
-                }
-                let expires_at = parse_time(&approval.expires_at, "the approval's `expires_at`")?;
-                if expires_at <= now {
-                    return Err(invalid("the approval has already expired"));
-                }
-                Ok((reason.to_owned(), expires_at))
-            })
-            .transpose()?;
-        if self.dual_control && read.is_none() {
-            return Err(refused(
-                ErrorClass::Validation,
-                codes::host::ASSURANCE_REFUSED,
-                "this change takes `operations.dual_control`, in force: give the operator's \
-                 approval, its reason and its expiry",
-            ));
-        }
-        Ok(read)
-    }
-
     fn now(&self) -> u64 {
         self.time.now_secs()
+    }
+
+    /// Sets every live token `matches` picks to `value`, inside `applying` when given: what a
+    /// change revokes, with the end of the longest of them that allowed `decision.evaluate`.
+    pub(crate) fn revoke(
+        &self,
+        applying: Option<&Applying<'_>>,
+        matches: &dyn Fn(&IssuedToken) -> bool,
+        value: u8,
+        by: &str,
+        now: u64,
+    ) -> Result<Revoked, Failure<AccountsError>> {
+        let longest = std::cell::Cell::new(0_u64);
+        let picked = |token: &IssuedToken| {
+            let picked = matches(token);
+            if picked
+                && token
+                    .details
+                    .iter()
+                    .any(|detail| detail.actions.contains(operations::DECISION_EVALUATE))
+            {
+                longest.set(longest.get().max(token.expires_at));
+            }
+            picked
+        };
+        let count = self
+            .registry
+            .set_status(applying, &picked, value, by, now)
+            .map_err(token_failure)?;
+        Ok(Revoked {
+            count: count as u64,
+            longest: longest.get(),
+        })
+    }
+
+    /// What every change of a management API answers (Management APIs): `bounded`, since no Plane
+    /// acknowledges rights, authorities or service accounts, by the commit plus
+    /// `revocation.max_staleness`, and in `production` by the end of the longest token it revoked
+    /// that allowed `decision.evaluate`; Community claims no more.
+    pub(crate) fn answer(
+        &self,
+        operation_id: String,
+        revision: u64,
+        revoked: Revoked,
+        now: u64,
+        dry_run: bool,
+    ) -> ManagementAnswer {
+        let mut bounded = now.saturating_add(self.max_staleness);
+        if self.profile.at_least(AssuranceProfile::Production) {
+            bounded = bounded.max(revoked.longest);
+        }
+        ManagementAnswer {
+            operation_id,
+            state: if dry_run { "dry_run" } else { "committed" }.to_owned(),
+            revision,
+            tokens_revoked: revoked.count,
+            propagation: "bounded".to_owned(),
+            bounded_at: (!dry_run).then(|| rfc3339(bounded)),
+            witnessed: false,
+        }
     }
 
     // ---- keys, lists, metadata -------------------------------------------------------------
@@ -1374,8 +1484,14 @@ impl Authority {
             .unwrap_or_default()
     }
 
-    /// `GET /authority/v1/service-accounts`: every tenant's accounts the caller reads, by tenant.
-    pub fn list_accounts(&self, actor: &Actor) -> Result<Vec<AccountView>, Refusal> {
+    /// `GET /authority/v1/service-accounts`: one page of every tenant's accounts the caller reads,
+    /// by tenant.
+    pub fn list_accounts(
+        &self,
+        actor: &Actor,
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<AccountList, Refusal> {
         let reachable: Vec<Account> = self
             .accounts
             .list()
@@ -1395,7 +1511,11 @@ impl Authority {
             // A caller that reads no tenant's accounts is refused as it would be on the Plane.
             self.admit_on(actor, operations::ACCOUNTS_READ, &resource())?;
         }
-        Ok(reachable.iter().map(|account| self.view(account)).collect())
+        let (accounts, next_page_token) = page(reachable, Account::held_as, page_size, page_token)?;
+        Ok(AccountList {
+            accounts: accounts.iter().map(|account| self.view(account)).collect(),
+            next_page_token,
+        })
     }
 
     /// `GET /authority/v1/tenants/{tenant}/service-accounts`.
@@ -1403,16 +1523,22 @@ impl Authority {
         &self,
         actor: &Actor,
         tenant: Tenant,
-    ) -> Result<Vec<AccountView>, Refusal> {
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<AccountList, Refusal> {
         self.admit_on(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))?;
-        Ok(self
+        let held: Vec<Account> = self
             .accounts
             .list()
             .map_err(refusal_of)?
-            .iter()
+            .into_iter()
             .filter(|account| account.tenant == tenant)
-            .map(|account| self.view(account))
-            .collect())
+            .collect();
+        let (accounts, next_page_token) = page(held, Account::held_as, page_size, page_token)?;
+        Ok(AccountList {
+            accounts: accounts.iter().map(|account| self.view(account)).collect(),
+            next_page_token,
+        })
     }
 
     /// `GET /authority/v1/tenants/{tenant}/service-accounts/{name}`.
@@ -1432,15 +1558,21 @@ impl Authority {
         actor: &Actor,
         tenant: Tenant,
         name: &str,
-    ) -> Result<Vec<KeyView>, Refusal> {
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<KeyList, Refusal> {
         self.admit_on(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))?;
         let now = self.now();
-        Ok(self
-            .held(tenant, name)?
-            .keys
-            .iter()
-            .map(|key| self.key_view(key, now))
-            .collect())
+        let (keys, next_page_token) = page(
+            self.held(tenant, name)?.keys,
+            |key| key.access_key.clone(),
+            page_size,
+            page_token,
+        )?;
+        Ok(KeyList {
+            keys: keys.iter().map(|key| self.key_view(key, now)).collect(),
+            next_page_token,
+        })
     }
 
     /// `GET /authority/v1/tokens?status`, under `tokens.read` on `plane/authority`, or
@@ -1451,7 +1583,9 @@ impl Authority {
         actor: &Actor,
         account: Option<(Tenant, &str)>,
         wanted: Option<&str>,
-    ) -> Result<Vec<TokenView>, Refusal> {
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<TokenList, Refusal> {
         let subject = match account {
             Some((tenant, name)) => {
                 self.admit_on(actor, operations::TOKENS_READ, &tenant_resource(tenant))?;
@@ -1469,19 +1603,23 @@ impl Authority {
                     .ok_or_else(|| invalid("`status` is `valid`, `invalid` or `suspended`"))
             })
             .transpose()?;
-        Ok(self
+        let live: Vec<IssuedToken> = self
             .registry
             .live_tokens(self.now())
             .map_err(unavailable)?
-            .iter()
+            .into_iter()
             .filter(|token| {
                 subject
                     .as_ref()
                     .is_none_or(|subject| &token.subject == subject)
             })
             .filter(|token| wanted.is_none_or(|wanted| token.status == wanted))
-            .map(|token| self.token_view(token))
-            .collect())
+            .collect();
+        let (tokens, next_page_token) = page(live, IssuedToken::jti_text, page_size, page_token)?;
+        Ok(TokenList {
+            tokens: tokens.iter().map(|token| self.token_view(token)).collect(),
+            next_page_token,
+        })
     }
 
     // ---- changes -----------------------------------------------------------------------------
@@ -1502,7 +1640,7 @@ impl Authority {
         target: &str,
         check: impl FnMut() -> Result<(), AccountsError>,
         mut apply: impl FnMut(&Applying<'_>) -> Result<Applied<T>, Failure<AccountsError>>,
-        rebuild: impl FnOnce() -> Result<T, Refusal>,
+        rebuild: impl FnOnce(String) -> Result<T, Refusal>,
     ) -> Result<(T, bool), Refusal>
     where
         T: Serialize + serde::de::DeserializeOwned,
@@ -1543,7 +1681,7 @@ impl Authority {
         let answered = match outcome {
             Outcome::Applied(value) => (value, true),
             Outcome::Replayed(value) => (value, false),
-            Outcome::Reconciled { .. } => (rebuild()?, false),
+            Outcome::Reconciled { operation_id, .. } => (rebuild(operation_id.to_string())?, false),
         };
         // Whatever changed, this Host's Planes verify with it now.
         self.feed_trust();
@@ -1557,7 +1695,7 @@ impl Authority {
         actor: &Actor,
         tenant: Tenant,
         create: CreateAccount,
-    ) -> Result<AccountView, Refusal> {
+    ) -> Result<AccountAnswer, Refusal> {
         let principal =
             self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
         self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
@@ -1565,7 +1703,10 @@ impl Authority {
         let now = self.now();
         let account = Account::new(tenant, &name, &create.description, now);
         let key = account.held_as();
-        let rebuilt = || self.held(tenant, &name).map(|account| self.view(&account));
+        let rebuilt = |operation_id: String| {
+            self.held(tenant, &name)
+                .map(|account| self.account_answer(operation_id, &account, Revoked::default(), now))
+        };
         self.transact(
             &principal,
             accounts::DOMAIN,
@@ -1591,12 +1732,31 @@ impl Authority {
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
-                    value: self.view(&written),
+                    value: self.account_answer(
+                        applying.operation_id().to_string(),
+                        &written,
+                        Revoked::default(),
+                        now,
+                    ),
                 })
             },
             rebuilt,
         )
-        .map(|(view, _)| view)
+        .map(|(answer, _)| answer)
+    }
+
+    /// The answer of a change of `account`, as the change left it.
+    fn account_answer(
+        &self,
+        operation_id: String,
+        account: &Account,
+        revoked: Revoked,
+        now: u64,
+    ) -> AccountAnswer {
+        AccountAnswer {
+            answer: self.answer(operation_id, account.revision, revoked, now, false),
+            account: self.view(account),
+        }
     }
 
     fn expect_revision(account: &Account, expected: Option<u64>) -> Result<(), AccountsError> {
@@ -1618,7 +1778,7 @@ impl Authority {
         tenant: Tenant,
         name: &str,
         update: UpdateAccount,
-    ) -> Result<AccountView, Refusal> {
+    ) -> Result<AccountAnswer, Refusal> {
         let principal =
             self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
         self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
@@ -1650,12 +1810,21 @@ impl Authority {
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
-                    value: self.view(&written),
+                    value: self.account_answer(
+                        applying.operation_id().to_string(),
+                        &written,
+                        Revoked::default(),
+                        now,
+                    ),
                 })
             },
-            || self.held(tenant, name).map(|account| self.view(&account)),
+            |operation_id| {
+                self.held(tenant, name).map(|account| {
+                    self.account_answer(operation_id, &account, Revoked::default(), now)
+                })
+            },
         )
-        .map(|(view, _)| view)
+        .map(|(answer, _)| answer)
     }
 
     /// `POST /authority/v1/tenants/{tenant}/service-accounts/{name}/suspend` and `/resume`: the
@@ -1668,7 +1837,7 @@ impl Authority {
         name: &str,
         suspended: bool,
         change: Change,
-    ) -> Result<AccountView, Refusal> {
+    ) -> Result<AccountAnswer, Refusal> {
         let principal =
             self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
         self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
@@ -1725,24 +1894,31 @@ impl Authority {
                     .accounts
                     .update(Some(applying), &key, &changed, &principal, now)
                     .map_err(failure)?;
-                self.registry
-                    .set_status(
-                        None,
-                        &|token: &IssuedToken| token.subject == subject && token.status == from,
-                        to,
-                        &principal,
-                        now,
-                    )
-                    .map_err(token_failure)?;
+                let revoked = self.revoke(
+                    None,
+                    &|token: &IssuedToken| token.subject == subject && token.status == from,
+                    to,
+                    &principal,
+                    now,
+                )?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
-                    value: self.view(&written),
+                    value: self.account_answer(
+                        applying.operation_id().to_string(),
+                        &written,
+                        revoked,
+                        now,
+                    ),
                 })
             },
-            || self.held(tenant, name).map(|account| self.view(&account)),
+            |operation_id| {
+                self.held(tenant, name).map(|account| {
+                    self.account_answer(operation_id, &account, Revoked::default(), now)
+                })
+            },
         )
-        .map(|(view, _)| view)
+        .map(|(answer, _)| answer)
     }
 
     /// `DELETE /authority/v1/tenants/{tenant}/service-accounts/{name}`: its keys with it, every
@@ -1795,29 +1971,39 @@ impl Authority {
                         now,
                     )
                     .map_err(failure)?;
-                let revoked = self
-                    .registry
-                    .set_status(
-                        None,
-                        &|token: &IssuedToken| token.subject == subject,
-                        status::INVALID,
-                        &principal,
-                        now,
-                    )
-                    .map_err(token_failure)?;
+                let revoked = self.revoke(
+                    None,
+                    &|token: &IssuedToken| token.subject == subject,
+                    status::INVALID,
+                    &principal,
+                    now,
+                )?;
+                let revision = self.accounts.revision().map_err(failure)?;
                 Ok(Applied {
-                    revision: self.accounts.revision().map_err(failure)?,
+                    revision,
                     target: Some(key.clone()),
                     value: Deleted {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            revision,
+                            revoked,
+                            now,
+                            false,
+                        ),
                         name: name.to_owned(),
-                        tokens_revoked: revoked as u64,
                     },
                 })
             },
-            || {
+            |operation_id| {
                 Ok(Deleted {
+                    answer: self.answer(
+                        operation_id,
+                        self.accounts.revision().map_err(refusal_of)?,
+                        Revoked::default(),
+                        now,
+                        false,
+                    ),
                     name: name.to_owned(),
-                    tokens_revoked: 0,
                 })
             },
         )
@@ -1889,17 +2075,28 @@ impl Authority {
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
-                    value: self.key_view(&key, now),
+                    value: (
+                        self.answer(
+                            applying.operation_id().to_string(),
+                            written.revision,
+                            Revoked::default(),
+                            now,
+                            false,
+                        ),
+                        self.key_view(&key, now),
+                    ),
                 })
             },
-            || {
+            |_| {
                 Err(conflict(
                     "the key was made before a restart and its secret is gone: delete it and \
                      make another",
                 ))
             },
         )?;
+        let (answer, view) = view;
         Ok(KeyCreated {
+            answer,
             key: view,
             secret_key: if applied {
                 secret.to_string()
@@ -1965,29 +2162,38 @@ impl Authority {
                     .accounts
                     .update(Some(applying), &account_key, &without_key, &principal, now)
                     .map_err(failure)?;
-                let revoked = self
-                    .registry
-                    .set_status(
-                        None,
-                        &|token: &IssuedToken| token.access_key == access_key,
-                        status::INVALID,
-                        &principal,
-                        now,
-                    )
-                    .map_err(token_failure)?;
+                let revoked = self.revoke(
+                    None,
+                    &|token: &IssuedToken| token.access_key == access_key,
+                    status::INVALID,
+                    &principal,
+                    now,
+                )?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
                     value: KeyDeleted {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            written.revision,
+                            revoked,
+                            now,
+                            false,
+                        ),
                         access_key: access_key.to_owned(),
-                        tokens_revoked: revoked as u64,
                     },
                 })
             },
-            || {
+            |operation_id| {
                 Ok(KeyDeleted {
+                    answer: self.answer(
+                        operation_id,
+                        self.held(tenant, name)?.revision,
+                        Revoked::default(),
+                        now,
+                        false,
+                    ),
                     access_key: access_key.to_owned(),
-                    tokens_revoked: 0,
                 })
             },
         )
@@ -2002,7 +2208,7 @@ impl Authority {
         actor: &Actor,
         jti: &str,
         revoke: RevokeToken,
-    ) -> Result<TokenView, Refusal> {
+    ) -> Result<TokenRevoked, Refusal> {
         let id = tokens::parse_id(jti).ok_or_else(|| not_found(format!("no token `{jti}`")))?;
         // A bearer may always end its own token: that widens nothing. Any other is
         // `tokens.revoke`'s, on the tenant the token's subject names.
@@ -2019,12 +2225,22 @@ impl Authority {
             }
         };
         let now = self.now();
-        let rebuild = || {
-            self.registry
+        let rebuild = |operation_id: String| {
+            let token = self
+                .registry
                 .token(&id)
                 .map_err(unavailable)?
-                .map(|token| self.token_view(&token))
-                .ok_or_else(|| not_found(format!("no token `{jti}`")))
+                .ok_or_else(|| not_found(format!("no token `{jti}`")))?;
+            Ok(TokenRevoked {
+                answer: self.answer(
+                    operation_id,
+                    self.registry.revision().map_err(unavailable)?,
+                    Revoked::default(),
+                    now,
+                    false,
+                ),
+                token: self.token_view(&token),
+            })
         };
         self.transact(
             &principal,
@@ -2048,24 +2264,32 @@ impl Authority {
                 Ok(())
             },
             |applying| {
-                self.registry
-                    .set_status(
-                        Some(applying),
-                        &|token: &IssuedToken| token.jti == id,
-                        status::INVALID,
-                        &principal,
-                        now,
-                    )
-                    .map_err(token_failure)?;
+                let revoked = self.revoke(
+                    Some(applying),
+                    &|token: &IssuedToken| token.jti == id,
+                    status::INVALID,
+                    &principal,
+                    now,
+                )?;
                 let token = self
                     .registry
                     .token(&id)
                     .map_err(token_failure)?
                     .ok_or_else(|| failure(AccountsError::NotFound(format!("no token `{jti}`"))))?;
+                let revision = self.registry.revision().map_err(token_failure)?;
                 Ok(Applied {
-                    revision: self.registry.revision().map_err(token_failure)?,
+                    revision,
                     target: Some(jti.to_owned()),
-                    value: self.token_view(&token),
+                    value: TokenRevoked {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            revision,
+                            revoked,
+                            now,
+                            false,
+                        ),
+                        token: self.token_view(&token),
+                    },
                 })
             },
             rebuild,

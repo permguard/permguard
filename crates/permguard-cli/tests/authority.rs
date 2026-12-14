@@ -605,12 +605,14 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             "--tenant",
             "administration",
         ]);
-        assert_eq!(created["name"], account.as_str(), "{created}");
+        assert_eq!(created["account"]["name"], account.as_str(), "{created}");
         assert_eq!(
-            created["identifier"],
+            created["account"]["identifier"],
             account_identifier(&account).as_str(),
             "{created}"
         );
+        assert_eq!(created["answer"]["state"], "committed", "{created}");
+        assert_eq!(created["answer"]["propagation"], "bounded", "{created}");
         admins.push(as_admin(&[
             "authority",
             "service-accounts",
@@ -631,7 +633,8 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             "--secret-out",
             secret.to_str().expect("a UTF-8 path"),
         ]);
-        let access_key = key_created["access_key"]
+        assert_eq!(key_created["answer"]["state"], "committed", "{key_created}");
+        let access_key = key_created["key"]["access_key"]
             .as_str()
             .expect("the new access key")
             .to_owned();
@@ -789,6 +792,13 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             kept["authorization_details"][0]["selector"], "plane/authority",
             "{kept}"
         );
+        // From its own entry, read without `rights.read`: the roles that give those elements.
+        assert_eq!(
+            kept["entry"],
+            account_identifier(&account).as_str(),
+            "{kept}"
+        );
+        assert_eq!(kept["scopes"][0], "auditor@plane/authority", "{kept}");
         assert!(
             kept["expires_in"].as_u64().is_some_and(|left| left > 60),
             "{kept}"
@@ -812,8 +822,9 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         let revoked = alone(&secret, &["authority", "token", "revoke"]);
         assert!(revoked.status.success(), "{scheme}: {revoked:?}");
         let revoked: Value = serde_json::from_slice(&revoked.stdout).expect("JSON");
-        assert_eq!(revoked["jti"], kept_jti.as_str(), "{revoked}");
-        assert_eq!(revoked["status"], "invalid", "{revoked}");
+        assert_eq!(revoked["token"]["jti"], kept_jti.as_str(), "{revoked}");
+        assert_eq!(revoked["token"]["status"], "invalid", "{revoked}");
+        assert_eq!(revoked["answer"]["tokens_revoked"], 1, "{revoked}");
         assert!(!kept_in.exists(), "{scheme}: a revoked token is not kept");
 
         // The next command obtains another; forgetting drops it, once.
@@ -966,4 +977,367 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
     }
     assert_eq!(admins[0], admins[1]);
     assert_eq!(admins[0]["name"], "admin");
+}
+
+/// The administrator's access key and the file of its secret, as the first start wrote them.
+fn admin_of(dir: &Path) -> (String, PathBuf) {
+    let admin_key = dir.join("volume/planes/authority/admin.key");
+    let access_key = std::fs::read_to_string(&admin_key)
+        .expect("the administrator's key file is written at the first start")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("access_key:")
+                .map(str::trim)
+                .map(str::to_owned)
+        })
+        .expect("its access key");
+    (access_key, admin_key)
+}
+
+/// `authority rights` over REST and gRPC (Manage the rights): a removal that widens is refused
+/// `rights_widening` naming what would apply, passes with `--allow-widen`; a moved Data Plane gets
+/// its new Control Plane only through `--barrier`; and the table exported is applied back, with
+/// `--dry-run` applying nothing, `--prune` removing what the file lacks, and an export moved on
+/// refused.
+#[test]
+fn the_rights_commands_widen_cross_a_barrier_export_and_apply_over_both_transports() {
+    let dir = scratch("rights");
+    let (ca, certificate, key) = pki(&dir);
+    let (address, _) = serve(&dir, &certificate, &key, false);
+    let (admin_access_key, admin_key) = admin_of(&dir);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let zone = "0198f2aa-0000-7000-8000-000000000010";
+    let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
+    let billing = format!("{AUTHORITY_PLANE_ROOT}/control-plane/billing");
+    let payments = format!("{AUTHORITY_PLANE_ROOT}/control-plane/payments");
+    let applications = format!("{AUTHORITY_PLANE_ROOT}/application/tenants/application/");
+    let native = "evaluator@plane/data/tenant/application/profile/native/*";
+    let member =
+        format!("data-plane-member@plane/control/tenant/application/profile/native/zone/{zone}/*");
+    for scheme in ["https", "grpcs"] {
+        let endpoint = format!("{scheme}://localhost:{}", address.port());
+        let run = |args: &[&str]| {
+            let mut full = vec![
+                "-o",
+                "json",
+                "--authority-endpoint",
+                &endpoint,
+                "--tls-ca-file",
+                &ca,
+                "--access-key",
+                &admin_access_key,
+                "--secret-key-file",
+                admin_key.to_str().expect("a UTF-8 path"),
+            ];
+            full.extend_from_slice(args);
+            cli(&dir, &full)
+        };
+        let ok = |args: &[&str]| {
+            let output = run(args);
+            assert!(output.status.success(), "{scheme} {args:?}: {output:?}");
+            serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
+        };
+        let refused = |args: &[&str]| {
+            let output = run(args);
+            assert!(!output.status.success(), "{scheme} {args:?}: {output:?}");
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        };
+
+        // Widening: every application of the tenant reads billing's ledgers, invoices did not.
+        let invoices = format!("{applications}invoices-{scheme}");
+        ok(&[
+            "authority",
+            "rights",
+            "set",
+            &applications,
+            "--resource",
+            &dataplanes,
+            "--scope",
+            native,
+        ]);
+        ok(&[
+            "authority",
+            "rights",
+            "set",
+            &applications,
+            "--resource",
+            &billing,
+            "--scope",
+            "ledger-reader@plane/control/tenant/application/profile/native/*",
+        ]);
+        ok(&[
+            "authority",
+            "rights",
+            "set",
+            &invoices,
+            "--resource",
+            &dataplanes,
+            "--scope",
+            native,
+        ]);
+        let widening = refused(&["authority", "rights", "delete", &invoices]);
+        assert!(widening.contains("rights_widening"), "{scheme}: {widening}");
+        assert!(widening.contains(&billing), "{scheme}: {widening}");
+        let widened = ok(&["authority", "rights", "delete", &invoices, "--allow-widen"]);
+        let toward_billing = widened["changes"]
+            .as_array()
+            .expect("changes")
+            .iter()
+            .find(|change| change["resource"] == billing.as_str())
+            .unwrap_or_else(|| panic!("{scheme}: billing, before and after: {widened}"))
+            .clone();
+        assert_eq!(
+            toward_billing["replaced_by"],
+            applications.as_str(),
+            "{widened}"
+        );
+
+        // A Data Plane moved: its new Control Plane only through a barrier that holds.
+        let dp = format!("{AUTHORITY_PLANE_ROOT}/data-plane/billing-dp-{scheme}");
+        ok(&[
+            "authority",
+            "rights",
+            "set",
+            &dp,
+            "--resource",
+            &billing,
+            "--scope",
+            &member,
+        ]);
+        ok(&["authority", "rights", "delete", &dp, "--resource", &billing]);
+        let unmet = refused(&[
+            "authority",
+            "rights",
+            "set",
+            &dp,
+            "--resource",
+            &payments,
+            "--scope",
+            &member,
+        ]);
+        assert!(unmet.contains("barrier_unmet"), "{scheme}: {unmet}");
+        let early = refused(&[
+            "authority",
+            "rights",
+            "set",
+            &dp,
+            "--resource",
+            &payments,
+            "--scope",
+            &member,
+            "--barrier",
+            "expired",
+            "--expire-after",
+            "600",
+        ]);
+        assert!(early.contains("barrier_unmet"), "{scheme}: {early}");
+        let moved = ok(&[
+            "authority",
+            "rights",
+            "set",
+            &dp,
+            "--resource",
+            &payments,
+            "--scope",
+            &member,
+            "--barrier",
+            "stopped",
+        ]);
+        assert_eq!(moved["answer"]["state"], "committed", "{moved}");
+
+        // Exported, applied back: a dry run applies nothing, `--prune` removes what the file lacks.
+        let file = dir.join(format!("rights-{scheme}.yaml"));
+        let exported = ok(&[
+            "authority",
+            "rights",
+            "export",
+            "--out",
+            file.to_str().expect("a UTF-8 path"),
+        ]);
+        assert!(
+            exported["entries"]
+                .as_u64()
+                .is_some_and(|entries| entries > 0),
+            "{exported}"
+        );
+        let text = std::fs::read_to_string(&file).expect("the export is written");
+        assert!(text.contains("version: 1"), "{text}");
+        let dry = ok(&[
+            "authority",
+            "rights",
+            "apply",
+            "--file",
+            file.to_str().expect("a UTF-8 path"),
+            "--prune",
+            "--dry-run",
+        ]);
+        assert_eq!(dry["answer"]["state"], "dry_run", "{dry}");
+        assert!(
+            dry["changes"].as_array().is_some_and(Vec::is_empty),
+            "{dry}"
+        );
+        let mut document: serde_json::Value =
+            serde_norway::from_str(&text).expect("the export reads back");
+        document["rights"]
+            .as_array_mut()
+            .expect("entries")
+            .retain(|entry| entry["identifier"] != dp.as_str());
+        let pruned_file = dir.join(format!("rights-{scheme}-pruned.yaml"));
+        std::fs::write(
+            &pruned_file,
+            serde_norway::to_string(&document).expect("YAML"),
+        )
+        .expect("written");
+        let pruned = ok(&[
+            "authority",
+            "rights",
+            "apply",
+            "--file",
+            pruned_file.to_str().expect("a UTF-8 path"),
+            "--prune",
+        ]);
+        assert!(
+            pruned["changes"].as_array().is_some_and(|changes| {
+                changes.iter().all(|change| {
+                    change["identifier"] == dp.as_str() && change["action"] == "removed"
+                })
+            }),
+            "{scheme}: {pruned}"
+        );
+        let gone = refused(&["authority", "rights", "get", &dp]);
+        assert!(gone.contains("not_found"), "{scheme}: {gone}");
+        let moved_on = refused(&[
+            "authority",
+            "rights",
+            "apply",
+            "--file",
+            file.to_str().expect("a UTF-8 path"),
+        ]);
+        assert!(
+            moved_on.contains("revision_conflict"),
+            "{scheme}: {moved_on}"
+        );
+    }
+}
+
+/// `authority rights bootstrap --volume`, offline (Manage the rights, `bootstrap`): the first
+/// administrator and the authority that attests him, inside the Authority Plane's own namespace
+/// read from its attestation, never another trust domain's identifier nor a service account, and
+/// never a retired authority.
+#[test]
+fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace() {
+    use permguard_authority_plane::authorities::{State, Trusted};
+    use permguard_authority_plane::state::Table as _;
+
+    let dir = scratch("bootstrap");
+    let root = dir.join("volume");
+    let open_state = || {
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let plane = permguard_host::storage::Dir::create_root(
+            &root
+                .join(permguard_host::composition::PLANES)
+                .join(permguard_authority_plane::PLANE),
+        )
+        .expect("the Authority Plane's directory");
+        let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+        (volume, plane, options)
+    };
+    drop(open_state());
+    // The attestation provisioning left on the volume names the Authority Plane.
+    let (attested, _) = attestation(&dir);
+    let development = root.join(permguard_host::attestation::AUTHORITY_PLANE.development.0);
+    std::fs::create_dir_all(development.parent().expect("a directory")).expect("created");
+    std::fs::copy(&attested, &development).expect("copied");
+    let (ca, _, _) = pki(&dir);
+    let authority = dir.join("localhost-ca.yml");
+    std::fs::write(
+        &authority,
+        format!(
+            "id: localhost-ca\nformat: x509\nanchor: {{ file: {} }}\nprefixes:\n  - {AUTHORITY_PLANE}/tenants/administration/identity/\n",
+            ca.display()
+        ),
+    )
+    .expect("written");
+    let bootstrap = |identifier: &str| {
+        cli(
+            &dir,
+            &[
+                "-o",
+                "json",
+                "authority",
+                "rights",
+                "bootstrap",
+                "--identifier",
+                identifier,
+                "--authority",
+                authority.to_str().expect("a UTF-8 path"),
+                "--volume",
+                root.to_str().expect("a UTF-8 path"),
+            ],
+        )
+    };
+    let mario = format!("{AUTHORITY_PLANE}/tenants/administration/identity/mario");
+    let elsewhere = bootstrap(
+        "permguard://pluto.com/global/local/authority-plane/tenants/administration/identity/mario",
+    );
+    assert!(!elsewhere.status.success(), "{elsewhere:?}");
+    assert!(
+        String::from_utf8_lossy(&elsewhere.stderr).contains("not a principal of"),
+        "{elsewhere:?}"
+    );
+    let account = bootstrap(&format!(
+        "{AUTHORITY_PLANE}/tenants/administration/service-account/ops"
+    ));
+    assert!(!account.status.success(), "{account:?}");
+    let given = bootstrap(&mario);
+    assert!(given.status.success(), "{given:?}");
+    let given: Value = serde_json::from_slice(&given.stdout).expect("JSON");
+    assert_eq!(given["identifier"], mario.as_str(), "{given}");
+    assert_eq!(given["resource"], AUTHORITY_PLANE, "{given}");
+    assert_eq!(
+        given["scopes"][0], "authority-admin@plane/authority",
+        "{given}"
+    );
+    assert_eq!(given["authority"], "platform/localhost-ca", "{given}");
+
+    // What it wrote is the Authority Plane's state; a retired authority is never set again.
+    let (volume, plane, options) = open_state();
+    let (rights, _) = permguard_authority_plane::state::files::FileTable::<
+        permguard_authority_plane::rights::Entry,
+    >::open(
+        &plane,
+        permguard_authority_plane::rights::DIRECTORY,
+        options,
+    )
+    .expect("the rights open");
+    assert!(rights.get(&mario).expect("read").is_some(), "mario's entry");
+    let (authorities, _) = permguard_authority_plane::state::files::FileTable::<Trusted>::open(
+        &plane,
+        permguard_authority_plane::authorities::DIRECTORY,
+        options,
+    )
+    .expect("the authorities open");
+    let held = authorities
+        .get("platform/localhost-ca")
+        .expect("read")
+        .expect("the authority set");
+    assert_eq!(held.state, State::Active);
+    authorities
+        .change(
+            None,
+            vec![permguard_authority_plane::state::Written::put(Trusted {
+                state: State::Retired,
+                ..held
+            })],
+            "test",
+            permguard_core::time::unix_now(),
+        )
+        .expect("retired");
+    drop((rights, authorities, volume));
+    let retired = bootstrap(&mario);
+    assert!(!retired.status.success(), "{retired:?}");
+    assert!(
+        String::from_utf8_lossy(&retired.stderr).contains("retired"),
+        "{retired:?}"
+    );
 }

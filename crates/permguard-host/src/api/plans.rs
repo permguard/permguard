@@ -177,8 +177,89 @@ impl Standing<'_> {
     }
 }
 
+/// Whether `principal` may approve `plan` at `now`, as every approval of `operations.dual_control`
+/// is judged (WP-3.9): a plan neither run nor expired, never by its planner, once by each
+/// principal while its approval stands, and none past the approvals it requires. What the Host's
+/// plans and the Authority Plane's changes under dual control both decide an approval by.
+pub fn judge_approval(
+    plan: &Plan,
+    consumed: bool,
+    principal: &str,
+    now: u64,
+    standing: &Standing<'_>,
+) -> Result<(), Refusal> {
+    if consumed {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_EXPIRED,
+            "this plan was already run",
+        ));
+    }
+    if plan.expires <= now {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_EXPIRED,
+            "this plan has expired",
+        ));
+    }
+    if plan.principal == principal {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_SELF_APPROVAL,
+            "the planner cannot approve its own plan",
+        ));
+    }
+    // An approval that lapsed counts for nothing: its principal may approve again.
+    if plan
+        .approvals
+        .iter()
+        .any(|held| held.principal == principal && standing.stands(held, now))
+    {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_APPROVAL_REFUSED,
+            "this principal approved the plan already",
+        ));
+    }
+    if standing.count(plan, now) >= plan.approvals_required {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_APPROVAL_REFUSED,
+            "the plan holds every approval it requires",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses `plan` while it holds fewer approvals that stand at `now` than it requires: what a
+/// run reads before it changes anything (BUG-0099).
+pub fn approvals_stand(plan: &Plan, now: u64, standing: &Standing<'_>) -> Result<(), Refusal> {
+    let standing_now = standing.count(plan, now);
+    if standing_now >= plan.approvals_required {
+        return Ok(());
+    }
+    let lapsed = plan.approvals.len() as u64 - standing_now.min(plan.approvals.len() as u64);
+    Err(Refusal::new(
+        ErrorClass::Conflict,
+        codes::host::PLAN_APPROVALS_MISSING,
+        if lapsed > 0 {
+            format!(
+                "the plan requires {} approval(s) and holds {standing_now} that still stand: \
+                 {lapsed} lapsed, older than the approval ttl or made with an access token no \
+                 longer valid; ask for a fresh approval",
+                plan.approvals_required
+            )
+        } else {
+            format!(
+                "the plan requires {} approval(s) and holds {standing_now}",
+                plan.approvals_required
+            )
+        },
+    ))
+}
+
 /// The entry of `actor`'s access token in its status list, when it acted by one.
-fn token_entry(actor: &Actor) -> Option<TokenEntry> {
+pub fn token_entry(actor: &Actor) -> Option<TokenEntry> {
     match actor {
         Actor::Authenticated(context) => context.token().map(|token| TokenEntry {
             uri: token.list_uri.clone(),
@@ -390,27 +471,7 @@ pub fn held_plan(
             "the receipt presented is not the one the plan step answered",
         ));
     }
-    let standing_now = standing.count(&plan, now);
-    if standing_now < plan.approvals_required {
-        let lapsed = plan.approvals.len() as u64 - standing_now.min(plan.approvals.len() as u64);
-        return Err(Refusal::new(
-            ErrorClass::Conflict,
-            codes::host::PLAN_APPROVALS_MISSING,
-            if lapsed > 0 {
-                format!(
-                    "the plan requires {} approval(s) and holds {standing_now} that still stand: \
-                     {lapsed} lapsed, older than the approval ttl or made with an access token \
-                     no longer valid; ask for a fresh approval",
-                    plan.approvals_required
-                )
-            } else {
-                format!(
-                    "the plan requires {} approval(s) and holds {standing_now}",
-                    plan.approvals_required
-                )
-            },
-        ));
-    }
+    approvals_stand(&plan, now, standing)?;
     Ok(plan)
 }
 
@@ -640,49 +701,15 @@ impl HostApi {
         let target = (plan_id, &approve);
         // Whether `principal` may approve `plan` as it stands: what the check reads before the
         // intent, and what the store reads again in the step that records the approval.
-        let judge =
-            |plan: &Plan, consumed: bool| -> Result<(), Refusal> {
-                if consumed {
-                    return Err(Refusal::new(
-                        ErrorClass::Conflict,
-                        codes::host::PLAN_EXPIRED,
-                        "this plan was already run",
-                    ));
-                }
-                if plan.expires <= now {
-                    return Err(Refusal::new(
-                        ErrorClass::Conflict,
-                        codes::host::PLAN_EXPIRED,
-                        "this plan has expired",
-                    ));
-                }
-                if plan.principal == principal.to_string() {
-                    return Err(Refusal::new(
-                        ErrorClass::Conflict,
-                        codes::host::PLAN_SELF_APPROVAL,
-                        "the planner cannot approve its own plan",
-                    ));
-                }
-                // An approval that lapsed counts for nothing: its principal may approve again.
-                let standing = self.standing();
-                if plan.approvals.iter().any(|held| {
-                    held.principal == principal.to_string() && standing.stands(held, now)
-                }) {
-                    return Err(Refusal::new(
-                        ErrorClass::Conflict,
-                        codes::host::PLAN_APPROVAL_REFUSED,
-                        "this principal approved the plan already",
-                    ));
-                }
-                if standing.count(plan, now) >= plan.approvals_required {
-                    return Err(Refusal::new(
-                        ErrorClass::Conflict,
-                        codes::host::PLAN_APPROVAL_REFUSED,
-                        "the plan holds every approval it requires",
-                    ));
-                }
-                Ok(())
-            };
+        let judge = |plan: &Plan, consumed: bool| -> Result<(), Refusal> {
+            judge_approval(
+                plan,
+                consumed,
+                &principal.to_string(),
+                now,
+                &self.standing(),
+            )
+        };
         self.transact(
             replay::DOMAIN,
             &admitted.principal,

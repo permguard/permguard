@@ -49,6 +49,8 @@ authority,attestations,POST,/authority/v1/attestations/{id}:retire,access token,
 authority,attestations,POST,/authority/v1/attestations:apply,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
 authority,attestations,GET,/authority/v1/attestations:export,access token,attestations.read,plane/authority | plane/authority/tenant/<tenant>
 authority,discovery,GET,/.well-known/oauth-authorization-server,no,,
+authority,plans,GET,/authority/v1/plans/{id},access token,attestations.write | rights.write,plane/authority | plane/authority/tenant/<tenant>
+authority,plans,POST,/authority/v1/plans/{id}:approve,access token,attestations.write | rights.write,plane/authority | plane/authority/tenant/<tenant>
 authority,rights,GET,/authority/v1/rights,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
 authority,rights,POST,/authority/v1/rights/apply,access token,rights.write,plane/authority | plane/authority/tenant/<tenant>
 authority,rights,GET,/authority/v1/rights/entry,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>

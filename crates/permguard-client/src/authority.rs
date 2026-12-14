@@ -85,9 +85,42 @@ pub struct Token {
     pub index: u64,
 }
 
+/// One page of service accounts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountList {
+    pub accounts: Vec<ServiceAccount>,
+    /// Empty on the last page.
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
+/// What a change of a service account answers: how far it went, and the account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountAnswer {
+    pub answer: ManagementAnswer,
+    pub account: ServiceAccount,
+}
+
+/// One page of an account's access keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyList {
+    pub keys: Vec<AccessKey>,
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
+/// One page of tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenList {
+    pub tokens: Vec<Token>,
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
 /// A key made: the secret once.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyCreated {
+    pub answer: ManagementAnswer,
     pub key: AccessKey,
     pub secret_key: String,
 }
@@ -95,23 +128,56 @@ pub struct KeyCreated {
 impl std::fmt::Debug for KeyCreated {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KeyCreated")
+            .field("answer", &self.answer)
             .field("key", &self.key)
             .finish_non_exhaustive()
     }
 }
 
-/// What an account's deletion answers.
+/// What an account's deletion answers: what it revoked is in `answer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deleted {
+    pub answer: ManagementAnswer,
     pub name: String,
-    pub tokens_revoked: u64,
 }
 
-/// What an access key's deletion answers.
+/// What an access key's deletion answers: what it revoked is in `answer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyDeleted {
+    pub answer: ManagementAnswer,
     pub access_key: String,
-    pub tokens_revoked: u64,
+}
+
+/// What a token's revocation answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRevoked {
+    pub answer: ManagementAnswer,
+    pub token: Token,
+}
+
+/// One approval of a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanApproval {
+    pub principal: String,
+    pub approved_at: String,
+    pub lapsed: bool,
+}
+
+/// A change `operations.dual_control` holds until a principal other than the one that asked it
+/// approves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub plan_id: String,
+    pub operation: String,
+    pub approved_with: String,
+    pub resource: String,
+    pub target: String,
+    pub request: serde_json::Value,
+    pub principal: String,
+    pub expires: String,
+    pub approvals_required: u64,
+    pub approvals: Vec<PlanApproval>,
+    pub status: String,
 }
 
 /// A token, as the endpoint answers it, with the elements it carries.
@@ -261,15 +327,6 @@ pub struct ApplyAnswer {
     pub prefixes: Vec<PrefixChange>,
 }
 
-/// An operator's approval of `operations.dual_control`: required while it is in force
-/// (`regulated`), by a change of the authorities and a moved Data Plane's `stopped` barrier.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Approval {
-    pub reason: String,
-    /// RFC 3339, ahead of now.
-    pub expires_at: String,
-}
-
 /// How an authority is changed: by whom it is owned, against which revision, and whether a
 /// prefix taken away may pass to a shorter authority.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -278,7 +335,8 @@ pub struct AuthorityTerms {
     pub tenant: Option<String>,
     pub expected_revision: Option<u64>,
     pub allow_widen: bool,
-    pub approval: Option<Approval>,
+    /// Under `operations.dual_control`, the plan another principal approved for the change.
+    pub plan: Option<String>,
 }
 
 /// One destination of a rights entry.
@@ -386,7 +444,8 @@ pub struct GrantTerms {
     pub barrier: Option<String>,
     pub expire_after: Option<u64>,
     pub max_session: Option<u64>,
-    pub approval: Option<Approval>,
+    /// With `stopped` under `operations.dual_control`, the plan another principal approved.
+    pub plan: Option<String>,
 }
 
 /// Every call the Authority Plane answers.
@@ -397,8 +456,12 @@ pub trait Authority {
     fn keys(&self) -> Result<serde_json::Value, Failure>;
     /// A token for one destination, for an access key or an attestation.
     fn issue_token(&self, ask: &TokenAsk) -> Result<TokenAnswer, Failure>;
-    /// One tenant's accounts, or every tenant's the caller reads when `None`.
-    fn service_accounts(&self, tenant: Option<&str>) -> Result<Vec<ServiceAccount>, Failure>;
+    /// One page of one tenant's accounts, or of every tenant's the caller reads when `None`.
+    fn service_accounts(
+        &self,
+        tenant: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<AccountList, Failure>;
     fn service_account(&self, tenant: &str, name: &str) -> Result<ServiceAccount, Failure>;
     fn create_service_account(
         &self,
@@ -406,14 +469,14 @@ pub trait Authority {
         tenant: &str,
         name: &str,
         description: &str,
-    ) -> Result<ServiceAccount, Failure>;
+    ) -> Result<AccountAnswer, Failure>;
     fn update_service_account(
         &self,
         idempotency_key: &str,
         tenant: &str,
         name: &str,
         description: &str,
-    ) -> Result<ServiceAccount, Failure>;
+    ) -> Result<AccountAnswer, Failure>;
     fn delete_service_account(
         &self,
         idempotency_key: &str,
@@ -426,8 +489,13 @@ pub trait Authority {
         tenant: &str,
         name: &str,
         suspended: bool,
-    ) -> Result<ServiceAccount, Failure>;
-    fn access_keys(&self, tenant: &str, name: &str) -> Result<Vec<AccessKey>, Failure>;
+    ) -> Result<AccountAnswer, Failure>;
+    fn access_keys(
+        &self,
+        tenant: &str,
+        name: &str,
+        page_token: Option<&str>,
+    ) -> Result<KeyList, Failure>;
     fn create_access_key(
         &self,
         idempotency_key: &str,
@@ -442,13 +510,18 @@ pub trait Authority {
         name: &str,
         access_key: &str,
     ) -> Result<KeyDeleted, Failure>;
-    /// One account's tokens, `(tenant, name)`, or every token when `None`.
+    /// One page of one account's tokens, `(tenant, name)`, or of every token when `None`.
     fn tokens(
         &self,
         account: Option<(&str, &str)>,
         status: Option<&str>,
-    ) -> Result<Vec<Token>, Failure>;
-    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<Token, Failure>;
+        page_token: Option<&str>,
+    ) -> Result<TokenList, Failure>;
+    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<TokenRevoked, Failure>;
+    /// A plan of a change under `operations.dual_control`.
+    fn plan(&self, id: &str) -> Result<Plan, Failure>;
+    /// Approves a plan: the caller is another principal than its planner.
+    fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure>;
     /// One page of one owner's authorities, or every owner's for a platform caller naming none.
     fn authorities(
         &self,
@@ -587,22 +660,14 @@ fn json(body: &impl Serialize) -> Result<String, Failure> {
     serde_json::to_string(body).map_err(|error| usage(error.to_string()))
 }
 
+/// `path` asking the page after `page_token`, when one is given.
 #[cfg(feature = "http")]
-#[derive(Deserialize)]
-struct AccountsBody {
-    accounts: Vec<ServiceAccount>,
-}
-
-#[cfg(feature = "http")]
-#[derive(Deserialize)]
-struct KeysBody {
-    keys: Vec<AccessKey>,
-}
-
-#[cfg(feature = "http")]
-#[derive(Deserialize)]
-struct TokensBody {
-    tokens: Vec<Token>,
+fn paged(mut path: String, page_token: Option<&str>) -> String {
+    if let Some(page) = page_token.filter(|page| !page.is_empty()) {
+        path.push(if path.contains('?') { '&' } else { '?' });
+        path.push_str(&format!("page_token={}", crate::encode::value(page)));
+    }
+    path
 }
 
 #[cfg(feature = "http")]
@@ -805,7 +870,11 @@ impl Authority for RestAuthority {
         })
     }
 
-    fn service_accounts(&self, tenant: Option<&str>) -> Result<Vec<ServiceAccount>, Failure> {
+    fn service_accounts(
+        &self,
+        tenant: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<AccountList, Failure> {
         let path = match tenant {
             Some(tenant) => format!(
                 "/authority/v1/tenants/{}/service-accounts",
@@ -813,8 +882,7 @@ impl Authority for RestAuthority {
             ),
             None => "/authority/v1/service-accounts".to_owned(),
         };
-        self.call::<AccountsBody>("GET", &path, None)
-            .map(|body| body.accounts)
+        self.call("GET", &paged(path, page_token), None)
     }
 
     fn service_account(&self, tenant: &str, name: &str) -> Result<ServiceAccount, Failure> {
@@ -827,7 +895,7 @@ impl Authority for RestAuthority {
         tenant: &str,
         name: &str,
         description: &str,
-    ) -> Result<ServiceAccount, Failure> {
+    ) -> Result<AccountAnswer, Failure> {
         let body = json(&serde_json::json!({
             "name": name, "description": description,
         }))?;
@@ -848,7 +916,7 @@ impl Authority for RestAuthority {
         tenant: &str,
         name: &str,
         description: &str,
-    ) -> Result<ServiceAccount, Failure> {
+    ) -> Result<AccountAnswer, Failure> {
         let body = json(&serde_json::json!({
             "description": description,
         }))?;
@@ -881,7 +949,7 @@ impl Authority for RestAuthority {
         tenant: &str,
         name: &str,
         suspended: bool,
-    ) -> Result<ServiceAccount, Failure> {
+    ) -> Result<AccountAnswer, Failure> {
         let body = json(&serde_json::json!({}))?;
         let verb = if suspended { "/suspend" } else { "/resume" };
         self.change(
@@ -892,9 +960,17 @@ impl Authority for RestAuthority {
         )
     }
 
-    fn access_keys(&self, tenant: &str, name: &str) -> Result<Vec<AccessKey>, Failure> {
-        self.call::<KeysBody>("GET", &Self::account_path(tenant, name, "/keys")?, None)
-            .map(|body| body.keys)
+    fn access_keys(
+        &self,
+        tenant: &str,
+        name: &str,
+        page_token: Option<&str>,
+    ) -> Result<KeyList, Failure> {
+        self.call(
+            "GET",
+            &paged(Self::account_path(tenant, name, "/keys")?, page_token),
+            None,
+        )
     }
 
     fn create_access_key(
@@ -935,7 +1011,8 @@ impl Authority for RestAuthority {
         &self,
         account: Option<(&str, &str)>,
         status: Option<&str>,
-    ) -> Result<Vec<Token>, Failure> {
+        page_token: Option<&str>,
+    ) -> Result<TokenList, Failure> {
         let mut path = match account {
             Some((tenant, name)) => Self::account_path(tenant, name, "/tokens")?,
             None => "/authority/v1/tokens".to_owned(),
@@ -943,15 +1020,32 @@ impl Authority for RestAuthority {
         if let Some(status) = status {
             path.push_str(&format!("?status={}", crate::encode::value(status)));
         }
-        self.call::<TokensBody>("GET", &path, None)
-            .map(|body| body.tokens)
+        self.call("GET", &paged(path, page_token), None)
     }
 
-    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<Token, Failure> {
+    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<TokenRevoked, Failure> {
         let body = json(&serde_json::json!({}))?;
         self.change(
             "POST",
             &format!("/authority/v1/tokens/{}/revoke", segment(jti)?),
+            &body,
+            idempotency_key,
+        )
+    }
+
+    fn plan(&self, id: &str) -> Result<Plan, Failure> {
+        self.call(
+            "GET",
+            &format!("/authority/v1/plans/{}", segment(id)?),
+            None,
+        )
+    }
+
+    fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure> {
+        let body = json(&serde_json::json!({}))?;
+        self.change(
+            "POST",
+            &format!("/authority/v1/plans/{}:approve", segment(id)?),
             &body,
             idempotency_key,
         )
@@ -1000,7 +1094,7 @@ impl Authority for RestAuthority {
             "tenant": terms.tenant,
             "expected_revision": terms.expected_revision,
             "allow_widen": terms.allow_widen,
-            "approval": terms.approval,
+            "plan": terms.plan,
         }))?;
         self.change(
             "PUT",
@@ -1020,7 +1114,7 @@ impl Authority for RestAuthority {
         let body = json(&serde_json::json!({
             "tenant": terms.tenant,
             "expected_revision": terms.expected_revision,
-            "approval": terms.approval,
+            "plan": terms.plan,
         }))?;
         let action = if enable { "enable" } else { "disable" };
         self.change(
@@ -1043,7 +1137,7 @@ impl Authority for RestAuthority {
             "release": release,
             "allow_widen": terms.allow_widen,
             "expected_revision": terms.expected_revision,
-            "approval": terms.approval,
+            "plan": terms.plan,
         }))?;
         self.change(
             "POST",
@@ -1075,7 +1169,7 @@ impl Authority for RestAuthority {
             "prune": prune,
             "dry_run": dry_run,
             "allow_widen": terms.allow_widen,
-            "approval": terms.approval,
+            "plan": terms.plan,
         }))?;
         self.change(
             "POST",
@@ -1132,7 +1226,7 @@ impl Authority for RestAuthority {
             "barrier": terms.barrier,
             "expire_after": terms.expire_after,
             "max_session": terms.max_session,
-            "approval": terms.approval,
+            "plan": terms.plan,
         }))?;
         self.change("PUT", "/authority/v1/rights/entry", &body, idempotency_key)
     }
@@ -1441,9 +1535,18 @@ impl GrpcAuthority {
         future: impl std::future::Future<
             Output = Result<tonic::Response<proto::ServiceAccountResponse>, tonic::Status>,
         >,
-    ) -> Result<ServiceAccount, Failure> {
+    ) -> Result<AccountAnswer, Failure> {
         let answer = self.0.run(rpc, future).map_err(crate::grpc::failure_of)?;
-        account_in(answer.account)
+        Ok(AccountAnswer {
+            answer: answer_in(answer.answer)?,
+            account: account_in(answer.account)?,
+        })
+    }
+
+    fn plans_client(
+        &self,
+    ) -> proto::plan_service_client::PlanServiceClient<crate::grpc::AuthChannel> {
+        proto::plan_service_client::PlanServiceClient::new(self.0.channel())
     }
 
     fn authority_change(
@@ -1523,7 +1626,11 @@ impl Authority for GrpcAuthority {
         })
     }
 
-    fn service_accounts(&self, tenant: Option<&str>) -> Result<Vec<ServiceAccount>, Failure> {
+    fn service_accounts(
+        &self,
+        tenant: Option<&str>,
+        page_token: Option<&str>,
+    ) -> Result<AccountList, Failure> {
         let mut client = self.accounts_client();
         let answer = self
             .0
@@ -1531,25 +1638,34 @@ impl Authority for GrpcAuthority {
                 "ListServiceAccounts",
                 client.list_service_accounts(proto::ListServiceAccountsRequest {
                     tenant: tenant.unwrap_or_default().to_owned(),
+                    page_size: 0,
+                    page_token: page_token.unwrap_or_default().to_owned(),
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
-        answer
-            .accounts
-            .into_iter()
-            .map(|account| account_in(Some(account)))
-            .collect()
+        Ok(AccountList {
+            accounts: answer
+                .accounts
+                .into_iter()
+                .map(|account| account_in(Some(account)))
+                .collect::<Result<_, _>>()?,
+            next_page_token: answer.next_page_token,
+        })
     }
 
     fn service_account(&self, tenant: &str, name: &str) -> Result<ServiceAccount, Failure> {
         let mut client = self.accounts_client();
-        self.account(
-            "GetServiceAccount",
-            client.get_service_account(proto::GetServiceAccountRequest {
-                tenant: tenant.to_owned(),
-                name: name.to_owned(),
-            }),
-        )
+        let answer = self
+            .0
+            .run(
+                "GetServiceAccount",
+                client.get_service_account(proto::GetServiceAccountRequest {
+                    tenant: tenant.to_owned(),
+                    name: name.to_owned(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        account_in(answer.account)
     }
 
     fn create_service_account(
@@ -1558,7 +1674,7 @@ impl Authority for GrpcAuthority {
         tenant: &str,
         name: &str,
         description: &str,
-    ) -> Result<ServiceAccount, Failure> {
+    ) -> Result<AccountAnswer, Failure> {
         let mut client = self.accounts_client();
         self.account(
             "CreateServiceAccount",
@@ -1577,7 +1693,7 @@ impl Authority for GrpcAuthority {
         tenant: &str,
         name: &str,
         description: &str,
-    ) -> Result<ServiceAccount, Failure> {
+    ) -> Result<AccountAnswer, Failure> {
         let mut client = self.accounts_client();
         self.account(
             "UpdateServiceAccount",
@@ -1611,8 +1727,8 @@ impl Authority for GrpcAuthority {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(Deleted {
+            answer: answer_in(answer.answer)?,
             name: answer.name,
-            tokens_revoked: answer.tokens_revoked,
         })
     }
 
@@ -1622,7 +1738,7 @@ impl Authority for GrpcAuthority {
         tenant: &str,
         name: &str,
         suspended: bool,
-    ) -> Result<ServiceAccount, Failure> {
+    ) -> Result<AccountAnswer, Failure> {
         let mut client = self.accounts_client();
         let request = proto::ServiceAccountStatusRequest {
             idempotency_key: idempotency_key.to_owned(),
@@ -1643,7 +1759,12 @@ impl Authority for GrpcAuthority {
         }
     }
 
-    fn access_keys(&self, tenant: &str, name: &str) -> Result<Vec<AccessKey>, Failure> {
+    fn access_keys(
+        &self,
+        tenant: &str,
+        name: &str,
+        page_token: Option<&str>,
+    ) -> Result<KeyList, Failure> {
         let mut client = self.accounts_client();
         self.0
             .run(
@@ -1651,9 +1772,14 @@ impl Authority for GrpcAuthority {
                 client.list_access_keys(proto::ListAccessKeysRequest {
                     tenant: tenant.to_owned(),
                     name: name.to_owned(),
+                    page_size: 0,
+                    page_token: page_token.unwrap_or_default().to_owned(),
                 }),
             )
-            .map(|answer| answer.keys.into_iter().map(key_in).collect())
+            .map(|answer| KeyList {
+                keys: answer.keys.into_iter().map(key_in).collect(),
+                next_page_token: answer.next_page_token,
+            })
             .map_err(crate::grpc::failure_of)
     }
 
@@ -1679,6 +1805,7 @@ impl Authority for GrpcAuthority {
             .map_err(crate::grpc::failure_of)?;
         let key = answer.key.map(key_in).ok_or_else(|| missing("key"))?;
         Ok(KeyCreated {
+            answer: answer_in(answer.answer)?,
             key,
             secret_key: answer.secret_key,
         })
@@ -1706,8 +1833,8 @@ impl Authority for GrpcAuthority {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(KeyDeleted {
+            answer: answer_in(answer.answer)?,
             access_key: answer.access_key,
-            tokens_revoked: answer.tokens_revoked,
         })
     }
 
@@ -1715,7 +1842,8 @@ impl Authority for GrpcAuthority {
         &self,
         account: Option<(&str, &str)>,
         status: Option<&str>,
-    ) -> Result<Vec<Token>, Failure> {
+        page_token: Option<&str>,
+    ) -> Result<TokenList, Failure> {
         let mut client = self.tokens_client();
         let (tenant, name) = account.unwrap_or_default();
         self.0
@@ -1725,13 +1853,47 @@ impl Authority for GrpcAuthority {
                     account: name.to_owned(),
                     status: status.unwrap_or_default().to_owned(),
                     tenant: tenant.to_owned(),
+                    page_size: 0,
+                    page_token: page_token.unwrap_or_default().to_owned(),
                 }),
             )
-            .map(|answer| answer.tokens.into_iter().map(token_in).collect())
+            .map(|answer| TokenList {
+                tokens: answer.tokens.into_iter().map(token_in).collect(),
+                next_page_token: answer.next_page_token,
+            })
             .map_err(crate::grpc::failure_of)
     }
 
-    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<Token, Failure> {
+    fn plan(&self, id: &str) -> Result<Plan, Failure> {
+        let mut client = self.plans_client();
+        let answer = self
+            .0
+            .run(
+                "GetPlan",
+                client.get_plan(proto::GetPlanRequest {
+                    plan_id: id.to_owned(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        plan_in(answer.plan)
+    }
+
+    fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure> {
+        let mut client = self.plans_client();
+        let answer = self
+            .0
+            .run(
+                "ApprovePlan",
+                client.approve_plan(proto::ApprovePlanRequest {
+                    idempotency_key: idempotency_key.to_owned(),
+                    plan_id: id.to_owned(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        plan_in(answer.plan)
+    }
+
+    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<TokenRevoked, Failure> {
         let mut client = self.tokens_client();
         let answer = self
             .0
@@ -1743,7 +1905,10 @@ impl Authority for GrpcAuthority {
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
-        answer.token.map(token_in).ok_or_else(|| missing("token"))
+        Ok(TokenRevoked {
+            answer: answer_in(answer.answer)?,
+            token: answer.token.map(token_in).ok_or_else(|| missing("token"))?,
+        })
     }
 
     fn authorities(
@@ -1808,7 +1973,7 @@ impl Authority for GrpcAuthority {
                 expected_revision: terms.expected_revision,
                 allow_widen: terms.allow_widen,
                 idempotency_key: idempotency_key.to_owned(),
-                approval: approval_out(terms.approval.as_ref()),
+                plan: terms.plan.clone().unwrap_or_default(),
             }),
         )
     }
@@ -1826,7 +1991,7 @@ impl Authority for GrpcAuthority {
             tenant: terms.tenant.clone().unwrap_or_default(),
             expected_revision: terms.expected_revision,
             idempotency_key: idempotency_key.to_owned(),
-            approval: approval_out(terms.approval.as_ref()),
+            plan: terms.plan.clone().unwrap_or_default(),
         };
         if enable {
             self.authority_change("EnableAuthority", client.enable_authority(request))
@@ -1852,7 +2017,7 @@ impl Authority for GrpcAuthority {
                 allow_widen: terms.allow_widen,
                 expected_revision: terms.expected_revision,
                 idempotency_key: idempotency_key.to_owned(),
-                approval: approval_out(terms.approval.as_ref()),
+                plan: terms.plan.clone().unwrap_or_default(),
             }),
         )
     }
@@ -1905,7 +2070,7 @@ impl Authority for GrpcAuthority {
                     dry_run,
                     allow_widen: terms.allow_widen,
                     idempotency_key: idempotency_key.to_owned(),
-                    approval: approval_out(terms.approval.as_ref()),
+                    plan: terms.plan.clone().unwrap_or_default(),
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -1986,7 +2151,7 @@ impl Authority for GrpcAuthority {
                     expire_after: terms.expire_after,
                     max_session: terms.max_session,
                     idempotency_key: idempotency_key.to_owned(),
-                    approval: approval_out(terms.approval.as_ref()),
+                    plan: terms.plan.clone().unwrap_or_default(),
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -2138,10 +2303,28 @@ impl Authority for GrpcAuthority {
 }
 
 #[cfg(feature = "grpc")]
-fn approval_out(approval: Option<&Approval>) -> Option<proto::DualControlApproval> {
-    approval.map(|approval| proto::DualControlApproval {
-        reason: approval.reason.clone(),
-        expires_at: approval.expires_at.clone(),
+fn plan_in(plan: Option<proto::Plan>) -> Result<Plan, Failure> {
+    let plan = plan.ok_or_else(|| missing("plan"))?;
+    Ok(Plan {
+        request: decoded("plan's request", &plan.request)?,
+        plan_id: plan.plan_id,
+        operation: plan.operation,
+        approved_with: plan.approved_with,
+        resource: plan.resource,
+        target: plan.target,
+        principal: plan.principal,
+        expires: plan.expires,
+        approvals_required: plan.approvals_required,
+        approvals: plan
+            .approvals
+            .into_iter()
+            .map(|approval| PlanApproval {
+                principal: approval.principal,
+                approved_at: approval.approved_at,
+                lapsed: approval.lapsed,
+            })
+            .collect(),
+        status: plan.status,
     })
 }
 

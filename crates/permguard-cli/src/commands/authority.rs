@@ -11,16 +11,16 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use permguard_client::authority::{
-    Anchor, Approval, AuthoritiesDocument, Authority, AuthorityTerms, Crl, GrantTerms,
-    RightsDocument, TokenAsk, TrustedAuthority,
+    Anchor, AuthoritiesDocument, Authority, AuthorityTerms, Crl, GrantTerms, RightsDocument,
+    TokenAsk, TrustedAuthority,
 };
 use permguard_client::tls::Credential;
 use serde::Deserialize;
 
 use super::host::{Reserved, idempotency_key, render_json, rooted_file, volume_of};
 use crate::args::{
-    ApprovalArgs, AttestationsAction, AuthorityAction, Globals, KeysOfAccountAction, RightsAction,
-    RolesAction, ServiceAccountsAction, TokenAction, TokensAction,
+    AttestationsAction, AuthorityAction, AuthorityPlansAction, Globals, KeysOfAccountAction,
+    PlanArgs, RightsAction, RolesAction, ServiceAccountsAction, TokenAction, TokensAction,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::trace::Trace;
@@ -216,6 +216,7 @@ pub fn authority_command(
         AuthorityAction::Attestations { action } => attestations(globals, action, trace),
         AuthorityAction::Rights { action } => rights(globals, action, trace),
         AuthorityAction::Roles { action } => roles(globals, action, trace),
+        AuthorityAction::Plans { action } => plans(globals, action, trace),
         AuthorityAction::Whoami => whoami(globals, trace),
         AuthorityAction::Token {
             action: Some(TokenAction::Forget),
@@ -247,13 +248,11 @@ fn accounts(
     let authority = authority(globals, trace)?;
     match action {
         ServiceAccountsAction::List { tenant } => {
-            render_json(
-                &authority
-                    .service_accounts(tenant.as_deref())
-                    .map_err(failed)?,
-                globals,
-                trace,
-            )?;
+            let accounts = every_page(|page| {
+                let listed = authority.service_accounts(tenant.as_deref(), page)?;
+                Ok((listed.accounts, listed.next_page_token))
+            })?;
+            render_json(&accounts, globals, trace)?;
         }
         ServiceAccountsAction::Get { name, tenant } => {
             render_json(
@@ -304,6 +303,39 @@ fn accounts(
     Ok(ExitCode::from(EXIT_READY))
 }
 
+/// Every item of a listing, page after page, until the page that names no next one.
+fn every_page<T>(
+    mut page: impl FnMut(Option<&str>) -> Result<(Vec<T>, String), permguard_client::catalog::Failure>,
+) -> Result<Vec<T>, Failure> {
+    let mut every = Vec::new();
+    let mut next: Option<String> = None;
+    loop {
+        let (items, token) = page(next.as_deref()).map_err(failed)?;
+        every.extend(items);
+        if token.is_empty() {
+            return Ok(every);
+        }
+        next = Some(token);
+    }
+}
+
+/// `authority plans …`: a change under `operations.dual_control`, read and approved by another
+/// principal than its planner.
+fn plans(
+    globals: &Globals,
+    action: AuthorityPlansAction,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
+    let authority = authority(globals, trace)?;
+    let plan = match action {
+        AuthorityPlansAction::Get { plan } => authority.plan(&plan),
+        AuthorityPlansAction::Approve { plan } => authority.approve_plan(&idempotency_key(), &plan),
+    }
+    .map_err(failed)?;
+    render_json(&plan, globals, trace)?;
+    Ok(ExitCode::from(EXIT_READY))
+}
+
 /// The text a key file holds: the access key and its secret key, one per line.
 fn key_file(access_key: &str, secret_key: &str) -> zeroize::Zeroizing<String> {
     zeroize::Zeroizing::new(format!(
@@ -319,11 +351,11 @@ fn keys(
     let authority = authority(globals, trace)?;
     match action {
         KeysOfAccountAction::List { name, tenant } => {
-            render_json(
-                &authority.access_keys(&tenant, &name).map_err(failed)?,
-                globals,
-                trace,
-            )?;
+            let keys = every_page(|page| {
+                let listed = authority.access_keys(&tenant, &name, page)?;
+                Ok((listed.keys, listed.next_page_token))
+            })?;
+            render_json(&keys, globals, trace)?;
         }
         KeysOfAccountAction::Create {
             name,
@@ -346,7 +378,11 @@ fn keys(
                 "the secret key is written to {}",
                 secret_out.display()
             ));
-            render_json(&created.key, globals, trace)?;
+            render_json(
+                &serde_json::json!({ "answer": created.answer, "key": created.key }),
+                globals,
+                trace,
+            )?;
         }
         KeysOfAccountAction::Delete { name, key, tenant } => {
             let deleted = authority
@@ -367,9 +403,10 @@ fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<Exit
             status,
         } => {
             let account = tenant.as_deref().zip(account.as_deref());
-            let tokens = authority
-                .tokens(account, status.as_deref())
-                .map_err(failed)?;
+            let tokens = every_page(|page| {
+                let listed = authority.tokens(account, status.as_deref(), page)?;
+                Ok((listed.tokens, listed.next_page_token))
+            })?;
             render_json(&tokens, globals, trace)?;
         }
         TokensAction::Revoke { jti } => {
@@ -592,11 +629,11 @@ fn attestations(
     let terms = |tenant: Option<String>,
                  expected_revision: Option<u64>,
                  allow_widen: bool,
-                 approval: ApprovalArgs| AuthorityTerms {
+                 plan: PlanArgs| AuthorityTerms {
         tenant,
         expected_revision,
         allow_widen,
-        approval: approval_of(approval),
+        plan: plan.plan,
     };
     match action {
         AttestationsAction::List { tenant } => {
@@ -616,14 +653,14 @@ fn attestations(
             tenant,
             expected_revision,
             allow_widen,
-            approval,
+            plan,
         } => {
             let set = authority_file(globals, &file)?;
             let answer = authority
                 .set_authority(
                     &idempotency_key(),
                     &set,
-                    &terms(tenant, expected_revision, allow_widen, approval),
+                    &terms(tenant, expected_revision, allow_widen, plan),
                 )
                 .map_err(failed)?;
             render_json(&answer, globals, trace)?;
@@ -632,14 +669,14 @@ fn attestations(
             id,
             tenant,
             expected_revision,
-            approval,
+            plan,
         } => {
             let answer = authority
                 .set_authority_state(
                     &idempotency_key(),
                     &id,
                     false,
-                    &terms(tenant, expected_revision, false, approval),
+                    &terms(tenant, expected_revision, false, plan),
                 )
                 .map_err(failed)?;
             render_json(&answer, globals, trace)?;
@@ -648,14 +685,14 @@ fn attestations(
             id,
             tenant,
             expected_revision,
-            approval,
+            plan,
         } => {
             let answer = authority
                 .set_authority_state(
                     &idempotency_key(),
                     &id,
                     true,
-                    &terms(tenant, expected_revision, false, approval),
+                    &terms(tenant, expected_revision, false, plan),
                 )
                 .map_err(failed)?;
             render_json(&answer, globals, trace)?;
@@ -666,14 +703,14 @@ fn attestations(
             release,
             allow_widen,
             expected_revision,
-            approval,
+            plan,
         } => {
             let answer = authority
                 .retire_authority(
                     &idempotency_key(),
                     &id,
                     release,
-                    &terms(tenant, expected_revision, allow_widen, approval),
+                    &terms(tenant, expected_revision, allow_widen, plan),
                 )
                 .map_err(failed)?;
             render_json(&answer, globals, trace)?;
@@ -703,7 +740,7 @@ fn attestations(
             prune,
             dry_run,
             allow_widen,
-            approval,
+            plan,
         } => {
             let path = rooted_file(globals, &file);
             let bytes = crate::confirm::read_named(&path, "--file", "authorities", MOST_READ)?;
@@ -715,7 +752,7 @@ fn attestations(
                 .apply_authorities(
                     &idempotency_key(),
                     &document,
-                    &terms(tenant, None, allow_widen, approval),
+                    &terms(tenant, None, allow_widen, plan),
                     prune,
                     dry_run,
                 )
@@ -724,14 +761,6 @@ fn attestations(
         }
     }
     Ok(ExitCode::from(EXIT_READY))
-}
-
-/// The approval the flags state, when they state one.
-fn approval_of(approval: ApprovalArgs) -> Option<Approval> {
-    match (approval.approval_reason, approval.approval_expires) {
-        (Some(reason), Some(expires_at)) => Some(Approval { reason, expires_at }),
-        _ => None,
-    }
 }
 
 /// `authority rights …`.
@@ -770,14 +799,14 @@ fn rights(globals: &Globals, action: RightsAction, trace: &Trace) -> Result<Exit
             barrier,
             expire_after,
             max_session,
-            approval,
+            plan,
         } => {
             let terms = GrantTerms {
                 expected_revision,
                 barrier,
                 expire_after,
                 max_session,
-                approval: approval_of(approval),
+                plan: plan.plan,
             };
             let set = authority
                 .set_grant(&idempotency_key(), &identifier, &resource, &scopes, &terms)
@@ -946,6 +975,7 @@ fn bootstrap(
                 moves: std::sync::Arc::clone(&stores.moves),
                 authorities: std::sync::Arc::clone(&stores.authorities),
                 security: std::sync::Arc::clone(&stores.security),
+                plans: std::sync::Arc::clone(&stores.plans),
                 issuing: permguard_authority_plane::issuing::Issuing::Database(
                     stores.database.clone(),
                 ),
@@ -960,6 +990,28 @@ fn bootstrap(
         use permguard_host::storage::Dir;
 
         let volume = volume_of(globals)?;
+        // The Authority Plane's namespace is read from its own attestation, never from the
+        // identifier given: its configuration's, or the one provisioning left on the volume.
+        let attested = match server_config {
+            Some(_) => permguard_authority_plane::plane::own_identifier(&super::shared::config_of(
+                server_config,
+            )?),
+            None => permguard_host::attestation::identifier_of(
+                &volume.join(permguard_host::attestation::AUTHORITY_PLANE.development.0),
+            ),
+        }
+        .map_err(|error| {
+            Failure::usage(format!(
+                "the Authority Plane's identifier is read from its attestation, and it does not \
+                 read: {error}; name its configuration with --server-config <file>"
+            ))
+        })?;
+        if attested != own {
+            return Err(Failure::usage(format!(
+                "{asked} is not a principal of {attested}, the Authority Plane the attestation \
+                 names"
+            )));
+        }
         let held = super::host::claim(&volume, trace)?;
         let plane_dir = volume
             .join(permguard_host::composition::PLANES)
@@ -1003,6 +1055,13 @@ fn bootstrap(
         )
         .map_err(|error| opened("security_seq", &error))?
         .0;
+        let plans = FileTable::open(
+            &dir,
+            permguard_authority_plane::authority::PLANS_DIRECTORY,
+            options,
+        )
+        .map_err(|error| opened("plans", &error))?
+        .0;
         let engine = std::sync::Arc::new(
             permguard_host::operations::mutation::Mutations::open_offline(
                 &held,
@@ -1022,6 +1081,7 @@ fn bootstrap(
                 moves,
                 authorities,
                 security,
+                plans,
                 issuing: permguard_authority_plane::issuing::Issuing::volume(),
             },
             mutations,

@@ -406,6 +406,12 @@ fn open_bench(
         Options::default(),
     )
     .expect("security_seq");
+    let (plans_table, _) = FileTable::<crate::authority::HeldPlan>::open(
+        &dir,
+        crate::authority::PLANS_DIRECTORY,
+        Options::default(),
+    )
+    .expect("plans");
 
     let registration = Host::builder()
         .ring(AUTHORITY_TOKENS, Arc::clone(&rings.tokens) as Ring)
@@ -432,7 +438,14 @@ fn open_bench(
         .audit::<crate::authority::AuthorityAudit>()
         .expect("declared")
         .expect("composed");
+    let (published_table, _) = FileTable::<crate::authority::Published>::open(
+        &dir,
+        crate::authority::PUBLISHED_DIRECTORY,
+        Options::default(),
+    )
+    .expect("published");
     let publishing = Publishing {
+        published: published_table,
         signer: registration
             .signer::<AuthoritiesV1>()
             .expect("a signer")
@@ -455,6 +468,7 @@ fn open_bench(
         moves: moves_table,
         authorities: authorities_table,
         security: security_table,
+        plans: plans_table,
         issuing: Issuing::volume(),
         tokens: Some(signer),
         lists: None,
@@ -624,7 +638,7 @@ fn operator() -> Actor {
 }
 
 /// A caller whose token holds `details`, as a Plane verified it.
-fn bearer(subject: &str, details: &[(&[&str], &str)]) -> Actor {
+pub(crate) fn bearer(subject: &str, details: &[(&[&str], &str)]) -> Actor {
     Actor::Authenticated(ActorContext::of_token(
         Principal::of_subject("https://authority.example:8443", subject).expect("a principal"),
         TokenGrant {
@@ -983,7 +997,7 @@ fn sec_033_taking_a_prefix_away_never_widens_without_allow_widen() {
         expected_revision: None,
         allow_widen,
         idempotency: permguard_core::idempotency::Idempotency::none(),
-        approval: None,
+        plan: None,
     };
     bench
         .authority
@@ -1084,7 +1098,7 @@ fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tena
         expected_revision: None,
         allow_widen: false,
         idempotency: permguard_core::idempotency::Idempotency::none(),
-        approval: None,
+        plan: None,
     };
     let inside =
         "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/";
@@ -1399,7 +1413,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
                 dry_run: false,
                 allow_widen: false,
                 idempotency: permguard_core::idempotency::Idempotency::none(),
-                approval: None,
+                plan: None,
             },
         )
         .expect("the same document changes nothing");
@@ -1417,7 +1431,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
                 dry_run: false,
                 allow_widen: false,
                 idempotency: permguard_core::idempotency::Idempotency::none(),
-                approval: None,
+                plan: None,
             },
         )
         .expect("applied");
@@ -1431,7 +1445,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
             dry_run: false,
             allow_widen: false,
             idempotency: permguard_core::idempotency::Idempotency::none(),
-            approval: None,
+            plan: None,
         },
     );
     assert!(
@@ -1454,7 +1468,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
                     dry_run: false,
                     allow_widen: false,
                     idempotency: permguard_core::idempotency::Idempotency::none(),
-                    approval: None,
+                    plan: None,
                 },
             )
             .is_err(),
@@ -1496,7 +1510,7 @@ fn a_change_that_leaves_no_attested_administrator_is_refused() {
                 expected_revision: None,
                 allow_widen: false,
                 idempotency: permguard_core::idempotency::Idempotency::none(),
-                approval: None,
+                plan: None,
             },
         )
         .expect("another authority attests mario");

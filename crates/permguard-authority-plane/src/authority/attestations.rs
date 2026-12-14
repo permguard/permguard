@@ -28,9 +28,10 @@ use permguard_core::{ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
 
+use super::plans::{self, Controlled};
 use super::{
-    Approval, Authority, Refusal, actions, conflict, failure, invalid, not_found, resource,
-    tenant_resource, token_failure, unavailable,
+    Authority, DEFAULT_PAGE, MAX_PAGE, Refusal, Revoked, actions, conflict, failure, invalid,
+    not_found, resource, tenant_resource, unavailable,
 };
 use crate::accounts::AccountsError;
 use crate::authorities::{self, Crl, State, Trusted};
@@ -38,10 +39,6 @@ use crate::key::Key;
 use crate::state::{Item, Written};
 use crate::tokens::{IssuedToken, status};
 use crate::x509;
-
-/// The most authorities a page lists, and the page when none is asked.
-const MAX_PAGE: usize = 1_000;
-const DEFAULT_PAGE: usize = 100;
 
 /// An authority's certificates, as the API carries them: one PEM text, one or more CA
 /// certificates.
@@ -153,9 +150,9 @@ pub struct SetAuthority {
     pub expected_revision: Option<u64>,
     #[serde(default)]
     pub allow_widen: bool,
-    /// Under `regulated`, the operator's approval of `operations.dual_control`.
+    /// Under `operations.dual_control`, the plan another principal approved for this change.
     #[serde(default)]
-    pub approval: Option<Approval>,
+    pub plan: Option<String>,
     /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
@@ -170,9 +167,9 @@ pub struct StateChange {
     pub tenant: Option<String>,
     #[serde(default)]
     pub expected_revision: Option<u64>,
-    /// Under `regulated`, the operator's approval of `operations.dual_control`.
+    /// Under `operations.dual_control`, the plan another principal approved for this change.
     #[serde(default)]
-    pub approval: Option<Approval>,
+    pub plan: Option<String>,
     /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
@@ -192,9 +189,9 @@ pub struct RetireAuthority {
     pub allow_widen: bool,
     #[serde(default)]
     pub expected_revision: Option<u64>,
-    /// Under `regulated`, the operator's approval of `operations.dual_control`.
+    /// Under `operations.dual_control`, the plan another principal approved for this change.
     #[serde(default)]
-    pub approval: Option<Approval>,
+    pub plan: Option<String>,
     /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
@@ -256,9 +253,9 @@ pub struct ApplyAuthorities {
     pub dry_run: bool,
     #[serde(default)]
     pub allow_widen: bool,
-    /// Under `regulated`, the operator's approval of `operations.dual_control`.
+    /// Under `operations.dual_control`, the plan another principal approved for this change.
     #[serde(default)]
-    pub approval: Option<Approval>,
+    pub plan: Option<String>,
     /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
@@ -464,7 +461,7 @@ impl Authority {
             &set,
             set.expected_revision,
             set.allow_widen,
-            set.approval.as_ref(),
+            set.plan.as_deref(),
             &|held: Option<&Trusted>| match held {
                 Some(held) if held.state == State::Retired => Err(coded(
                     ErrorClass::Conflict,
@@ -507,7 +504,7 @@ impl Authority {
             &(enable, &change),
             change.expected_revision,
             false,
-            change.approval.as_ref(),
+            change.plan.as_deref(),
             &|held: Option<&Trusted>| {
                 let held =
                     held.ok_or_else(|| AccountsError::NotFound(format!("no authority `{id}`")))?;
@@ -549,7 +546,7 @@ impl Authority {
             &retire,
             retire.expected_revision,
             retire.allow_widen,
-            retire.approval.as_ref(),
+            retire.plan.as_deref(),
             &|held: Option<&Trusted>| {
                 let held =
                     held.ok_or_else(|| AccountsError::NotFound(format!("no authority `{id}`")))?;
@@ -580,7 +577,7 @@ impl Authority {
         request: &R,
         expected_revision: Option<u64>,
         allow_widen: bool,
-        approval: Option<&Approval>,
+        plan: Option<&str>,
         next: &dyn Fn(Option<&Trusted>) -> Result<Trusted, AccountsError>,
     ) -> Result<AuthorityAnswer, Refusal> {
         let principal = self.admit_on(
@@ -599,7 +596,19 @@ impl Authority {
         let owner_name = authorities::owner_name(owner);
         let key = format!("{owner_name}/{id}");
         let now = self.now();
-        let approval = self.dual_control(approval, now)?;
+        let approved = self.dual_controlled(
+            actor,
+            Controlled {
+                action,
+                operation: operations::ATTESTATIONS_WRITE,
+                resource: Self::owner_resource(owner),
+                target: &key,
+                request: plans::asked(request)?,
+                plan,
+            },
+            now,
+        )?;
+        let approval = approved.as_ref().map(plans::Approval::of);
         let (answer, _) = self.transact(
             &principal,
             authorities::DOMAIN,
@@ -616,6 +625,9 @@ impl Authority {
                     .find(|authority| authority.key() == key)
                     .cloned();
                 let after = next(before.as_ref()).map_err(failure)?;
+                if let Some(held) = &approved {
+                    self.consume_plan(applying, held, &principal, now)?;
+                }
                 let judged = self
                     .judge_authorities(
                         Some(actor),
@@ -662,7 +674,7 @@ impl Authority {
                     },
                 })
             },
-            || {
+            |_| {
                 Err(conflict(
                     "the change was made before a restart: read the authority again",
                 ))
@@ -696,11 +708,23 @@ impl Authority {
             operations::ATTESTATIONS_WRITE,
             &Self::owner_resource(owner),
         )?;
-        let approval = if apply.dry_run {
+        let approved = if apply.dry_run {
             None
         } else {
-            self.dual_control(apply.approval.as_ref(), self.now())?
+            self.dual_controlled(
+                actor,
+                Controlled {
+                    action: actions::AUTHORITIES_APPLIED,
+                    operation: operations::ATTESTATIONS_WRITE,
+                    resource: Self::owner_resource(owner),
+                    target: &owner_name,
+                    request: plans::asked(&apply)?,
+                    plan: apply.plan.as_deref(),
+                },
+                self.now(),
+            )?
         };
+        let approval = approved.as_ref().map(plans::Approval::of);
         let mut proposed = Vec::new();
         for body in &apply.document.authorities {
             let state = match body.state.as_deref() {
@@ -786,7 +810,13 @@ impl Authority {
                 )
                 .map_err(super::refusal_of)?;
             return Ok(ApplyAnswer {
-                answer: self.answer(String::new(), judged.owner_revision, 0, now, true),
+                answer: self.answer(
+                    String::new(),
+                    judged.owner_revision,
+                    Revoked::default(),
+                    now,
+                    true,
+                ),
                 changes,
                 prefixes: judged.prefixes,
             });
@@ -806,7 +836,7 @@ impl Authority {
                     self.authorities
                         .owner_revision(&owner_name)
                         .map_err(unavailable)?,
-                    0,
+                    Revoked::default(),
                     now,
                     false,
                 ),
@@ -826,6 +856,9 @@ impl Authority {
             |applying| {
                 let held = self.authorities.all().map_err(state_failure)?;
                 let (written, changes) = plan(&held).map_err(failure)?;
+                if let Some(approved) = &approved {
+                    self.consume_plan(applying, approved, &principal, now)?;
+                }
                 let judged = self
                     .judge_authorities(
                         Some(actor),
@@ -877,7 +910,7 @@ impl Authority {
                     },
                 })
             },
-            || {
+            |_| {
                 Err(conflict(
                     "the change was made before a restart: export again",
                 ))
@@ -1051,7 +1084,7 @@ impl Authority {
         after: &[Trusted],
         by: &str,
         now: u64,
-    ) -> Result<u64, Failure<AccountsError>> {
+    ) -> Result<Revoked, Failure<AccountsError>> {
         let moved = |token: &IssuedToken| {
             let Some(was) = &token.authority else {
                 return false;
@@ -1073,31 +1106,7 @@ impl Authority {
                 None => true,
             }
         };
-        self.registry
-            .set_status(None, &moved, status::INVALID, by, now)
-            .map(|revoked| revoked as u64)
-            .map_err(token_failure)
-    }
-
-    /// The answer of a change: `bounded`, since no Plane acknowledges an authority, by the commit
-    /// plus `revocation.max_staleness`.
-    fn answer(
-        &self,
-        operation_id: String,
-        revision: u64,
-        tokens_revoked: u64,
-        now: u64,
-        dry_run: bool,
-    ) -> ManagementAnswer {
-        ManagementAnswer {
-            operation_id,
-            state: if dry_run { "dry_run" } else { "committed" }.to_owned(),
-            revision,
-            tokens_revoked,
-            propagation: "bounded".to_owned(),
-            bounded_at: (!dry_run).then(|| super::rfc3339(now.saturating_add(self.max_staleness))),
-            witnessed: false,
-        }
+        self.revoke(None, &moved, status::INVALID, by, now)
     }
 
     /// Records each authority a change writes, whole before and after, its certificates whole,
@@ -1109,7 +1118,7 @@ impl Authority {
         applying: &Applying<'_>,
         principal: &str,
         changes: &[(Option<&Trusted>, &Trusted)],
-        approval: Option<&(String, u64)>,
+        approval: Option<&plans::Approval>,
     ) -> Result<SecuritySeq, Failure<AccountsError>> {
         let taken = self.counter.next().map_err(state_failure)?;
         let parts = changes.len() as u64;
@@ -1135,9 +1144,8 @@ impl Authority {
             if let Some(text) = &before_text {
                 facts.push(("before", Fact::Text(text)));
             }
-            if let Some((reason, expires_at)) = approval {
-                facts.push(("approval_reason", Fact::Text(reason)));
-                facts.push(("approval_expires_at", Fact::Uint(*expires_at)));
+            if let Some(approval) = approval {
+                facts.extend(approval.facts());
             }
             let tenant = match after.owner_ref() {
                 Owner::Platform => Tenant::Administration,

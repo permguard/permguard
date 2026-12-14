@@ -513,6 +513,22 @@ impl TestAuthority {
     /// for [`AUDIENCE`], a bearer, holding `scopes`, each operations on a selector, as one element
     /// each; its list index beside it, for [`Self::revoke`].
     pub fn token_with_index(&self, account: &str, scopes: &[(&[&str], &str)]) -> (String, u64) {
+        self.minted(account, scopes, None)
+    }
+
+    /// A token for the service account `account` holding `scopes`, bound to the key whose RFC 7638
+    /// thumbprint is `jkt` (`cnf.jkt`): accepted only with a DPoP proof that key signed, on a TLS
+    /// listener.
+    pub fn bound_token(&self, account: &str, jkt: &str, scopes: &[(&[&str], &str)]) -> String {
+        self.minted(account, scopes, Some(jkt)).0
+    }
+
+    fn minted(
+        &self,
+        account: &str,
+        scopes: &[(&[&str], &str)],
+        jkt: Option<&str>,
+    ) -> (String, u64) {
         let index = self.next.fetch_add(1, Ordering::SeqCst);
         let issued = permguard_core::time::unix_now();
         let details: Vec<serde_json::Value> = scopes
@@ -525,18 +541,21 @@ impl TestAuthority {
                 })
             })
             .collect();
-        let token = self.sign(
-            permguard_core::domains::jwt::ACCESS_TOKEN,
-            &serde_json::json!({
-                "iss": ISSUER, "sub": subject(account), "client_id": "pgak_TESTTESTTESTTESTTEST",
-                "aud": AUDIENCE, "scope": "", "authorization_details": details,
-                "permguard_tenant": {"id": "administration", "type": "administration"},
-                "iat": issued, "nbf": issued, "exp": issued + 3_600,
-                "jti": format!("test-{index}"),
-                "status": {"status_list": {"idx": index, "uri": Self::uri()}},
-            }),
-        );
-        (token, index)
+        let mut claims = serde_json::json!({
+            "iss": ISSUER, "sub": subject(account), "client_id": "pgak_TESTTESTTESTTESTTEST",
+            "aud": AUDIENCE, "scope": "", "authorization_details": details,
+            "permguard_tenant": {"id": "administration", "type": "administration"},
+            "iat": issued, "nbf": issued, "exp": issued + 3_600,
+            "jti": format!("test-{index}"),
+            "status": {"status_list": {"idx": index, "uri": Self::uri()}},
+        });
+        if let Some(jkt) = jkt {
+            claims["cnf"] = serde_json::json!({ "jkt": jkt });
+        }
+        (
+            self.sign(permguard_core::domains::jwt::ACCESS_TOKEN, &claims),
+            index,
+        )
     }
 
     /// A token for the service account `account` holding `scopes`.

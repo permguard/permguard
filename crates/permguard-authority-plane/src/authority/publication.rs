@@ -9,6 +9,11 @@
 //! | ----------- | -------------------------------------------------------------------------- |
 //! | key sets    | [`Authority::keys_document`]: the Host's presentation and each set's statement, as the Host presents them |
 //! | authorities | [`Authority::authorities_document`]: `authority_plane`, `revision`, `issued_at`, `expires_at` an hour later, every authority by owner and `id`, and `digest`; signed again on a change of the authorities and at least every 15 minutes |
+//!
+//! The document is one for every replica: it is kept in the Authority Plane's shared state, the
+//! table [`STORE`], signed by one replica at a time once per revision or refresh, and served by
+//! every replica as the state holds it, so a Plane reading from two replicas never meets two
+//! documents of one revision issued at different times.
 
 use std::sync::PoisonError;
 
@@ -17,27 +22,55 @@ use permguard_host::authz::published::{
 };
 use permguard_host::composition::{AuthoritiesV1, Jws, RingPresentation, Signer};
 
+use serde::{Deserialize, Serialize};
+
 use super::{Authority, Refusal, unavailable};
 use crate::authorities::Trusted;
 use crate::key::Key;
+use crate::state::{self, Item, Table, Written};
+
+/// The table of the document among the Authority Plane's state.
+pub const STORE: &str = "published";
+/// The directory of the table on a volume, below `planes/authority/`.
+pub const DIRECTORY: &str = "published";
+/// The key of the one document it holds.
+const DOCUMENT: &str = "authorities";
 
 /// How often the authorities and their revision are read again when a change lands between the
 /// two reads.
 const READS: usize = 4;
 
-/// What the Authority Plane publishes with: the `trust` key set that signs the authorities, and
-/// the Host's presentation of each key set.
+/// What the Authority Plane publishes with: the `trust` key set that signs the authorities, the
+/// Host's presentation of each key set, and the state the signed document is kept in.
 pub struct Publishing {
     pub signer: Signer<AuthoritiesV1>,
     pub tokens: RingPresentation,
     pub trust: RingPresentation,
+    pub published: std::sync::Arc<dyn Table<Published>>,
 }
 
-/// The authorities' document last signed.
-pub(super) struct Signed {
-    revision: u64,
-    issued_at: u64,
-    compact: String,
+/// The authorities' document last signed, as the shared state keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Published {
+    pub revision: u64,
+    pub issued_at: u64,
+    /// The compact `authorities+jwt`.
+    pub compact: String,
+}
+
+impl Item for Published {
+    fn key(&self) -> String {
+        DOCUMENT.to_owned()
+    }
+
+    fn owner(&self) -> String {
+        state::PLATFORM.to_owned()
+    }
+
+    fn terms(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// One authority as it is published: its owner, `id`, state, anchors, CRL and prefixes.
@@ -78,33 +111,74 @@ impl Authority {
     }
 
     /// The authorities' document `GET /authority/v1/authorities` answers, a compact
-    /// `authorities+jwt` signed with `trust`: the one signed last while the authorities'
-    /// revision has not moved and for [`REPUBLISH_EVERY`], a new one otherwise, a refresh of
-    /// the same revision issued later than the one before it.
+    /// `authorities+jwt` signed with `trust`: the one the shared state holds while the
+    /// authorities' revision has not moved and for [`REPUBLISH_EVERY`], a new one otherwise,
+    /// signed by one replica at a time and kept for every other, a refresh of the same revision
+    /// issued later than the one before it.
     pub fn authorities_document(&self) -> Result<String, Refusal> {
+        let publishing = self.publishing()?;
         let now = self.now();
-        let mut signed = self
+        let fresh = |held: &Published, revision: u64| {
+            held.revision == revision && now < held.issued_at.saturating_add(REPUBLISH_EVERY)
+        };
+        let revision = self.authorities.revision().map_err(unavailable)?;
+        if let Some(held) = publishing
             .published
+            .get(DOCUMENT)
+            .map_err(unavailable)?
+            .filter(|held| fresh(held, revision))
+        {
+            return Ok(held.compact);
+        }
+        let _alone = self
+            .publishing_order
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let fresh = |revision: u64| {
-            signed.as_ref().filter(|held| {
-                held.revision == revision && now < held.issued_at.saturating_add(REPUBLISH_EVERY)
+        self.issuing
+            .alone(|| {
+                let held = publishing.published.get(DOCUMENT).map_err(unavailable)?;
+                let (revision, authorities) = self.authorities_as_of()?;
+                if let Some(held) = held.as_ref().filter(|held| fresh(held, revision)) {
+                    return Ok(held.compact.clone());
+                }
+                let issued_at = match &held {
+                    Some(held) if held.revision == revision => {
+                        now.max(held.issued_at.saturating_add(1))
+                    }
+                    _ => now,
+                };
+                let compact =
+                    self.sign_authorities(publishing, revision, issued_at, authorities)?;
+                publishing
+                    .published
+                    .change(
+                        None,
+                        vec![Written::put(Published {
+                            revision,
+                            issued_at,
+                            compact: compact.clone(),
+                        })],
+                        crate::COMPONENT,
+                        now,
+                    )
+                    .map_err(unavailable)?;
+                Ok(compact)
             })
-        };
-        if let Some(held) = fresh(self.authorities.revision().map_err(unavailable)?) {
-            return Ok(held.compact.clone());
-        }
-        let (revision, authorities) = self.authorities_as_of()?;
-        let issued_at = match signed.as_ref() {
-            Some(held) if held.revision == revision => now.max(held.issued_at.saturating_add(1)),
-            _ => now,
-        };
+            .map_err(unavailable)?
+    }
+
+    /// The document of `authorities` at `revision`, issued at `issued_at`, signed with `trust`.
+    fn sign_authorities(
+        &self,
+        publishing: &Publishing,
+        revision: u64,
+        issued_at: u64,
+        authorities: Vec<PublishedAuthority>,
+    ) -> Result<String, Refusal> {
         let document =
             Authorities::new(&self.own, revision, issued_at, authorities).map_err(unavailable)?;
         let payload = document.payload().map_err(unavailable)?;
-        let parts = self
-            .publishing()?
+        let parts = publishing
             .signer
             .sign(&Jws::<AuthoritiesV1>::new(&payload))
             .map_err(|error| unavailable(format!("signing the authorities: {error}")))?;
@@ -116,11 +190,6 @@ impl Authority {
                 published::MAX_DOCUMENT_BYTES
             )));
         }
-        *signed = Some(Signed {
-            revision,
-            issued_at,
-            compact: compact.clone(),
-        });
         Ok(compact)
     }
 

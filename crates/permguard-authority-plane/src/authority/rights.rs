@@ -25,9 +25,10 @@ use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
 
+use super::plans::{self, Controlled};
 use super::{
-    Approval, Authority, ManagementAnswer, Refusal, invalid, not_found, resource, tenant_resource,
-    unavailable,
+    Authority, DEFAULT_PAGE, MAX_PAGE, ManagementAnswer, Refusal, Revoked, invalid, not_found,
+    resource, tenant_resource, unavailable,
 };
 use crate::accounts::AccountsError;
 use crate::authorities::{self, State, Trusted};
@@ -36,9 +37,6 @@ use crate::rights::check::{self, Giver, Refused, Rules};
 use crate::rights::{self, Entry, Grant, Move, Written};
 use crate::state::{self, Item};
 
-/// The most entries or roles a page lists, and the page when none is asked.
-const MAX_PAGE: usize = 1_000;
-const DEFAULT_PAGE: usize = 100;
 /// The session lease of a moved Data Plane's memberships when the caller states none: an hour.
 pub const DEFAULT_MAX_SESSION: u64 = 3_600;
 
@@ -140,9 +138,10 @@ pub struct SetGrant {
     /// With `expired`: the longest session lease of its memberships at the old Control Plane.
     #[serde(default)]
     pub max_session: Option<u64>,
-    /// With `stopped` under `regulated`: the operator's approval (`operations.dual_control`).
+    /// With `stopped` under `operations.dual_control`: the plan another principal approved for
+    /// this change.
     #[serde(default)]
-    pub approval: Option<Approval>,
+    pub plan: Option<String>,
     /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
     /// `idempotency_key` over gRPC, never a member of the body.
     #[serde(skip)]
@@ -374,6 +373,45 @@ impl Authority {
         )
     }
 
+    /// The tenants whose entries `actor` may `operation` beside the platform's: its own, and every
+    /// tenant its token names on the Authority Plane, as far as it holds the operation there.
+    fn tenants_reached(&self, actor: &Actor, operation: &str) -> Vec<Tenant> {
+        let mut tenants: Vec<Tenant> = Vec::new();
+        if let Ok(Caller::Identifier { identifier, .. }) = actor.principal()
+            && let Some(own) = identifier.tenant()
+        {
+            tenants.push(own);
+        }
+        if let Actor::Authenticated(context) = actor
+            && let Some(token) = context.token()
+        {
+            for detail in &token.details {
+                if let permguard_core::authz::Selector::Exactly(named)
+                | permguard_core::authz::Selector::Under(named) = &detail.selector
+                    && let Some(tenant) = named.tenant()
+                    && !tenants.contains(&tenant)
+                {
+                    tenants.push(tenant);
+                }
+            }
+        }
+        tenants.retain(|tenant| self.may(actor, operation, Some(*tenant)));
+        tenants
+    }
+
+    /// Admits a listing of the entries: a caller that reads the platform's, or some tenant's, even
+    /// one that owns none yet, gets what it reads, an empty list included; any other is refused as
+    /// on the Plane. Answers whether it reads the platform's.
+    fn admit_reading(&self, actor: &Actor) -> Result<bool, Refusal> {
+        if self.may(actor, rights_op::READ, None) {
+            return Ok(true);
+        }
+        if self.tenants_reached(actor, rights_op::READ).is_empty() {
+            self.admit_on(actor, rights_op::READ, &resource())?;
+        }
+        Ok(false)
+    }
+
     fn committed(&self) -> Result<Vec<Entry>, Refusal> {
         self.rights.table().all().map_err(unavailable)
     }
@@ -427,7 +465,7 @@ impl Authority {
         if size == 0 || size > MAX_PAGE {
             return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
         }
-        let platform = self.may(actor, rights_op::READ, None);
+        let platform = self.admit_reading(actor)?;
         let mut entries: Vec<Entry> = self
             .rights
             .entries()
@@ -440,9 +478,6 @@ impl Authority {
                         .is_some_and(|owner| self.may(actor, rights_op::READ, Some(owner)))
             })
             .collect();
-        if entries.is_empty() && !platform {
-            self.admit_on(actor, rights_op::READ, &resource())?;
-        }
         match identifier.map(str::trim).filter(|text| !text.is_empty()) {
             Some(text) => {
                 let asked = key_of(text)?;
@@ -485,11 +520,7 @@ impl Authority {
             return table.revision().map_err(unavailable);
         }
         let mut owners: Vec<Tenant> = self.committed()?.iter().filter_map(Entry::owner).collect();
-        if let Ok(Caller::Identifier { identifier, .. }) = actor.principal()
-            && let Some(own) = identifier.tenant()
-        {
-            owners.push(own);
-        }
+        owners.extend(self.tenants_reached(actor, rights_op::READ));
         owners.sort_by_key(ToString::to_string);
         owners.dedup();
         let mut revision = 0;
@@ -597,7 +628,7 @@ impl Authority {
     /// `GET /authority/v1/rights/export`: the entries the caller reads but the built-in `admin`,
     /// with the revision `apply` compares, in the format `apply` reads.
     pub fn export_rights(&self, actor: &Actor) -> Result<RightsDocument, Refusal> {
-        let platform = self.may(actor, rights_op::READ, None);
+        let platform = self.admit_reading(actor)?;
         let rights: Vec<EntryBody> = self
             .committed()?
             .iter()
@@ -609,9 +640,6 @@ impl Authority {
             })
             .map(EntryBody::of)
             .collect();
-        if rights.is_empty() && !platform {
-            self.admit_on(actor, rights_op::READ, &resource())?;
-        }
         Ok(RightsDocument {
             version: 1,
             revision: self.revision_read(actor, platform)?,
@@ -703,13 +731,24 @@ impl Authority {
                 )));
             }
         };
-        let approval = match &barrier {
-            Some(barrier) if barrier.kind == "stopped" => {
-                self.dual_control(set.approval.as_ref(), now)?
-            }
+        let target = key.to_string();
+        // A stopped barrier is the operator's statement: under dual control, a second principal's.
+        let approved = match &barrier {
+            Some(barrier) if barrier.kind == "stopped" => self.dual_controlled(
+                actor,
+                Controlled {
+                    action: actions::SET,
+                    operation: rights_op::WRITE,
+                    resource: Self::entries_resource(owner),
+                    target: &target,
+                    request: plans::asked(&set)?,
+                    plan: set.plan.as_deref(),
+                },
+                now,
+            )?,
             _ => None,
         };
-        let target = key.to_string();
+        let approval = approved.as_ref().map(plans::Approval::of);
         let (answer, _) = self.transact(
             &principal,
             rights::DOMAIN,
@@ -748,6 +787,9 @@ impl Authority {
                     .plan_moves(&before, after, Some(barrier.clone()), now)
                     .map_err(Failure::Refused)?;
                 plan.barrier = barrier.clone();
+                if let Some(held) = &approved {
+                    self.consume_plan(applying, held, &principal, now)?;
+                }
                 let revoked =
                     self.write(applying, &principal, &before, &plan, approval.as_ref(), now)?;
                 let entry = plan
@@ -765,7 +807,7 @@ impl Authority {
                     },
                 })
             },
-            || {
+            |_| {
                 Err(super::conflict(
                     "the change was made before a restart: read the entry again",
                 ))
@@ -852,7 +894,7 @@ impl Authority {
                     },
                 })
             },
-            || {
+            |_| {
                 Err(super::conflict(
                     "the change was made before a restart: read the entry again",
                 ))
@@ -875,14 +917,28 @@ impl Authority {
             .map(EntryBody::read)
             .collect::<Result<Vec<_>, _>>()?;
         let platform = self.may(actor, rights_op::WRITE, None);
+        // A caller that manages tenants' entries only applies a document of their entries: each
+        // owner it names is one it manages, and with none named, it manages some tenant's.
         let principal = if platform {
             self.admit_on(actor, rights_op::WRITE, &resource())?
         } else {
-            let tenant = match actor.principal()? {
-                Caller::Identifier { identifier, .. } => identifier.tenant(),
-                _ => None,
+            let owners: std::collections::BTreeSet<Option<Tenant>> =
+                proposed.iter().map(Entry::owner).collect();
+            let owners: Vec<Option<Tenant>> = if owners.is_empty() {
+                vec![
+                    self.tenants_reached(actor, rights_op::WRITE)
+                        .first()
+                        .copied(),
+                ]
+            } else {
+                owners.into_iter().collect()
             };
-            self.admit_on(actor, rights_op::WRITE, &Self::entries_resource(tenant))?
+            let mut principal = String::new();
+            for owner in owners {
+                principal =
+                    self.admit_on(actor, rights_op::WRITE, &Self::entries_resource(owner))?;
+            }
+            principal
         };
         let giver = Self::giver(actor)?;
         let now = self.now();
@@ -922,11 +978,23 @@ impl Authority {
             if platform {
                 self.expect_table(Some(apply.document.revision))?;
             } else {
-                let owner = match actor.principal() {
-                    Ok(Caller::Identifier { identifier, .. }) => identifier.tenant(),
-                    _ => None,
-                };
-                self.expect(owner, Some(apply.document.revision))?;
+                // The revision export gave the document: the highest of the owners it reads.
+                let held = self
+                    .revision_read(actor, false)
+                    .map_err(|refusal| match refusal {
+                        Refusal::Api(error) => AccountsError::Refused(error),
+                        Refusal::Denied(denial) => AccountsError::Denied(denial),
+                    })?;
+                if held != apply.document.revision {
+                    return Err(conflict_code(
+                        codes::catalog::REVISION_CONFLICT,
+                        format!(
+                            "the document was exported at revision {}, its owners are at {held}: \
+                             export again, merge, apply",
+                            apply.document.revision
+                        ),
+                    ));
+                }
             }
             let after = plan(before);
             let checked = self.judge(&giver, before, &after, apply.allow_widen)?;
@@ -963,16 +1031,13 @@ impl Authority {
                 let before = self.rights.table().all().map_err(state_failure)?;
                 let (plan, checked) = judge_all(&before).map_err(Failure::Refused)?;
                 let revoked = self.write(applying, &principal, &before, &plan, None, now)?;
-                let answer = if platform {
-                    let mut answer = self.rights_answer(applying, None, &revoked, now)?;
-                    answer.revision = revoked.revision;
-                    answer
+                let mut answer = self.rights_answer(applying, None, &revoked, now)?;
+                answer.revision = if platform {
+                    revoked.revision
                 } else {
-                    let owner = match actor.principal() {
-                        Ok(Caller::Identifier { identifier, .. }) => identifier.tenant(),
-                        _ => None,
-                    };
-                    self.rights_answer(applying, owner, &revoked, now)?
+                    self.revision_read(actor, false).map_err(|refusal| {
+                        Failure::Indeterminate(AccountsError::Unavailable(format!("{refusal:?}")))
+                    })?
                 };
                 Ok(Applied {
                     revision: revoked.revision,
@@ -983,7 +1048,7 @@ impl Authority {
                     },
                 })
             },
-            || {
+            |_| {
                 Err(super::conflict(
                     "the change was made before a restart: export again",
                 ))
@@ -1100,7 +1165,7 @@ impl Authority {
                     },
                 })
             },
-            || {
+            |_| {
                 Err(super::conflict(
                     "the bootstrap was made before a crash: read the entry",
                 ))
@@ -1342,7 +1407,7 @@ impl Authority {
         principal: &str,
         before: &[Entry],
         plan: &Plan,
-        approval: Option<&(String, u64)>,
+        approval: Option<&plans::Approval>,
         now: u64,
     ) -> Result<Wrote, Failure<AccountsError>> {
         let was: BTreeMap<String, &Entry> =
@@ -1371,8 +1436,7 @@ impl Authority {
         if written.is_empty() && plan.recorded.is_empty() && plan.ended.is_empty() {
             return Ok(Wrote {
                 revision: self.rights.table().revision().map_err(state_failure)?,
-                tokens_revoked: 0,
-                longest: 0,
+                revoked: Revoked::default(),
             });
         }
         let taken = self.counter.next().map_err(state_failure)?;
@@ -1389,7 +1453,7 @@ impl Authority {
                 .recorded
                 .iter()
                 .find(|recorded| recorded.data_plane.to_string() == change.key)
-                .map(|recorded| recorded.control_plane.to_string());
+                .map(|recorded| (recorded.control_plane.to_string(), recorded.at));
             let mut facts: Vec<(&str, Fact<'_>)> = vec![
                 ("owner", Fact::Text(&change.owner)),
                 ("identifier", Fact::Text(&change.key)),
@@ -1404,8 +1468,14 @@ impl Authority {
             if let Some(text) = &after_text {
                 facts.push(("after", Fact::Text(text)));
             }
-            if let Some(moved) = &moved {
-                facts.push(("moved_from", Fact::Text(moved)));
+            // The move travels in the mutation itself, its old Control Plane and T, and so does
+            // its end: a replay rebuilds the barrier the next `rights set` meets.
+            if let Some((from, at)) = &moved {
+                facts.push(("moved_from", Fact::Text(from)));
+                facts.push(("moved_at", Fact::Uint(*at)));
+            }
+            if plan.ended.contains(&change.key) {
+                facts.push(("move_ended", Fact::Bool(true)));
             }
             if let Some(barrier) = plan
                 .barrier
@@ -1421,9 +1491,8 @@ impl Authority {
                     Fact::Uint(barrier.max_session.unwrap_or(DEFAULT_MAX_SESSION)),
                 ));
             }
-            if let Some((reason, expires_at)) = approval {
-                facts.push(("approval_reason", Fact::Text(reason)));
-                facts.push(("approval_expires_at", Fact::Uint(*expires_at)));
+            if let Some(approval) = approval {
+                facts.extend(approval.facts());
             }
             let tenant = Key::parse(&change.key)
                 .ok()
@@ -1481,24 +1550,19 @@ impl Authority {
         self.counter
             .keep(Some(applying), taken, principal, now)
             .map_err(state_failure)?;
-        let (tokens_revoked, longest) = self.revoke_changed(before, &plan.after, principal, now)?;
-        Ok(Wrote {
-            revision,
-            tokens_revoked,
-            longest,
-        })
+        let revoked = self.revoke_changed(before, &plan.after, principal, now)?;
+        Ok(Wrote { revision, revoked })
     }
 
     /// Revokes the live tokens of every identifier whose longest match the change moves: another
-    /// entry applies, or the one that applies changed (Rights, Revocation). Answers how many, and
-    /// the latest `exp` of those that allowed `decision.evaluate`.
+    /// entry applies, or the one that applies changed (Rights, Revocation).
     fn revoke_changed(
         &self,
         before: &[Entry],
         after: &[Entry],
         by: &str,
         now: u64,
-    ) -> Result<(u64, u64), Failure<AccountsError>> {
+    ) -> Result<Revoked, Failure<AccountsError>> {
         let admin = rights::admin_entry(&self.own);
         let with_admin = |entries: &[Entry]| {
             let mut all = entries.to_vec();
@@ -1506,33 +1570,15 @@ impl Authority {
             all
         };
         let (was, is) = (with_admin(before), with_admin(after));
-        let longest = std::cell::Cell::new(0_u64);
         let moved = |token: &crate::tokens::IssuedToken| {
-            let Ok(subject) = Identifier::parse(&token.subject) else {
-                return false;
-            };
-            let changed =
-                rights::applying_among(&was, &subject) != rights::applying_among(&is, &subject);
-            if changed
-                && token.details.iter().any(|detail| {
-                    detail
-                        .actions
-                        .contains(permguard_core::authz::operations::DECISION_EVALUATE)
-                })
-            {
-                longest.set(longest.get().max(token.expires_at));
-            }
-            changed
+            Identifier::parse(&token.subject).is_ok_and(|subject| {
+                rights::applying_among(&was, &subject) != rights::applying_among(&is, &subject)
+            })
         };
-        let revoked = self
-            .registry
-            .set_status(None, &moved, crate::tokens::status::INVALID, by, now)
-            .map_err(super::token_failure)?;
-        Ok((revoked as u64, longest.get()))
+        self.revoke(None, &moved, crate::tokens::status::INVALID, by, now)
     }
 
-    /// The answer of a rights change: `bounded`, by the commit plus `revocation.max_staleness`,
-    /// and in `production` by the end of the longest token it revoked that allowed decisions.
+    /// The answer of a rights change, with the revision of `owner`'s entries.
     fn rights_answer(
         &self,
         applying: &Applying<'_>,
@@ -1545,30 +1591,20 @@ impl Authority {
             .table()
             .owner_revision(&rights::owner_name(owner))
             .map_err(state_failure)?;
-        let mut bounded = now.saturating_add(self.max_staleness);
-        if self
-            .profile
-            .at_least(permguard_core::assurance::AssuranceProfile::Production)
-        {
-            bounded = bounded.max(written.longest);
-        }
-        Ok(ManagementAnswer {
-            operation_id: applying.operation_id().to_string(),
-            state: "committed".to_owned(),
+        Ok(self.answer(
+            applying.operation_id().to_string(),
             revision,
-            tokens_revoked: written.tokens_revoked,
-            propagation: "bounded".to_owned(),
-            bounded_at: Some(super::rfc3339(bounded)),
-            witnessed: false,
-        })
+            written.revoked,
+            now,
+            false,
+        ))
     }
 }
 
 /// What a write left.
 struct Wrote {
     revision: u64,
-    tokens_revoked: u64,
-    longest: u64,
+    revoked: Revoked,
 }
 
 fn views(checked: &check::Checked) -> Vec<RightsChange> {

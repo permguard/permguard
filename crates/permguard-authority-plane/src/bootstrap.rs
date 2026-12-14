@@ -33,6 +33,7 @@ pub struct Stores {
     pub moves: Arc<dyn Table<Move>>,
     pub authorities: Arc<dyn Table<Trusted>>,
     pub security: Arc<dyn Table<Taken>>,
+    pub plans: Arc<dyn Table<crate::authority::HeldPlan>>,
     pub issuing: Issuing,
 }
 
@@ -71,6 +72,7 @@ pub fn run(
         moves: stores.moves,
         authorities: stores.authorities,
         security: stores.security,
+        plans: stores.plans,
         issuing: stores.issuing,
         tokens: None,
         lists: None,

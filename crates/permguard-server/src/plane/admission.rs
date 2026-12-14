@@ -248,8 +248,8 @@ mod tests {
         let authority = routes_of("authority");
         assert_eq!(
             authority.len(),
-            31 * 2,
-            "31 routes, each with its gRPC twin"
+            33 * 2,
+            "33 routes, each with its gRPC twin"
         );
         let create = authority
             .iter()

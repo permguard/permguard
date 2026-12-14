@@ -3196,6 +3196,11 @@ pub enum AuthorityAction {
         #[command(subcommand)]
         action: RolesAction,
     },
+    /// The changes `operations.dual_control` holds, read and approved by a second principal.
+    Plans {
+        #[command(subcommand)]
+        action: AuthorityPlansAction,
+    },
     /// Obtain, forget or revoke the configured client's token.
     #[command(
         args_conflicts_with_subcommands = true,
@@ -3377,16 +3382,14 @@ pub enum KeysOfAccountAction {
     },
 }
 
-/// An operator's approval of `operations.dual_control`, which a change takes while dual control is
-/// in force (`regulated`): its reason and its expiry.
+/// The plan of a change `operations.dual_control` holds (`regulated`): asked without one, the
+/// change is planned and refused, naming the plan another principal approves.
 #[derive(Debug, Clone, Default, clap::Args)]
-pub struct ApprovalArgs {
-    /// Why the change is approved, 1 to 256 printable bytes: `operations.dual_control`.
-    #[arg(long, value_name = "TEXT", requires = "approval_expires")]
-    pub approval_reason: Option<String>,
-    /// When the approval expires, RFC 3339, ahead of now.
-    #[arg(long, value_name = "TIME", requires = "approval_reason")]
-    pub approval_expires: Option<String>,
+pub struct PlanArgs {
+    /// The plan another principal approved for this very change (`permguard authority plans
+    /// approve <plan>`).
+    #[arg(long, value_name = "PLAN")]
+    pub plan: Option<String>,
 }
 
 /// `permguard authority rights …`: the rights table, at runtime; its first administrator offline.
@@ -3438,7 +3441,7 @@ Examples:\n  permguard authority rights set permguard://acme.com/global/eu-west-
         #[arg(long, value_name = "SECONDS", requires = "barrier")]
         max_session: Option<u64>,
         #[command(flatten)]
-        approval: ApprovalArgs,
+        plan: PlanArgs,
     },
     /// Remove one destination of an entry, or the entry, printing what applies after it.
     #[command(
@@ -3530,6 +3533,28 @@ pub enum RolesAction {
     },
 }
 
+/// `permguard authority plans …`: the changes `operations.dual_control` holds.
+#[derive(Debug, Subcommand)]
+pub enum AuthorityPlansAction {
+    /// One plan: the change it holds, its planner and its approvals.
+    #[command(
+        after_help = "Examples:\n  permguard authority plans get 0198f2aa00007000800000000000004a\n  permguard authority plans get 0198f2aa00007000800000000000004a -o json"
+    )]
+    Get {
+        /// The plan, as the refusal `plan_approvals_missing` named it.
+        plan: String,
+    },
+    /// Approve a plan: the caller is a principal other than its planner, holding the change's
+    /// operation on its owner.
+    #[command(
+        after_help = "Examples:\n  permguard authority plans approve 0198f2aa00007000800000000000004a\n  permguard authority plans approve 0198f2aa00007000800000000000004a -o json"
+    )]
+    Approve {
+        /// The plan, as the refusal `plan_approvals_missing` named it.
+        plan: String,
+    },
+}
+
 /// `permguard authority attestations …`: the authorities, the platform's or one tenant's.
 #[derive(Debug, Subcommand)]
 pub enum AttestationsAction {
@@ -3571,7 +3596,7 @@ pub enum AttestationsAction {
         #[arg(long)]
         allow_widen: bool,
         #[command(flatten)]
-        approval: ApprovalArgs,
+        plan: PlanArgs,
     },
     /// Disable an authority: it attests nothing and keeps its prefixes.
     #[command(
@@ -3587,7 +3612,7 @@ pub enum AttestationsAction {
         #[arg(long)]
         expected_revision: Option<u64>,
         #[command(flatten)]
-        approval: ApprovalArgs,
+        plan: PlanArgs,
     },
     /// Make a disabled authority active again.
     #[command(
@@ -3603,7 +3628,7 @@ pub enum AttestationsAction {
         #[arg(long)]
         expected_revision: Option<u64>,
         #[command(flatten)]
-        approval: ApprovalArgs,
+        plan: PlanArgs,
     },
     /// Retire an authority for good: its `id` is never used again.
     #[command(
@@ -3625,7 +3650,7 @@ pub enum AttestationsAction {
         #[arg(long)]
         expected_revision: Option<u64>,
         #[command(flatten)]
-        approval: ApprovalArgs,
+        plan: PlanArgs,
     },
     /// Write one owner's authorities, their certificates whole, to a new file.
     #[command(
@@ -3660,7 +3685,7 @@ pub enum AttestationsAction {
         #[arg(long)]
         allow_widen: bool,
         #[command(flatten)]
-        approval: ApprovalArgs,
+        plan: PlanArgs,
     },
 }
 

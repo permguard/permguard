@@ -740,6 +740,18 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                         permguard_authority_plane::security::STORE,
                     ),
                 ),
+                published: Arc::new(
+                    permguard_authority_plane::state::postgres::PostgresTable::new(
+                        database.clone(),
+                        permguard_authority_plane::authority::PUBLISHED_STORE,
+                    ),
+                ),
+                plans: Arc::new(
+                    permguard_authority_plane::state::postgres::PostgresTable::new(
+                        database.clone(),
+                        permguard_authority_plane::authority::PLANS_STORE,
+                    ),
+                ),
                 database: database.clone(),
                 outage: outage.clone(),
             }),

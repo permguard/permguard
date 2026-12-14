@@ -102,6 +102,10 @@ pub struct AuthorityStores {
     pub moves: Arc<dyn Table<crate::rights::Move>>,
     pub authorities: Arc<dyn Table<Trusted>>,
     pub security: Arc<dyn Table<crate::security::Taken>>,
+    /// The authorities' document every replica serves.
+    pub published: Arc<dyn Table<crate::authority::Published>>,
+    /// The plans of the changes under `operations.dual_control`.
+    pub plans: Arc<dyn Table<crate::authority::HeldPlan>>,
     /// The database the three are kept in: what a start completes of the tokens reads the
     /// accounts and writes the tokens in one of its units, so an instance that changes them
     /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
@@ -191,6 +195,11 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         .ok()
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
+    let plans_mutations = registration
+        .mutations(crate::authority::PLANS_DOMAIN)
+        .ok()
+        .flatten()
+        .map(|handle| handle.in_subsystem(crate::PLANE));
     type Stores = (
         Arc<dyn accounts::AccountStore>,
         Arc<dyn tokens::TokenStore>,
@@ -198,64 +207,88 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         Arc<dyn Table<Trusted>>,
         Arc<dyn Table<crate::rights::Move>>,
         Arc<dyn Table<crate::security::Taken>>,
+        Arc<dyn Table<crate::authority::Published>>,
+        Arc<dyn Table<crate::authority::HeldPlan>>,
     );
-    let (accounts, registry, rights_table, trusted, moves, security): Stores = match &shared {
-        Some(stores) => (
-            Arc::clone(&stores.accounts),
-            Arc::clone(&stores.tokens),
-            Arc::clone(&stores.rights),
-            Arc::clone(&stores.authorities),
-            Arc::clone(&stores.moves),
-            Arc::clone(&stores.security),
-        ),
-        None => {
-            let opened = (|| {
-                let accounts = accounts::files::FileAccounts::open(&dir, options)
-                    .map_err(|error| format!("its accounts do not open: {error}"))?
-                    .0;
-                let registry = tokens::files::FileTokens::open(&dir, options)
-                    .map_err(|error| format!("its tokens do not open: {error}"))?
-                    .0;
-                let rights =
-                    state::files::FileTable::<Entry>::open(&dir, rights::DIRECTORY, options)
-                        .map_err(|error| format!("its rights do not open: {error}"))?
+    let (accounts, registry, rights_table, trusted, moves, security, published, plans): Stores =
+        match &shared {
+            Some(stores) => (
+                Arc::clone(&stores.accounts),
+                Arc::clone(&stores.tokens),
+                Arc::clone(&stores.rights),
+                Arc::clone(&stores.authorities),
+                Arc::clone(&stores.moves),
+                Arc::clone(&stores.security),
+                Arc::clone(&stores.published),
+                Arc::clone(&stores.plans),
+            ),
+            None => {
+                let opened = (|| {
+                    let accounts = accounts::files::FileAccounts::open(&dir, options)
+                        .map_err(|error| format!("its accounts do not open: {error}"))?
                         .0;
-                let trusted =
-                    state::files::FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, options)
-                        .map_err(|error| format!("its authorities do not open: {error}"))?
+                    let registry = tokens::files::FileTokens::open(&dir, options)
+                        .map_err(|error| format!("its tokens do not open: {error}"))?
                         .0;
-                let moves = state::files::FileTable::<crate::rights::Move>::open(
-                    &dir,
-                    rights::MOVES_DIRECTORY,
-                    options,
-                )
-                .map_err(|error| format!("its moves do not open: {error}"))?
-                .0;
-                let security = state::files::FileTable::<crate::security::Taken>::open(
-                    &dir,
-                    crate::security::DIRECTORY,
-                    options,
-                )
-                .map_err(|error| format!("its security_seq does not open: {error}"))?
-                .0;
-                Ok::<Stores, String>((
-                    accounts as _,
-                    registry as _,
-                    rights as _,
-                    trusted as _,
-                    moves as _,
-                    security as _,
-                ))
-            })();
-            match opened {
-                Ok(opened) => opened,
-                Err(error) => {
-                    fail("its state does not open", &error);
-                    return None;
+                    let rights =
+                        state::files::FileTable::<Entry>::open(&dir, rights::DIRECTORY, options)
+                            .map_err(|error| format!("its rights do not open: {error}"))?
+                            .0;
+                    let trusted = state::files::FileTable::<Trusted>::open(
+                        &dir,
+                        authorities::DIRECTORY,
+                        options,
+                    )
+                    .map_err(|error| format!("its authorities do not open: {error}"))?
+                    .0;
+                    let moves = state::files::FileTable::<crate::rights::Move>::open(
+                        &dir,
+                        rights::MOVES_DIRECTORY,
+                        options,
+                    )
+                    .map_err(|error| format!("its moves do not open: {error}"))?
+                    .0;
+                    let security = state::files::FileTable::<crate::security::Taken>::open(
+                        &dir,
+                        crate::security::DIRECTORY,
+                        options,
+                    )
+                    .map_err(|error| format!("its security_seq does not open: {error}"))?
+                    .0;
+                    let published = state::files::FileTable::<crate::authority::Published>::open(
+                        &dir,
+                        crate::authority::PUBLISHED_DIRECTORY,
+                        options,
+                    )
+                    .map_err(|error| format!("its published authorities do not open: {error}"))?
+                    .0;
+                    let plans = state::files::FileTable::<crate::authority::HeldPlan>::open(
+                        &dir,
+                        crate::authority::PLANS_DIRECTORY,
+                        options,
+                    )
+                    .map_err(|error| format!("its plans do not open: {error}"))?
+                    .0;
+                    Ok::<Stores, String>((
+                        accounts as _,
+                        registry as _,
+                        rights as _,
+                        trusted as _,
+                        moves as _,
+                        security as _,
+                        published as _,
+                        plans as _,
+                    ))
+                })();
+                match opened {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        fail("its state does not open", &error);
+                        return None;
+                    }
                 }
             }
-        }
-    };
+        };
     // A change a crash left open is committed or failed before anything reads the state.
     if let Some(handle) = &accounts_mutations
         && let Err(error) = handle.recover(&accounts::Recovering(&*accounts))
@@ -297,6 +330,15 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             "the rights' changes a crash left open do not resolve",
             &error,
         );
+        return None;
+    }
+    if let Some(handle) = &plans_mutations
+        && let Err(error) = handle.recover(&state::Recovering {
+            domain: crate::authority::PLANS_DOMAIN,
+            table: &*plans,
+        })
+    {
+        fail("the plans a crash left open do not resolve", &error);
         return None;
     }
     let time = Arc::new(permguard_host::time::TimeGuard::system(
@@ -411,6 +453,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             signer,
             tokens,
             trust,
+            published,
         }),
         _ => {
             tracing::warn!(
@@ -435,6 +478,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         moves,
         authorities: trusted,
         security,
+        plans,
         issuing,
         tokens: token_signer,
         lists: list_signer,
@@ -610,6 +654,7 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
         .mutates(tokens::DOMAIN)
         .mutates(authorities::DOMAIN)
         .mutates(rights::DOMAIN)
+        .mutates(crate::authority::PLANS_DOMAIN)
         .feeds_token_trust()
 }
 
