@@ -11,13 +11,14 @@
 //!
 //! A key is denied when its authority's CRL revokes a certificate of it (Certificate revoked): the
 //! certificate is refused at `/token` by the CRL itself, its key by this table, so a new
-//! certificate for a denied key gets no token. The table holds what bars a token; a revoked token,
-//! access key or account is the tokens' and the accounts' own state, and only its record carries
-//! it.
+//! certificate for a denied key gets no token. The table holds what bars a token; a revoked token
+//! is the tokens' own state, and only its record carries it.
 //!
 //! Every revocation is a security mutation: it takes the space's next `security_seq` and its record,
 //! [`Revocation`], carries it whole in the trail of the tenant it is about, `administration` for
-//! the platform's, so `restore reconcile` replays it.
+//! the platform's, so `restore reconcile` replays it. An access key or an account deleted, or an
+//! account suspended or resumed, is a change under `accounts.write`, recorded as one
+//! (`crate::accounts::recorded`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,18 +89,6 @@ impl Item for Revoked {
     }
 }
 
-/// How an account's change revoked its tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AccountChange {
-    /// Deleted, its keys with it: every token it obtained `INVALID`.
-    Deleted,
-    /// Suspended: its live tokens `SUSPENDED`.
-    Suspended,
-    /// Resumed: the tokens it held when suspended `INVALID`.
-    Resumed,
-}
-
 /// A revocation as its security record carries it, whole: what `restore reconcile` replays.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "revocation", rename_all = "snake_case", deny_unknown_fields)]
@@ -119,18 +108,6 @@ pub enum Revocation {
     },
     /// One token revoked by its `jti` (`tokens.revoke`).
     Token { jti: String },
-    /// An access key deleted: the tokens it obtained `INVALID`.
-    AccessKey {
-        tenant: String,
-        account: String,
-        access_key: String,
-    },
-    /// An account deleted, suspended or resumed, and its tokens with it.
-    Account {
-        tenant: String,
-        account: String,
-        change: AccountChange,
-    },
 }
 
 impl From<&Revoked> for Revocation {
@@ -159,8 +136,6 @@ impl Revocation {
             Self::Host { .. } => "host",
             Self::Key { .. } => "key",
             Self::Token { .. } => "token",
-            Self::AccessKey { .. } => "access_key",
-            Self::Account { .. } => "account",
         }
     }
 }

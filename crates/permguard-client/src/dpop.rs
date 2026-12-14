@@ -137,6 +137,31 @@ impl ProofKey {
         })
     }
 
+    /// A new EC P-256 key the client generates for itself, kept in memory only: what binds an
+    /// access key's token when its client sends a DPoP proof to `/token` (`req1-iam-community.md`
+    /// Who can use mTLS), an `ES256` signer.
+    pub fn generate() -> Result<Self, String> {
+        let random = SystemRandom::new();
+        let pkcs8 =
+            EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &random)
+                .map_err(|_| "the system's random source refused a key".to_owned())?;
+        let pair = EcdsaKeyPair::from_pkcs8(
+            &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            pkcs8.as_ref(),
+            &random,
+        )
+        .map_err(|_| "the key generated does not read".to_owned())?;
+        let jwk = point_jwk(pair.public_key().as_ref(), "P-256", 32);
+        let jkt = permguard_host::authz::dpop::thumbprint(&jwk)
+            .ok_or_else(|| "the key has no thumbprint".to_owned())?;
+        Ok(Self {
+            alg: "ES256",
+            signer: Signer::Ecdsa(pair),
+            jwk,
+            jkt,
+        })
+    }
+
     /// The RFC 7638 thumbprint of the public key: what `cnf.jkt` names.
     pub fn jkt(&self) -> &str {
         &self.jkt

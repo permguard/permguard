@@ -13,6 +13,7 @@
 //! | [`AccountStore`]   | the contract: every way the Authority Plane reads and changes its accounts |
 //! | [`files`]          | the file backend: one journal on the volume                                |
 //! | [`postgres`]       | the PostgreSQL backend: a row an account, its keys beside it               |
+//! | [`recorded`]       | a change as its security record carries it, whole, for `restore reconcile` |
 //! | [`suite`]          | the conformance suite every backend of the contract passes                 |
 //!
 //! | Rule of the contract                         | Where                                              |
@@ -31,6 +32,7 @@ use permguard_host::operations::mutation::{Applying, Domain, Observed};
 
 pub mod files;
 pub mod postgres;
+pub mod recorded;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
 

@@ -238,6 +238,20 @@ impl App {
         self
     }
 
+    /// Supplies the step that writes the Host's own attestation once its identity is open.
+    ///
+    /// A build that registers none never writes one: its Host is given its attestation.
+    pub fn with_host_attestation_provisioner<F>(mut self, provisioner: F) -> Self
+    where
+        F: Fn(&Config, &str) -> Result<()> + Send + Sync + 'static,
+    {
+        self.composition = self
+            .composition
+            .with_host_attestation_provisioner(provisioner);
+
+        self
+    }
+
     /// Supplies the secret store this build resolves references from.
     ///
     /// A build that registers none can still run: it simply has nowhere to resolve a secret, and

@@ -259,9 +259,16 @@ impl Authority {
             None
         } else {
             // Without a DPoP proof an access key's token is a bearer: under `regulated` every
-            // token is bound, so it gets none (iteration 06, D17).
+            // token is bound, so it gets none without one (iteration 06, D17). The refusal names
+            // the missing proof, which a client answers by binding a key of its own, before the
+            // secret is read: it tells nothing of the key or its secret.
             if self.profile == AssuranceProfile::Regulated && request.dpop.is_none() {
-                return Err(TokenRefusal::InvalidClient);
+                return Err(TokenRefusal::Dpop(
+                    permguard_host::authz::dpop::Refusal::Invalid(
+                        "under `regulated` an access key's token is bound to a key: send a DPoP \
+                         proof to the token endpoint",
+                    ),
+                ));
             }
             if !access_keys::is_access_key(&request.client_id)
                 || !access_keys::is_secret_key(&request.client_secret)

@@ -1,0 +1,750 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! DPoP end to end on a running all-in-one (`req1-iam-community.md` Token profiles, Exchange it
+//! for a token, What a Plane checks, Who can use mTLS; SEC-004, SEC-017, SEC-020).
+//!
+//! A workload attested by a test certificate asks the Authority Plane's real `/token`, over REST
+//! and over gRPC, for a token toward the Control Plane's TLS listener: it sends a DPoP proof of its
+//! key and is given a token of `token_type` `DPoP`, `cnf.jkt` its key's thumbprint, `aud` the
+//! Control Plane. Its first call on a connection is refused `use_dpop_nonce` with the replica's
+//! `DPoP-Nonce`, signed again and retried once on the same connection, and served; a gRPC channel's
+//! next call is served without a refusal. The same token sent as `Bearer` is refused, and so is a
+//! `jkt` token on an `attestation` listener, where the certificate-bound token of the same workload
+//! is admitted; a proof sent twice is refused `dpop_proof_replayed`. A rotated certificate gives a
+//! token of the new key's thumbprint on a new connection. An access key's client that binds a key
+//! of its own gets a `DPoP` token bound to it and is served the same way.
+
+#![allow(clippy::expect_used)]
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use permguard_authority_plane::rights::{self, Entry, Rights};
+use permguard_authority_plane::state::files::FileTable;
+use permguard_client::authority::{Anchor, AuthorityTerms, TokenAsk, TrustedAuthority};
+use permguard_client::credentials::{AttestationFiles, Attested, Authorizer, Listener};
+use permguard_client::failure::Failure;
+use permguard_client::narrate::Silent;
+use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::token_source::{AuthorityPlane, Credentials, Profile, Renewal, TokenSource};
+use permguard_core::identifier::Identifier;
+
+/// The development Authority Plane's identifier, as its attestation names it.
+const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+/// The Control Plane, on a TLS listener: DPoP.
+const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+/// The Data Plane, on an `attestation` listener: mTLS.
+const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+/// The workloads the test's authority attests.
+const ATTESTED: &str = "permguard://localhost/global/local/application/";
+/// The service account whose access key binds a key of its own.
+const ACCOUNT: &str = "dpop-client";
+
+fn binary() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PERMGUARD_") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a free port")
+        .local_addr()
+        .expect("its address")
+        .port()
+}
+
+/// The scratch directory, the volume, removed at the end.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The runtime running on a scratch directory, stopped when dropped.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A certificate's files and its DER.
+type Issued = (PathBuf, PathBuf, Vec<u8>);
+
+/// An authority, the listeners' certificates, the Planes' attestations and the workload's two
+/// certificates, the first and the one it rotates to, each on a key of its own.
+struct Pki {
+    ca: PathBuf,
+    workload: Issued,
+    first: Issued,
+    renewed: Issued,
+}
+
+fn pki(dir: &Path) -> Pki {
+    let tls = dir.join("tls");
+    std::fs::create_dir_all(&tls).expect("the tls folder");
+    let write = |name: &str, text: &str| {
+        let path = tls.join(name);
+        std::fs::write(&path, text).expect("written");
+        path
+    };
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let authority_key = rcgen::KeyPair::generate().expect("a key");
+    let authority = params.self_signed(&authority_key).expect("self-signed");
+    let issuer = rcgen::Issuer::from_params(&params, &authority_key);
+    let ca = write("ca.pem", &authority.pem());
+    let issue = |stem: &str, names: Vec<String>, uri: Option<String>| {
+        let mut asked = rcgen::CertificateParams::new(names).expect("parameters");
+        asked
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, stem);
+        if let Some(uri) = uri {
+            asked.subject_alt_names = vec![rcgen::SanType::URI(
+                rcgen::string::Ia5String::try_from(uri).expect("a URI"),
+            )];
+            asked.extended_key_usages = vec![
+                rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+                rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            ];
+        }
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let certificate = asked.signed_by(&key, &issuer).expect("signed");
+        (
+            write(&format!("{stem}.pem"), &certificate.pem()),
+            write(&format!("{stem}.key"), &key.serialize_pem()),
+            certificate.der().to_vec(),
+        )
+    };
+    let _ = issue("server", vec!["localhost".to_owned()], None);
+    let _ = issue(
+        "authority-plane",
+        Vec::new(),
+        Some(AUTHORITY_PLANE.to_owned()),
+    );
+    let _ = issue("control-plane", Vec::new(), Some(CONTROL_PLANE.to_owned()));
+    let _ = issue("data-plane", Vec::new(), Some(DATA_PLANE.to_owned()));
+    let workload = format!("{ATTESTED}orders");
+    let first = issue("orders-first", Vec::new(), Some(workload.clone()));
+    let renewed = issue("orders-renewed", Vec::new(), Some(workload));
+    let current = (
+        tls.join("orders.pem"),
+        tls.join("orders.key"),
+        first.2.clone(),
+    );
+    std::fs::copy(&first.0, &current.0).expect("in place");
+    std::fs::copy(&first.1, &current.1).expect("in place");
+    Pki {
+        ca,
+        workload: current,
+        first,
+        renewed,
+    }
+}
+
+/// Puts `issued` in place of the workload's attestation, as a renewal does.
+fn rotate(pki: &Pki, issued: &Issued) {
+    std::fs::copy(&issued.0, &pki.workload.0).expect("the certificate replaced");
+    std::fs::copy(&issued.1, &pki.workload.1).expect("the key replaced");
+}
+
+/// The ports the runtime listens on, and the one in front of the Control Plane.
+#[derive(Clone, Copy)]
+struct Ports {
+    authority: u16,
+    control: u16,
+    front: u16,
+    data: u16,
+    host: u16,
+}
+
+fn configure(dir: &Path) -> Ports {
+    let ports = Ports {
+        authority: free_port(),
+        control: free_port(),
+        front: free_port(),
+        data: free_port(),
+        host: free_port(),
+    };
+    // A proof's `htu` is compared with the listener's public URL: where the client reaches it,
+    // `localhost`, and the Control Plane through the port in front of it.
+    let public = |port: u16, client_auth: &str, public_url: Option<u16>| {
+        let tls = format!(
+            "tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: {client_auth} }}"
+        );
+        let url = public_url
+            .map(|front| format!("public_url: https://localhost:{front}, "))
+            .unwrap_or_default();
+        format!(
+            "http: {{ enabled: true, addr: 127.0.0.1:{port}, {url}{tls} }}\n    \
+             grpc: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}"
+        )
+    };
+    std::fs::write(
+        dir.join("config.yml"),
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             log:\n  level: info\n  format: json\n\
+             host:\n  addr: 127.0.0.1:{}\n\
+             runtime:\n  planes: [authority, control, data]\n\
+             authority:\n  url: https://localhost:{}\n\
+             authorityPlane:\n  public:\n    {}\n\
+             \x20 attestation: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
+             operations:\n\
+             \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
+             \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+             \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
+             controlPlane:\n  public:\n    {}\n\
+             \x20 attestation: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
+             dataPlane:\n  public:\n    {}\n\
+             \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
+            ports.host,
+            ports.authority,
+            public(ports.authority, "none", Some(ports.authority)),
+            public(ports.control, "none", Some(ports.front)),
+            public(ports.data, "attestation", None),
+        ),
+    )
+    .expect("the config writes");
+    ports
+}
+
+/// Starts the runtime on `dir`, configured already, and waits until it serves.
+fn start(dir: &Path) -> Running {
+    let mut child = binary()
+        .arg(dir.join("config.yml"))
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(dir.join("stderr.log")).expect("a log"))
+        .spawn()
+        .expect("the runtime starts");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut seen = String::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut buffer = [0u8; 4096];
+    while std::time::Instant::now() < deadline && !seen.contains("server.started") {
+        match stdout.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => seen.push_str(&String::from_utf8_lossy(&buffer[..read])),
+        }
+    }
+    let running = Running(child);
+    assert!(
+        seen.contains("server.started"),
+        "{seen}\n{}",
+        std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default()
+    );
+    std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
+    running
+}
+
+/// A port that forwards every connection to `target`, counting them: what shows that a request
+/// and its retry went on one connection.
+fn counting(front: u16, target: u16) -> Arc<AtomicUsize> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", front)).expect("the front port");
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&connections);
+    std::thread::spawn(move || {
+        for inbound in listener.incoming().flatten() {
+            counted.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let Ok(outbound) = std::net::TcpStream::connect(("127.0.0.1", target)) else {
+                    return;
+                };
+                let (Ok(mut inbound_read), Ok(mut outbound_write)) =
+                    (inbound.try_clone(), outbound.try_clone())
+                else {
+                    return;
+                };
+                let upstream = std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut inbound_read, &mut outbound_write);
+                    let _ = outbound_write.shutdown(std::net::Shutdown::Write);
+                });
+                let (mut outbound_read, mut inbound_write) = (outbound, inbound);
+                let _ = std::io::copy(&mut outbound_read, &mut inbound_write);
+                let _ = inbound_write.shutdown(std::net::Shutdown::Write);
+                let _ = upstream.join();
+            });
+        }
+    });
+    connections
+}
+
+/// The administrator's key the Authority Plane wrote on its first start.
+fn admin_key(dir: &Path) -> (String, String) {
+    let text = std::fs::read_to_string(dir.join("planes/authority/admin.key"))
+        .expect("the administrator's key is written");
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
+            .unwrap_or_else(|| panic!("no {name} in the key file"))
+    };
+    (field("access_key:"), field("secret_key:"))
+}
+
+fn anchors(pki: &Pki) -> TlsOptions {
+    TlsOptions {
+        ca_file: Some(pki.ca.clone()),
+        ..TlsOptions::default()
+    }
+}
+
+/// Starts the runtime once, trusts the test's authority for the workloads under [`ATTESTED`], makes
+/// the service account [`ACCOUNT`] and its key, and stops: the account's access key and secret.
+fn first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, String) {
+    let running = start(dir);
+    let admin = admin_key(dir);
+    let endpoint = format!("https://localhost:{}", ports.authority);
+    let none = anchors(pki);
+    let token = permguard_client::authority::client(&endpoint, &none, Box::new(Silent))
+        .expect("the Authority Plane's client")
+        .issue_token(&TokenAsk {
+            client_id: admin.0,
+            secret_key: zeroize::Zeroizing::new(admin.1),
+            ..TokenAsk::default()
+        })
+        .unwrap_or_else(|failure| panic!("the administrator's token: {}", failure.detail))
+        .access_token;
+    let client = permguard_client::authority::client(
+        &endpoint,
+        &TlsOptions {
+            token: Some(Credential::new(token.into_bytes())),
+            ..none
+        },
+        Box::new(Silent),
+    )
+    .expect("the Authority Plane's client");
+    client
+        .set_authority(
+            "",
+            &TrustedAuthority {
+                id: "test-ca".to_owned(),
+                owner: None,
+                state: None,
+                format: "x509".to_owned(),
+                anchor: Anchor {
+                    pem: std::fs::read_to_string(&pki.ca).expect("the CA reads"),
+                },
+                crl: None,
+                prefixes: vec![ATTESTED.to_owned()],
+            },
+            &AuthorityTerms::default(),
+        )
+        .unwrap_or_else(|failure| panic!("the authority is set: {}", failure.detail));
+    client
+        .create_service_account("e2e-account", "administration", ACCOUNT, "binds a key")
+        .unwrap_or_else(|failure| panic!("the account: {}", failure.detail));
+    let key = client
+        .create_access_key("e2e-key", "administration", ACCOUNT, None)
+        .unwrap_or_else(|failure| panic!("its key: {}", failure.detail));
+    drop(running);
+    (key.key.access_key, key.secret_key)
+}
+
+/// Gives the workload `zone-manager` on the Control Plane and `evaluator` on the Data Plane, and
+/// the account `zone-manager` on the Control Plane, as `authority rights bootstrap` writes
+/// entries: offline, the runtime stopped.
+fn seed_rights(dir: &Path) {
+    let volume = permguard_host::storage::volume::hold(dir).expect("the volume is held");
+    let plane = permguard_host::storage::Dir::open(
+        &dir.join(permguard_host::composition::PLANES)
+            .join(permguard_authority_plane::PLANE),
+    )
+    .expect("the Authority Plane's directory");
+    let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+    let (table, _) =
+        FileTable::<Entry>::open(&plane, rights::DIRECTORY, options).expect("the rights open");
+    let rights = Rights::new(
+        table as Arc<_>,
+        Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
+    );
+    let now = permguard_core::time::unix_now();
+    let entries = [
+        serde_json::json!({
+            "identifier": format!("{ATTESTED}orders"),
+            "grants": [
+                { "resource": CONTROL_PLANE, "scopes": ["zone-manager@plane/control/*"] },
+                {
+                    "resource": DATA_PLANE,
+                    "scopes": ["evaluator@plane/data/tenant/application/profile/native/*"],
+                },
+            ],
+        }),
+        serde_json::json!({
+            "identifier": format!(
+                "{AUTHORITY_PLANE}/tenants/administration/service-account/{ACCOUNT}"
+            ),
+            "grants": [{ "resource": CONTROL_PLANE, "scopes": ["zone-manager@plane/control/*"] }],
+        }),
+    ];
+    for entry in entries {
+        let entry: Entry = serde_json::from_value(entry).expect("an entry");
+        rights.seed(entry, "test", now).expect("seeded");
+    }
+}
+
+/// A source's requests toward one destination, recording the nonce each request was signed with:
+/// `None` for a connection's first proof, the replica's once it gave one.
+#[derive(Debug)]
+struct Recorded {
+    inner: Arc<dyn Authorizer>,
+    nonces: Mutex<Vec<Option<String>>>,
+}
+
+impl Recorded {
+    fn taken(&self) -> Vec<Option<String>> {
+        std::mem::take(&mut *self.nonces.lock().expect("the record"))
+    }
+}
+
+impl Authorizer for Recorded {
+    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
+        self.inner.attested()
+    }
+
+    fn prepare(&self, listener: Listener, attested: Option<&Arc<Attested>>) -> Result<(), Failure> {
+        self.inner.prepare(listener, attested)
+    }
+
+    fn headers(
+        &self,
+        listener: Listener,
+        attested: Option<&Arc<Attested>>,
+        method: &str,
+        url: &str,
+        nonce: Option<&str>,
+    ) -> Result<Vec<(&'static str, String)>, Failure> {
+        self.nonces
+            .lock()
+            .expect("the record")
+            .push(nonce.map(str::to_owned));
+        self.inner.headers(listener, attested, method, url, nonce)
+    }
+
+    fn refused(&self) {
+        self.inner.refused();
+    }
+}
+
+/// The same headers on every request: one proof sent as many times as it is asked.
+#[derive(Debug)]
+struct Fixed(Vec<(&'static str, String)>);
+
+impl Authorizer for Fixed {
+    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
+        Ok(None)
+    }
+
+    fn prepare(&self, _: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn headers(
+        &self,
+        _: Listener,
+        _: Option<&Arc<Attested>>,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<Vec<(&'static str, String)>, Failure> {
+        Ok(self.0.clone())
+    }
+}
+
+/// A token's claims.
+fn claims_of(token: &Credential) -> serde_json::Value {
+    permguard_host::authz::access_tokens::claims_of(
+        std::str::from_utf8(token.expose()).expect("text"),
+    )
+    .expect("its claims")
+}
+
+/// The Control Plane's catalog at `url` with `tls`.
+fn catalog(url: &str, tls: &TlsOptions) -> Box<dyn permguard_client::catalog::Catalog> {
+    permguard_client::catalog::client(url, tls, Box::new(Silent), None)
+        .expect("the catalog's client")
+}
+
+#[test]
+fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
+    let dir = std::env::temp_dir().join(format!("permguard-dpop-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let scratch = Scratch(dir);
+    let pki = pki(&scratch.0);
+    let ports = configure(&scratch.0);
+    let (access_key, secret_key) = first_start(&scratch.0, &pki, ports);
+    seed_rights(&scratch.0);
+    let _running = start(&scratch.0);
+    let connections = counting(ports.front, ports.control);
+
+    for (scheme, transport) in [("https", "REST"), ("grpcs", "gRPC")] {
+        rotate(&pki, &pki.first);
+        let source = Arc::new(
+            TokenSource::new(
+                AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
+                Credentials::Attestation(AttestationFiles::new(
+                    pki.workload.0.clone(),
+                    pki.workload.1.clone(),
+                )),
+                None,
+                Renewal::Workload,
+                anchors(&pki),
+            )
+            .expect("a source"),
+        );
+        let jkt = |source: &TokenSource| {
+            source
+                .attested()
+                .expect("read")
+                .expect("an attestation")
+                .proof_key
+                .jkt()
+                .to_owned()
+        };
+
+        // `/token` with a proof: `DPoP`, `cnf.jkt` the key's thumbprint, `aud` the Control Plane;
+        // the source refuses any other `token_type` or confirmation it is answered with.
+        let issued = source
+            .token(Some(CONTROL_PLANE), Listener::Tls, None)
+            .unwrap_or_else(|failure| panic!("{transport}: {}", failure.detail));
+        assert_eq!(issued.profile, Profile::Dpop, "{transport}");
+        let claims = claims_of(&issued.token);
+        assert_eq!(
+            claims["cnf"],
+            serde_json::json!({ "jkt": jkt(&source) }),
+            "{transport}: one confirmation, the key's"
+        );
+        assert_eq!(claims["aud"], CONTROL_PLANE, "{transport}");
+
+        // A Control Plane call: refused `use_dpop_nonce`, signed again with the replica's nonce and
+        // sent once more on the same connection, served.
+        let recorded = Arc::new(Recorded {
+            inner: source.toward(Some(CONTROL_PLANE)),
+            nonces: Mutex::new(Vec::new()),
+        });
+        let front = format!("{scheme}://localhost:{}", ports.front);
+        let bound = catalog(
+            &front,
+            &TlsOptions {
+                authorizer: Some(Arc::clone(&recorded) as Arc<dyn Authorizer>),
+                ..anchors(&pki)
+            },
+        );
+        let before = connections.load(Ordering::SeqCst);
+        bound
+            .list_zones(None, None)
+            .unwrap_or_else(|failure| panic!("{transport}: {}", failure.detail));
+        let nonces = recorded.taken();
+        assert_eq!(nonces.len(), 2, "{transport}: one retry: {nonces:?}");
+        assert!(nonces[0].is_none(), "{transport}: the first proof has none");
+        let nonce = nonces[1].clone().expect("the replica's nonce");
+        let made = connections.load(Ordering::SeqCst) - before;
+        assert_eq!(
+            made,
+            if transport == "REST" { 1 } else { 2 },
+            "{transport}: the retry on its request's connection (gRPC: beside the handshake that \
+             tells the listener's profile)"
+        );
+        // The next call: a gRPC channel signs with the nonce it holds and is served at once, on
+        // the same connection; a REST request is a connection of its own, with its own retry.
+        let before = connections.load(Ordering::SeqCst);
+        bound
+            .list_zones(None, None)
+            .unwrap_or_else(|failure| panic!("{transport}: {}", failure.detail));
+        let nonces = recorded.taken();
+        match transport {
+            "REST" => {
+                assert_eq!(nonces.len(), 2, "{transport}: {nonces:?}");
+                assert_eq!(connections.load(Ordering::SeqCst) - before, 1);
+            }
+            _ => {
+                assert_eq!(nonces, [Some(nonce.clone())], "{transport}: no refusal");
+                assert_eq!(connections.load(Ordering::SeqCst) - before, 0);
+            }
+        }
+
+        // The token sent as `Bearer`: refused.
+        let bearer = catalog(
+            &front,
+            &TlsOptions {
+                token: Some(issued.token.clone()),
+                ..anchors(&pki)
+            },
+        );
+        let refused = bearer
+            .list_zones(None, None)
+            .expect_err("a DPoP token is never sent as Bearer");
+        assert_eq!(
+            refused.reason,
+            permguard_core::codes::common::UNAUTHENTICATED,
+            "{transport}: {}",
+            refused.detail
+        );
+
+        // One proof sent twice: served once, then refused as a replay.
+        let token = std::str::from_utf8(issued.token.expose())
+            .expect("text")
+            .to_owned();
+        let (method, url) = match transport {
+            "REST" => (
+                "GET",
+                format!("https://localhost:{}/catalog/v1/zones", ports.front),
+            ),
+            _ => (
+                "POST",
+                format!(
+                    "https://localhost:{}/permguard.control.v1.ZoneCatalog/ListZones",
+                    ports.front
+                ),
+            ),
+        };
+        let proof = source
+            .attested()
+            .expect("read")
+            .expect("an attestation")
+            .proof_key
+            .proof(
+                method,
+                &url,
+                Some(&token),
+                Some(&nonce),
+                permguard_core::time::unix_now(),
+            )
+            .expect("a proof");
+        let replayed = catalog(
+            &front,
+            &TlsOptions {
+                authorizer: Some(Arc::new(Fixed(vec![
+                    ("Authorization", format!("DPoP {token}")),
+                    ("DPoP", proof),
+                ]))),
+                ..anchors(&pki)
+            },
+        );
+        replayed
+            .list_zones(None, None)
+            .unwrap_or_else(|failure| panic!("{transport}: the proof once: {}", failure.detail));
+        let again = replayed
+            .list_zones(None, None)
+            .expect_err("the same proof again");
+        assert_eq!(
+            again.reason,
+            permguard_core::codes::iam::DPOP_PROOF_REPLAYED,
+            "{transport}: {}",
+            again.detail
+        );
+
+        // On the Data Plane's `attestation` listener, with the workload's certificate: its
+        // certificate-bound token is admitted, its `jkt` token refused.
+        let data = format!("{scheme}://localhost:{}", ports.data);
+        let with_certificate = |token: Credential| {
+            permguard_client::pdp::client(
+                &data,
+                &TlsOptions {
+                    cert_file: Some(pki.workload.0.clone()),
+                    key_file: Some(pki.workload.1.clone()),
+                    token: Some(token),
+                    ..anchors(&pki)
+                },
+                Box::new(Silent),
+            )
+            .expect("the Data Plane's client")
+            .evaluate(&serde_json::json!({}))
+        };
+        let certificate_bound = source
+            .token(Some(DATA_PLANE), Listener::Mtls, None)
+            .expect("a certificate-bound token");
+        assert!(claims_of(&certificate_bound.token)["cnf"]["x5t#S256"].is_string());
+        let admitted = with_certificate(certificate_bound.token);
+        assert!(
+            admitted.as_ref().err().is_none_or(
+                |failure| failure.reason != permguard_core::codes::common::UNAUTHENTICATED
+            ),
+            "{transport}: admitted, whatever the empty request answers: {admitted:?}"
+        );
+        let key_bound = source
+            .token(Some(DATA_PLANE), Listener::Tls, None)
+            .expect("a key-bound token");
+        assert!(claims_of(&key_bound.token)["cnf"]["jkt"].is_string());
+        let refused =
+            with_certificate(key_bound.token).expect_err("a DPoP token goes to TLS listeners");
+        assert_eq!(
+            refused.reason,
+            permguard_core::codes::common::UNAUTHENTICATED,
+            "{transport}: {}",
+            refused.detail
+        );
+
+        // SEC-020: the certificate rotated on disk gives a token of the new key's thumbprint, on a
+        // new connection, served.
+        let first_jkt = jkt(&source);
+        rotate(&pki, &pki.renewed);
+        let before = connections.load(Ordering::SeqCst);
+        bound
+            .list_zones(None, None)
+            .unwrap_or_else(|failure| panic!("{transport} after the rotation: {}", failure.detail));
+        assert!(connections.load(Ordering::SeqCst) > before, "{transport}");
+        let renewed = source
+            .token(Some(CONTROL_PLANE), Listener::Tls, None)
+            .expect("the token held");
+        assert_eq!(
+            claims_of(&renewed.token)["cnf"]["jkt"],
+            jkt(&source),
+            "{transport}"
+        );
+        assert_ne!(jkt(&source), first_jkt, "{transport}: another key");
+        let _ = recorded.taken();
+
+        // An access key's client that binds a key of its own: a `DPoP` token bound to it, served.
+        let bound_key = Arc::new(
+            TokenSource::new(
+                AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
+                Credentials::AccessKey {
+                    access_key: access_key.clone(),
+                    secret_key: zeroize::Zeroizing::new(secret_key.clone()),
+                },
+                None,
+                Renewal::Workload,
+                anchors(&pki),
+            )
+            .expect("a source")
+            .binding_access_key()
+            .expect("a key of its own"),
+        );
+        catalog(
+            &front,
+            &TlsOptions {
+                authorizer: Some(bound_key.toward(Some(CONTROL_PLANE))),
+                ..anchors(&pki)
+            },
+        )
+        .list_zones(None, None)
+        .unwrap_or_else(|failure| panic!("{transport}: the access key: {}", failure.detail));
+        let held = bound_key
+            .token(Some(CONTROL_PLANE), Listener::Tls, None)
+            .expect("the token held");
+        assert_eq!(held.profile, Profile::Dpop, "{transport}");
+        let claims = claims_of(&held.token);
+        assert!(claims["cnf"]["jkt"].is_string(), "{transport}");
+        assert!(
+            claims["sub"]
+                .as_str()
+                .is_some_and(|sub| sub.ends_with(&format!("/service-account/{ACCOUNT}"))),
+            "{transport}"
+        );
+    }
+}

@@ -1670,11 +1670,9 @@ fn an_access_keys_token_is_bounded_by_the_profile() {
         asked.requested_lifetime = Some(3_601);
         let answer = bench.authority.issue_token(&asked, "192.0.2.1");
         match admitted {
+            // Under `regulated` a bearer is refused for the DPoP proof it lacks (D-WP12-3).
             None => {
-                assert!(
-                    matches!(answer, Err(TokenRefusal::InvalidClient)),
-                    "{profile:?}"
-                );
+                assert!(matches!(answer, Err(TokenRefusal::Dpop(_))), "{profile:?}");
                 continue;
             }
             Some(true) => {

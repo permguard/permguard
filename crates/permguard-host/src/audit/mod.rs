@@ -198,9 +198,11 @@ pub const AUTHZ_TOKEN: &str = "host.authz.token";
 pub const AUDIT_AUTHORITY_RECORDED: &str = "authority.attestation.recorded";
 /// An entry of the rights table, whole before and after a change, with the move it records.
 pub const AUDIT_RIGHTS_RECORDED: &str = "authority.rights.recorded";
-/// A revocation of the Authority Plane, whole: a Host, a key, a token, an access key or an
-/// account, each a security mutation.
+/// A revocation of the Authority Plane, whole: a Host, a key or a token, each a security mutation.
 pub const AUDIT_REVOCATION_RECORDED: &str = "authority.revocation.recorded";
+/// A change under `accounts.write`, whole: an account made, described, suspended, resumed or
+/// deleted, an access key made with its verifier or deleted, each a security mutation.
+pub const AUDIT_ACCOUNT_RECORDED: &str = "authority.account.recorded";
 
 /// A trail the volume's index names, found gone when the Host started (BUG-0156).
 pub const AUDIT_TRAIL_LOST: &str = "host.audit.trail_lost";
@@ -256,6 +258,23 @@ pub const REGISTRY: &[ActionSchema] = &[
             ("security_number", FactType::Uint),
             ("part", FactType::Uint),
             ("parts", FactType::Uint),
+        ],
+        max_bytes: 16 * 1024,
+        phases: true,
+    },
+    // Every change under `accounts.write`, whole, with the space's `security_seq`, in the trail
+    // of the account's tenant, so `restore reconcile` rebuilds the accounts and their keys; a
+    // key's record carries its verifier, never its secret (`req1-iam-community.md` Restore and
+    // clone).
+    ActionSchema {
+        action: AUDIT_ACCOUNT_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(4 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
         ],
         max_bytes: 16 * 1024,
         phases: true,

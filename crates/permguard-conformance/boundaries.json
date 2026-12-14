@@ -1402,6 +1402,16 @@
     },
     {
       "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/accounts/recorded.rs",
+      "item": "AccountMutation::decode",
+      "entry": "permguard_authority_plane::accounts::recorded::AccountMutation::decode",
+      "max_input_bytes": 4096,
+      "limit": "no length check at the decoder: the `after` fact of a security record whose trail's seals verified, at most 4 KiB by `authority.account.recorded`'s schema, handed over by `MutationRegistry::decode`",
+      "enforced_at_decoder": false,
+      "fuzz": "account_record"
+    },
+    {
+      "crate": "permguard-authority-plane",
       "source": "crates/permguard-authority-plane/src/state/files.rs",
       "item": "Change::decode",
       "entry": "permguard_authority_plane::state::files::Change::decode",

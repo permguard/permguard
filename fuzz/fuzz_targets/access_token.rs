@@ -16,6 +16,10 @@ fn anchor() -> &'static Anchor {
     static ANCHOR: OnceLock<Anchor> = OnceLock::new();
     ANCHOR.get_or_init(|| Anchor {
         issuer: ISSUER.to_owned(),
+        authority: permguard_core::identifier::Identifier::parse(
+            "permguard://authority.example/global/local/authority-plane",
+        )
+        .unwrap_or_else(|_| unreachable!("a constant identifier")),
         keys: vec![PinnedKey {
             kid: "authority.tokens:k1".to_owned(),
             algorithm: "EdDSA",

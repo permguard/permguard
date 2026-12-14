@@ -17,6 +17,7 @@ use ring::rand::{SecureRandom as _, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 
 use super::*;
+use crate::accounts::recorded::AccountMutation;
 use crate::authorities::Crl;
 use crate::authority::{DpopProof, RevokeHost, RevokeToken};
 use crate::revocations::{Revocation, Revoked};
@@ -299,10 +300,14 @@ fn sec_004_under_regulated_an_access_key_gets_a_token_only_bound_to_a_key() {
     bench.seed(billing_entry());
     let mut asked = request(&access_key, &secret);
     asked.resource = Some(DP.to_owned());
-    assert!(matches!(
-        bench.issue(&asked),
-        Err(TokenRefusal::InvalidClient)
-    ));
+    // Refused for the proof it lacks, which a client answers by binding a key (D-WP55-8).
+    match bench.issue(&asked) {
+        Err(refusal @ TokenRefusal::Dpop(_)) => {
+            assert_eq!(refusal.error(), codes::iam::INVALID_DPOP_PROOF);
+            assert_eq!(refusal.status(), 400);
+        }
+        other => panic!("a bearer under regulated: {other:?}"),
+    }
     let client = Prover::new();
     let issued = bench
         .authority
@@ -556,9 +561,10 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
     assert!(matches!(replayed(&key_record[0]), Revocation::Key { .. }));
 }
 
-/// SEC-027, the Authority Plane's records: every revocation, of a token, an access key, an
-/// account or a Host, is a security mutation that takes the next number of the space's
-/// `security_seq`, recorded whole in the trail of the tenant it is about.
+/// SEC-027, the Authority Plane's records: every revocation, of a token or a Host, and every
+/// change under `accounts.write` that ends tokens, an access key or an account deleted, is a
+/// security mutation that takes the next number of the space's `security_seq`, recorded whole in
+/// the trail of the tenant it is about.
 #[test]
 fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
     let bench = bench("revoke-seq");
@@ -603,16 +609,22 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
         "plane/authority/tenant/application",
         crate::authority::actions::REVOCATION_RECORDED,
     );
+    let accounts = bench.recorded(
+        "plane/authority/tenant/application",
+        crate::authority::actions::ACCOUNT_RECORDED,
+    );
     let platform = bench.recorded(
         "plane/authority/tenant/administration",
         crate::authority::actions::REVOCATION_RECORDED,
     );
-    assert_eq!((tenant.len(), platform.len()), (3, 1));
-    let numbers: Vec<u64> = tenant
+    assert_eq!((tenant.len(), accounts.len(), platform.len()), (1, 2, 1));
+    let mut numbers: Vec<u64> = tenant
         .iter()
+        .chain(&accounts)
         .chain(&platform)
         .map(|record| fact_uint(record, "security_number"))
         .collect();
+    numbers.sort_unstable();
     assert_eq!(numbers, vec![1, 2, 3, 4], "one order across the trails");
     assert_eq!(
         replayed(&tenant[0]),
@@ -620,23 +632,190 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
             jti: issued.jti.clone()
         }
     );
+    assert_eq!(fact_uint(&tenant[0], "security_number"), 1);
+    // The key and the account deleted are changes under `accounts.write`, whole (D-WP00-3).
     assert_eq!(
-        replayed(&tenant[1]),
-        Revocation::AccessKey {
+        account_replayed(&accounts[0]),
+        AccountMutation::KeyDeleted {
             tenant: "application".to_owned(),
             account: "billing".to_owned(),
             access_key: access_key.clone(),
         }
     );
     assert_eq!(
-        replayed(&tenant[2]),
-        Revocation::Account {
+        account_replayed(&accounts[1]),
+        AccountMutation::Deleted {
             tenant: "application".to_owned(),
             account: "billing".to_owned(),
-            change: crate::revocations::AccountChange::Deleted,
         }
     );
+    assert_eq!(
+        (
+            fact_uint(&accounts[0], "security_number"),
+            fact_uint(&accounts[1], "security_number"),
+            fact_uint(&platform[0], "security_number")
+        ),
+        (2, 3, 4)
+    );
     assert!(matches!(replayed(&platform[0]), Revocation::Host { .. }));
+}
+
+/// The change under `accounts.write` a record carries, as `restore reconcile` replays it.
+fn account_replayed(record: &AuditRecord) -> AccountMutation {
+    let mut registry = permguard_core::security::MutationRegistry::default();
+    crate::security::register(&mut registry).expect("registered");
+    match registry
+        .decode(
+            crate::security::ACCOUNTS,
+            1,
+            fact_text(record, "after").as_bytes(),
+        )
+        .expect("replayed")
+    {
+        Mutation::Account(change) => change,
+        other => panic!("an account's change: {other:?}"),
+    }
+}
+
+/// Restore and clone (D-WP00-3): every change under `accounts.write` is a security mutation, a
+/// registered type with the space's next `security_seq`, recorded whole in the trail of the
+/// account's tenant; a key's record carries its verifier, which verifies the secret answered once,
+/// never the secret itself.
+#[test]
+fn sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_record() {
+    use crate::authority::{CreateAccount, CreateKey, UpdateAccount};
+
+    let bench = bench("accounts-seq");
+    let idempotency = |at: usize| Idempotency::keyed(format!("accounts-{at}"));
+    bench
+        .authority
+        .create_account(
+            &operator(),
+            Tenant::Application,
+            CreateAccount {
+                idempotency: idempotency(1),
+                name: "billing".to_owned(),
+                description: "the billing job".to_owned(),
+            },
+        )
+        .expect("created");
+    bench
+        .authority
+        .update_account(
+            &operator(),
+            Tenant::Application,
+            "billing",
+            UpdateAccount {
+                idempotency: idempotency(2),
+                description: "the nightly billing job".to_owned(),
+                expected_revision: None,
+            },
+        )
+        .expect("updated");
+    let made = bench
+        .authority
+        .create_key(
+            &operator(),
+            Tenant::Application,
+            "billing",
+            CreateKey {
+                idempotency: idempotency(3),
+                expires_at: None,
+            },
+        )
+        .expect("a key");
+    for (at, suspended) in [(4, true), (5, false)] {
+        bench
+            .authority
+            .set_account_status(
+                &operator(),
+                Tenant::Application,
+                "billing",
+                suspended,
+                change(at),
+            )
+            .expect("suspended, then resumed");
+    }
+    bench
+        .authority
+        .delete_key(
+            &operator(),
+            Tenant::Application,
+            "billing",
+            &made.key.access_key,
+            change(6),
+        )
+        .expect("deleted");
+    bench
+        .authority
+        .delete_account(&operator(), Tenant::Application, "billing", change(7))
+        .expect("deleted");
+
+    let records = bench.recorded(
+        "plane/authority/tenant/application",
+        crate::authority::actions::ACCOUNT_RECORDED,
+    );
+    let numbers: Vec<u64> = records
+        .iter()
+        .map(|record| fact_uint(record, "security_number"))
+        .collect();
+    assert_eq!(
+        numbers,
+        (1..=7).collect::<Vec<_>>(),
+        "one number each, in order"
+    );
+    let replayed: Vec<AccountMutation> = records.iter().map(account_replayed).collect();
+    let kinds: Vec<&str> = replayed.iter().map(AccountMutation::kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            "created",
+            "updated",
+            "key_created",
+            "suspended",
+            "resumed",
+            "key_deleted",
+            "deleted"
+        ]
+    );
+    assert_eq!(
+        replayed[1],
+        AccountMutation::Updated {
+            tenant: "application".to_owned(),
+            account: "billing".to_owned(),
+            description: "the nightly billing job".to_owned(),
+        }
+    );
+    let AccountMutation::KeyCreated {
+        access_key,
+        verifier,
+        expires_at,
+        ..
+    } = &replayed[2]
+    else {
+        panic!("a key's creation: {:?}", replayed[2]);
+    };
+    assert_eq!(access_key, &made.key.access_key);
+    assert_eq!(*expires_at, None);
+    assert!(
+        access_keys::verify(&made.secret_key, &verifier.0),
+        "the verifier the Authority Plane keeps, which verifies the secret"
+    );
+    for record in &records {
+        assert!(
+            !fact_text(record, "after").contains(made.secret_key.as_str()),
+            "never the secret"
+        );
+    }
+    // None of them is a revocation: each is recorded once, under `accounts.write`.
+    assert!(
+        bench
+            .recorded(
+                "plane/authority/tenant/application",
+                crate::authority::actions::REVOCATION_RECORDED,
+            )
+            .is_empty()
+    );
 }
 
 /// When the Authority Plane is unreachable, a start completes the tokens of a change a crash

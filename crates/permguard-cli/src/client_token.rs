@@ -218,6 +218,18 @@ pub fn token(
     let issued = source
         .token(None, Listener::Tls, None)
         .map_err(|failure| Failure::from_client(&failure))?;
+    // A token bound to the key the source bound, as the Authority Plane requires under
+    // `regulated`, is sent only with that key's proofs, which this command line does not send;
+    // it is neither kept nor sent as a bearer.
+    if issued.profile != Profile::Bearer {
+        return Err(Failure::usage(
+            "the Authority Plane binds this access key's token to a key (`regulated`): this \
+             command line sends an access key's token as a bearer only: use a token bound to \
+             your certificate, `--token-file` with `--tls-cert-file`, toward a listener that asks \
+             for the certificate",
+        )
+        .named("validation", permguard_core::codes::iam::INVALID_DPOP_PROOF));
+    }
     if let Some(cache) = &cache {
         write_cached(cache, &issued);
     }

@@ -188,6 +188,10 @@ type ShutdownFactory = Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 /// in the same words whether it was generated or supplied.
 type Provisioner = Box<dyn Fn(&Config) -> Result<()> + Send + Sync>;
 
+/// Writes the Host's own attestation once its identity is open, its name being the `host_id`: the
+/// development provisioning a build that serves registers, so the runtime links none itself.
+type HostAttestationProvisioner = Box<dyn Fn(&Config, &str) -> Result<()> + Send + Sync>;
+
 /// A composed Host: one identity, one set of collaborators, and the adapters that reach outside it.
 pub struct Composition {
     identity: ProductIdentity,
@@ -224,6 +228,7 @@ pub struct Composition {
     plane_declarations: Vec<PlaneDeclarationFactory>,
     reload_handler: Option<ReloadHandler>,
     provisioner: Option<Provisioner>,
+    host_attestation: Option<HostAttestationProvisioner>,
     declared_settings: Vec<String>,
     claimed_sections: Vec<String>,
     section_readers: Vec<(String, SectionReader)>,
@@ -275,6 +280,7 @@ impl Composition {
             plane_declarations: Vec::new(),
             reload_handler: None,
             provisioner: None,
+            host_attestation: None,
             declared_settings: Vec::new(),
             claimed_sections: Vec::new(),
             section_readers: Vec::new(),
@@ -335,6 +341,19 @@ impl Composition {
         F: Fn(&Config) -> Result<()> + Send + Sync + 'static,
     {
         self.provisioner = Some(Box::new(provisioner));
+
+        self
+    }
+
+    /// Supplies the step that writes the Host's own attestation once its identity is open, before
+    /// the identifiers of the Host and its Planes are read from their attestations.
+    ///
+    /// A build that registers none never writes one: its Host is given its attestation.
+    pub fn with_host_attestation_provisioner<F>(mut self, provisioner: F) -> Self
+    where
+        F: Fn(&Config, &str) -> Result<()> + Send + Sync + 'static,
+    {
+        self.host_attestation = Some(Box::new(provisioner));
 
         self
     }
@@ -1568,8 +1587,9 @@ impl Composition {
     ) -> Result<ServerContext<'c>> {
         use permguard_host::attestation::{HOST, Space, attested_identifier};
 
-        permguard_std::provision::prepare_host_attestation(config, host_id)
-            .context("preparing the Host's development attestation")?;
+        if let Some(provisioner) = &self.host_attestation {
+            provisioner(config, host_id).context("preparing the Host's development attestation")?;
+        }
         let mut spaces = vec![(permguard_core::server::HOST_IDENTIFIER, HOST)];
         for plane in ["authority", "control", "data"] {
             if let Some(space) = Space::of_plane(plane)

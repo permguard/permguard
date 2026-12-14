@@ -330,7 +330,7 @@ fn role_out(role: RoleView) -> v1::Role {
 /// A token endpoint refusal over gRPC: the same `error` in the message, the class of its status.
 fn token_status(refusal: &TokenRefusal) -> Status {
     let message = format!("{}: {}", refusal.error(), refusal.description());
-    match refusal {
+    let mut status = match refusal {
         TokenRefusal::InvalidClient => Status::unauthenticated(message),
         TokenRefusal::TenantForbidden(_)
         | TokenRefusal::TenantFenced
@@ -338,7 +338,17 @@ fn token_status(refusal: &TokenRefusal) -> Status {
         TokenRefusal::SlowDown(_) => Status::resource_exhausted(message),
         TokenRefusal::Unavailable(_) => Status::unavailable(message),
         _ => Status::invalid_argument(message),
+    };
+    // A refused proof names its stable code as every Plane's DPoP refusal does (D-156), so a
+    // client signs again on `use_dpop_nonce` with the nonce beside it, once.
+    if let TokenRefusal::Dpop(dpop) = refusal
+        && let Ok(code) = tonic::metadata::MetadataValue::try_from(dpop.code())
+    {
+        status
+            .metadata_mut()
+            .insert(permguard_core::GRPC_ERROR_CODE, code);
     }
+    status
 }
 
 #[tonic::async_trait]

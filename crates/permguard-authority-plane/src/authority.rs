@@ -11,7 +11,7 @@
 //! | keys and lists   | the `tokens` and `trust` key sets, bound to the Host identity; each list signed again on a change or its `ttl` |
 //! | published        | the authorities, one document signed with `trust` (`publication`)          |
 //! | trust            | the key set and every list handed to this Host in-process, after each change  |
-//! | accounts         | by tenant; every change one security mutation of `authority.accounts`, tokens following |
+//! | accounts         | by tenant; every change one mutation of `authority.accounts`, recorded whole as a security mutation (`authority.account.recorded`), tokens following |
 //! | authorities      | owned, at runtime, one security mutation of `authority.authorities` each (`attestations`) |
 //! | rights and roles | the rights table at runtime, one security mutation of `authority.rights` each (`rights`) |
 //! | tokens           | listed and revoked, a revocation one mutation of `authority.tokens`           |
@@ -69,6 +69,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::access_keys;
+use crate::accounts::recorded::{AccountMutation, Verifier};
 use crate::accounts::{self, AccessKey, Account, AccountStore, AccountsError, Status};
 use crate::authorities::Trusted;
 use crate::issuing::Issuing;
@@ -78,6 +79,7 @@ use crate::rights::{Move, Rights};
 use crate::security::{self, Counter};
 use crate::state::Table;
 use crate::tokens::{self, IssuedToken, TokenError, TokenStore, status};
+use permguard_core::security::SecuritySeq;
 
 /// The resource an operation of this plane on everything it holds is authorized on.
 pub fn resource() -> Resource {
@@ -124,6 +126,8 @@ pub mod actions {
     pub const HOST_REVOKED: &str = "authority.host.revoked";
     /// Every revocation, whole, with its `security_seq`.
     pub const REVOCATION_RECORDED: &str = permguard_host::audit::AUDIT_REVOCATION_RECORDED;
+    /// Every change under `accounts.write`, whole, with its `security_seq`.
+    pub const ACCOUNT_RECORDED: &str = permguard_host::audit::AUDIT_ACCOUNT_RECORDED;
 }
 
 /// How long a status list token is valid and how soon a fresher one is fetched, per profile
@@ -1067,6 +1071,40 @@ impl Authority {
         })
     }
 
+    /// Records `change`, a security mutation under `accounts.write`, whole, with the space's next
+    /// `security_seq`, in the trail of the account's tenant, before the change writes anything:
+    /// answers the number, which the change keeps once it has written (Restore and clone).
+    fn account_recorded(
+        &self,
+        applying: &Applying<'_>,
+        principal: &str,
+        tenant: Tenant,
+        change: &AccountMutation,
+    ) -> Result<SecuritySeq, Failure<AccountsError>> {
+        let taken = self.counter.next().map_err(attestations::state_failure)?;
+        let after = serde_json::to_string(change).map_err(|error| {
+            Failure::Refused(AccountsError::Invalid(format!(
+                "the account's change did not encode: {error}"
+            )))
+        })?;
+        let (_, account) = change.account();
+        let facts = [
+            ("change", Fact::Text(change.kind())),
+            ("after", Fact::Text(&after)),
+            ("security_epoch", Fact::Uint(taken.epoch())),
+            ("security_number", Fact::Uint(taken.number())),
+        ];
+        self.record_security(
+            applying,
+            actions::ACCOUNT_RECORDED,
+            principal,
+            tenant,
+            &accounts::key_of(tenant, account),
+            &facts,
+        )?;
+        Ok(taken)
+    }
+
     fn now(&self) -> u64 {
         self.time.now_secs()
     }
@@ -1783,10 +1821,22 @@ impl Authority {
                 Ok(())
             },
             |applying| {
+                let taken = self.account_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &AccountMutation::Created {
+                        tenant: tenant.to_string(),
+                        account: name.clone(),
+                        description: account.description.clone(),
+                        created_at: now,
+                    },
+                )?;
                 let written = self
                     .accounts
                     .create(Some(applying), account.clone(), &principal, now)
                     .map_err(failure)?;
+                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -1861,10 +1911,21 @@ impl Authority {
             &key,
             || changed(&held).map(|_| ()),
             |applying| {
+                let taken = self.account_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &AccountMutation::Updated {
+                        tenant: tenant.to_string(),
+                        account: name.to_owned(),
+                        description: update.description.clone(),
+                    },
+                )?;
                 let written = self
                     .accounts
                     .update(Some(applying), &key, &changed, &principal, now)
                     .map_err(failure)?;
+                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -1910,7 +1971,10 @@ impl Authority {
                 Status::Suspended,
                 status::VALID,
                 status::SUSPENDED,
-                crate::revocations::AccountChange::Suspended,
+                AccountMutation::Suspended {
+                    tenant: tenant.to_string(),
+                    account: name.to_owned(),
+                },
             )
         } else {
             // A resumed account obtains new tokens; those it held when suspended end for good,
@@ -1922,13 +1986,11 @@ impl Authority {
                 Status::Active,
                 status::SUSPENDED,
                 status::INVALID,
-                crate::revocations::AccountChange::Resumed,
+                AccountMutation::Resumed {
+                    tenant: tenant.to_string(),
+                    account: name.to_owned(),
+                },
             )
-        };
-        let revocation = Revocation::Account {
-            tenant: tenant.to_string(),
-            account: name.to_owned(),
-            change: change_made,
         };
         // Decided again on the account as it stands when the change is applied.
         let changed = |current: &Account| {
@@ -1955,7 +2017,7 @@ impl Authority {
             &key,
             || changed(&held).map(|_| ()),
             |applying| {
-                let taken = self.revocation_recorded(applying, &principal, tenant, &revocation)?;
+                let taken = self.account_recorded(applying, &principal, tenant, &change_made)?;
                 let written = self
                     .accounts
                     .update(Some(applying), &key, &changed, &principal, now)
@@ -2028,14 +2090,13 @@ impl Authority {
                 Self::expect_revision(held, change.expected_revision)
             },
             |applying| {
-                let taken = self.revocation_recorded(
+                let taken = self.account_recorded(
                     applying,
                     &principal,
                     tenant,
-                    &Revocation::Account {
+                    &AccountMutation::Deleted {
                         tenant: tenant.to_string(),
                         account: name.to_owned(),
-                        change: crate::revocations::AccountChange::Deleted,
                     },
                 )?;
                 // The revision the caller expects is the account's when it is deleted.
@@ -2146,10 +2207,24 @@ impl Authority {
             &account_key,
             || with_key(&held).map(|_| ()),
             |applying| {
+                let taken = self.account_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &AccountMutation::KeyCreated {
+                        tenant: tenant.to_string(),
+                        account: name.to_owned(),
+                        access_key: key.access_key.clone(),
+                        verifier: Verifier(key.secret_hash.clone()),
+                        created_at: key.created_at,
+                        expires_at: key.expires_at,
+                    },
+                )?;
                 let written = self
                     .accounts
                     .update(Some(applying), &account_key, &with_key, &principal, now)
                     .map_err(failure)?;
+                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -2236,11 +2311,11 @@ impl Authority {
             &account_key,
             || without_key(&held).map(|_| ()),
             |applying| {
-                let taken = self.revocation_recorded(
+                let taken = self.account_recorded(
                     applying,
                     &principal,
                     tenant,
-                    &Revocation::AccessKey {
+                    &AccountMutation::KeyDeleted {
                         tenant: tenant.to_string(),
                         account: name.to_owned(),
                         access_key: access_key.to_owned(),

@@ -9,6 +9,7 @@
 //! | Credential   | Listener | Token                                            | Sent as                          |
 //! | ------------ | -------- | ------------------------------------------------ | -------------------------------- |
 //! | Access key   | TLS      | A bearer, no `cnf`                               | `Authorization: Bearer`          |
+//! | Access key, a key bound | TLS | `token_type` `DPoP`, `cnf.jkt` of the source's own key, a proof at `/token` | `Authorization: DPoP` and `DPoP` |
 //! | Access key   | mTLS     | None: its holder has no certificate to show       | Refused                          |
 //! | Attestation  | TLS      | `token_type` `DPoP`, `cnf.jkt`, a proof at `/token` | `Authorization: DPoP` and `DPoP` |
 //! | Attestation  | mTLS     | `cnf.x5t#S256`, the certificate at `/token`       | `Authorization: Bearer`, the same certificate |
@@ -20,9 +21,15 @@
 //! none outlives its attestation's `notAfter`: once the certificate has expired no new token is
 //! asked, and the tokens held serve until they end. Nothing here prints, traces or logs a token or
 //! a secret: `Debug` of every type that holds one masks it.
+//!
+//! An access key's token is a bearer unless its client binds a key (Who can use mTLS): a source
+//! asked to ([`TokenSource::binding_access_key`]), or one whose Authority Plane requires it, as
+//! under `regulated`, where a bearer ask is refused `invalid_dpop_proof`, generates an EC P-256 key
+//! of its own, kept in memory for the source's life, and from then on sends a proof by it to
+//! `/token` and with every request toward a TLS listener.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use permguard_core::platform::PlatformRecord;
@@ -30,6 +37,7 @@ use zeroize::Zeroizing;
 
 use crate::authority::TokenAsk;
 use crate::credentials::{AttestationFiles, Attested, Authorizer, Listener};
+use crate::dpop::ProofKey;
 use crate::endpoint::Endpoint;
 use crate::failure::Failure;
 use crate::tls::{Credential, TlsOptions};
@@ -173,6 +181,9 @@ pub struct TokenSource {
     /// of its own: the credential is what the source presents.
     tls: TlsOptions,
     held: Mutex<HashMap<Held, Issued>>,
+    /// The key an access key's tokens are bound to once the client binds one: generated for this
+    /// source, never written anywhere, kept for its life.
+    bound: OnceLock<Arc<ProofKey>>,
 }
 
 impl std::fmt::Debug for TokenSource {
@@ -249,7 +260,46 @@ impl TokenSource {
             renewal,
             tls,
             held: Mutex::new(HashMap::new()),
+            bound: OnceLock::new(),
         })
+    }
+
+    /// The same source, binding its access key's tokens to a key of its own from the first one
+    /// (Token profiles, DPoP: "an access key whose client bound a key"): every token toward a TLS
+    /// listener a `DPoP` one. A certificate's tokens are bound to its own key already.
+    pub fn binding_access_key(self) -> Result<Self, Failure> {
+        if matches!(self.credentials, Credentials::Attestation(_)) {
+            return Err(usage(
+                "an attestation's tokens are bound to its certificate's key: only an access key \
+                 binds a key of its own",
+            ));
+        }
+        self.bind()?;
+        Ok(self)
+    }
+
+    /// The key the access key's tokens are bound to, generated the first time.
+    fn bind(&self) -> Result<Arc<ProofKey>, Failure> {
+        if let Some(key) = self.bound.get() {
+            return Ok(Arc::clone(key));
+        }
+        let generated = Arc::new(ProofKey::generate().map_err(usage)?);
+        // Two threads may generate at once: the first kept is the source's one key.
+        let _ = self.bound.set(generated);
+        Ok(Arc::clone(
+            self.bound
+                .get()
+                .unwrap_or_else(|| unreachable!("set just now")),
+        ))
+    }
+
+    /// The key a `DPoP` token of this source is proved with: the attestation's, or the one the
+    /// access key bound.
+    fn proof_key<'a>(&'a self, attested: Option<&'a Arc<Attested>>) -> Option<&'a ProofKey> {
+        match attested {
+            Some(attested) => Some(&attested.proof_key),
+            None => self.bound.get().map(|key| &**key),
+        }
     }
 
     /// The access key the source obtains tokens with, when it is one.
@@ -272,6 +322,9 @@ impl TokenSource {
     /// The profile a token toward `listener` takes with this source's credential.
     pub fn profile(&self, listener: Listener) -> Result<Profile, Failure> {
         match (&self.credentials, listener) {
+            (Credentials::AccessKey { .. }, Listener::Tls) if self.bound.get().is_some() => {
+                Ok(Profile::Dpop)
+            }
             (Credentials::AccessKey { .. }, Listener::Tls) => Ok(Profile::Bearer),
             (Credentials::AccessKey { .. }, Listener::Mtls) => Err(usage(
                 "the listener asks for a client certificate, and this client signs in with an \
@@ -302,7 +355,7 @@ impl TokenSource {
                 current.as_ref()
             }
         };
-        let key = self.key(resource, profile, attested);
+        let mut key = self.key(resource, profile, attested);
         let now = permguard_core::time::unix_now();
         let held = self
             .held
@@ -322,6 +375,19 @@ impl TokenSource {
                 permguard_core::time::to_rfc3339(i64::try_from(attested.not_after).unwrap_or(0))
             ))),
             _ => self.obtain(resource, profile, attested, now),
+        };
+        // The Authority Plane binds every token, as under `regulated`: a bearer ask is refused for
+        // the proof it lacked, and the access key binds a key of its own and asks once more.
+        let obtained = match obtained {
+            Err(failure)
+                if profile == Profile::Bearer
+                    && failure.reason == permguard_core::codes::iam::INVALID_DPOP_PROOF =>
+            {
+                self.bind()?;
+                key = self.key(resource, Profile::Dpop, attested);
+                self.obtain(resource, Profile::Dpop, attested, now)
+            }
+            obtained => obtained,
         };
         match obtained {
             Ok(issued) => {
@@ -377,6 +443,13 @@ impl TokenSource {
         attested: Option<&Arc<Attested>>,
     ) -> Held {
         let (subject, confirmation) = match (&self.credentials, attested, profile) {
+            (Credentials::AccessKey { access_key, .. }, _, Profile::Dpop) => (
+                access_key.trim().to_owned(),
+                self.bound
+                    .get()
+                    .map(|key| key.jkt().to_owned())
+                    .unwrap_or_default(),
+            ),
             (Credentials::AccessKey { access_key, .. }, _, _) => {
                 (access_key.trim().to_owned(), String::new())
             }
@@ -420,11 +493,23 @@ impl TokenSource {
                     secret_key,
                 },
                 _,
-            ) => (access_key.trim().to_owned(), secret_key.clone()),
+            ) => {
+                if profile == Profile::Dpop {
+                    let key = self
+                        .bound
+                        .get()
+                        .ok_or_else(|| usage("no key is bound: nothing to prove at /token"))?;
+                    tls.authorizer = Some(Arc::new(AtTokenEndpoint {
+                        attested: None,
+                        proof: Some(Proving::Bound(Arc::clone(key))),
+                    }));
+                }
+                (access_key.trim().to_owned(), secret_key.clone())
+            }
             (Credentials::Attestation(_), Some(attested)) => {
                 tls.authorizer = Some(Arc::new(AtTokenEndpoint {
-                    attested: Arc::clone(attested),
-                    prove: profile == Profile::Dpop,
+                    attested: Some(Arc::clone(attested)),
+                    proof: (profile == Profile::Dpop).then_some(Proving::Attestation),
                 }));
                 (attested.identifier.clone(), Zeroizing::new(String::new()))
             }
@@ -460,14 +545,14 @@ impl TokenSource {
                 answer.token_type
             )));
         }
-        let bound = match (profile, attested) {
-            (Profile::Dpop, Some(attested)) => {
-                claims["cnf"] == serde_json::json!({ "jkt": attested.proof_key.jkt() })
+        let bound = match (profile, attested, self.proof_key(attested)) {
+            (Profile::Dpop, _, Some(key)) => {
+                claims["cnf"] == serde_json::json!({ "jkt": key.jkt() })
             }
-            (Profile::Certificate, Some(attested)) => {
+            (Profile::Certificate, Some(attested), _) => {
                 claims["cnf"] == serde_json::json!({ "x5t#S256": attested.x5t })
             }
-            (Profile::Bearer, _) => claims.get("cnf").is_none(),
+            (Profile::Bearer, _, _) => claims.get("cnf").is_none(),
             _ => false,
         };
         if !bound {
@@ -530,10 +615,9 @@ impl Authorizer for Toward {
             .ok()
             .filter(|token| token.bytes().all(|byte| (0x21..0x7f).contains(&byte)))
             .ok_or_else(|| refused("the token is not one printable word"))?;
-        match (issued.profile, attested) {
-            (Profile::Dpop, Some(attested)) => {
-                let proof = attested
-                    .proof_key
+        match (issued.profile, self.source.proof_key(attested)) {
+            (Profile::Dpop, Some(key)) => {
+                let proof = key
                     .proof(
                         method,
                         url,
@@ -559,17 +643,27 @@ impl Authorizer for Toward {
     }
 }
 
-/// What a request to the token endpoint shows with an attestation: the certificate, on its
-/// connection, and the key's proof when a token bound to the key is asked.
+/// What a request to the token endpoint shows: an attestation's certificate, on its connection,
+/// and, when a token bound to a key is asked, a proof by that key, the attestation's or the one an
+/// access key bound.
 #[derive(Debug)]
 struct AtTokenEndpoint {
-    attested: Arc<Attested>,
-    prove: bool,
+    attested: Option<Arc<Attested>>,
+    proof: Option<Proving>,
+}
+
+/// The key a proof at the token endpoint is signed with.
+#[derive(Debug)]
+enum Proving {
+    /// The attestation's own key.
+    Attestation,
+    /// The key an access key bound.
+    Bound(Arc<ProofKey>),
 }
 
 impl Authorizer for AtTokenEndpoint {
     fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
-        Ok(Some(Arc::clone(&self.attested)))
+        Ok(self.attested.clone())
     }
 
     fn prepare(&self, _: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
@@ -584,12 +678,15 @@ impl Authorizer for AtTokenEndpoint {
         url: &str,
         nonce: Option<&str>,
     ) -> Result<Vec<(&'static str, String)>, Failure> {
-        if !self.prove {
-            return Ok(Vec::new());
-        }
-        let proof = self
-            .attested
-            .proof_key
+        let key = match (&self.proof, &self.attested) {
+            (None, _) => return Ok(Vec::new()),
+            (Some(Proving::Bound(key)), _) => &**key,
+            (Some(Proving::Attestation), Some(attested)) => &attested.proof_key,
+            (Some(Proving::Attestation), None) => {
+                return Err(usage("no attestation is read: nothing to prove with"));
+            }
+        };
+        let proof = key
             .proof(method, url, None, nonce, permguard_core::time::unix_now())
             .map_err(usage)?;
         Ok(vec![("DPoP", proof)])
@@ -664,6 +761,37 @@ mod tests {
         // An access key reaches TLS listeners only, as a bearer.
         assert_eq!(held.profile(Listener::Tls).expect("TLS"), Profile::Bearer);
         assert!(held.profile(Listener::Mtls).is_err());
+    }
+
+    /// Who can use mTLS: an access key's token is a bearer unless its client binds a key, which
+    /// it generates and keeps for the source's life; a certificate binds its own key already.
+    #[test]
+    fn an_access_key_binds_a_key_of_its_own_only_when_asked() {
+        let source = |credentials| {
+            TokenSource::new(
+                AuthorityPlane::at("https://authority:8443"),
+                credentials,
+                None,
+                Renewal::Workload,
+                TlsOptions::default(),
+            )
+            .unwrap_or_else(|_| unreachable!("a source"))
+        };
+        let bearer = source(key());
+        assert_eq!(bearer.profile(Listener::Tls).expect("TLS"), Profile::Bearer);
+        let bound = source(key()).binding_access_key().expect("bound");
+        assert_eq!(bound.profile(Listener::Tls).expect("TLS"), Profile::Dpop);
+        let first = bound.bind().expect("the key").jkt().to_owned();
+        assert_eq!(bound.bind().expect("the same key").jkt(), first, "one key");
+        assert!(
+            bound.profile(Listener::Mtls).is_err(),
+            "still no certificate"
+        );
+        let attested = source(Credentials::Attestation(AttestationFiles::new(
+            "cert.pem".into(),
+            "key.pem".into(),
+        )));
+        assert!(attested.binding_access_key().is_err());
     }
 
     /// The platform record names the Authority Plane a source asks: its address, and the issuer a

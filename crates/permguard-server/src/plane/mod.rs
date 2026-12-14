@@ -660,6 +660,7 @@ impl PlaneServer {
         )
         .with_metrics(Metrics::new(Arc::new(Registry::new())))
         .with_provisioner(permguard_std::provision::prepare)
+        .with_host_attestation_provisioner(permguard_std::provision::prepare_host_attestation)
         .with_secrets_factory(secret_store_for);
         let app = match self.shared_backend {
             Some(open) => app.with_shared_backend(open),

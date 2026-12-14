@@ -2214,7 +2214,7 @@ fn bounded(answer: &crate::authority::ManagementAnswer, what: &str) {
 }
 
 /// ARCH-006: every management API of the Authority Plane, service accounts, access keys, token
-/// revocation and the authorities beside the rights, answers how far its change went, lists by
+/// and Host revocation and the authorities beside the rights, answers how far its change went, lists by
 /// page, and in `production` bounds a revoked token that allowed `decision.evaluate` by its end.
 #[test]
 fn arch_006_every_management_api_of_the_authority_plane_keeps_the_contract() {
@@ -2370,6 +2370,37 @@ fn arch_006_every_management_api_of_the_authority_plane_keeps_the_contract() {
         .delete_account(&operator(), Tenant::Application, "orders", change(4))
         .expect("deleted");
     bounded(&gone.answer, "delete account");
+
+    // A Host revoked answers the same, and the revocations are listed by page.
+    let host = bench
+        .authority
+        .revoke_host(
+            &operator(),
+            crate::authority::RevokeHost {
+                idempotency: Idempotency::none(),
+                identifier:
+                    "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+                        .to_owned(),
+            },
+        )
+        .expect("revoked");
+    bounded(&host.answer, "revoke a Host");
+    let listed = bench
+        .authority
+        .list_revocations(&operator(), Some(1), None)
+        .expect("a page");
+    assert_eq!(listed.revocations.len(), 1);
+    assert!(listed.next_page_token.is_empty());
+    for size in [0, 1_001] {
+        assert_eq!(
+            refused(
+                bench
+                    .authority
+                    .list_revocations(&operator(), Some(size), None)
+            ),
+            codes::common::INVALID_ARGUMENT
+        );
+    }
 
     // The authorities' too: a CA disabled bounds its change by the end of the longest token it
     // revoked that allowed decisions, as the rights do.

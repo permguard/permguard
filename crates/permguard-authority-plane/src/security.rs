@@ -107,6 +107,7 @@ impl Counter {
 pub const RIGHTS: &str = crate::authority::rights_actions::RECORDED;
 pub const AUTHORITIES: &str = crate::authority::actions::AUTHORITY_RECORDED;
 pub const REVOCATIONS: &str = crate::authority::actions::REVOCATION_RECORDED;
+pub const ACCOUNTS: &str = crate::authority::actions::ACCOUNT_RECORDED;
 
 /// A security mutation of the Authority Plane, as its record replays it whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +125,8 @@ pub enum Mutation {
     Authority(crate::authorities::Trusted),
     /// A revocation, whole.
     Revocation(crate::revocations::Revocation),
+    /// A change under `accounts.write`, whole: a key's with its verifier.
+    Account(crate::accounts::recorded::AccountMutation),
 }
 
 /// What a rights record replays: its `identifier` and its `after`, the entry whole or absent;
@@ -228,6 +231,11 @@ fn decode_revocation(record: &[u8]) -> Result<Mutation, String> {
         .map_err(|error| error.to_string())
 }
 
+/// A change under `accounts.write`: the mutation whole.
+fn decode_account(record: &[u8]) -> Result<Mutation, String> {
+    crate::accounts::recorded::AccountMutation::decode(record).map(Mutation::Account)
+}
+
 /// Registers the Authority Plane's security mutation types in `registry`.
 pub fn register(
     registry: &mut permguard_core::security::MutationRegistry<Mutation>,
@@ -247,6 +255,11 @@ pub fn register(
         name: REVOCATIONS,
         version: 1,
         decode: decode_revocation,
+    })?;
+    registry.register(MutationType {
+        name: ACCOUNTS,
+        version: 1,
+        decode: decode_account,
     })
 }
 

@@ -703,7 +703,6 @@ dependencies = [
  "sha2",
  "tokio",
  "tracing",
- "x509-parser",
  "zeroize",
 ]
 

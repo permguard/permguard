@@ -11,7 +11,9 @@
 //! and is signed again with the replica's nonce and sent once more on the same connection; a gRPC
 //! channel keeps the nonce for its next calls. The Plane is a real listener (`permguard-transport`)
 //! with the Host's token verifier and DPoP replica; the token endpoint is a stand-in minting with
-//! the test authority, as the Authority Plane's `/token` does once a proof comes (WP-12).
+//! the test authority, as the Authority Plane's `/token` does once a proof comes. An access key's
+//! client binds a key of its own when the token endpoint requires one, as under `regulated`, and
+//! is then served as a workload's DPoP client is.
 
 #![allow(clippy::expect_used)]
 
@@ -39,6 +41,9 @@ use permguard_transport::Surface;
 const PLANE: &str = "permguard://localhost/global/local/control-plane/local";
 /// The workload the test's authority attests.
 const WORKLOAD: &str = "permguard://localhost/global/local/application/orders";
+/// The access key of a client that signs in with one, and its secret.
+const ACCESS_KEY: &str = "pgak_DPOPWIRE00000000000000";
+const SECRET_KEY: &str = "pgsk_dpopwire000000000000000000000000000000";
 
 /// A scratch directory, removed at the end.
 struct Scratch(PathBuf);
@@ -167,6 +172,8 @@ struct Endpoint {
     replica: Replica,
     public_url: Mutex<String>,
     issued: AtomicUsize,
+    /// The asks refused for the proof they lacked.
+    refused: AtomicUsize,
 }
 
 /// Why the stand-in refuses, or the token it issues.
@@ -180,6 +187,9 @@ impl Endpoint {
     fn issue(&self, path: &str, proof: Option<&str>, client_id: &str, resource: &str) -> Issued {
         let now = permguard_core::time::unix_now();
         let Some(proof) = proof else {
+            // Every token is bound to a key, as under `regulated`: an ask without a proof is
+            // refused for it, an access key's included.
+            self.refused.fetch_add(1, Ordering::SeqCst);
             return Issued::Refused("a token bound to a key is asked with its proof".to_owned());
         };
         let url = format!("{}{path}", self.public_url.lock().expect("the URL"));
@@ -193,8 +203,14 @@ impl Endpoint {
         match self.replica.check(proof, &expected, now) {
             Ok(proved) => {
                 self.issued.fetch_add(1, Ordering::SeqCst);
+                // An access key stands for its account: here, the workload's identifier.
+                let subject = if client_id == ACCESS_KEY {
+                    WORKLOAD
+                } else {
+                    client_id
+                };
                 Issued::Token(self.authority.workload_token(
-                    client_id,
+                    subject,
                     resource,
                     serde_json::json!({ "jkt": proved.jkt }),
                     &[(&["rights.read"], "plane/authority")],
@@ -274,7 +290,10 @@ impl proto::token_service_server::TokenService for Tokens {
                     metadata,
                 ))
             }
-            Issued::Refused(why) => Err(tonic::Status::unauthenticated(why)),
+            // As the Authority Plane answers a refused proof over gRPC: its code, then why.
+            Issued::Refused(why) => Err(tonic::Status::invalid_argument(format!(
+                "invalid_dpop_proof: {why}"
+            ))),
         }
     }
 
@@ -338,12 +357,18 @@ async fn token(
     let asked = form(&body);
     let proof = headers.get("dpop").and_then(|value| value.to_str().ok());
     let field = |name: &str| asked.get(name).cloned().unwrap_or_default();
-    match endpoint.issue(
-        "/authority/v1/token",
-        proof,
-        &field("client_id"),
-        &field("resource"),
-    ) {
+    // An access key's client proves itself with `client_secret_basic`: its id in the header.
+    let basic = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Basic "))
+        .and_then(|encoded| {
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).ok()
+        })
+        .and_then(|decoded| String::from_utf8(decoded).ok())
+        .and_then(|pair| pair.split_once(':').map(|(id, _)| id.to_owned()));
+    let client_id = basic.unwrap_or_else(|| field("client_id"));
+    match endpoint.issue("/authority/v1/token", proof, &client_id, &field("resource")) {
         Issued::Token(token) => axum::Json(serde_json::json!({
             "access_token": token, "token_type": "DPoP", "expires_in": 600, "scope": "",
         }))
@@ -408,6 +433,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
         replica: Replica::new(Default::default(), permguard_core::Metrics::none(), 0),
         public_url: Mutex::new(String::new()),
         issued: AtomicUsize::new(0),
+        refused: AtomicUsize::new(0),
     });
     let token_router = Router::new()
         .route("/authority/v1/token", axum::routing::post(token))
@@ -583,6 +609,177 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                     );
                     assert_eq!(made, 2, "{transport}: the probe and the one connection");
                 }
+            }
+        }
+    })
+    .await
+    .expect("the client ran");
+
+    plane
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the Plane stops");
+    token_surface
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the token endpoint stops");
+}
+
+/// Who can use mTLS ("a token got with an access key is a bearer, unless the client sent a DPoP
+/// proof to `/token`: then it is bound to that key"), SEC-004: an access key's client whose token
+/// endpoint binds every token, as the Authority Plane does under `regulated`, is refused its
+/// bearer ask once, binds a key of its own, kept for the source's life, and gets a `DPoP` token
+/// bound to it, sent with that key's proofs; a client that binds from the start never asks a
+/// bearer. Over REST and gRPC.
+#[tokio::test(flavor = "multi_thread")]
+async fn sec_004_an_access_key_binds_a_key_of_its_own_when_the_token_endpoint_requires_it() {
+    use permguard_client::token_source::Profile;
+
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("permguard-dpop-access-key-{}", std::process::id())),
+    );
+    let (ca, (server_cert, server_key), _) = pki(&scratch.0);
+    let authority = Arc::new(TestAuthority::new());
+    let endpoint = Arc::new(Endpoint {
+        authority: Arc::clone(&authority),
+        replica: Replica::new(Default::default(), permguard_core::Metrics::none(), 0),
+        public_url: Mutex::new(String::new()),
+        issued: AtomicUsize::new(0),
+        refused: AtomicUsize::new(0),
+    });
+    let token_router = Router::new()
+        .route("/authority/v1/token", axum::routing::post(token))
+        .with_state(Arc::clone(&endpoint))
+        .merge(
+            tonic::service::Routes::new(proto::token_service_server::TokenServiceServer::new(
+                Tokens(Arc::clone(&endpoint)),
+            ))
+            .into_axum_router(),
+        );
+    // An access key shows no certificate: the token endpoint asks none here, and reads the
+    // client's `Basic` itself.
+    let tls = TlsSettings::new(&server_cert, &server_key);
+    let token_surface = Surface::listener("token", "127.0.0.1:0", token_router)
+        .tls(Some(&tls))
+        .client_authentication(["/authority/v1/token".to_owned()])
+        .start()
+        .await
+        .expect("the token endpoint listens");
+    *endpoint.public_url.lock().expect("the URL") = format!("https://{}", token_surface.address());
+    let recording = Arc::new(Recording {
+        inner: authority.authenticator(Arc::new(permguard_host::authz::PrincipalMapper::empty())),
+        outcomes: Mutex::new(Vec::new()),
+    });
+    let plane_router = Router::new()
+        .route("/authority/v1/roles", axum::routing::get(roles))
+        .merge(
+            tonic::service::Routes::new(proto::roles_service_server::RolesServiceServer::new(
+                Roles,
+            ))
+            .into_axum_router(),
+        );
+    let front = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let front_address = front.local_addr().expect("bound");
+    let plane = Surface::listener("plane", "127.0.0.1:0", plane_router)
+        .tls(Some(&tls))
+        .authenticator(Some(Arc::clone(&recording) as Arc<dyn Authenticator>))
+        .serving(vec![
+            permguard_core::identifier::Identifier::parse(PLANE).expect("an identifier"),
+        ])
+        .public_url(Some(format!("https://{front_address}")))
+        .start()
+        .await
+        .expect("the Plane listens");
+    let _connections = counting(front, plane.address()).await;
+
+    let token_address = token_surface.address();
+    let seen = Arc::clone(&endpoint);
+    let outcomes = Arc::clone(&recording);
+    tokio::task::spawn_blocking(move || {
+        for (scheme, transport) in [("https", "REST"), ("grpcs", "gRPC")] {
+            for binding in [false, true] {
+                let anchors = TlsOptions {
+                    ca_file: Some(ca.clone()),
+                    server_name: Some("localhost".to_owned()),
+                    ..TlsOptions::default()
+                };
+                let source = TokenSource::new(
+                    AuthorityPlane {
+                        url: format!("{scheme}://{token_address}"),
+                        issuer: Some(ISSUER.to_owned()),
+                    },
+                    Credentials::AccessKey {
+                        access_key: ACCESS_KEY.to_owned(),
+                        secret_key: zeroize::Zeroizing::new(SECRET_KEY.to_owned()),
+                    },
+                    None,
+                    Renewal::Workload,
+                    anchors.clone(),
+                )
+                .expect("a source");
+                // The default is the specification's: a bearer.
+                assert_eq!(
+                    source.profile(Listener::Tls).expect("TLS"),
+                    Profile::Bearer,
+                    "{transport}"
+                );
+                let source = Arc::new(if binding {
+                    source.binding_access_key().expect("a key of its own")
+                } else {
+                    source
+                });
+                let client = permguard_client::authority::client(
+                    &format!("{scheme}://{front_address}"),
+                    &TlsOptions {
+                        authorizer: Some(source.toward(Some(PLANE))),
+                        ..anchors
+                    },
+                    Box::new(Silent),
+                )
+                .expect("the Plane's client");
+                outcomes.outcomes.lock().expect("the record").clear();
+                let refused = seen.refused.load(Ordering::SeqCst);
+
+                client
+                    .roles(None)
+                    .unwrap_or_else(|failure| panic!("{transport}: {}", failure.detail));
+
+                // Bound now, for the source's life: the token's `cnf.jkt` is the source's key, and
+                // the Plane admitted it with that key's proof, after one nonce challenge.
+                assert_eq!(
+                    source.profile(Listener::Tls).expect("TLS"),
+                    Profile::Dpop,
+                    "{transport}"
+                );
+                let issued = source
+                    .token(Some(PLANE), Listener::Tls, None)
+                    .expect("the token held");
+                assert_eq!(issued.profile, Profile::Dpop, "{transport}");
+                let claims = permguard_host::authz::access_tokens::claims_of(
+                    std::str::from_utf8(issued.token.expose()).expect("text"),
+                )
+                .expect("its claims");
+                assert!(
+                    claims["cnf"]["jkt"]
+                        .as_str()
+                        .is_some_and(|jkt| !jkt.is_empty()),
+                    "{transport}: bound to a key"
+                );
+                assert!(claims["cnf"].get("x5t#S256").is_none(), "{transport}");
+                assert_eq!(
+                    outcomes.outcomes.lock().expect("the record").clone(),
+                    ["use_dpop_nonce", "authenticated"],
+                    "{transport}"
+                );
+                // A client that binds from the start never asks a bearer; one that does not is
+                // refused its bearer ask once.
+                assert_eq!(
+                    seen.refused.load(Ordering::SeqCst) - refused,
+                    usize::from(!binding),
+                    "{transport}"
+                );
             }
         }
     })
