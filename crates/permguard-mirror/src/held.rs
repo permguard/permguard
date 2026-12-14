@@ -115,7 +115,8 @@ pub const SYNCED_FILE: &str = "SYNCED";
 pub fn touch_synced(mirror_path: &Path, round_started: std::time::SystemTime) {
     // Content-free on purpose: the mtime is the datum. Written, then dated back to the round's
     // start; a marker that cannot be dated keeps the time of its write, the later one, which a
-    // bound reads as fresher: so it is removed instead, and the mirror reads as never confirmed.
+    // bound reads as fresher: so it is removed instead, and the mirror reads as never confirmed,
+    // which a deployment that sets `expire_after` takes as expired, never as unbounded.
     let marker = mirror_path.join(SYNCED_FILE);
     let dated = std::fs::write(&marker, b"").and_then(|()| {
         std::fs::OpenOptions::new()
@@ -128,10 +129,10 @@ pub fn touch_synced(mirror_path: &Path, round_started: std::time::SystemTime) {
     }
 }
 
-/// How long ago this mirror was last confirmed, when it ever was.
+/// How long ago this mirror was last confirmed, when it can be dated.
 ///
-/// `None` for a mirror no synchronization loop has confirmed — a volume fed by
-/// other means — where "how stale" is a question this plane cannot answer.
+/// `None` for a mirror with no marker, or one dated after now: how stale it is cannot be told, so
+/// a bound reads it as expired, never as fresh.
 pub fn synced_age(mirror_path: &Path) -> Option<std::time::Duration> {
     let modified = std::fs::metadata(mirror_path.join(SYNCED_FILE))
         .ok()?

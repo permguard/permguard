@@ -913,9 +913,10 @@ fn sigil(action: &str) -> String {
 #[derive(Debug, Serialize)]
 pub struct ZoneListReport {
     pub zones: Vec<ZoneView>,
-    /// The page this listing is, when the caller asked for one — `null` otherwise, and present
-    /// either way: a consumer reads one shape whether or not `--page` was given.
-    pub page: Option<u32>,
+    /// The token of the page after this one, when the caller asked for a page — empty on the last,
+    /// `null` for a whole listing, and present either way: a consumer reads one shape whether or
+    /// not `--page-size` was given.
+    pub next_page_token: Option<String>,
 }
 
 impl Report for ZoneListReport {
@@ -923,8 +924,8 @@ impl Report for ZoneListReport {
         if self.zones.is_empty() {
             // An empty page says nothing of the catalog: only an unpaged listing may say it is
             // empty (BUG-0003).
-            return match self.page {
-                Some(page) => writeln!(out, "no zones on page {page}"),
+            return match self.next_page_token {
+                Some(_) => writeln!(out, "no zones on this page"),
                 None => writeln!(
                     out,
                     "no zones yet: create one with `permguard zones create <name>`"
@@ -947,8 +948,12 @@ impl Report for ZoneListReport {
             )?;
         }
         writeln!(out)?;
-        let summary = match self.page {
-            Some(page) => format!("{} zone(s) on page {page}.", self.zones.len()),
+        let summary = match self.next_page_token.as_deref() {
+            Some("") => format!("{} zone(s) on the last page.", self.zones.len()),
+            Some(next) => format!(
+                "{} zone(s) on this page; the next: --page-token {next}",
+                self.zones.len()
+            ),
             None => format!("{} zone(s).", self.zones.len()),
         };
         writeln!(out, "{}", style::bold(&summary))
@@ -1277,14 +1282,14 @@ mod tests {
         }
         let page = said(&ZoneListReport {
             zones: Vec::new(),
-            page: Some(9),
+            next_page_token: Some(String::new()),
         });
-        assert!(page.contains("no zones on page 9"), "{page}");
+        assert!(page.contains("no zones on this page"), "{page}");
         assert!(!page.contains("create one"), "{page}");
         assert!(
             said(&ZoneListReport {
                 zones: Vec::new(),
-                page: None
+                next_page_token: None
             })
             .contains("no zones yet")
         );

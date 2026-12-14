@@ -66,6 +66,7 @@ fn at<'a>(revision: u64, operation: &'a str) -> Write<'a> {
         expected_revision: Some(revision),
         operation: Some(operation),
         provenance: None,
+        fence: None,
     }
 }
 
@@ -272,6 +273,7 @@ fn a_revision_starts_at_1_and_moves(catalog: &dyn Catalog) {
                 expected_revision: None,
                 operation: Some("op-1"),
                 provenance: None,
+                fence: None,
             },
         )
         .expect("created");
@@ -584,6 +586,7 @@ fn a_provenance_is_kept_from_creation(catalog: &dyn Catalog) {
                 expected_revision: None,
                 operation: Some("op-import"),
                 provenance: Some(&provenance),
+                fence: None,
             },
         )
         .expect("created");
@@ -665,6 +668,7 @@ fn changes_together_apply_once(catalog: &Arc<dyn Catalog>) {
                 expected_revision: Some(FIRST_REVISION),
                 operation: None,
                 provenance: None,
+                fence: None,
             },
         )
     });

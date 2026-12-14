@@ -83,14 +83,25 @@ pub(crate) enum Reach {
     Within,
 }
 
+/// What a call is to its tenant's fence, beside the operation it asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Read from its operation alone ([`FencedCall::of`]).
+    Ordinary,
+    /// A listing or a get of the tenant's zones and ledgers, which `deleting` serves as a step of
+    /// the deletion sequence ([`FencedCall::Listing`]).
+    Listing,
+    /// A step of a tenant's deletion, deleting a ledger or a zone, which `deleting` serves.
+    Deletion,
+}
+
 /// The gate of one call: the Host's authorization, the tenants' fences, and the catalog it reads
 /// once it may.
 pub(crate) struct Gate<'a> {
     pub authorization: &'a Authorization,
     pub catalog: &'a dyn Catalog,
     pub fences: &'a Fences,
-    /// Whether the call is a step of a tenant's deletion, which `deleting` serves.
-    pub deletion: bool,
+    pub step: Step,
 }
 
 /// What a zone of another tenant than the call's is answered: a zone that does not exist.
@@ -158,9 +169,9 @@ impl Gate<'_> {
                     Err(error @ CatalogError::NotFound { .. }) => {
                         self.authorization
                             .not_found_or_forbidden(actor, operation, &scope)?;
-                        return Err(super::api_error(error).into());
+                        return Err(super::catalog_refusal(error));
                     }
-                    Err(error) => return Err(super::api_error(error).into()),
+                    Err(error) => return Err(super::catalog_refusal(error)),
                 }
             }
         };
@@ -170,7 +181,7 @@ impl Gate<'_> {
             &ledger_resource(zone.tenant, &zone_id, &ledger_id),
         )?;
         self.fenced(actor, operation, zone.tenant)?;
-        let unread = |error| -> Refusal { super::api_error(error).into() };
+        let unread = |error| -> Refusal { super::catalog_refusal(error) };
         let zone = match named_zone {
             Some(found) => found,
             None => self.read_zone(zone.tenant, &zone_id)?,
@@ -202,9 +213,9 @@ impl Gate<'_> {
             Err(error @ CatalogError::NotFound { .. }) => {
                 self.authorization
                     .not_found_or_forbidden(actor, operation, &plane_resource())?;
-                return Err(super::api_error(error).into());
+                return Err(super::catalog_refusal(error));
             }
-            Err(error) => return Err(super::api_error(error).into()),
+            Err(error) => return Err(super::catalog_refusal(error)),
         };
         self.ledger(actor, operation, ZoneRef::new(tenant, zone), ledger)
     }
@@ -212,10 +223,10 @@ impl Gate<'_> {
     /// Whether the fence of `tenant`, read at this call, serves it: checked on the call's
     /// resource, never on the token's selector.
     fn fenced(&self, actor: &Actor, operation: &str, tenant: Tenant) -> Result<(), Refusal> {
-        let call = if self.deletion {
-            FencedCall::Deletion
-        } else {
-            FencedCall::of(operation, actor.tenant_type())
+        let call = match self.step {
+            Step::Ordinary => FencedCall::of(operation, actor.tenant_type()),
+            Step::Listing => FencedCall::listing(actor.tenant_type()),
+            Step::Deletion => FencedCall::Deletion,
         };
         self.fences.check(tenant, call)
     }
@@ -225,8 +236,8 @@ impl Gate<'_> {
     fn read_zone(&self, tenant: Tenant, zone_id: &str) -> Result<Zone, Refusal> {
         match self.catalog.get_zone(&Selector::Id(zone_id.to_owned())) {
             Ok(found) if found.tenant == tenant => Ok(found),
-            Ok(_) => Err(super::api_error(not_this_tenants(zone_id)).into()),
-            Err(error) => Err(super::api_error(error).into()),
+            Ok(_) => Err(super::catalog_refusal(not_this_tenants(zone_id))),
+            Err(error) => Err(super::catalog_refusal(error)),
         }
     }
 
@@ -254,9 +265,9 @@ impl Gate<'_> {
                             operation,
                             &plane_resource(),
                         )?;
-                        Err(super::api_error(error).into())
+                        Err(super::catalog_refusal(error))
                     }
-                    Err(error) => Err(super::api_error(error).into()),
+                    Err(error) => Err(super::catalog_refusal(error)),
                 }
             }
         }
@@ -343,7 +354,7 @@ mod tests {
             authorization: &authorization,
             catalog: &untouched,
             fences: &fences,
-            deletion: false,
+            step: Step::Ordinary,
         };
         let elsewhere = holding(
             operations::CATALOG_READ,
@@ -411,7 +422,7 @@ mod tests {
             authorization: &authorization,
             catalog: &catalog,
             fences: &fences,
-            deletion: false,
+            step: Step::Ordinary,
         };
         let read = operations::CATALOG_READ;
 

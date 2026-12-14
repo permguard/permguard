@@ -40,6 +40,20 @@ pub struct Zone {
     pub revision: u64,
 }
 
+/// One page of zones (Management APIs, List): `next_page_token` is empty on the last.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZonePage {
+    pub zones: Vec<Zone>,
+    pub next_page_token: String,
+}
+
+/// The zone a change of it answers, beside how far the change went (Management APIs).
+#[cfg(feature = "http")]
+#[derive(Debug, Clone, Deserialize)]
+struct ZoneAnswer {
+    zone: Zone,
+}
+
 /// One ledger, as the server answers it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ledger {
@@ -172,7 +186,7 @@ pub fn create_zone(
     tenant: Option<&str>,
     name: &str,
 ) -> Result<Zone, Failure> {
-    crate::rest::call_keyed(
+    crate::rest::call_keyed::<ZoneAnswer>(
         client,
         endpoint,
         "POST",
@@ -180,23 +194,32 @@ pub fn create_zone(
         Some(&name_body(name, None)?),
         &idempotency_key()?,
     )
+    .map(|answered| answered.zone)
 }
 
 #[cfg(feature = "http")]
+/// One page of the zones (Management APIs, List): at most `page_size`, 100 when absent, after
+/// `page_token`.
 pub fn list_zones(
     client: &Client,
     endpoint: &Endpoint,
     tenant: Option<&str>,
-    page: Option<u32>,
-    size: Option<u32>,
-) -> Result<Vec<Zone>, Failure> {
-    call(
-        client,
-        endpoint,
-        "GET",
-        &tenanted(paged("/catalog/v1/zones", page, size), tenant),
-        None,
-    )
+    page_size: Option<u32>,
+    page_token: Option<&str>,
+) -> Result<ZonePage, Failure> {
+    let mut query = Vec::new();
+    if let Some(size) = page_size {
+        query.push(format!("page_size={size}"));
+    }
+    if let Some(token) = page_token.filter(|token| !token.is_empty()) {
+        query.push(format!("page_token={}", crate::encode::value(token)));
+    }
+    let path = if query.is_empty() {
+        "/catalog/v1/zones".to_owned()
+    } else {
+        format!("/catalog/v1/zones?{}", query.join("&"))
+    };
+    call(client, endpoint, "GET", &tenanted(path, tenant), None)
 }
 
 #[cfg(feature = "http")]
@@ -263,6 +286,7 @@ pub fn rename_zone(
         Some(&name_body(name, Some(expected_revision))?),
         &idempotency_key()?,
     )
+    .map(|answered: ZoneAnswer| answered.zone)
 }
 
 #[cfg(feature = "http")]
@@ -294,6 +318,7 @@ pub fn delete_zone(
         None,
         &idempotency_key()?,
     )
+    .map(|answered: ZoneAnswer| answered.zone)
 }
 
 #[cfg(feature = "http")]
@@ -469,11 +494,16 @@ pub fn delete_ledger(
 /// with the two `get`s. The writes exist for the CLI, which is the only thing
 /// that administers.
 pub trait Catalog {
-    /// Lists zones — all of them, or one page when the caller asks
-    /// (`page` 0-based, `size` capped by the server).
-    fn list_zones(&self, page: Option<u32>, size: Option<u32>) -> Result<Vec<Zone>, Failure>;
+    /// One page of the zones (Management APIs, List): at most `page_size`, 100 when absent and
+    /// 1 000 at most, after `page_token`, the `next_page_token` of the page before.
+    fn list_zones(
+        &self,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<ZonePage, Failure>;
     fn get_zone(&self, zone: &str) -> Result<Zone, Failure>;
-    /// Lists a zone's ledgers, whole or paged like [`Catalog::list_zones`].
+    /// Lists a zone's ledgers: all of them, or one page when the caller asks (`page` 0-based,
+    /// `size` capped by the server).
     fn list_ledgers(
         &self,
         zone: &str,
@@ -849,13 +879,17 @@ pub struct HttpCatalog {
 
 #[cfg(feature = "http")]
 impl Catalog for HttpCatalog {
-    fn list_zones(&self, page: Option<u32>, size: Option<u32>) -> Result<Vec<Zone>, Failure> {
+    fn list_zones(
+        &self,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<ZonePage, Failure> {
         list_zones(
             &self.client,
             &self.endpoint,
             self.tenant.as_deref(),
-            page,
-            size,
+            page_size,
+            page_token,
         )
     }
 

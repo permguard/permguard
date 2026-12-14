@@ -88,7 +88,8 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         &Idempotency::keyed("request-zone"),
     )
     .await
-    .expect("created");
+    .expect("created")
+    .zone;
     let mut held = Vec::new();
     for n in 0..24 {
         held.push(

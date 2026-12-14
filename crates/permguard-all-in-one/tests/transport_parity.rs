@@ -371,7 +371,11 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
         .list_zones(None, None)
         .unwrap_or_else(|failure| panic!("the zones over gRPC: {}", failure.detail));
     assert_eq!(
-        zones.iter().map(|found| &found.id).collect::<Vec<_>>(),
+        zones
+            .zones
+            .iter()
+            .map(|found| &found.id)
+            .collect::<Vec<_>>(),
         vec![&zone.id]
     );
 }

@@ -1922,9 +1922,10 @@ async fn a_diverged_mirror_is_refused_until_it_verifies_again() {
 }
 
 #[tokio::test]
-async fn a_mirror_nobody_synchronizes_is_not_bounded_by_expiry() {
-    // No SYNCED marker: a volume fed by other means. Its freshness belongs to
-    // whoever feeds it, so the bound does not apply.
+async fn sec_012_a_mirror_whose_freshness_cannot_be_dated_is_past_its_expiry() {
+    // No SYNCED marker: nothing dates the mirror's confirmation. Where the deployment set a bound
+    // it decides nothing on it, `ledger_expired`, never unbounded (Revocation bounds, SEC-012);
+    // without a bound it answers.
     let root = scratch("expiry-unsynced").join("mirrors");
     let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
     provision(
@@ -1934,18 +1935,28 @@ async fn a_mirror_nobody_synchronizes_is_not_bounded_by_expiry() {
         &manifest,
         &[("app", vec![&CEDAR_READ], None)],
     );
-    let decider = Arc::new(
-        Decider::new(
-            root.to_path_buf(),
-            Arc::new(Cache::new(64, 8 * 1024 * 1024)),
-            Metrics::none(),
-            None,
-            256,
+    let decider = |expiry| {
+        Arc::new(
+            Decider::new(
+                root.to_path_buf(),
+                Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+                Metrics::none(),
+                None,
+                256,
+            )
+            .with_expiry(expiry),
         )
-        .with_expiry(Some(std::time::Duration::from_millis(1))),
-    );
+    };
 
-    let answer = decider
+    let refused = decider(Some(std::time::Duration::from_secs(86_400)))
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect_err("undated: past the bound");
+    assert_eq!(
+        refused.code(),
+        permguard_core::codes::pdp_native::LEDGER_EXPIRED
+    );
+    let answer = decider(None)
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
         .expect("answered");
@@ -6881,11 +6892,7 @@ fn confirm_fences(path: &std::path::Path, authority: &str) {
     permguard_mirror::fences::write(
         root,
         authority,
-        &permguard_mirror::fences::Held {
-            boot: permguard_mirror::fences::boot().to_owned(),
-            confirmed_at: permguard_core::time::unix_now(),
-            fences: Vec::new(),
-        },
+        &permguard_mirror::fences::Held::confirmed(Vec::new(), permguard_core::time::unix_now()),
     )
     .expect("the fences are kept");
 }

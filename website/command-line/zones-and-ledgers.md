@@ -25,7 +25,7 @@ Every command takes a zone or a ledger by its name or by its id, and an id never
 | ledger names | unique within their zone                                                                                                    |
 | revisions    | `--expected-revision <N>` makes a change against that revision; another one on the server refuses it as `revision_conflict` |
 | default      | without `--expected-revision`, the change is made against the revision a read just before answers                           |
-| paging       | `--page <N>` counts from 0; `--size <N>` is at least 1, server-capped, 100 when only `--page` is given                      |
+| paging       | `zones list` pages by `--page-size <N>` (1 to 1000) and `--page-token`; `ledgers list` by `--page <N>` and `--size <N>`     |
 | archives     | an export is written to a new file, readable by its owner only                                                              |
 
 ## zones
@@ -54,7 +54,7 @@ permguard zones import [OPTIONS] --as <ZONE> --mode <MODE> --bundle <FILE> --pin
 
 ```sh
 permguard zones create delivery
-permguard zones list --page 2 --size 50
+permguard zones list --page-size 50
 permguard zones list -o json | jq '.zones[].name'
 permguard zones update delivery --name delivery-eu
 permguard zones export delivery --out delivery.export

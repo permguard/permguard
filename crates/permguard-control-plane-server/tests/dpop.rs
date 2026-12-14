@@ -387,8 +387,8 @@ fn sec_017_a_dpop_bound_token_is_served_with_its_proof_once_on_both_protocols() 
     let rpc_url = format!("https://localhost:{port}/permguard.control.v1.ZoneCatalog/ListZones");
     let call = |scheme: &str, proof: Option<&str>| {
         let mut request = tonic::Request::new(permguard_client::v1::ListZonesRequest {
-            page: None,
-            size: None,
+            page_size: 0,
+            page_token: String::new(),
             tenant: String::new(),
         });
         request.metadata_mut().insert(

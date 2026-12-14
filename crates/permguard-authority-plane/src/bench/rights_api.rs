@@ -1056,7 +1056,16 @@ fn under_regulated_an_authority_change_takes_a_second_principals_approval() {
         .authority
         .approve_plan(&giver(MARIO), &plan, ApprovePlan::default())
         .expect("a distinct principal approves");
-    assert_eq!(approved.status, "ready");
+    assert_eq!(approved.plan.status, "ready");
+    assert_eq!(
+        (
+            approved.answer.state.as_str(),
+            approved.answer.propagation.as_str()
+        ),
+        ("committed", "complete"),
+        "an approval answers how far it went, complete at commit"
+    );
+    assert!(!approved.answer.operation_id.is_empty());
     assert_eq!(
         refused(
             bench

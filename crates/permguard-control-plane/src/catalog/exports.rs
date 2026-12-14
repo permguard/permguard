@@ -193,7 +193,7 @@ pub async fn zone<'z>(
     let ledgers = facade
         .catalog
         .list_ledgers(&Selector::Id(zone.id.clone()))
-        .map_err(super::api_error)?;
+        .map_err(super::catalog_refusal)?;
     for ledger in &ledgers {
         facade.authorize(
             actor,

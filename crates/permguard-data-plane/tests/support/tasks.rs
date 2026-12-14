@@ -188,10 +188,19 @@ fn answer(
         // Every ledger the catalog holds, by ids, whatever the cut: a mirrored ledger it no
         // longer holds was deleted (BUG-0192).
         let mut existing = std::collections::BTreeSet::new();
-        for zone in catalog
-            .list_zones(None, None)
-            .map_err(|f| failed(f.detail))?
-        {
+        let mut zones = Vec::new();
+        let mut token = String::new();
+        loop {
+            let page = catalog
+                .list_zones(None, Some(token.as_str()))
+                .map_err(|f| failed(f.detail))?;
+            zones.extend(page.zones);
+            if page.next_page_token.is_empty() {
+                break;
+            }
+            token = page.next_page_token;
+        }
+        for zone in zones {
             for ledger in catalog
                 .list_ledgers(&zone.id, None, None)
                 .map_err(|f| failed(f.detail))?

@@ -1123,7 +1123,7 @@ fn a_value_that_cannot_mean_anything_is_refused_before_any_network() {
         "http://127.0.0.1:1",
     ];
     let cases: Vec<(Vec<&str>, &str)> = vec![
-        (vec!["zones", "list", "--size", "0"], "--size"),
+        (vec!["zones", "list", "--page-size", "0"], "--page-size"),
         (vec!["history", "--limit", "0"], "at least 1"),
         (vec!["apply", "-m", ""], "cannot be empty"),
         (
@@ -1164,17 +1164,19 @@ fn a_value_that_cannot_mean_anything_is_refused_before_any_network() {
     }
 }
 
-/// Pages count from zero, as every C-like interface counts: `--page 0` is the first page, not a
-/// value refused where it is typed. The endpoint answers nothing, so the outcome is the plane
-/// being unavailable — which is what proves the request left the parser.
+/// Pages count from zero, as every C-like interface counts: `--page 0` is the first page of a
+/// zone's ledgers, not a value refused where it is typed. The endpoint answers nothing, so the
+/// outcome is the plane being unavailable — which is what proves the request left the parser.
 #[test]
 fn page_zero_is_the_first_page_and_reaches_the_network() {
     let dir = scratch("page-zero");
     let output = run(
         &dir,
         &[
-            "zones",
+            "ledgers",
             "list",
+            "--zone",
+            "acme",
             "--page",
             "0",
             "--control-endpoint",
@@ -4040,11 +4042,11 @@ fn test_reads_the_event_type_as_the_plane_does() {
 fn a_command_line_refusal_is_a_document_under_o_json() {
     let dir = scratch("clap-json");
     for args in [
-        &["-o", "json", "zones", "list", "--size", "abc"][..],
+        &["-o", "json", "zones", "list", "--page-size", "abc"][..],
         &["-o", "json", "history", "--limit", "0"][..],
         &["-o", "json", "zones", "list", "--bogus"][..],
         &["-o", "json", "zones"][..],
-        &["zones", "list", "--size", "abc", "-o", "json"][..],
+        &["zones", "list", "--page-size", "abc", "-o", "json"][..],
     ] {
         let output = run(&dir, args);
         assert_eq!(output.status.code(), Some(64), "{args:?}");
@@ -4058,14 +4060,14 @@ fn a_command_line_refusal_is_a_document_under_o_json() {
                 .is_some_and(|said| !said.is_empty())
         );
     }
-    let yaml = run(&dir, &["-o", "yaml", "zones", "list", "--page", "x"]);
+    let yaml = run(&dir, &["-o", "yaml", "zones", "list", "--page-size", "x"]);
     assert_eq!(yaml.status.code(), Some(64));
     assert!(
         stderr(&yaml).starts_with("class: validation\ncode: usage\n"),
         "{}",
         stderr(&yaml)
     );
-    let plain = run(&dir, &["zones", "list", "--size", "abc"]);
+    let plain = run(&dir, &["zones", "list", "--page-size", "abc"]);
     assert!(stderr(&plain).starts_with("error: "), "{}", stderr(&plain));
     assert!(run(&dir, &["-o", "json", "--help"]).status.success());
 }

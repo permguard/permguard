@@ -247,6 +247,7 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
         expected_revision: Some(1),
         operation: None,
         provenance: None,
+        fence: None,
     };
     let renamed = together(&catalogs, |instance, catalog| {
         catalog.rename_zone_with(&zone, &format!("delivery-{instance}"), &held)

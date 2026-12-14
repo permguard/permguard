@@ -148,7 +148,8 @@ async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
         &Idempotency::keyed("2"),
     )
     .await
-    .expect("created");
+    .expect("created")
+    .zone;
     let payroll = zones::create(
         &facade,
         &admin,
@@ -157,14 +158,16 @@ async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
         &Idempotency::keyed("3"),
     )
     .await
-    .expect("created under a UUID tenant");
+    .expect("created under a UUID tenant")
+    .zone;
     assert_eq!(
         (billing.tenant, payroll.tenant),
         (Tenant::Application, other())
     );
     let listed = |tenant| {
-        zones::list(&facade, &admin, tenant, super::ListWindow::default())
+        zones::list(&facade, &admin, tenant, super::Page::default())
             .expect("listed")
+            .zones
             .into_iter()
             .map(|zone| zone.name)
             .collect::<Vec<_>>()
@@ -178,8 +181,9 @@ async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
         &[operations::CATALOG_READ],
         "plane/control/tenant/application/profile/native/*",
     );
-    let seen: Vec<String> = zones::list(&facade, &lucia, None, super::ListWindow::default())
+    let seen: Vec<String> = zones::list(&facade, &lucia, None, super::Page::default())
         .expect("listed")
+        .zones
         .into_iter()
         .map(|zone| zone.name)
         .collect();
@@ -212,7 +216,8 @@ async fn sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_e
         &Idempotency::keyed("1"),
     )
     .await
-    .expect("created");
+    .expect("created")
+    .zone;
     assert_eq!(
         zone_resource(other(), &payroll.id).to_string(),
         format!(
@@ -253,7 +258,9 @@ async fn sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_e
 
 /// SEC-038, ARCH-005: a tenant fenced through the API is refused at the next call on its zones,
 /// with no restart: under `suspended` a change is `tenant_fenced` and an administrator's read is
-/// served; under `deleting` the deletion of a zone is served and a new zone refused.
+/// served; under `deleting` only the deletion sequence is served, the listing of the tenant's
+/// zones and ledgers and their deletion, and every other read is `tenant_fenced`, an
+/// administrator's included.
 #[tokio::test]
 async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
     let facade = facade("fenced");
@@ -261,7 +268,8 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
     let tenant = other();
     let zone = zones::create(&facade, &admin, "payroll", tenant, &Idempotency::keyed("1"))
         .await
-        .expect("created");
+        .expect("created")
+        .zone;
     facade
         .fences
         .set(
@@ -309,6 +317,50 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
             &Idempotency::keyed("f2"),
         )
         .expect("deleting");
+    // The deletion sequence lists what it deletes, by name and id.
+    assert!(zones::get(&facade, &admin, ZoneRef::new(tenant, &zone.id)).is_ok());
+    let listed = zones::list(&facade, &admin, Some(tenant), super::Page::default())
+        .expect("listed")
+        .zones;
+    assert_eq!(
+        listed.len(),
+        1,
+        "the zones of a tenant being deleted are listed"
+    );
+    assert!(
+        super::ledgers::list(
+            &facade,
+            &admin,
+            ZoneRef::new(tenant, &zone.id),
+            super::ListWindow::default()
+        )
+        .is_ok(),
+        "and its ledgers"
+    );
+    // Any other read of the tenant is not part of it: a ledger's policies, its decisions,
+    // events and evidence are refused, to an administrator too.
+    for operation in [operations::CATALOG_READ, operations::EVIDENCE_READ] {
+        let refused = facade
+            .fences
+            .serves(&admin, operation, tenant)
+            .expect_err("a read beyond the deletion sequence");
+        assert_eq!(
+            code(refused),
+            (codes::iam::TENANT_FENCED, 403),
+            "{operation}"
+        );
+    }
+    let refused = zones::rename(
+        &facade,
+        &admin,
+        ZoneRef::new(tenant, &zone.id),
+        "payroll-eu",
+        zone.revision,
+        &Idempotency::keyed("6"),
+    )
+    .await
+    .expect_err("a change beyond the deletion sequence");
+    assert_eq!(code(refused).0, codes::iam::TENANT_FENCED);
     let deleted = zones::delete(
         &facade,
         &admin,
@@ -318,5 +370,11 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
     )
     .await
     .expect("deleting serves the deletion");
-    assert!(facade.catalog.get_zone(&Selector::Id(deleted.id)).is_err());
+    assert_eq!(deleted.answer.propagation, "complete");
+    assert!(
+        facade
+            .catalog
+            .get_zone(&Selector::Id(deleted.zone.id))
+            .is_err()
+    );
 }

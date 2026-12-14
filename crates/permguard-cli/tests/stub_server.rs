@@ -160,6 +160,13 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// What a change of a zone answers (Management APIs): how far it went, and the zone.
+fn zone_answer(zone: &str) -> String {
+    format!(
+        r#"{{"answer":{{"operation_id":"op-1","state":"committed","revision":1,"tokens_revoked":0,"propagation":"complete","witnessed":false}},"zone":{zone}}}"#
+    )
+}
+
 fn zone_json(id: &str, name: &str) -> String {
     format!(
         r#"{{"id":"{id}","name":"{name}","tenant":"application","created_at":1,"updated_at":1,"revision":1}}"#
@@ -174,7 +181,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
         (
             200,
             format!(
-                "[{},{}]",
+                r#"{{"zones":[{},{}],"next_page_token":""}}"#,
                 zone_json("z-1", "acme"),
                 zone_json("z-2", "beta")
             ),
@@ -182,7 +189,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
     );
     routes.insert(
         ("POST", "/catalog/v1/zones"),
-        (200, zone_json("z-3", "gamma")),
+        (200, zone_answer(&zone_json("z-3", "gamma"))),
     );
     routes.insert(
         ("GET", "/catalog/v1/zones/acme"),
@@ -191,7 +198,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
     // Read by name, changed by the id read (BUG-0146).
     routes.insert(
         ("PATCH", "/catalog/v1/zones/z-1"),
-        (200, zone_json("z-1", "renamed")),
+        (200, zone_answer(&zone_json("z-1", "renamed"))),
     );
     routes.insert(
         ("GET", "/catalog/v1/zones/z-2"),
@@ -199,7 +206,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
     );
     routes.insert(
         ("DELETE", "/catalog/v1/zones/z-2"),
-        (200, zone_json("z-2", "beta")),
+        (200, zone_answer(&zone_json("z-2", "beta"))),
     );
     routes.insert(("GET", "/catalog/v1/zones/missing"), (
         404,
@@ -341,9 +348,15 @@ fn the_cli_renames_with_the_revision_it_read() {
     // A change after a read is sent for the record read, by its ids; one given its revision is
     // sent by the names it was given (BUG-0146).
     routes.insert(("GET", "/catalog/v1/zones/acme"), (200, zone.to_owned()));
-    routes.insert(("PATCH", "/catalog/v1/zones/acme"), (200, zone.to_owned()));
-    routes.insert(("PATCH", "/catalog/v1/zones/z-1"), (200, zone.to_owned()));
-    routes.insert(("DELETE", "/catalog/v1/zones/z-1"), (200, zone.to_owned()));
+    routes.insert(
+        ("PATCH", "/catalog/v1/zones/acme"),
+        (200, zone_answer(zone)),
+    );
+    routes.insert(("PATCH", "/catalog/v1/zones/z-1"), (200, zone_answer(zone)));
+    routes.insert(
+        ("DELETE", "/catalog/v1/zones/z-1"),
+        (200, zone_answer(zone)),
+    );
     let path = "/catalog/v1/zones/acme/ledgers/main-ledger";
     routes.insert(("GET", path), (200, ledger.to_owned()));
     routes.insert(("DELETE", path), (200, ledger.to_owned()));

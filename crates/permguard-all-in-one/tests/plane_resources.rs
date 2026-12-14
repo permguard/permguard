@@ -406,6 +406,7 @@ fn sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_prot
         let listed: Vec<String> = narrow
             .list_zones(None, None)
             .unwrap_or_else(|failure| panic!("{scheme}: the listing: {failure}"))
+            .zones
             .into_iter()
             .map(|found| found.id)
             .collect();

@@ -130,9 +130,11 @@ fn gated(
             Err(permguard_mirror::fences::Unserved::Absent) => {
                 return Err(AccessDenial::Unavailable {
                     code: codes::common::UNAVAILABLE,
-                    message: "this Data Plane holds no fences its coordinator confirmed since it \
-                              started, or within tenants.fence.ack_timeout: it serves none of \
-                              the tenant's zones until a mirror round confirms them"
+                    message: "this Data Plane is back from an absence without the latest \
+                              generation of its coordinator's fences: none confirmed since it \
+                              started, or none for tenants.fence.ack_timeout while its \
+                              coordinator answered; it serves none of the tenant's zones until a \
+                              mirror round confirms them"
                         .to_owned(),
                 });
             }
@@ -155,19 +157,34 @@ pub(crate) fn unexpired(
     let Some(mirror) = store::find(root, &ids.0, &ids.1) else {
         return Ok(());
     };
-    match store::synced_age(&mirror.path) {
-        Some(age) if age >= bound => Err(ApiError::new(
+    match expiry(&mirror, bound) {
+        Some(why) => Err(ApiError::new(
             ErrorClass::Unavailable,
             codes::pdp_native::LEDGER_EXPIRED,
-            format!(
-                "`{}` was last confirmed {}s ago, which is past this deployment's expiry bound \
-                 of {}s: refusing every call on its zone until a mirror round succeeds",
-                mirror.display_name(),
-                age.as_secs(),
-                bound.as_secs()
-            ),
+            format!("{why}: refusing every call on its zone until a mirror round succeeds"),
         )),
-        _ => Ok(()),
+        None => Ok(()),
+    }
+}
+
+/// Why `mirror` is past `bound`, when it is: last confirmed `bound` or longer ago, or with no
+/// `SYNCED` marker that dates its confirmation, which is never read as fresh (Revocation bounds:
+/// a mirror's freshness that cannot be dated keeps no bound, so it is taken as expired).
+pub(crate) fn expiry(mirror: &store::Mirror, bound: std::time::Duration) -> Option<String> {
+    match store::synced_age(&mirror.path) {
+        Some(age) if age < bound => None,
+        Some(age) => Some(format!(
+            "`{}` was last confirmed {}s ago, which is past this deployment's expiry bound of {}s",
+            mirror.display_name(),
+            age.as_secs(),
+            bound.as_secs()
+        )),
+        None => Some(format!(
+            "`{}` holds no confirmation this plane can date, so it is taken as past this \
+             deployment's expiry bound of {}s",
+            mirror.display_name(),
+            bound.as_secs()
+        )),
     }
 }
 
@@ -343,11 +360,7 @@ mod tests {
         permguard_mirror::fences::write(
             root,
             AUTHORITY,
-            &permguard_mirror::fences::Held {
-                boot: permguard_mirror::fences::boot().to_owned(),
-                confirmed_at: permguard_core::time::unix_now(),
-                fences,
-            },
+            &permguard_mirror::fences::Held::confirmed(fences, permguard_core::time::unix_now()),
         )
         .expect("kept");
     }
@@ -408,11 +421,10 @@ mod tests {
                 permguard_mirror::fences::write(
                     &root,
                     &hex,
-                    &permguard_mirror::fences::Held {
-                        boot: permguard_mirror::fences::boot().to_owned(),
-                        confirmed_at: permguard_core::time::unix_now(),
-                        fences: Vec::new(),
-                    },
+                    &permguard_mirror::fences::Held::confirmed(
+                        Vec::new(),
+                        permguard_core::time::unix_now(),
+                    ),
                 )
                 .expect("kept");
             }
@@ -563,12 +575,82 @@ mod tests {
             AUTHORITY,
             &permguard_mirror::fences::Held {
                 boot: "an-earlier-boot".to_owned(),
-                confirmed_at: permguard_core::time::unix_now(),
-                fences: Vec::new(),
+                ..permguard_mirror::fences::Held::confirmed(
+                    Vec::new(),
+                    permguard_core::time::unix_now(),
+                )
             },
         )
         .expect("kept");
         assert_eq!(ask().expect_err("absent").http_status(), 503);
+    }
+
+    /// SEC-038, the bound of a partitioned Data Plane: cut off from its coordinator, no round
+    /// succeeds; it keeps serving the tenant's zones under the fences it holds however late its
+    /// rounds, past `tenants.fence.ack_timeout`, and refuses every call on them, `ledger_expired`,
+    /// once its mirrors pass `dataPlane.mirrors.expire_after`; never `503` because a round is
+    /// late.
+    #[test]
+    fn sec_038_a_partitioned_data_plane_serves_until_its_mirrors_expire() {
+        let root = scratch("partitioned");
+        mirror(&root, "acme", "main");
+        let path = root.join(AUTHORITY).join("acme-id").join("main-id");
+        let ids = ("acme-id".to_owned(), "main-id".to_owned());
+        let hour = std::time::Duration::from_secs(3_600);
+        let an_hour_ago = std::time::SystemTime::now() - hour;
+        // The last round that succeeded, an hour ago: fences and mirrors confirmed then.
+        permguard_mirror::fences::write(
+            &root,
+            AUTHORITY,
+            &permguard_mirror::fences::Held::confirmed(
+                Vec::new(),
+                permguard_core::time::unix_now() - hour.as_secs(),
+            ),
+        )
+        .expect("kept");
+        store::touch_synced(&path, an_hour_ago);
+        let everywhere = token("billing", operations::DECISION_EVALUATE, "plane/data/*");
+        let closed = Authorization::closed();
+        assert!(
+            TIMEOUT < hour,
+            "the last round is past tenants.fence.ack_timeout"
+        );
+        assert_eq!(
+            evaluation_at(&closed, &everywhere, &root, Some("acme"), Some("main"))
+                .expect("served under the fences it holds"),
+            Some(ids.clone())
+        );
+        assert!(
+            unexpired(&root, &ids, Some(2 * hour)).is_ok(),
+            "within expire_after"
+        );
+        let refused = unexpired(&root, &ids, Some(hour / 2)).expect_err("past expire_after");
+        assert_eq!(
+            (refused.code(), refused.http_status()),
+            (permguard_core::codes::pdp_native::LEDGER_EXPIRED, 503)
+        );
+    }
+
+    /// SEC-012: no call is served on a mirror whose freshness cannot be dated: with no `SYNCED`
+    /// marker it is taken as past `expire_after`, never as unbounded.
+    #[test]
+    fn sec_012_a_mirror_whose_freshness_cannot_be_dated_is_expired() {
+        let root = scratch("undated");
+        mirror(&root, "acme", "main");
+        let ids = ("acme-id".to_owned(), "main-id".to_owned());
+        let bound = Some(std::time::Duration::from_secs(86_400));
+        let refused = unexpired(&root, &ids, bound).expect_err("no marker");
+        assert_eq!(
+            refused.code(),
+            permguard_core::codes::pdp_native::LEDGER_EXPIRED
+        );
+        assert!(
+            unexpired(&root, &ids, None).is_ok(),
+            "no bound set: nothing to date"
+        );
+        let path = root.join(AUTHORITY).join("acme-id").join("main-id");
+        store::touch_synced(&path, std::time::SystemTime::now());
+        assert!(unexpired(&root, &ids, bound).is_ok(), "dated now");
     }
 
     /// SEC-038: past `expire_after` every call that reads the zone's mirrors or keys is refused

@@ -66,6 +66,85 @@ impl ListWindow {
     }
 }
 
+/// One page of a management list (`req1-iam-community.md`, Management APIs, List): at most
+/// `page_size` items, 100 when absent and 1 000 at most, those after `page_token`, the key of the
+/// last item of the page before, in the order of their keys. Keyed, not counted: an item added or
+/// removed between two pages never shifts another out of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Page<'a> {
+    pub page_size: Option<u32>,
+    pub page_token: Option<&'a str>,
+}
+
+impl Page<'_> {
+    /// The page of `items` keyed by `key`, and the token of the next page, empty on the last; a
+    /// `page_size` of 0 or above 1 000 is refused `invalid_argument`.
+    pub fn apply<T>(
+        self,
+        mut items: Vec<T>,
+        key: impl Fn(&T) -> String,
+    ) -> Result<(Vec<T>, String), crate::refusal::Refusal> {
+        let size = self.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+        if size == 0 || size > MAX_PAGE_SIZE {
+            return Err(ApiError::new(
+                ErrorClass::Validation,
+                codes::common::INVALID_ARGUMENT,
+                format!("`page_size` is 1 to {MAX_PAGE_SIZE}, {DEFAULT_PAGE_SIZE} when absent"),
+            )
+            .into());
+        }
+        items.sort_by_key(|item| key(item));
+        if let Some(after) = self.page_token.filter(|token| !token.is_empty()) {
+            items.retain(|item| key(item).as_str() > after);
+        }
+        let size = size as usize;
+        let next = if items.len() > size {
+            items.truncate(size);
+            items.last().map(&key).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok((items, next))
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::Page;
+
+    fn page(size: Option<u32>, token: Option<&str>) -> (Vec<u32>, String) {
+        Page {
+            page_size: size,
+            page_token: token,
+        }
+        .apply((1..=250).rev().collect(), |item| format!("{item:04}"))
+        .unwrap_or_else(|_| panic!("a page of {size:?}"))
+    }
+
+    /// ARCH-006, Management APIs: 100 by default, at most 1 000, after the token, in key order;
+    /// the last page answers no token.
+    #[test]
+    fn arch_006_a_list_is_paged_by_key_100_by_default_and_1000_at_most() {
+        let (first, token) = page(None, None);
+        assert_eq!(first.len(), 100);
+        assert_eq!((first[0], token.as_str()), (1, "0100"));
+        let (second, token) = page(Some(150), Some(&token));
+        assert_eq!((second[0], second.len(), token.as_str()), (101, 150, ""));
+        assert_eq!(page(Some(1_000), None).0.len(), 250);
+        for refused in [0, 1_001] {
+            assert!(
+                Page {
+                    page_size: Some(refused),
+                    page_token: None
+                }
+                .apply(vec![1], |item: &i32| item.to_string())
+                .is_err(),
+                "{refused}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod window_tests {
     use super::ListWindow;
@@ -124,6 +203,7 @@ use permguard_core::idempotency::Idempotency;
 use std::sync::Arc;
 
 use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_core::fence::FencedCall;
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics};
 use permguard_core::{ApiError, Disclosure, ErrorClass, Ledger, Subject, Zone, codes};
@@ -177,14 +257,15 @@ pub struct CatalogFacade {
 pub const CATALOG_DOMAIN: &str = "catalog";
 
 /// One catalog mutation: its operation, the phased audit action the transaction writes, the
-/// plain action its refusal is recorded under, and the operation the change, and so a repeat of
-/// it, is authorized under.
+/// plain action its refusal is recorded under, the operation the change, and so a repeat of it,
+/// is authorized under, and what it is to its tenant's fence, held to where it commits.
 #[derive(Debug, Clone, Copy)]
 pub struct Mutation {
     pub operation: &'static str,
     pub action: &'static str,
     pub refused: &'static str,
     pub authorized: &'static str,
+    pub fenced: FencedCall,
 }
 
 pub(crate) const ZONE_CREATE: Mutation = Mutation {
@@ -192,18 +273,22 @@ pub(crate) const ZONE_CREATE: Mutation = Mutation {
     action: "catalog.zone.created",
     refused: "zone.create.refused",
     authorized: permguard_core::authz::operations::ZONES_WRITE,
+    fenced: FencedCall::Other,
 };
 pub(crate) const ZONE_RENAME: Mutation = Mutation {
     operation: "catalog.zone.rename",
     action: "catalog.zone.renamed",
     refused: "zone.rename.refused",
     authorized: permguard_core::authz::operations::ZONES_WRITE,
+    fenced: FencedCall::Other,
 };
 pub(crate) const ZONE_DELETE: Mutation = Mutation {
     operation: "catalog.zone.delete",
     action: "catalog.zone.deleted",
     refused: "zone.delete.refused",
     authorized: permguard_core::authz::operations::ZONES_WRITE,
+    // A step of a tenant's deletion, which a fence `deleting` serves.
+    fenced: FencedCall::Deletion,
 };
 /// A ledger a re-home creates: journalled as a ledger's creation, authorized as the import that
 /// makes it, under `zones.write` on its zone (with `policy.push`, checked by the import first).
@@ -216,30 +301,36 @@ pub(crate) const LEDGER_CREATE: Mutation = Mutation {
     action: "catalog.ledger.created",
     refused: "ledger.create.refused",
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    fenced: FencedCall::Other,
 };
 pub(crate) const LEDGER_RENAME: Mutation = Mutation {
     operation: "catalog.ledger.rename",
     action: "catalog.ledger.renamed",
     refused: "ledger.rename.refused",
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    fenced: FencedCall::Other,
 };
 pub(crate) const LEDGER_DELETE: Mutation = Mutation {
     operation: "catalog.ledger.delete",
     action: "catalog.ledger.deleted",
     refused: "ledger.delete.refused",
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    // A step of a tenant's deletion, which a fence `deleting` serves.
+    fenced: FencedCall::Deletion,
 };
 pub(crate) const LEDGER_ARCHIVE: Mutation = Mutation {
     operation: "catalog.ledger.archive",
     action: "catalog.ledger.archived",
     refused: "ledger.archive.refused",
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    fenced: FencedCall::Other,
 };
 pub(crate) const LEDGER_RESTORE: Mutation = Mutation {
     operation: "catalog.ledger.restore",
     action: "catalog.ledger.restored",
     refused: "ledger.restore.refused",
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    fenced: FencedCall::Other,
 };
 
 /// What a caller asks of one catalog mutation (WP-7.3a): its idempotency key, and the request as
@@ -297,6 +388,56 @@ pub trait Record: Sized {
     fn revision(&self) -> u64;
     fn target(&self) -> String;
     fn at(catalog: &dyn Catalog, target: &str) -> Result<Self, CatalogError>;
+
+    /// The answer of a change recovery committed, the operation `operation_id`, read again by its
+    /// target.
+    fn reconciled(
+        catalog: &dyn Catalog,
+        target: &str,
+        _operation_id: &str,
+    ) -> Result<Self, CatalogError> {
+        Self::at(catalog, target)
+    }
+}
+
+/// A catalog change as it committed: the operation that made it, which correlates its answer with
+/// the audit and the logs (Management APIs), and the record it answers. A retry learns both.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Committed<T> {
+    pub operation_id: String,
+    pub value: T,
+}
+
+impl<T> Committed<T> {
+    /// `value` as the write `write` committed it.
+    pub fn of(write: &permguard_core::catalog::Write<'_>, value: T) -> Self {
+        Self {
+            operation_id: write.operation.unwrap_or_default().to_owned(),
+            value,
+        }
+    }
+}
+
+impl<T: Record> Record for Committed<T> {
+    fn revision(&self) -> u64 {
+        self.value.revision()
+    }
+    fn target(&self) -> String {
+        self.value.target()
+    }
+    fn at(catalog: &dyn Catalog, target: &str) -> Result<Self, CatalogError> {
+        Self::reconciled(catalog, target, "")
+    }
+    fn reconciled(
+        catalog: &dyn Catalog,
+        target: &str,
+        operation_id: &str,
+    ) -> Result<Self, CatalogError> {
+        Ok(Self {
+            operation_id: operation_id.to_owned(),
+            value: T::at(catalog, target)?,
+        })
+    }
 }
 
 /// The record a target names that `target` does not: a malformed or foreign one.
@@ -548,10 +689,16 @@ impl CatalogFacade {
         let answered = match mutations.replayed::<T, CatalogError>(&begin) {
             Ok(None) => return Ok(None),
             Ok(Some(Outcome::Applied(value) | Outcome::Replayed(value))) => value,
-            Ok(Some(Outcome::Reconciled { target, .. })) => {
-                T::at(self.catalog.as_ref(), target.as_deref().unwrap_or_default())
-                    .map_err(|error| crate::refusal::Refusal::from(api_error(error)))?
-            }
+            Ok(Some(Outcome::Reconciled {
+                operation_id,
+                target,
+                ..
+            })) => T::reconciled(
+                self.catalog.as_ref(),
+                target.as_deref().unwrap_or_default(),
+                &operation_id.to_string(),
+            )
+            .map_err(catalog_refusal)?,
             Err(error) => return Err(self.failed(mutation, error).await),
         };
         // A repeat is authorized again before its first answer is returned (Management APIs,
@@ -596,6 +743,11 @@ impl CatalogFacade {
                     expected_revision: None,
                     operation: Some(&operation_id),
                     provenance: None,
+                    // Held where it commits to the fence its gate read (Tenants).
+                    fence: Some(permguard_core::catalog::WriteFence {
+                        tenant: change.tenant,
+                        call: mutation.fenced,
+                    }),
                 }) {
                     Ok(value) => Ok(Applied {
                         revision: value.revision(),
@@ -620,10 +772,16 @@ impl CatalogFacade {
                 self.refresh_holdings();
                 Ok(value)
             }
-            Ok(Outcome::Reconciled { target, .. }) => {
-                T::at(self.catalog.as_ref(), target.as_deref().unwrap_or_default())
-                    .map_err(|error| api_error(error).into())
-            }
+            Ok(Outcome::Reconciled {
+                operation_id,
+                target,
+                ..
+            }) => T::reconciled(
+                self.catalog.as_ref(),
+                target.as_deref().unwrap_or_default(),
+                &operation_id.to_string(),
+            )
+            .map_err(catalog_refusal),
             Err(error) => Err(self.failed(mutation, error).await),
         }
     }
@@ -637,7 +795,7 @@ impl CatalogFacade {
         use permguard_host::operations::mutation::MutationError;
 
         match error {
-            MutationError::Refused(error) => self.refused(mutation.refused, error).await.into(),
+            MutationError::Refused(error) => self.refused(mutation.refused, error).await,
             MutationError::IdempotencyConflict(detail) => ApiError::new(
                 ErrorClass::Conflict,
                 codes::iam::IDEMPOTENCY_CONFLICT,
@@ -697,7 +855,7 @@ impl CatalogFacade {
             authorization: &self.authorization,
             catalog: self.catalog.as_ref(),
             fences: &self.fences,
-            deletion: false,
+            step: gate::Step::Ordinary,
         }
     }
 
@@ -720,7 +878,7 @@ impl CatalogFacade {
         zone: ZoneRef<'_>,
     ) -> Result<Zone, crate::refusal::Refusal> {
         gate::Gate {
-            deletion: true,
+            step: gate::Step::Deletion,
             ..self.gate()
         }
         .zone(actor, operation, zone, gate::Reach::Zone)
@@ -735,22 +893,57 @@ impl CatalogFacade {
         ledger: &str,
     ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
         gate::Gate {
-            deletion: true,
+            step: gate::Step::Deletion,
             ..self.gate()
         }
         .ledger(actor, operation, zone, ledger)
     }
 
-    /// The zone `zone` names, once `actor` is authorized for `operation` on something in it: the
-    /// zone itself need not be granted, a grant on one of its ledgers is enough to name it.
+    /// The zone `zone` names, once `actor` is authorized for `operation` on something in it, to
+    /// list its ledgers: the zone itself need not be granted, a grant on one of its ledgers is
+    /// enough to name it. A listing, which `deleting` serves as a step of the deletion sequence.
     pub(crate) fn resolve_zone_for_children(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: ZoneRef<'_>,
     ) -> Result<Zone, crate::refusal::Refusal> {
-        self.gate()
-            .zone(actor, operation, zone, gate::Reach::Within)
+        gate::Gate {
+            step: gate::Step::Listing,
+            ..self.gate()
+        }
+        .zone(actor, operation, zone, gate::Reach::Within)
+    }
+
+    /// [`Self::resolve_zone`] for a get of the zone, its names and ids: a listing, which `deleting`
+    /// serves as a step of the deletion sequence.
+    pub(crate) fn resolve_zone_listed(
+        &self,
+        actor: &permguard_core::authz::Actor,
+        operation: &str,
+        zone: ZoneRef<'_>,
+    ) -> Result<Zone, crate::refusal::Refusal> {
+        gate::Gate {
+            step: gate::Step::Listing,
+            ..self.gate()
+        }
+        .zone(actor, operation, zone, gate::Reach::Zone)
+    }
+
+    /// [`Self::resolve_ledger`] for a get of the ledger, its names and ids: a listing, which
+    /// `deleting` serves as a step of the deletion sequence.
+    pub(crate) fn resolve_ledger_listed(
+        &self,
+        actor: &permguard_core::authz::Actor,
+        operation: &str,
+        zone: ZoneRef<'_>,
+        ledger: &str,
+    ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
+        gate::Gate {
+            step: gate::Step::Listing,
+            ..self.gate()
+        }
+        .ledger(actor, operation, zone, ledger)
     }
 
     /// The zone and the ledger they name, by id or by name, once `actor` is authorized for
@@ -828,14 +1021,19 @@ impl CatalogFacade {
     /// Only the caller-caused classes are trail material even then: an `internal` failure is a
     /// fault of ours, already in the operational log at full fidelity, and a trail entry saying
     /// "we broke" attests to nothing about anybody's conduct.
-    pub async fn refused(&self, operation: &'static str, error: CatalogError) -> ApiError {
+    pub async fn refused(
+        &self,
+        operation: &'static str,
+        error: CatalogError,
+    ) -> crate::refusal::Refusal {
         self.metrics.count(
             &OPERATIONS,
             &[(labels::ACTION, operation), (labels::OUTCOME, "refused")],
         );
-        let error = api_error(error);
+        let refusal = catalog_refusal(error);
 
-        if self.audit_refusals
+        if let crate::refusal::Refusal::Api(error) = &refusal
+            && self.audit_refusals
             && matches!(
                 error.class(),
                 ErrorClass::Validation | ErrorClass::Conflict | ErrorClass::NotFound
@@ -845,7 +1043,7 @@ impl CatalogFacade {
             let _ = self.record(operation, error.code()).await;
         }
 
-        error
+        refusal
     }
 }
 
@@ -853,9 +1051,11 @@ impl CatalogFacade {
 ///
 /// The safe sentence and the internal detail are separated here: what the store said about paths
 /// and files is operator material, attached as internal detail and disclosed only where the
-/// deployment allows it.
-pub(crate) fn api_error(error: CatalogError) -> ApiError {
-    match &error {
+/// deployment allows it. A write the tenant's fence did not serve where it committed is refused as
+/// the fence refuses every call it does not serve, `tenant_fenced`.
+pub(crate) fn catalog_refusal(error: CatalogError) -> crate::refusal::Refusal {
+    let error = match &error {
+        CatalogError::Fenced(fenced) => return fenced.refusal().into(),
         CatalogError::NotFound { kind, selector } => ApiError::new(
             ErrorClass::NotFound,
             codes::common::NOT_FOUND,
@@ -912,6 +1112,21 @@ pub(crate) fn api_error(error: CatalogError) -> ApiError {
             )
             .with_internal(detail.clone())
         }
+    };
+    error.into()
+}
+
+/// [`catalog_refusal`] for a read, answered as an API error: a read holds no fence, so the
+/// catalog never refuses one as fenced, and a store that did failed its contract.
+pub(crate) fn api_error(error: CatalogError) -> ApiError {
+    match catalog_refusal(error) {
+        crate::refusal::Refusal::Api(error) => error,
+        crate::refusal::Refusal::Denied(denial) => ApiError::new(
+            ErrorClass::Internal,
+            codes::catalog::CATALOG_FAILED,
+            "the catalog store failed",
+        )
+        .with_internal(denial.to_string()),
     }
 }
 

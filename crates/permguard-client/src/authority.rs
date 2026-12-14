@@ -1042,13 +1042,19 @@ impl Authority for RestAuthority {
     }
 
     fn approve_plan(&self, idempotency_key: &str, id: &str) -> Result<Plan, Failure> {
+        /// The plan an approval answers, beside how far the approval went.
+        #[derive(Deserialize)]
+        struct Approved {
+            plan: Plan,
+        }
         let body = json(&serde_json::json!({}))?;
-        self.change(
+        self.change::<Approved>(
             "POST",
             &format!("/authority/v1/plans/{}:approve", segment(id)?),
             &body,
             idempotency_key,
         )
+        .map(|approved| approved.plan)
     }
 
     fn authorities(

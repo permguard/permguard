@@ -112,7 +112,7 @@ pub fn list<'z>(
     let ledgers: Vec<Ledger> = facade
         .catalog
         .list_ledgers(&Selector::Id(resolved.id.clone()))
-        .map_err(super::api_error)?
+        .map_err(super::catalog_refusal)?
         .into_iter()
         .filter(|ledger| {
             facade
@@ -141,7 +141,8 @@ pub fn get_served<'z>(
     ledger: &str,
 ) -> Result<super::serving::LedgerServed, Refusal> {
     let zone = zone.into();
-    let (zone, ledger) = facade.resolve_ledger(actor, operations::CATALOG_READ, zone, ledger)?;
+    let (zone, ledger) =
+        facade.resolve_ledger_listed(actor, operations::CATALOG_READ, zone, ledger)?;
     let serving_members = facade
         .host
         .as_ref()

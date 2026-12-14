@@ -10,6 +10,10 @@
 //! | `suspended` | reads by `administration`, audit reads, garbage collection and `tenants.fence`     |
 //! | `deleting`  | the deletion sequence, audit reads, garbage collection and `tenants.fence`         |
 //!
+//! The deletion sequence deletes the tenant's ledgers and zones, so it lists them, by name and id:
+//! under `deleting` that listing is a step of it, served as deleting them is, while every other
+//! read of the tenant, its policies, decisions, events and evidence, is refused.
+//!
 //! `open` and `suspended` go to each other, either goes to `deleting`, and `deleting` is final.
 //! A fence has a generation that only rises: a Data Plane acknowledges a generation, never a
 //! state. A fence is checked against the resource each call names, never against the token's
@@ -70,10 +74,12 @@ impl FenceState {
         match (self, call) {
             (Self::Open, _)
             | (_, FencedCall::Fence | FencedCall::AuditRead | FencedCall::Collection) => true,
-            (Self::Suspended, FencedCall::Read { administration }) => administration,
-            // The deletion sequence lists what it deletes: an administrator's reads are part of it.
-            (Self::Deleting, FencedCall::Read { administration }) => administration,
-            (Self::Deleting, FencedCall::Deletion) => true,
+            (
+                Self::Suspended,
+                FencedCall::Read { administration } | FencedCall::Listing { administration },
+            ) => administration,
+            // The deletion sequence lists the ledgers and zones it deletes, and deletes them.
+            (Self::Deleting, FencedCall::Listing { .. } | FencedCall::Deletion) => true,
             _ => false,
         }
     }
@@ -98,6 +104,9 @@ pub enum FencedCall {
     /// of type `administration`, the only reader a suspended tenant serves. A workload, which
     /// carries no tenant, is not one.
     Read { administration: bool },
+    /// A listing or a get of the tenant's zones and ledgers, their names and ids: a read, and under
+    /// `deleting` a step of the deletion sequence, which lists what it deletes.
+    Listing { administration: bool },
     /// A step of the deletion sequence: deleting a ledger or a zone, removing a deleted ledger's
     /// mirror.
     Deletion,
@@ -118,6 +127,14 @@ impl FencedCall {
                 administration: tenant_type == Some(crate::identifier::TenantType::Administration),
             },
             _ => Self::Other,
+        }
+    }
+
+    /// What a listing or a get of the tenant's zones and ledgers is to a fence, the caller's
+    /// tenant of type `tenant_type`.
+    pub fn listing(tenant_type: Option<crate::identifier::TenantType>) -> Self {
+        Self::Listing {
+            administration: tenant_type == Some(crate::identifier::TenantType::Administration),
         }
     }
 }
@@ -212,14 +229,28 @@ mod tests {
             Read {
                 administration: false,
             },
+            Listing {
+                administration: true,
+            },
+            Listing {
+                administration: false,
+            },
             Deletion,
             Other,
         ];
         assert!(calls.iter().all(|call| Open.serves(*call)));
         let suspended: Vec<bool> = calls.iter().map(|call| Suspended.serves(*call)).collect();
-        assert_eq!(suspended, [true, true, true, true, false, false, false]);
+        assert_eq!(
+            suspended,
+            [true, true, true, true, false, true, false, false, false]
+        );
+        // `deleting` serves the deletion sequence only: the listing of what it deletes and the
+        // deletion, never another read of the tenant, an administrator's included.
         let deleting: Vec<bool> = calls.iter().map(|call| Deleting.serves(*call)).collect();
-        assert_eq!(deleting, [true, true, true, true, false, true, false]);
+        assert_eq!(
+            deleting,
+            [true, true, true, false, false, true, true, true, false]
+        );
     }
 
     #[test]

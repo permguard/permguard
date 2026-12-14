@@ -8,7 +8,9 @@
 //! mirrors run with and, for each tenant whose fence it holds of that coordinator, the generation
 //! and, under `deleting`, whether it holds nothing of the tenant any more. What the round answers
 //! is kept, with the round's start and this process's boot, as what the decision path serves
-//! under ([`permguard_mirror::fences`]); a round that answered no fences confirms nothing.
+//! under ([`permguard_mirror::fences`]); a round that answered no fences confirms nothing, and is
+//! kept as answered, so the plane is back without the latest generation once
+//! `tenants.fence.ack_timeout` has passed since the last confirmation.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -53,20 +55,38 @@ pub(crate) fn report(context: &super::round::Context, authority: &str) -> permgu
 
 /// Keeps what the round that started at `round_started` answered of the coordinator
 /// `authority`'s fences, when every listing answered them: the highest generation of each tenant.
+/// A round whose listings answered none is kept as answered, the fences held unconfirmed.
 pub(crate) fn confirmed(
     root: &std::path::Path,
     authority: &str,
     answered: Option<Vec<permguard_notp::MirroredFence>>,
     round_started: SystemTime,
 ) {
+    let started = round_started
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
     let Some(answered) = answered else {
         warn!(
             event.name = "sync.fences_unconfirmed",
             component = COMPONENT,
             server = super::round::source_key(authority).as_str(),
-            "the coordinator answered no fences this round: this plane serves none of the zones \
-             it mirrors from it until a round does"
+            "the coordinator answered no fences this round: once tenants.fence.ack_timeout has \
+             passed since a round confirmed them, this plane serves none of the zones it mirrors \
+             from it until a round does"
         );
+        // Only a round of this boot is kept as answered: one of an earlier boot confirms nothing.
+        if let Some(held) = permguard_mirror::fences::read(root, authority)
+            && held.boot == permguard_mirror::fences::boot()
+        {
+            keep(
+                root,
+                authority,
+                &permguard_mirror::fences::Held {
+                    answered_at: started.max(held.answered_at),
+                    ..held
+                },
+            );
+        }
         return;
     };
     let mut fences: BTreeMap<_, HeldFence> = BTreeMap::new();
@@ -84,21 +104,26 @@ pub(crate) fn confirmed(
             };
         }
     }
-    let confirmed_at = round_started
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let held = Held {
-        boot: permguard_mirror::fences::boot().to_owned(),
-        confirmed_at,
-        fences: fences.into_values().collect(),
+    keep(
+        root,
+        authority,
+        &Held::confirmed(fences.into_values().collect(), started),
+    );
+}
+
+/// Keeps `held` as what is held of the coordinator `authority`; when it cannot, forgets what was
+/// held, so the zones of that coordinator are never served under fences a round did not leave.
+fn keep(root: &std::path::Path, authority: &str, held: &Held) {
+    let Err(error) = permguard_mirror::fences::write(root, authority, held) else {
+        return;
     };
-    if let Err(error) = permguard_mirror::fences::write(root, authority, &held) {
-        warn!(
-            event.name = "sync.fences_unkept",
-            component = COMPONENT,
-            error = error.as_str(),
-            "the fences a round answered could not be kept: the zones of that coordinator are \
-             not served until a round keeps them"
-        );
-    }
+    let forgotten = permguard_mirror::fences::forget(root, authority);
+    warn!(
+        event.name = "sync.fences_unkept",
+        component = COMPONENT,
+        error = error.as_str(),
+        forgotten = forgotten.is_ok(),
+        "the fences a round answered could not be kept: the zones of that coordinator are not \
+         served until a round keeps them"
+    );
 }

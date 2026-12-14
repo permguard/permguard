@@ -198,7 +198,7 @@ impl NotpFacade {
             authorization: &self.authorization,
             catalog: self.catalog.as_ref(),
             fences: &self.fences,
-            deletion: false,
+            step: crate::catalog::gate::Step::Ordinary,
         }
         .ledger_in_its_tenant(actor, operation, zone, ledger)
         .map(|_| ())

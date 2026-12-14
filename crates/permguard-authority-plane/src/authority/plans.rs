@@ -106,6 +106,14 @@ pub struct PlanView {
     pub status: String,
 }
 
+/// What an approval answers (Management APIs): how far it went, `complete` at commit since an
+/// approval takes effect where it is committed, and the plan as it left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanApproved {
+    pub answer: super::ManagementAnswer,
+    pub plan: PlanView,
+}
+
 /// `POST /authority/v1/plans/{id}:approve`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,6 +165,20 @@ fn refusal_of(refusal: permguard_host::api::Refusal) -> Refusal {
         permguard_host::api::Refusal::Api(error)
         | permguard_host::api::Refusal::Conflict { error, .. } => Refusal::Api(error),
         permguard_host::api::Refusal::Denied(denial) => Refusal::Denied(denial),
+    }
+}
+
+/// What an approval answers of how far it went: committed, `complete` where it is committed, the
+/// plans' revision it left.
+fn approved(operation_id: String, revision: u64) -> super::ManagementAnswer {
+    super::ManagementAnswer {
+        operation_id,
+        state: "committed".to_owned(),
+        revision,
+        tokens_revoked: 0,
+        propagation: "complete".to_owned(),
+        bounded_at: None,
+        witnessed: false,
     }
 }
 
@@ -404,7 +426,7 @@ impl Authority {
         actor: &Actor,
         plan_id: &str,
         approve: ApprovePlan,
-    ) -> Result<PlanView, Refusal> {
+    ) -> Result<PlanApproved, Refusal> {
         let held = self
             .held_plan(plan_id)
             .map_err(|_| not_found("no plan of that id is held"))?;
@@ -461,12 +483,18 @@ impl Authority {
                 Ok(Applied {
                     revision: revision.revision,
                     target: Some(plan_id.to_owned()),
-                    value: self.plan_view(&current, now),
+                    value: PlanApproved {
+                        answer: approved(applying.operation_id().to_string(), revision.revision),
+                        plan: self.plan_view(&current, now),
+                    },
                 })
             },
-            |_| {
-                self.held_plan(plan_id)
-                    .map(|held| self.plan_view(&held, now))
+            |operation_id| {
+                let revision = self.plans.revision().map_err(unavailable)?;
+                self.held_plan(plan_id).map(|held| PlanApproved {
+                    answer: approved(operation_id, revision),
+                    plan: self.plan_view(&held, now),
+                })
             },
         )?;
         Ok(view)

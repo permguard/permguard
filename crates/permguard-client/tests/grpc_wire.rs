@@ -130,6 +130,7 @@ impl ZoneCatalog for FakePlane {
         }
         Ok(Response::new(proto::ZoneResponse {
             zone: Some(zone("z-new", &asked.name)),
+            answer: None,
         }))
     }
 
@@ -139,13 +140,14 @@ impl ZoneCatalog for FakePlane {
     ) -> Result<Response<proto::ListZonesResponse>, Status> {
         Ok(Response::new(proto::ListZonesResponse {
             zones: vec![zone("z-1", "acme"), zone("z-2", "beta")],
+            next_page_token: String::new(),
         }))
     }
 
     async fn get_zone(
         &self,
         request: Request<proto::GetZoneRequest>,
-    ) -> Result<Response<proto::ZoneResponse>, Status> {
+    ) -> Result<Response<proto::GetZoneResponse>, Status> {
         let asked = request.into_inner().zone;
         if asked == "missing" {
             return Err(Status::not_found("nothing answers to missing"));
@@ -154,7 +156,7 @@ impl ZoneCatalog for FakePlane {
         if asked == "scoped" {
             return Err(Status::permission_denied("the zone itself is not granted"));
         }
-        Ok(Response::new(proto::ZoneResponse {
+        Ok(Response::new(proto::GetZoneResponse {
             zone: Some(zone("z-1", &asked)),
         }))
     }
@@ -165,6 +167,7 @@ impl ZoneCatalog for FakePlane {
     ) -> Result<Response<proto::ZoneResponse>, Status> {
         Ok(Response::new(proto::ZoneResponse {
             zone: Some(zone("z-1", &request.into_inner().name)),
+            answer: None,
         }))
     }
 
@@ -180,6 +183,7 @@ impl ZoneCatalog for FakePlane {
         }
         Ok(Response::new(proto::ZoneResponse {
             zone: Some(zone("z-1", "acme")),
+            answer: None,
         }))
     }
 
@@ -495,7 +499,7 @@ fn the_catalog_answers_over_grpc() {
         String::new(),
     );
 
-    let zones = admin.list_zones(None, None).expect("zones list");
+    let zones = admin.list_zones(None, None).expect("zones list").zones;
     assert_eq!(zones.len(), 2);
     assert_eq!(zones[0].name, "acme");
 

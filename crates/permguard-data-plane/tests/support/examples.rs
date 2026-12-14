@@ -687,11 +687,7 @@ fn confirm_fences(path: &std::path::Path, authority: &str) {
     permguard_mirror::fences::write(
         root,
         authority,
-        &permguard_mirror::fences::Held {
-            boot: permguard_mirror::fences::boot().to_owned(),
-            confirmed_at: permguard_core::time::unix_now(),
-            fences: Vec::new(),
-        },
+        &permguard_mirror::fences::Held::confirmed(Vec::new(), permguard_core::time::unix_now()),
     )
     .expect("the fences are kept");
 }

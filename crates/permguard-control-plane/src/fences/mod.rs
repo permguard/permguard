@@ -387,17 +387,33 @@ pub struct Report {
     pub acknowledged: Vec<(Tenant, u64, bool)>,
 }
 
-/// What every change of a management API answers (Management APIs), the fence's generation its
-/// revision.
+/// What every change of a management API of this Plane answers (Management APIs): a fence's,
+/// its generation the revision, a zone's, its revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagementAnswer {
     pub operation_id: String,
     pub state: String,
     pub revision: u64,
     pub tokens_revoked: u64,
-    /// `complete` once every participant replica acknowledged the generation, `pending` until.
+    /// A fence's: `complete` once every participant replica acknowledged the generation, `pending`
+    /// until; a zone's: `complete` at commit, where it takes effect.
     pub propagation: String,
     pub witnessed: bool,
+}
+
+impl ManagementAnswer {
+    /// A change `operation_id` committed at `revision` that takes effect where it is committed,
+    /// as a zone does: its propagation `complete` at commit, nothing revoked.
+    pub fn committed(operation_id: String, revision: u64) -> Self {
+        Self {
+            operation_id,
+            state: "committed".to_owned(),
+            revision,
+            tokens_revoked: 0,
+            propagation: "complete".to_owned(),
+            witnessed: false,
+        }
+    }
 }
 
 /// A fence change as it is answered, and as a retry learns it.

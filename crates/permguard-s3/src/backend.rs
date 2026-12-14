@@ -659,7 +659,12 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             })
         },
         outage: outage.clone(),
-        catalog: Arc::new(pg::catalog::PostgresCatalog::new(database.clone())),
+        // Every catalog write held to its tenant's fence in its own transaction (Tenants).
+        catalog: Arc::new(
+            pg::catalog::PostgresCatalog::new(database.clone()).with_fences(Arc::new(
+                crate::control_plane::PostgresFences::new(database.clone()),
+            )),
+        ),
         mutations: Box::new(move |projection| {
             Arc::new(
                 pg::mutations::PostgresMutations::new(mutations.clone(), projection)

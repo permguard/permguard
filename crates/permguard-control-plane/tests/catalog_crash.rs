@@ -124,7 +124,8 @@ impl Plane {
             &Idempotency::keyed("request-1"),
         )
         .await
-        .map_err(|refused| said("the zone's creation", refused))?;
+        .map_err(|refused| said("the zone's creation", refused))?
+        .zone;
         let ledger = ledgers::create(
             facade,
             &actor,
@@ -173,7 +174,8 @@ impl Plane {
             &Idempotency::keyed("request-5"),
         )
         .await
-        .map_err(|refused| said("the zone's rename", refused))?;
+        .map_err(|refused| said("the zone's rename", refused))?
+        .zone;
         Ok((zone, ledger.id, answered))
     }
 }

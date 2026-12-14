@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The contract every management API keeps (`req1-iam-community.md`, Management APIs), for the
-//! part a contract states: SEC-041 and ARCH-006. The rights, the roles and the authorities of the
-//! Authority Plane, the tenant fences of the Control Plane and the grants of a coordinating
-//! space are read from their protos, the
+//! part a contract states: SEC-041 and ARCH-006. The rights, the roles, the authorities, the
+//! service accounts with their keys, the revocations and the plans of the Authority Plane, the
+//! zones and the tenant fences of the Control Plane and the grants of a coordinating space are
+//! read from their protos, the
 //! shapes every REST surface shares from `common.json`, and the stable codes from `codes.json`;
 //! the behaviour behind them is proved by the packages that serve them.
 //!
@@ -24,27 +25,56 @@ use prost_types::field_descriptor_proto::{Label, Type};
 use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorSet};
 use serde_json::{Value, json};
 
-/// The management services and their package.
-const SERVICES: [(&str, &str); 5] = [
-    ("permguard.authority.v1", "RightsService"),
-    ("permguard.authority.v1", "RolesService"),
-    ("permguard.authority.v1", "AttestationService"),
-    ("permguard.control.v1", "TenantFenceService"),
-    ("permguard.host.v1", "GrantService"),
+/// The management services, their package and, for a service that also carries other calls, its
+/// management methods: every one of the service when none is named.
+const SERVICES: [(&str, &str, &[&str]); 9] = [
+    ("permguard.authority.v1", "RightsService", &[]),
+    ("permguard.authority.v1", "RolesService", &[]),
+    ("permguard.authority.v1", "AttestationService", &[]),
+    ("permguard.authority.v1", "ServiceAccountService", &[]),
+    ("permguard.authority.v1", "RevocationService", &[]),
+    ("permguard.authority.v1", "PlanService", &[]),
+    // The zones; the ledgers the same service carries are no management API.
+    (
+        "permguard.control.v1",
+        "ZoneCatalog",
+        &[
+            "CreateZone",
+            "ListZones",
+            "GetZone",
+            "RenameZone",
+            "DeleteZone",
+        ],
+    ),
+    ("permguard.control.v1", "TenantFenceService", &[]),
+    ("permguard.host.v1", "GrantService", &[]),
 ];
 
-/// The changes that compare the revision of what they change: `Update` of the contract.
-const REVISED: [&str; 10] = [
+/// The changes that compare the revision of what they change when they name one: `Update` of the
+/// contract.
+const REVISED: [&str; 15] = [
     "permguard.authority.v1.RightsService/SetGrant",
     "permguard.authority.v1.RightsService/DeleteGrant",
     "permguard.authority.v1.AttestationService/SetAuthority",
     "permguard.authority.v1.AttestationService/DisableAuthority",
     "permguard.authority.v1.AttestationService/EnableAuthority",
     "permguard.authority.v1.AttestationService/RetireAuthority",
+    "permguard.authority.v1.ServiceAccountService/UpdateServiceAccount",
+    "permguard.authority.v1.ServiceAccountService/DeleteServiceAccount",
+    "permguard.authority.v1.ServiceAccountService/SuspendServiceAccount",
+    "permguard.authority.v1.ServiceAccountService/ResumeServiceAccount",
+    "permguard.authority.v1.ServiceAccountService/DeleteAccessKey",
     "permguard.control.v1.TenantFenceService/SetFence",
     "permguard.host.v1.GrantService/SuspendGrant",
     "permguard.host.v1.GrantService/ResumeGrant",
     "permguard.host.v1.GrantService/RevokeGrant",
+];
+
+/// The changes that always name the revision they read: a zone's rename and deletion, refused
+/// without one.
+const ALWAYS_REVISED: [&str; 2] = [
+    "permguard.control.v1.ZoneCatalog/RenameZone",
+    "permguard.control.v1.ZoneCatalog/DeleteZone",
 ];
 
 /// The reads: a list, a get, an explanation and an export change nothing.
@@ -57,7 +87,7 @@ fn is_read(method: &str) -> bool {
 /// Every method of the management services: `package.Service/Method`, its input and its output.
 fn methods(set: &FileDescriptorSet) -> Vec<(String, String, String)> {
     let mut found = Vec::new();
-    for (package, service) in SERVICES {
+    for (package, service, named) in SERVICES {
         let declared = set
             .file
             .iter()
@@ -65,7 +95,17 @@ fn methods(set: &FileDescriptorSet) -> Vec<(String, String, String)> {
             .flat_map(|file| file.service.iter())
             .find(|held| held.name() == service)
             .unwrap_or_else(|| panic!("{package}.{service} is declared"));
-        for method in &declared.method {
+        for name in named {
+            assert!(
+                declared.method.iter().any(|method| method.name() == *name),
+                "{package}.{service}/{name} is declared"
+            );
+        }
+        for method in declared
+            .method
+            .iter()
+            .filter(|method| named.is_empty() || named.contains(&method.name()))
+        {
             found.push((
                 format!("{package}.{service}/{}", method.name()),
                 method.input_type().trim_start_matches('.').to_owned(),
@@ -124,8 +164,9 @@ fn arch_006_every_management_list_is_paginated_within_bounds() {
         assert_eq!(next.r#type(), Type::String, "{rpc}: next_page_token");
     }
     assert_eq!(
-        lists, 4,
-        "the rights, the roles, the authorities and the grants are listed"
+        lists, 8,
+        "the rights, the roles, the authorities, the service accounts, their keys, the \
+         revocations, the zones and the grants are listed"
     );
 
     // REST: `page_size` 100 by default and at most 1 000, `page_token` the page before's.
@@ -183,6 +224,11 @@ fn arch_006_every_management_change_takes_expected_revision_and_answers_how_far_
                 "{rpc}: expected_revision is optional, a change without one applies on any revision"
             );
         }
+        if ALWAYS_REVISED.contains(&rpc.as_str()) {
+            let expected = field(asked, "expected_revision")
+                .unwrap_or_else(|| panic!("{rpc}: no expected_revision"));
+            assert_eq!(expected.r#type(), Type::Uint64, "{rpc}");
+        }
         // The answer of every change: how far it went, in the one shape REST shares.
         let answer =
             field(message(&set, &output), "answer").unwrap_or_else(|| panic!("{rpc}: no answer"));
@@ -202,10 +248,10 @@ fn arch_006_every_management_change_takes_expected_revision_and_answers_how_far_
             "{package}.ManagementAnswer is common.json's"
         );
     }
-    assert_eq!(changes, 15, "every change of the five services was checked");
-    for rpc in REVISED {
+    assert_eq!(changes, 27, "every change of the nine services was checked");
+    for rpc in REVISED.iter().chain(&ALWAYS_REVISED) {
         assert!(
-            methods(&set).iter().any(|(held, ..)| held == rpc),
+            methods(&set).iter().any(|(held, ..)| held == *rpc),
             "{rpc} is a method"
         );
     }

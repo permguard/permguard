@@ -123,8 +123,8 @@ service RightsService {
 service PlanService {
   // `GET /authority/v1/plans/{id}`.
   rpc GetPlan(GetPlanRequest) returns (PlanResponse);
-  // `POST /authority/v1/plans/{id}:approve`.
-  rpc ApprovePlan(ApprovePlanRequest) returns (PlanResponse);
+  // `POST /authority/v1/plans/{id}:approve`: how far the approval went, and the plan.
+  rpc ApprovePlan(ApprovePlanRequest) returns (PlanApproved);
 }
 
 // The built-in roles (Roles), under `rights.read` on `plane/authority`: listed and read, never
@@ -521,6 +521,12 @@ message ApprovePlanRequest {
 
 message PlanResponse {
   Plan plan = 1;
+}
+
+// An approval, `complete` at commit, where it takes effect, and the plan as it left it.
+message PlanApproved {
+  Plan plan = 1;
+  ManagementAnswer answer = 2;
 }
 
 // What every change of a management API answers (Management APIs): how far it went.

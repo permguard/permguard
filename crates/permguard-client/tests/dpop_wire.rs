@@ -795,3 +795,150 @@ async fn sec_004_an_access_key_binds_a_key_of_its_own_when_the_token_endpoint_re
         .await
         .expect("the token endpoint stops");
 }
+
+/// A Plane that refuses every proof `use_dpop_nonce`, each time with a nonce it has not given
+/// before, counting the proofs it refused.
+struct Nagging {
+    refused: AtomicUsize,
+}
+
+impl Authenticator for Nagging {
+    fn authenticate(&self, _: &Presented<'_>) -> Result<Actor, permguard_core::api::AccessDenial> {
+        self.refused.fetch_add(1, Ordering::SeqCst);
+        Err(permguard_core::api::AccessDenial::dpop(
+            permguard_core::codes::iam::USE_DPOP_NONCE,
+            "sign again with the nonce",
+        ))
+    }
+
+    fn verifies_bearer_tokens(&self) -> bool {
+        true
+    }
+
+    fn dpop_nonce(&self) -> Option<String> {
+        Some(format!("nonce-{}", self.refused.load(Ordering::SeqCst)))
+    }
+}
+
+/// What a Plane checks: "on `use_dpop_nonce` it signs again with the new one, once: a second
+/// refusal is an error, never a loop". A client whose retry with the nonce is refused again
+/// returns that refusal to its caller after two proofs a call, over REST and over gRPC.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("permguard-dpop-second-{}", std::process::id())));
+    let (ca, (server_cert, server_key), (workload_cert, workload_key)) = pki(&scratch.0);
+    let authority = Arc::new(TestAuthority::new());
+    let endpoint = Arc::new(Endpoint {
+        authority: Arc::clone(&authority),
+        replica: Replica::new(Default::default(), permguard_core::Metrics::none(), 0),
+        public_url: Mutex::new(String::new()),
+        issued: AtomicUsize::new(0),
+        refused: AtomicUsize::new(0),
+    });
+    let token_router = Router::new()
+        .route("/authority/v1/token", axum::routing::post(token))
+        .with_state(Arc::clone(&endpoint))
+        .merge(
+            tonic::service::Routes::new(proto::token_service_server::TokenServiceServer::new(
+                Tokens(Arc::clone(&endpoint)),
+            ))
+            .into_axum_router(),
+        );
+    let attestation =
+        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Attestation);
+    let token_surface = Surface::listener("token", "127.0.0.1:0", token_router)
+        .tls(Some(&attestation))
+        .start()
+        .await
+        .expect("the token endpoint listens");
+    *endpoint.public_url.lock().expect("the URL") = format!("https://{}", token_surface.address());
+
+    let nagging = Arc::new(Nagging {
+        refused: AtomicUsize::new(0),
+    });
+    let plane_router = Router::new()
+        .route("/authority/v1/roles", axum::routing::get(roles))
+        .merge(
+            tonic::service::Routes::new(proto::roles_service_server::RolesServiceServer::new(
+                Roles,
+            ))
+            .into_axum_router(),
+        );
+    let tls = TlsSettings::new(&server_cert, &server_key);
+    let plane = Surface::listener("plane", "127.0.0.1:0", plane_router)
+        .tls(Some(&tls))
+        .authenticator(Some(Arc::clone(&nagging) as Arc<dyn Authenticator>))
+        .serving(vec![
+            permguard_core::identifier::Identifier::parse(PLANE).expect("an identifier"),
+        ])
+        .start()
+        .await
+        .expect("the Plane listens");
+    let plane_address = plane.address();
+    let token_address = token_surface.address();
+    let refused = Arc::clone(&nagging);
+    tokio::task::spawn_blocking(move || {
+        for (scheme, transport) in [("https", "REST"), ("grpcs", "gRPC")] {
+            let anchors = TlsOptions {
+                ca_file: Some(ca.clone()),
+                server_name: Some("localhost".to_owned()),
+                ..TlsOptions::default()
+            };
+            let source = Arc::new(
+                TokenSource::new(
+                    AuthorityPlane {
+                        url: format!("{scheme}://{token_address}"),
+                        issuer: Some(ISSUER.to_owned()),
+                    },
+                    Credentials::Attestation(AttestationFiles::new(
+                        workload_cert.clone(),
+                        workload_key.clone(),
+                    )),
+                    None,
+                    Renewal::Workload,
+                    anchors.clone(),
+                )
+                .expect("a source"),
+            );
+            let client = permguard_client::authority::client(
+                &format!("{scheme}://{plane_address}"),
+                &TlsOptions {
+                    authorizer: Some(source.toward(Some(PLANE))),
+                    ..anchors
+                },
+                Box::new(Silent),
+            )
+            .expect("the Plane's client");
+            for call in 1..=2 {
+                let before = refused.refused.load(Ordering::SeqCst);
+                let failure = client
+                    .roles(None)
+                    .expect_err("every proof refused: the call fails");
+                assert_eq!(
+                    refused.refused.load(Ordering::SeqCst) - before,
+                    2,
+                    "{transport}, call {call}: the proof, then once with the nonce, never more"
+                );
+                assert!(
+                    failure.reason == permguard_core::codes::iam::USE_DPOP_NONCE
+                        || failure
+                            .detail
+                            .contains(permguard_core::codes::iam::USE_DPOP_NONCE),
+                    "{transport}, call {call}: the second refusal is the answer: {failure:?}"
+                );
+            }
+        }
+    })
+    .await
+    .expect("the client ran");
+
+    plane
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the Plane stops");
+    token_surface
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the token endpoint stops");
+}

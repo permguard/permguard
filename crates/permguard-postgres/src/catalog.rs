@@ -14,18 +14,24 @@
 //! | a name taken again starts above what it reached   | `permguard_catalog_marks`                   |
 //!
 //! Every call is one serializable unit of work: what it checked is what it wrote on, on any
-//! instance.
+//! instance. A write held to its tenant's fence reads the fence first in its own unit, through
+//! the [`FenceGuard`] the Control Plane composes over the same database, and holds it until the
+//! unit commits (`req1-iam-community.md`, Tenants): a write the fence no longer serves commits
+//! nothing, and none commits after a change of the fence it was served under.
+
+use std::sync::Arc;
 
 use permguard_core::catalog::{
     Catalog, CatalogError, Exported, FIRST_REVISION, Ledger, LedgerState, Provenance, Selector,
-    Tombstone, Write, validate_name,
+    Tombstone, Write, WriteFence, validate_name,
 };
 use permguard_host::identity::record::{uuid_text, uuid_v7};
 use postgres::Row;
 
 use crate::database::{Database, DbError, Failure, Unit};
 
-type Step<T> = Result<T, Failure<CatalogError>>;
+/// One step of a unit of work: its value, or why the unit stops.
+pub type Step<T> = Result<T, Failure<CatalogError>>;
 
 /// The marks of the names the zones held.
 const ZONE_NAMES: &str = "zones";
@@ -38,10 +44,21 @@ const ZONE: &str = "id, name, created_at, updated_at, revision, operation, tenan
 const LEDGER: &str = "id, zone_id, name, default_ref, created_at, updated_at, revision, \
                       operation, state, provenance";
 
+/// What reads a write's tenant fence in the write's own unit of work and holds it there until
+/// the unit ends (`req1-iam-community.md`, Tenants): the fences the Control Plane keeps in the
+/// same database.
+pub trait FenceGuard: Send + Sync + std::fmt::Debug {
+    /// Refuses [`CatalogError::Fenced`] when the fence of `fence.tenant`, read in `unit`, does not
+    /// serve `fence.call`; a change of the fence waits for `unit` to end.
+    fn hold(&self, unit: &Unit, fence: WriteFence) -> Step<()>;
+}
+
 /// The catalog of one database.
 #[derive(Debug, Clone)]
 pub struct PostgresCatalog {
     database: Database,
+    /// The tenants' fences in the same database, when a Control Plane composed them.
+    fences: Option<Arc<dyn FenceGuard>>,
 }
 
 /// A database that did not answer is unavailable, as its error says, not a failure of the
@@ -271,7 +288,26 @@ fn tombstone(unit: &Unit, id: &str, zone_id: Option<&str>) -> Step<Option<Tombst
 impl PostgresCatalog {
     /// The catalog of `database`, whose schema is this build's.
     pub fn new(database: Database) -> Self {
-        Self { database }
+        Self {
+            database,
+            fences: None,
+        }
+    }
+
+    /// The same catalog, every write held to its tenant's fence by `fences`, in its own unit.
+    pub fn with_fences(self, fences: Arc<dyn FenceGuard>) -> Self {
+        Self {
+            fences: Some(fences),
+            ..self
+        }
+    }
+
+    /// Holds `write` to its tenant's fence in `unit`, before anything is written.
+    fn fenced(&self, unit: &Unit, write: &Write<'_>) -> Step<()> {
+        match (&self.fences, write.fence) {
+            (Some(fences), Some(fence)) => fences.hold(unit, fence),
+            _ => Ok(()),
+        }
     }
 
     fn unit<T>(&self, work: impl Fn(&Unit) -> Step<T>) -> Result<T, CatalogError> {
@@ -405,6 +441,7 @@ impl Catalog for PostgresCatalog {
     ) -> Result<permguard_core::catalog::Zone, CatalogError> {
         validate_name(name)?;
         self.unit(|unit| {
+            self.fenced(unit, write)?;
             if find_zone(unit, &Selector::Name(name.to_owned()))?.is_some() {
                 return refused(CatalogError::NameTaken {
                     name: name.to_owned(),
@@ -462,6 +499,7 @@ impl Catalog for PostgresCatalog {
     ) -> Result<permguard_core::catalog::Zone, CatalogError> {
         validate_name(name)?;
         self.unit(|unit| {
+            self.fenced(unit, write)?;
             let found = find_zone(unit, zone)?;
             // The revision first: a change that expected another one applies nothing.
             if let Some(found) = &found
@@ -534,6 +572,7 @@ impl Catalog for PostgresCatalog {
         write: &Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, CatalogError> {
         self.unit(|unit| {
+            self.fenced(unit, write)?;
             let found = require_zone(unit, zone)?;
             if !write.admits(found.revision) {
                 return refused(stale("zone", zone, found.revision));
@@ -565,6 +604,7 @@ impl Catalog for PostgresCatalog {
     ) -> Result<Ledger, CatalogError> {
         validate_name(name)?;
         self.unit(|unit| {
+            self.fenced(unit, write)?;
             let owner = require_zone(unit, zone)?;
             if find_ledger(unit, &owner.id, &Selector::Name(name.to_owned()))?.is_some() {
                 return refused(CatalogError::NameTaken {
@@ -664,6 +704,7 @@ impl Catalog for PostgresCatalog {
     ) -> Result<Ledger, CatalogError> {
         validate_name(name)?;
         self.unit(|unit| {
+            self.fenced(unit, write)?;
             let owner = require_zone(unit, zone)?;
             let found = find_ledger(unit, &owner.id, ledger)?;
             if let Some(found) = &found
@@ -718,6 +759,7 @@ impl Catalog for PostgresCatalog {
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError> {
         self.unit(|unit| {
+            self.fenced(unit, write)?;
             let owner = require_zone(unit, zone)?;
             let Some(found) = find_ledger(unit, &owner.id, ledger)? else {
                 return refused(missing("ledger", ledger));
@@ -765,6 +807,7 @@ impl Catalog for PostgresCatalog {
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError> {
         self.unit(|unit| {
+            self.fenced(unit, write)?;
             let owner = require_zone(unit, zone)?;
             let Some(mut found) = find_ledger(unit, &owner.id, ledger)? else {
                 return refused(missing("ledger", ledger));

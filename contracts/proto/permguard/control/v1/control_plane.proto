@@ -83,9 +83,11 @@ message Component {
 // ---------------------------------------------------------------------------------------------
 
 service ZoneCatalog {
+  // The zones keep the contract of every management API (Management APIs): a list paginated by
+  // `page_size` and `page_token`, every change answering how far it went, `complete` at commit.
   rpc CreateZone(CreateZoneRequest) returns (ZoneResponse);
   rpc ListZones(ListZonesRequest) returns (ListZonesResponse);
-  rpc GetZone(GetZoneRequest) returns (ZoneResponse);
+  rpc GetZone(GetZoneRequest) returns (GetZoneResponse);
   rpc RenameZone(RenameZoneRequest) returns (ZoneResponse);
   rpc DeleteZone(DeleteZoneRequest) returns (ZoneResponse);
 
@@ -220,16 +222,12 @@ message ServingProgress {
 // checked before the zone is read, and a zone of another tenant answers as one that does not
 // exist. A zone is created under its tenant, never `administration` (`tenant_forbidden`).
 message CreateZoneRequest { string name = 1; string idempotency_key = 2; string tenant = 3; }
-// A page of the listing: 0-based `page`, at most `size` per page. Both absent
-// means everything — the shape a synchronizing mirror wants, and what every
-// caller sent before pagination existed. The fields carry presence so that
-// page 0, the first page, is told apart from no page at all; a `size` of 0 is
-// no size. A caller built against the earlier contract, which sent 0 for "not
-// asked", still gets everything: it sends no field at all.
+// One page of the listing, in the order of the zones' ids: at most `page_size`, 100 when 0 and
+// 1 000 at most, the zones after `page_token`, the `next_page_token` of the page before.
 // `tenant`, when given, keeps that tenant's zones; a caller sees only the zones its scopes reach.
 message ListZonesRequest {
-  optional uint32 page = 1;
-  optional uint32 size = 2;
+  uint32 page_size = 1;
+  string page_token = 2;
   string tenant = 3;
 }
 message GetZoneRequest { string zone = 1; string tenant = 2; }
@@ -247,8 +245,17 @@ message DeleteZoneRequest {
   string tenant = 4;
 }
 
-message ZoneResponse { Zone zone = 1; }
-message ListZonesResponse { repeated Zone zones = 1; }
+// A change of a zone: how far it went, and the zone.
+message ZoneResponse {
+  Zone zone = 1;
+  ManagementAnswer answer = 2;
+}
+message GetZoneResponse { Zone zone = 1; }
+// `next_page_token` is empty on the last page.
+message ListZonesResponse {
+  repeated Zone zones = 1;
+  string next_page_token = 2;
+}
 
 message CreateLedgerRequest {
   string zone = 1;

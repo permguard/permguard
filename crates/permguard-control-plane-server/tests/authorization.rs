@@ -358,9 +358,9 @@ async fn f22_billing_reads_billing_and_cannot_read_people_nor_tell_it_from_a_zon
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let listed: serde_json::Value = serde_json::from_str(&body).expect("JSON");
-    let names: Vec<&str> = listed
+    let names: Vec<&str> = listed["zones"]
         .as_array()
-        .expect("an array")
+        .expect("a page of zones")
         .iter()
         .filter_map(|zone| zone["name"].as_str())
         .collect();

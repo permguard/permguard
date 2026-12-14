@@ -26,6 +26,14 @@ fn wire_zone(zone: permguard_core::Zone) -> v1::Zone {
     }
 }
 
+/// A change of a zone, on the wire: how far it went, and the zone.
+fn wire_changed(changed: zones::ZoneChanged) -> v1::ZoneResponse {
+    v1::ZoneResponse {
+        zone: Some(wire_zone(changed.zone)),
+        answer: Some(super::fences::wire_management(changed.answer)),
+    }
+}
+
 /// The zone a request names, under the tenant it names: `application` when empty (Tenants).
 fn zone_ref<'a>(
     facade: &CatalogFacade,
@@ -130,13 +138,11 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         let request = request.into_inner();
         let tenant =
             super::tenant_of(Some(&request.tenant)).map_err(|error| self.0.refuse(error))?;
-        let zone = zones::create(&self.0, &actor, &request.name, tenant, &idempotency)
+        let changed = zones::create(&self.0, &actor, &request.name, tenant, &idempotency)
             .await
             .map_err(|error| self.0.refuse(error))?;
 
-        Ok(Response::new(v1::ZoneResponse {
-            zone: Some(wire_zone(zone)),
-        }))
+        Ok(Response::new(wire_changed(changed)))
     }
 
     async fn list_zones(
@@ -149,20 +155,24 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
             "" => None,
             named => Some(super::tenant_of(Some(named)).map_err(|error| self.0.refuse(error))?),
         };
-        let zones = zones::list(
+        let page = zones::list(
             &self.0,
             &actor,
             tenant,
-            super::ListWindow::of(asked.page, asked.size),
+            super::Page {
+                page_size: (asked.page_size > 0).then_some(asked.page_size),
+                page_token: Some(asked.page_token.as_str()),
+            },
         )
         .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::ListZonesResponse {
-            zones: zones.into_iter().map(wire_zone).collect(),
+            zones: page.zones.into_iter().map(wire_zone).collect(),
+            next_page_token: page.next_page_token,
         }))
     }
 
-    async fn get_zone(&self, request: Request<v1::GetZoneRequest>) -> Answer<v1::ZoneResponse> {
+    async fn get_zone(&self, request: Request<v1::GetZoneRequest>) -> Answer<v1::GetZoneResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
         let zone = zones::get(
@@ -172,7 +182,7 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         )
         .map_err(|error| self.0.refuse(error))?;
 
-        Ok(Response::new(v1::ZoneResponse {
+        Ok(Response::new(v1::GetZoneResponse {
             zone: Some(wire_zone(zone)),
         }))
     }
@@ -188,7 +198,7 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let zone = zones::rename(
+        let changed = zones::rename(
             &self.0,
             &actor,
             zone_ref(&self.0, &request.tenant, &request.zone)?,
@@ -199,9 +209,7 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         .await
         .map_err(|error| self.0.refuse(error))?;
 
-        Ok(Response::new(v1::ZoneResponse {
-            zone: Some(wire_zone(zone)),
-        }))
+        Ok(Response::new(wire_changed(changed)))
     }
 
     async fn delete_zone(
@@ -215,7 +223,7 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let zone = zones::delete(
+        let changed = zones::delete(
             &self.0,
             &actor,
             zone_ref(&self.0, &request.tenant, &request.zone)?,
@@ -225,9 +233,7 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         .await
         .map_err(|error| self.0.refuse(error))?;
 
-        Ok(Response::new(v1::ZoneResponse {
-            zone: Some(wire_zone(zone)),
-        }))
+        Ok(Response::new(wire_changed(changed)))
     }
 
     async fn create_ledger(

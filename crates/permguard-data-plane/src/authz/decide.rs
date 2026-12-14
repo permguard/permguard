@@ -190,11 +190,10 @@ impl Loading {
 
         // Freshness, before anything is read: a deployment that set a bound
         // gets a refusal, not an answer from a state that may have revoked
-        // somebody since. A mirror with no marker — a volume fed by other
-        // means — is not bounded here: its freshness is whoever feeds it.
+        // somebody since. A mirror whose confirmation cannot be dated is past
+        // the bound too: freshness that cannot be dated bounds nothing.
         if let Some(bound) = self.expire_after
-            && let Some(age) = store::synced_age(&mirror.path)
-            && age >= bound
+            && let Some(why) = super::gate::expiry(&mirror, bound)
         {
             self.metrics.count(
                 &super::measure::REFUSALS,
@@ -207,22 +206,16 @@ impl Loading {
                 event.name = "authz.ledger_expired",
                 component = COMPONENT,
                 ledger = mirror.log_id().as_str(),
-                age.seconds = age.as_secs(),
+                age.seconds = store::synced_age(&mirror.path).map(|age| age.as_secs()),
                 bound.seconds = bound.as_secs(),
-                "this mirror is older than the deployment's expiry bound: refusing rather than \
-                 deciding on it"
+                "this mirror is older than the deployment's expiry bound, or its confirmation \
+                 cannot be dated: refusing rather than deciding on it"
             );
 
             return Err(ApiError::new(
                 ErrorClass::Unavailable,
                 permguard_core::codes::pdp_native::LEDGER_EXPIRED,
-                format!(
-                    "`{}` was last confirmed {}s ago, which is past this deployment's expiry \
-                     bound of {}s: refusing to decide on a state this old",
-                    mirror.display_name(),
-                    age.as_secs(),
-                    bound.as_secs()
-                ),
+                format!("{why}: refusing to decide on a state this old"),
             ));
         }
 

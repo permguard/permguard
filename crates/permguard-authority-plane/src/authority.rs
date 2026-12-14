@@ -31,7 +31,7 @@ pub use attestations::{
 };
 pub use plans::{
     ApprovalView, ApprovePlan, DIRECTORY as PLANS_DIRECTORY, DOMAIN as PLANS_DOMAIN, HeldPlan,
-    PlanView, STORE as PLANS_STORE,
+    PlanApproved, PlanView, STORE as PLANS_STORE,
 };
 pub use publication::{
     DIRECTORY as PUBLISHED_DIRECTORY, Published, Publishing, STORE as PUBLISHED_STORE,

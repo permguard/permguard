@@ -64,8 +64,9 @@ pub fn unknown(authorization: &Authorization, actor: &Actor) -> Result<(), Acces
 /// Authorizes a read of the ledger `zone_id`/`ledger_id`, exactly, under its zone's tenant, and as
 /// that tenant's fence serves the read. A zone the catalog no longer holds, whose evidence stays
 /// readable by its ids, is read under the tenant its evidence is kept under: the runs it received
-/// are keyed by `application` until they are filed by tenant (WP-40). Without a catalog composed
-/// there are no fences either.
+/// are keyed by `application` until they are filed by tenant (WP-40). Only a zone the catalog
+/// answers it does not hold is: a catalog that fails to answer refuses the read, never reads it
+/// under another tenant. Without a catalog composed there are no fences either.
 pub(crate) fn on_ledger(
     authorization: &Authorization,
     catalog: Option<&dyn permguard_core::catalog::Catalog>,
@@ -74,15 +75,28 @@ pub(crate) fn on_ledger(
     zone_id: &str,
     ledger_id: &str,
 ) -> Result<(), AccessDenial> {
-    let tenant = catalog
-        .and_then(|catalog| {
-            catalog
-                .get_zone(&permguard_core::catalog::Selector::Id(zone_id.to_owned()))
-                .ok()
-        })
-        .map_or(permguard_core::identifier::Tenant::Application, |zone| {
-            zone.tenant
-        });
+    use permguard_core::catalog::CatalogError;
+    use permguard_core::identifier::Tenant;
+    let tenant = match catalog
+        .map(|catalog| catalog.get_zone(&permguard_core::catalog::Selector::Id(zone_id.to_owned())))
+    {
+        Some(Ok(zone)) => zone.tenant,
+        None | Some(Err(CatalogError::NotFound { .. })) => Tenant::Application,
+        Some(Err(error)) => {
+            tracing::warn!(
+                event.name = "evidence.zone_unread",
+                component = "control-plane",
+                error = %error,
+                "the catalog did not answer which tenant a zone is of: the evidence read is refused"
+            );
+            return Err(AccessDenial::Unavailable {
+                code: permguard_core::codes::common::UNAVAILABLE,
+                message: "the catalog did not answer which tenant the zone is of: the read is \
+                          refused rather than made under another tenant"
+                    .to_owned(),
+            });
+        }
+    };
     authorization.authorize(
         actor,
         operations::EVIDENCE_READ,
@@ -347,6 +361,151 @@ mod tests {
             "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-0000000000ff/*",
         );
         assert!(read("0198f2aa-0000-7000-8000-0000000000ff", l1, &kept).is_ok());
+    }
+
+    /// A catalog that holds every zone and fails to answer: its errors are its own.
+    struct Failing;
+
+    impl permguard_core::catalog::Catalog for Failing {
+        fn name(&self) -> &'static str {
+            "failing"
+        }
+
+        fn create_zone_with(
+            &self,
+            _: &str,
+            _: permguard_core::identifier::Tenant,
+            _: &permguard_core::catalog::Write<'_>,
+        ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+            Err(unanswered())
+        }
+
+        fn list_zones(
+            &self,
+        ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError>
+        {
+            Err(unanswered())
+        }
+
+        fn get_zone(
+            &self,
+            _: &permguard_core::catalog::Selector,
+        ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+            Err(unanswered())
+        }
+
+        fn rename_zone_with(
+            &self,
+            _: &permguard_core::catalog::Selector,
+            _: &str,
+            _: &permguard_core::catalog::Write<'_>,
+        ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+            Err(unanswered())
+        }
+
+        fn delete_zone_with(
+            &self,
+            _: &permguard_core::catalog::Selector,
+            _: &permguard_core::catalog::Write<'_>,
+        ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
+            Err(unanswered())
+        }
+
+        fn create_ledger_with(
+            &self,
+            _: &permguard_core::catalog::Selector,
+            _: &str,
+            _: &permguard_core::catalog::Write<'_>,
+        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
+        {
+            Err(unanswered())
+        }
+
+        fn list_ledgers(
+            &self,
+            _: &permguard_core::catalog::Selector,
+        ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError>
+        {
+            Err(unanswered())
+        }
+
+        fn get_ledger(
+            &self,
+            _: &permguard_core::catalog::Selector,
+            _: &permguard_core::catalog::Selector,
+        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
+        {
+            Err(unanswered())
+        }
+
+        fn rename_ledger_with(
+            &self,
+            _: &permguard_core::catalog::Selector,
+            _: &permguard_core::catalog::Selector,
+            _: &str,
+            _: &permguard_core::catalog::Write<'_>,
+        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
+        {
+            Err(unanswered())
+        }
+
+        fn delete_ledger_with(
+            &self,
+            _: &permguard_core::catalog::Selector,
+            _: &permguard_core::catalog::Selector,
+            _: &permguard_core::catalog::Write<'_>,
+        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
+        {
+            Err(unanswered())
+        }
+
+        fn set_ledger_state_with(
+            &self,
+            _: &permguard_core::catalog::Selector,
+            _: &permguard_core::catalog::Selector,
+            _: permguard_core::catalog::LedgerState,
+            _: &permguard_core::catalog::Write<'_>,
+        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
+        {
+            Err(unanswered())
+        }
+    }
+
+    fn unanswered() -> permguard_core::catalog::CatalogError {
+        permguard_core::catalog::CatalogError::Unavailable {
+            detail: "the database did not answer".to_owned(),
+        }
+    }
+
+    /// D-252, fail closed: a zone's evidence falls back to the tenant its runs are kept under only
+    /// when the catalog answers it holds no such zone; a catalog that fails to answer refuses the
+    /// read `503`, even to a caller whose grant `application`'s resource would pass.
+    #[test]
+    fn evidence_of_a_zone_falls_back_to_its_kept_tenant_only_when_the_catalog_holds_none() {
+        const ZONE: &str = "0198f2aa-0000-7000-8000-0000000000ff";
+        let kept = granted(&format!(
+            "plane/control/tenant/application/profile/native/zone/{ZONE}/*"
+        ));
+        let fences = crate::fences::Fences::open_for_tests();
+        let refused = on_ledger(&kept, Some(&Failing), Some(&fences), &actor(), ZONE, "l1")
+            .expect_err("the catalog did not answer");
+        assert_eq!(
+            (refused.code(), refused.http_status()),
+            (permguard_core::codes::common::UNAVAILABLE, 503)
+        );
+        let (catalog, _) = held();
+        assert!(
+            on_ledger(
+                &kept,
+                Some(catalog.as_ref()),
+                Some(&fences),
+                &actor(),
+                ZONE,
+                "l1"
+            )
+            .is_ok(),
+            "a zone the catalog does not hold is read under `application`"
+        );
     }
 
     /// WP-6.3c: a grant covering the whole plane reads every ledger and every legacy stream, and is

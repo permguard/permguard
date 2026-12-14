@@ -858,20 +858,21 @@ impl v1::plan_service_server::PlanService for Served {
     async fn approve_plan(
         &self,
         request: Request<v1::ApprovePlanRequest>,
-    ) -> Answer<v1::PlanResponse> {
+    ) -> Answer<v1::PlanApproved> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
             &request.get_ref().idempotency_key,
         );
         let plan_id = request.into_inner().plan_id;
-        let plan = self
+        let approved = self
             .blocking(move |authority| {
                 authority.approve_plan(&actor, &plan_id, ApprovePlan { idempotency })
             })
             .await?;
-        Ok(Response::new(v1::PlanResponse {
-            plan: Some(plan_out(plan)),
+        Ok(Response::new(v1::PlanApproved {
+            plan: Some(plan_out(approved.plan)),
+            answer: Some(answer_out(approved.answer)),
         }))
     }
 }

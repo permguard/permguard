@@ -216,14 +216,28 @@ fn application() -> Tenant {
 }
 
 /// What a mutation of the catalog is held to (WP-7.3a): the revision it expects the record at,
-/// refused as [`CatalogError::RevisionConflict`] otherwise, and the WP-3.6 operation that writes
-/// it, kept in the record for recovery. The default holds it to nothing.
+/// refused as [`CatalogError::RevisionConflict`] otherwise, the WP-3.6 operation that writes it,
+/// kept in the record for recovery, and the tenant's fence it must be served by where it commits.
+/// The default holds it to nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Write<'a> {
     pub expected_revision: Option<u64>,
     pub operation: Option<&'a str>,
     /// For a create: the provenance of a re-homed ledger (WP-7.10).
     pub provenance: Option<&'a Provenance>,
+    /// The fence the write is held to, refused as [`CatalogError::Fenced`] otherwise.
+    pub fence: Option<WriteFence>,
+}
+
+/// The tenant's fence a catalog write is held to where it commits (`req1-iam-community.md`,
+/// Tenants): the tenant it writes and what it is to a fence. A backend whose fences share its
+/// transactions, `postgresql-s3`, reads the fence in the write's own and holds it there until the
+/// write commits, so a write served under one state never commits after a change of it; one whose
+/// fences do not, a volume's, leaves the check to the call's gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteFence {
+    pub tenant: Tenant,
+    pub call: crate::fence::FencedCall,
 }
 
 impl Write<'_> {
@@ -504,6 +518,8 @@ pub enum CatalogError {
     /// The store did not answer, or not in time: a retry later is reasonable. A write it did not
     /// answer may have been kept all the same (BUG-0452).
     Unavailable { detail: String },
+    /// The tenant's fence, read where the write commits, does not serve it: nothing was written.
+    Fenced(crate::fence::Fenced),
     /// The store itself failed.
     Backend { detail: String },
 }
@@ -549,6 +565,11 @@ impl fmt::Display for CatalogError {
             Self::Unavailable { detail } => {
                 write!(f, "the catalog store does not answer: {detail}")
             }
+            Self::Fenced(fenced) => write!(
+                f,
+                "the tenant `{}` is fenced `{}`: it serves no such write of it",
+                fenced.tenant, fenced.state
+            ),
             Self::Backend { detail } => write!(f, "the catalog store failed: {detail}"),
         }
     }

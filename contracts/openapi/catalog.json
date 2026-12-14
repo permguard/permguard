@@ -13,26 +13,26 @@
         "summary": "List zones",
         "parameters": [
           {
-            "name": "page",
+            "name": "page_size",
             "in": "query",
             "required": false,
             "schema": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 1,
+              "maximum": 1000
             },
-            "description": "Zero-based page; listing is whole without `page` and `size`. An unknown, repeated or malformed parameter is refused `invalid_argument`.",
-            "x-grpc-field": "page"
+            "description": "At most this many, 1 to 1000; 100 when absent. An unknown, repeated or malformed parameter is refused `invalid_argument`.",
+            "x-grpc-field": "page_size"
           },
           {
-            "name": "size",
+            "name": "page_token",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string"
             },
-            "description": "Page size; `0` is no size, as if absent. An unknown, repeated or malformed parameter is refused `invalid_argument`.",
-            "x-grpc-field": "size"
+            "description": "Where the previous page ended: its `next_page_token`. The zones are listed in the order of their ids.",
+            "x-grpc-field": "page_token"
           },
           {
             "name": "tenant",
@@ -47,20 +47,17 @@
         ],
         "responses": {
           "200": {
-            "description": "The zones, whole or one page.",
+            "description": "One page of the zones the caller may read.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Zone"
-                  }
+                  "$ref": "#/components/schemas/ZoneList"
                 }
               }
             }
           },
           "400": {
-            "description": "An unknown, repeated or malformed query parameter (`invalid_argument`).",
+            "description": "An unknown, repeated or malformed query parameter, or a `page_size` outside 1 to 1000 (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -131,11 +128,11 @@
         },
         "responses": {
           "201": {
-            "description": "The zone created.",
+            "description": "The zone created, and how far the change went: `complete` at commit.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Zone"
+                  "$ref": "#/components/schemas/ZoneAnswer"
                 }
               }
             }
@@ -356,11 +353,11 @@
         },
         "responses": {
           "200": {
-            "description": "The zone, renamed.",
+            "description": "The zone, renamed, and how far the change went: `complete` at commit.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Zone"
+                  "$ref": "#/components/schemas/ZoneAnswer"
                 }
               }
             }
@@ -485,11 +482,11 @@
         "summary": "Delete a zone",
         "responses": {
           "200": {
-            "description": "The zone deleted: its tombstone keeps the id, never minted again.",
+            "description": "The zone deleted, and how far the change went: `complete` at commit. Its tombstone keeps the id, never minted again.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Zone"
+                  "$ref": "#/components/schemas/ZoneAnswer"
                 }
               }
             }
@@ -2552,6 +2549,53 @@
         "description": "One zone.",
         "x-grpc-message": "permguard.control.v1.Zone"
       },
+      "ZoneAnswer": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "common.json#/components/schemas/ManagementAnswer",
+            "description": "The change: `revision` the zone's, `propagation` `complete` at commit, where a zone takes effect.",
+            "x-grpc-field": "answer"
+          },
+          "zone": {
+            "$ref": "#/components/schemas/Zone",
+            "description": "The zone as the change left it; a deleted one as it was.",
+            "x-grpc-field": "zone"
+          }
+        },
+        "required": [
+          "answer",
+          "zone"
+        ],
+        "additionalProperties": false,
+        "description": "What a change of a zone answers (Management APIs).",
+        "x-grpc-message": "permguard.control.v1.ZoneResponse"
+      },
+      "ZoneList": {
+        "type": "object",
+        "properties": {
+          "zones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Zone"
+            },
+            "description": "The zones of this page, in the order of their ids.",
+            "x-grpc-field": "zones"
+          },
+          "next_page_token": {
+            "type": "string",
+            "description": "The `page_token` of the next page; empty on the last.",
+            "x-grpc-field": "next_page_token"
+          }
+        },
+        "required": [
+          "zones",
+          "next_page_token"
+        ],
+        "additionalProperties": false,
+        "description": "One page of zones (Management APIs, List).",
+        "x-grpc-message": "permguard.control.v1.ListZonesResponse"
+      },
       "Ledger": {
         "type": "object",
         "properties": {
@@ -3645,7 +3689,7 @@
   },
   "x-grpc-unmapped": [
     {
-      "message": "permguard.control.v1.ZoneResponse",
+      "message": "permguard.control.v1.GetZoneResponse",
       "note": "wraps one `Zone` in `zone`; REST answers the bare `Zone`",
       "fields": [
         "zone"
@@ -3656,13 +3700,6 @@
       "note": "wraps one `Ledger` in `ledger`; REST answers the bare `Ledger`",
       "fields": [
         "ledger"
-      ]
-    },
-    {
-      "message": "permguard.control.v1.ListZonesResponse",
-      "note": "wraps the `Zone` list in `zones`; REST answers the bare array",
-      "fields": [
-        "zones"
       ]
     },
     {

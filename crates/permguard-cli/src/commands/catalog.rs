@@ -82,15 +82,37 @@ pub fn catalog_command(
                     trace,
                 )?;
             }
-            ZonesAction::List { page, size } => {
-                let listed = backend.list_zones(page, size).map_err(failed)?;
+            ZonesAction::List {
+                page_size,
+                page_token,
+            } => {
+                // A page when one is asked, `--page-size` or `--page-token`; every zone, page
+                // after page, when none is.
+                let (zones, next_page_token) = if page_size.is_some() || page_token.is_some() {
+                    let page = backend
+                        .list_zones(page_size, page_token.as_deref())
+                        .map_err(failed)?;
+                    (page.zones, Some(page.next_page_token))
+                } else {
+                    let mut zones = Vec::new();
+                    let mut token = String::new();
+                    loop {
+                        let page = backend
+                            .list_zones(None, Some(token.as_str()))
+                            .map_err(failed)?;
+                        zones.extend(page.zones);
+                        if page.next_page_token.is_empty() {
+                            break;
+                        }
+                        token = page.next_page_token;
+                    }
+                    (zones, None)
+                };
 
                 render(
                     &workspace_out::ZoneListReport {
-                        zones: listed.into_iter().map(Into::into).collect(),
-                        // A window, `--page` or `--size`, is a page: the first when only its size
-                        // is given (BUG-0003).
-                        page: page.or(size.map(|_| 0)),
+                        zones: zones.into_iter().map(Into::into).collect(),
+                        next_page_token,
                     },
                     globals.output,
                     trace,

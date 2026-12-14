@@ -4,16 +4,28 @@
 //! The PostgreSQL backend of [`FenceStore`]: a tenant's fence one row of `permguard_fences`, a
 //! replica's last mirror round one row of `permguard_fence_rounds`.
 //!
-//! | Rule of the contract                         | Kept by                                     |
-//! | -------------------------------------------- | ------------------------------------------- |
-//! | a fence is read at every call, on any instance | each read a query, nothing cached          |
-//! | an update sees the one before it             | the read and the write in one serializable transaction |
-//! | a refused update keeps nothing               | its transaction ended without a write       |
+//! | Rule of the contract                                | Kept by                                                  |
+//! | --------------------------------------------------- | -------------------------------------------------------- |
+//! | a fence is read at every call, on any instance      | each read a query, nothing cached                        |
+//! | an update sees the one before it                    | the read and the write in one serializable transaction   |
+//! | a refused update keeps nothing                      | its transaction ended without a write                    |
+//! | a write is served by the fence where it commits     | the fence read in the write's transaction, [`FenceGuard`] |
+//! | no write served under a fence commits after another | the write holds the row `FOR SHARE`, an update `FOR UPDATE` |
+//!
+//! A catalog write reads its tenant's fence in its own transaction, never from a cache
+//! (`req1-iam-community.md`, Tenants): it first makes sure the tenant's row exists, an open fence
+//! at generation 0 when none was kept, so there is always a row to hold, then reads it
+//! `FOR SHARE`. An update of the fence takes the row `FOR UPDATE`, and so waits for every write
+//! holding it to commit; a write that reaches the row after an update committed is not
+//! serialized, runs again and reads the new fence. So a write the fence served commits before any
+//! change of it, and a write it no longer serves commits nothing, on every instance.
 
 use std::cell::RefCell;
 
 use permguard_control_plane::fences::{Failed, FenceRecord, FenceStore, Refused, Round, Updated};
+use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::identifier::Tenant;
+use permguard_postgres::catalog::{FenceGuard, Step};
 use permguard_postgres::{Database, Failure, Unit};
 
 /// The fences of one database.
@@ -40,6 +52,48 @@ fn fence_of(unit: &Unit, tenant: Tenant) -> Result<Option<FenceRecord>, Failure<
     )?
     .map(|row| decoded(row.get(0)).map_err(Failure::Refused))
     .transpose()
+}
+
+/// The fence of `tenant` for its update: the row taken `FOR UPDATE`, so the update waits for
+/// every write that holds it.
+fn fence_for_update(unit: &Unit, tenant: Tenant) -> Result<Option<FenceRecord>, Failure<String>> {
+    unit.query_opt(
+        "SELECT record FROM permguard_fences WHERE tenant = $1 FOR UPDATE",
+        &[&tenant.to_string()],
+    )?
+    .map(|row| decoded(row.get(0)).map_err(Failure::Refused))
+    .transpose()
+}
+
+/// The fence of `tenant` as a write in `unit` is held to: the row made to exist, an open fence
+/// when none was kept, and read `FOR SHARE`, held until `unit` ends.
+fn fence_held(unit: &Unit, tenant: Tenant) -> Result<FenceRecord, Failure<String>> {
+    let open = serde_json::to_string(&FenceRecord::open(tenant))
+        .map_err(|error| Failure::Refused(format!("a fence record does not encode: {error}")))?;
+    unit.execute(
+        "INSERT INTO permguard_fences (tenant, generation, record) VALUES ($1, 0, $2)
+         ON CONFLICT (tenant) DO NOTHING",
+        &[&tenant.to_string(), &open],
+    )?;
+    let row = unit.query_one(
+        "SELECT record FROM permguard_fences WHERE tenant = $1 FOR SHARE",
+        &[&tenant.to_string()],
+    )?;
+    decoded(row.get(0)).map_err(Failure::Refused)
+}
+
+impl FenceGuard for PostgresFences {
+    fn hold(&self, unit: &Unit, fence: WriteFence) -> Step<()> {
+        let held = fence_held(unit, fence.tenant).map_err(|failure| match failure {
+            Failure::Db(error) => Failure::Db(error),
+            Failure::Refused(detail) => Failure::Refused(CatalogError::backend(detail)),
+        })?;
+        if held.state.serves(fence.call) {
+            Ok(())
+        } else {
+            Err(Failure::Refused(CatalogError::Fenced(held.fenced())))
+        }
+    }
 }
 
 impl FenceStore for PostgresFences {
@@ -69,7 +123,7 @@ impl FenceStore for PostgresFences {
         // the second run reads.
         let change = RefCell::new(change);
         let outcome = self.database.transaction(|unit| {
-            let mut record = fence_of(unit, tenant)
+            let mut record = fence_for_update(unit, tenant)
                 .map_err(|failure| match failure {
                     Failure::Db(error) => Failure::Db(error),
                     Failure::Refused(detail) => Failure::Refused(Failed::Store(detail)),

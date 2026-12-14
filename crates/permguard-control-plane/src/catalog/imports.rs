@@ -435,7 +435,7 @@ fn keep(
         (None, [only]) => only.name.clone(),
         (None, _) => manifest.zone_name.clone(),
     };
-    permguard_core::catalog::validate_name(&name).map_err(super::api_error)?;
+    permguard_core::catalog::validate_name(&name).map_err(super::catalog_refusal)?;
     let asked = Requested {
         request_id: request.request_id().to_owned(),
         name: name.clone(),
@@ -682,7 +682,7 @@ async fn rehome(
     let held = facade
         .catalog
         .list_ledgers(&Selector::Id(zone.id.clone()))
-        .map_err(super::api_error)?;
+        .map_err(super::catalog_refusal)?;
     for (index, replayed) in replayed.iter_mut().enumerate() {
         if replayed.is_some() {
             continue;

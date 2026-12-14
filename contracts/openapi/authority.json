@@ -3969,11 +3969,11 @@
         },
         "responses": {
           "200": {
-            "description": "The plan with the approval.",
+            "description": "The approval, `complete` at commit, where it takes effect, and the plan with it.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Plan"
+                  "$ref": "#/components/schemas/PlanApproved"
                 }
               }
             }
@@ -6091,6 +6091,28 @@
         "additionalProperties": false,
         "description": "A change `operations.dual_control` holds until a principal other than the one that asked it approves it.",
         "x-grpc-message": "permguard.authority.v1.Plan"
+      },
+      "PlanApproved": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "The approval: `revision` the plans', `propagation` `complete` at commit.",
+            "x-grpc-field": "answer"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/Plan",
+            "description": "The plan with the approval.",
+            "x-grpc-field": "plan"
+          }
+        },
+        "required": [
+          "answer",
+          "plan"
+        ],
+        "additionalProperties": false,
+        "description": "What an approval answers (Management APIs).",
+        "x-grpc-message": "permguard.authority.v1.PlanApproved"
       },
       "ApprovePlanBody": {
         "type": "object",

@@ -226,17 +226,27 @@ fn window_of(query: Option<&str>) -> Result<(Tenant, super::ListWindow), ApiErro
     ))
 }
 
-/// A zone listing's paging and, when it names one, the tenant whose zones it keeps.
-fn listing_of(query: Option<&str>) -> Result<(Option<Tenant>, super::ListWindow), ApiError> {
-    let query = crate::query::parse(query, &["page", "size", "tenant"], &[])?;
+/// A zone listing as a query asks it, `?page_size=&page_token=&tenant=` (Management APIs, List).
+struct Listing {
+    /// The tenant whose zones it keeps, when it names one.
+    tenant: Option<Tenant>,
+    page_size: Option<u32>,
+    page_token: Option<String>,
+}
+
+/// A zone listing's page and, when it names one, the tenant whose zones it keeps. Strict: a
+/// parameter nobody declared, one given twice, or a size that is not a number is refused.
+fn listing_of(query: Option<&str>) -> Result<Listing, ApiError> {
+    let query = crate::query::parse(query, &["page_size", "page_token", "tenant"], &[])?;
     let tenant = match query.value("tenant") {
         Some(_) => Some(tenant_in(&query)?),
         None => None,
     };
-    Ok((
+    Ok(Listing {
         tenant,
-        super::ListWindow::of(query.number("page")?, query.number("size")?),
-    ))
+        page_size: query.number("page_size")?,
+        page_token: query.value("page_token"),
+    })
 }
 
 /// Shapes a domain outcome the one way every route does.
@@ -272,14 +282,22 @@ async fn list_zones(
     ActorOf(actor): ActorOf,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let (tenant, window) = match listing_of(query.as_deref()) {
+    let listing = match listing_of(query.as_deref()) {
         Ok(listing) => listing,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
     answer(
         &facade,
         StatusCode::OK,
-        zones::list(&facade, &actor, tenant, window),
+        zones::list(
+            &facade,
+            &actor,
+            listing.tenant,
+            super::Page {
+                page_size: listing.page_size,
+                page_token: listing.page_token.as_deref(),
+            },
+        ),
     )
 }
 
@@ -1206,6 +1224,21 @@ mod tests {
         .await;
         assert_eq!(status, 201, "{created}");
         let created: serde_json::Value = serde_json::from_str(&created).expect("JSON");
+        // ARCH-006: how far the change went, `complete` at commit, beside the zone.
+        let answer = &created["answer"];
+        assert_eq!(
+            (
+                &answer["state"],
+                &answer["revision"],
+                &answer["propagation"]
+            ),
+            (
+                &serde_json::json!("committed"),
+                &serde_json::json!(1),
+                &serde_json::json!("complete")
+            )
+        );
+        let created = &created["zone"];
         assert_eq!(created["revision"], 1);
         assert!(created.get("operation").is_none(), "{created}");
         let id = created["id"].as_str().expect("an id").to_owned();
@@ -1213,6 +1246,11 @@ mod tests {
             .get_zone(&permguard_core::Selector::Id(id.clone()))
             .expect("stored");
         assert_eq!(stored.operation.as_deref().map(str::len), Some(32));
+        assert_eq!(
+            answer["operation_id"].as_str(),
+            stored.operation.as_deref(),
+            "the answer names the operation that wrote the zone"
+        );
 
         let rename = r#"{"name":"delivery-eu","expected_revision":1}"#;
         let (status, renamed) = send_keyed(
@@ -1510,7 +1548,9 @@ mod tests {
             let (status, answer) = send(&routes, method, &path, Some(body)).await;
             assert_eq!(status, 200, "{path}: {answer}");
             let read: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
-            assert_eq!(read["revision"].as_u64(), Some(1), "{path}: {answer}");
+            // A zone's change answers the zone beside how far it went; a ledger's, the ledger.
+            let record = read.get("zone").unwrap_or(&read);
+            assert_eq!(record["revision"].as_u64(), Some(1), "{path}: {answer}");
         }
         assert_eq!(applied(), before, "nothing applied");
         // An archived ledger archived again: revision 2 stays 2.
@@ -1836,7 +1876,10 @@ mod tests {
         .await;
         assert_eq!(status, 503, "{body}");
         let (status, body) = send(&routes, "GET", "/catalog/v1/zones", None).await;
-        assert_eq!((status, body.as_str()), (200, "[]"));
+        assert_eq!(
+            (status, body.as_str()),
+            (200, r#"{"zones":[],"next_page_token":""}"#)
+        );
     }
 
     /// WP-7.3a, Management APIs (Retry): a retry of a create with the same idempotency key learns
@@ -2051,8 +2094,23 @@ mod tests {
         }
         let (status, _) = send(&routes, "GET", "/catalog/v1/zones/delivery", None).await;
         assert_eq!(status, 200, "nothing deleted");
-        let (status, body) = send(&routes, "GET", "/catalog/v1/zones?page=0&size=1", None).await;
+        let (status, body) = send(
+            &routes,
+            "GET",
+            "/catalog/v1/zones?page_size=1&page_token=",
+            None,
+        )
+        .await;
         assert_eq!(status, 200, "{body}");
+        // ARCH-006: a page of at most 1 000, and the offsets of before are no parameter.
+        for uri in [
+            "/catalog/v1/zones?page_size=0",
+            "/catalog/v1/zones?page_size=1001",
+            "/catalog/v1/zones?page=0&size=1",
+        ] {
+            let (status, body) = send(&routes, "GET", uri, None).await;
+            assert_eq!(status, 400, "{uri}: {body}");
+        }
     }
 
     /// A catalog that writes, then reports a failure for a create or a delete: an answer lost
@@ -2212,8 +2270,10 @@ mod tests {
         assert_eq!(status, 201, "{answer}");
         let (_, got) = send(&restarted, "GET", "/catalog/v1/zones/delivery", None).await;
         let id = |json: &str| {
-            serde_json::from_str::<serde_json::Value>(json).expect("JSON")["id"].clone()
+            let read = serde_json::from_str::<serde_json::Value>(json).expect("JSON");
+            read.get("zone").unwrap_or(&read)["id"].clone()
         };
+        assert!(!id(&got).is_null(), "{got}");
         assert_eq!(id(&answer), id(&got), "the zone the lost answer named");
         let (_, listed) = send(&restarted, "GET", "/catalog/v1/zones", None).await;
         assert_eq!(
@@ -2572,6 +2632,24 @@ mod tests {
         );
 
         doc.check("Zone", &zone);
+        // A zone's change and a page of zones (Management APIs).
+        doc.check(
+            "ZoneAnswer",
+            &super::zones::ZoneChanged {
+                answer: permguard_control_plane::fences::ManagementAnswer::committed(
+                    "0198f2b0-0000-7000-8000-000000000042".to_owned(),
+                    zone.revision,
+                ),
+                zone: zone.clone(),
+            },
+        );
+        doc.check(
+            "ZoneList",
+            &super::zones::ZonePage {
+                zones: vec![zone.clone()],
+                next_page_token: zone.id.clone(),
+            },
+        );
         doc.check("Ledger", &ledger);
         // `GetLedger`'s answer: the ledger with a member serving it, every optional member
         // present, then one with none (WP-4.4).
@@ -2658,7 +2736,8 @@ mod tests {
             Some(&super::tests::named("delivery")),
         )
         .await;
-        let zone: serde_json::Value = serde_json::from_str(&created).expect("json");
+        let zone: serde_json::Value =
+            serde_json::from_str::<serde_json::Value>(&created).expect("json")["zone"].clone();
         let (_, created) = send(
             &routes,
             "POST",

@@ -1234,17 +1234,18 @@ Examples:\n  permguard zones create delivery\n  permguard zones create delivery 
         /// The zone's name.
         name: String,
     },
-    /// List zones — every one, or a page at a time.
+    /// List zones — every one, or a page at a time, in the order of their ids.
     #[command(
-        after_help = "Examples:\n  permguard zones list\n  permguard zones list --page 2 --size 50\n  permguard zones list -o json | jq '.zones[].name'"
+        after_help = "Examples:\n  permguard zones list\n  permguard zones list --page-size 50\n  permguard zones list --page-size 50 --page-token <next_page_token>\n  permguard zones list -o json | jq '.zones[].name'"
     )]
     List {
-        /// Which page of the listing, counted from 0. Absent: everything.
-        #[arg(long, value_name = "N")]
-        page: Option<u32>,
-        /// How many entries per page, at least 1 (server-capped). Absent with --page: 100.
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
-        size: Option<u32>,
+        /// One page of at most this many zones, 1 to 1000. Absent, with no --page-token: every
+        /// zone, every page read.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
+        page_size: Option<u32>,
+        /// The page after the one that answered this `next_page_token`.
+        #[arg(long, value_name = "TOKEN")]
+        page_token: Option<String>,
     },
     /// Show one zone, by name or id.
     #[command(

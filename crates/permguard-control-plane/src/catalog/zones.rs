@@ -17,19 +17,47 @@
 //! A zone belongs to the tenant it is created under, `application` when none is named, any
 //! well-formed tenant but `administration` (`tenant_forbidden`), and never changes it: a Plane
 //! checks a tenant's form, never whether it exists (Tenants). A listing shows the zones of the
-//! tenants the caller's scopes reach, by tenant, and only those the tenant's fence serves it.
+//! tenants the caller's scopes reach, by tenant, and only those the tenant's fence serves it: a
+//! listing or a get of a zone is, under `deleting`, a step of the deletion sequence (Tenants).
 
 use std::collections::BTreeMap;
 
 use permguard_core::Zone;
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::{Selector, Write};
+use permguard_core::fence::FencedCall;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Tenant;
 use permguard_core::{AccessDenial, codes};
 
-use super::{CatalogFacade, ZoneRef, plane_resource, zone_resource};
+use super::{CatalogFacade, Committed, ZoneRef, plane_resource, zone_resource};
+use crate::fences::ManagementAnswer;
 use crate::refusal::Refusal;
+
+/// What a change of a zone answers (Management APIs): how far it went, `complete` at commit since
+/// a zone takes effect where it is committed, and the zone.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ZoneChanged {
+    pub answer: ManagementAnswer,
+    pub zone: Zone,
+}
+
+impl ZoneChanged {
+    fn of(committed: Committed<Zone>) -> Self {
+        Self {
+            answer: ManagementAnswer::committed(committed.operation_id, committed.value.revision),
+            zone: committed.value.public(),
+        }
+    }
+}
+
+/// One page of the zones a caller may read (Management APIs, List), in the order of their ids,
+/// and the token of the next page, empty on the last.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ZonePage {
+    pub zones: Vec<Zone>,
+    pub next_page_token: String,
+}
 
 #[tracing::instrument(name = "zone.create", skip_all)]
 pub async fn create(
@@ -38,7 +66,7 @@ pub async fn create(
     name: &str,
     tenant: Tenant,
     idempotency: &Idempotency,
-) -> Result<Zone, Refusal> {
+) -> Result<ZoneChanged, Refusal> {
     // The platform's own tenant holds no zone: its principals reach every zone already.
     if tenant == Tenant::Administration {
         return Err(AccessDenial::Forbidden {
@@ -68,27 +96,37 @@ pub async fn create(
             super::ZONE_CREATE,
             change,
             super::target::NEW_ZONE.to_owned(),
-            |write| facade.catalog.create_zone_with(name, tenant, write),
+            |write| {
+                facade
+                    .catalog
+                    .create_zone_with(name, tenant, write)
+                    .map(|zone| Committed::of(write, zone))
+            },
         )
         .await
-        .map(Zone::public)
+        .map(ZoneChanged::of)
 }
 
-/// The zones the caller may read, windowed, those of `tenant` only when it names one. A caller
-/// with no `catalog.read` anywhere under the plane is refused; one with grants on some zones sees
-/// those and no other, and none of a tenant whose fence does not serve it the read.
+/// One page of the zones the caller may read, those of `tenant` only when it names one: at most
+/// `page_size`, 100 by default and 1 000 at most, after `page_token`, in the order of their ids. A
+/// caller with no `catalog.read` anywhere under the plane is refused; one with grants on some zones
+/// sees those and no other, and none of a tenant whose fence does not serve it the listing.
 pub fn list(
     facade: &CatalogFacade,
     actor: &Actor,
     tenant: Option<Tenant>,
-    window: super::ListWindow,
-) -> Result<Vec<Zone>, Refusal> {
+    page: super::Page<'_>,
+) -> Result<ZonePage, Refusal> {
     facade
         .authorization
         .may_act_under(actor, operations::CATALOG_READ, &plane_resource())?;
     let mut served: BTreeMap<Tenant, bool> = BTreeMap::new();
     let mut zones = Vec::new();
-    for zone in facade.catalog.list_zones().map_err(super::api_error)? {
+    for zone in facade
+        .catalog
+        .list_zones()
+        .map_err(super::catalog_refusal)?
+    {
         if tenant.is_some_and(|tenant| tenant != zone.tenant)
             || facade
                 .authorize(
@@ -105,7 +143,7 @@ pub fn list(
             None => {
                 let serves = facade
                     .fences
-                    .serves(actor, operations::CATALOG_READ, zone.tenant)
+                    .check(zone.tenant, FencedCall::listing(actor.tenant_type()))
                     .is_ok();
                 served.insert(zone.tenant, serves);
                 serves
@@ -115,13 +153,17 @@ pub fn list(
             zones.push(zone.public());
         }
     }
+    let (zones, next_page_token) = page.apply(zones, |zone| zone.id.clone())?;
 
-    Ok(window.apply(zones))
+    Ok(ZonePage {
+        zones,
+        next_page_token,
+    })
 }
 
 pub fn get(facade: &CatalogFacade, actor: &Actor, zone: ZoneRef<'_>) -> Result<Zone, Refusal> {
     facade
-        .resolve_zone(actor, operations::CATALOG_READ, zone)
+        .resolve_zone_listed(actor, operations::CATALOG_READ, zone)
         .map(Zone::public)
 }
 
@@ -133,7 +175,7 @@ pub async fn rename<'z>(
     name: &str,
     expected_revision: u64,
     idempotency: &Idempotency,
-) -> Result<Zone, Refusal> {
+) -> Result<ZoneChanged, Refusal> {
     let zone = zone.into();
     let change = super::Change {
         idempotency,
@@ -153,14 +195,17 @@ pub async fn rename<'z>(
         .authorization
         .may_act_under(actor, operations::ZONES_WRITE, &plane_resource())?;
     if let Some(done) = facade.replayed(actor, super::ZONE_RENAME, &change).await? {
-        return Ok(Zone::public(done));
+        return Ok(ZoneChanged::of(done));
     }
     let resolved = facade.resolve_zone(actor, operations::ZONES_WRITE, zone)?;
     // A rename to the name it has, at the revision expected, changes nothing: the zone is answered
-    // as it is, its revision unmoved and nothing recorded as applied (BUG-0147). At another
-    // revision the store refuses it, as it refuses any change.
+    // as it is, by the operation that last changed it, its revision unmoved and nothing recorded
+    // as applied (BUG-0147). At another revision the store refuses it, as it refuses any change.
     if resolved.name == name && resolved.revision == expected_revision {
-        return Ok(Zone::public(resolved));
+        return Ok(ZoneChanged::of(Committed {
+            operation_id: resolved.operation.clone().unwrap_or_default(),
+            value: resolved,
+        }));
     }
     let id = Selector::Id(resolved.id.clone());
     facade
@@ -170,18 +215,21 @@ pub async fn rename<'z>(
             change,
             super::target::zone(&resolved.id),
             |write| {
-                facade.catalog.rename_zone_with(
-                    &id,
-                    name,
-                    &Write {
-                        expected_revision: Some(expected_revision),
-                        ..*write
-                    },
-                )
+                facade
+                    .catalog
+                    .rename_zone_with(
+                        &id,
+                        name,
+                        &Write {
+                            expected_revision: Some(expected_revision),
+                            ..*write
+                        },
+                    )
+                    .map(|zone| Committed::of(write, zone))
             },
         )
         .await
-        .map(Zone::public)
+        .map(ZoneChanged::of)
 }
 
 #[tracing::instrument(name = "zone.delete", skip_all)]
@@ -191,7 +239,7 @@ pub async fn delete<'z>(
     zone: impl Into<ZoneRef<'z>>,
     expected_revision: u64,
     idempotency: &Idempotency,
-) -> Result<Zone, Refusal> {
+) -> Result<ZoneChanged, Refusal> {
     let zone = zone.into();
     let change = super::Change {
         idempotency,
@@ -209,7 +257,7 @@ pub async fn delete<'z>(
         .authorization
         .may_act_under(actor, operations::ZONES_WRITE, &plane_resource())?;
     if let Some(done) = facade.replayed(actor, super::ZONE_DELETE, &change).await? {
-        return Ok(Zone::public(done));
+        return Ok(ZoneChanged::of(done));
     }
     // Deleting a zone is a step of a tenant's deletion, which a fence `deleting` serves.
     let resolved = facade.resolve_zone_for_deletion(actor, operations::ZONES_WRITE, zone)?;
@@ -221,15 +269,18 @@ pub async fn delete<'z>(
             change,
             super::target::zone(&resolved.id),
             |write| {
-                facade.catalog.delete_zone_with(
-                    &id,
-                    &Write {
-                        expected_revision: Some(expected_revision),
-                        ..*write
-                    },
-                )
+                facade
+                    .catalog
+                    .delete_zone_with(
+                        &id,
+                        &Write {
+                            expected_revision: Some(expected_revision),
+                            ..*write
+                        },
+                    )
+                    .map(|zone| Committed::of(write, zone))
             },
         )
         .await
-        .map(Zone::public)
+        .map(ZoneChanged::of)
 }

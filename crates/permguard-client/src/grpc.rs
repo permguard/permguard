@@ -1054,10 +1054,10 @@ pub struct GrpcAdmin(pub GrpcChannel, pub String);
 impl crate::catalog::Catalog for GrpcAdmin {
     fn list_zones(
         &self,
-        page: Option<u32>,
-        size: Option<u32>,
-    ) -> Result<Vec<Zone>, CatalogFailure> {
-        GrpcAdmin::list_zones(self, page, size)
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<crate::catalog::ZonePage, CatalogFailure> {
+        GrpcAdmin::list_zones(self, page_size, page_token)
     }
 
     fn get_zone(&self, zone: &str) -> Result<Zone, CatalogFailure> {
@@ -1400,6 +1400,10 @@ impl GrpcAdmin {
     }
 
     fn zone(answer: proto::ZoneResponse) -> Result<Zone, CatalogFailure> {
+        Self::found_zone(proto::GetZoneResponse { zone: answer.zone })
+    }
+
+    fn found_zone(answer: proto::GetZoneResponse) -> Result<Zone, CatalogFailure> {
         let zone = answer.zone.ok_or_else(|| CatalogFailure {
             class: "internal".to_owned(),
             reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
@@ -1461,9 +1465,9 @@ impl GrpcAdmin {
 
     pub fn list_zones(
         &self,
-        page: Option<u32>,
-        size: Option<u32>,
-    ) -> Result<Vec<Zone>, CatalogFailure> {
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<crate::catalog::ZonePage, CatalogFailure> {
         let mut client = self.catalog();
         let answer = self
             .0
@@ -1471,29 +1475,32 @@ impl GrpcAdmin {
                 "ListZones",
                 client.list_zones(proto::ListZonesRequest {
                     tenant: self.1.clone(),
-                    page,
-                    size,
+                    page_size: page_size.unwrap_or_default(),
+                    page_token: page_token.unwrap_or_default().to_owned(),
                 }),
             )
             .map_err(Self::failure)?;
-        Ok(answer
-            .zones
-            .into_iter()
-            .map(|zone| Zone {
-                id: zone.id,
-                name: zone.name,
-                tenant: zone.tenant,
-                created_at: zone.created_at,
-                updated_at: zone.updated_at,
-                revision: zone.revision,
-            })
-            .collect())
+        Ok(crate::catalog::ZonePage {
+            zones: answer
+                .zones
+                .into_iter()
+                .map(|zone| Zone {
+                    id: zone.id,
+                    name: zone.name,
+                    tenant: zone.tenant,
+                    created_at: zone.created_at,
+                    updated_at: zone.updated_at,
+                    revision: zone.revision,
+                })
+                .collect(),
+            next_page_token: answer.next_page_token,
+        })
     }
 
     pub fn get_zone(&self, zone: &str) -> Result<Zone, CatalogFailure> {
         let mut client = self.catalog();
         let zone = zone.to_owned();
-        Self::zone(
+        Self::found_zone(
             self.0
                 .call(
                     "GetZone",

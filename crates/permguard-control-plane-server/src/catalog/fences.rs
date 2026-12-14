@@ -531,18 +531,22 @@ fn wire_fence(record: &FenceRecord) -> v1::Fence {
     }
 }
 
+/// What a change of this Plane's management APIs answers, on the wire.
+pub(crate) fn wire_management(answer: ManagementAnswer) -> v1::ManagementAnswer {
+    v1::ManagementAnswer {
+        operation_id: answer.operation_id,
+        state: answer.state,
+        revision: answer.revision,
+        tokens_revoked: answer.tokens_revoked,
+        propagation: answer.propagation,
+        bounded_at: None,
+        witnessed: answer.witnessed,
+    }
+}
+
 fn wire_answer(changed: &Changed) -> v1::FenceResponse {
-    let answer = changed.answer();
     v1::FenceResponse {
-        answer: Some(v1::ManagementAnswer {
-            operation_id: answer.operation_id,
-            state: answer.state,
-            revision: answer.revision,
-            tokens_revoked: answer.tokens_revoked,
-            propagation: answer.propagation,
-            bounded_at: None,
-            witnessed: answer.witnessed,
-        }),
+        answer: Some(wire_management(changed.answer())),
         fence: Some(wire_fence(&changed.record)),
     }
 }
@@ -758,7 +762,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 201, "{body}");
-        assert_eq!(body["tenant"], tenant);
+        assert_eq!(body["zone"]["tenant"], tenant);
 
         let (status, body) = send(&routes, "PUT", &fence, Some(r#"{"state":"suspended"}"#)).await;
         assert_eq!(status, 200, "{body}");

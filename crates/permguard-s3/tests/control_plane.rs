@@ -364,3 +364,134 @@ fn the_bytes_no_archive_record_names_are_swept() {
         Some(b"a kept archive".to_vec())
     );
 }
+
+/// SEC-038, Tenants: on `postgresql-s3` a catalog write reads its tenant's fence in its own
+/// transaction, never from a cache. A fence that commits between a call's check and its write
+/// refuses the write `tenant_fenced`, nothing written; `deleting` still serves the deletion
+/// sequence; and an update of the fence waits for a write that holds it, so no write served
+/// under one state commits after a change of it.
+#[test]
+fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql() {
+    use permguard_control_plane::fences::FenceStore as _;
+    use permguard_core::catalog::{Catalog as _, CatalogError, Selector, Write, WriteFence};
+    use permguard_core::fence::{FenceState, Fenced, FencedCall};
+    use permguard_core::identifier::Tenant;
+    use permguard_postgres::catalog::FenceGuard as _;
+
+    let test = "sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql";
+    let Some(server) = server(test) else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let fences = Arc::new(permguard_s3::control_plane::PostgresFences::new(
+        database.clone(),
+    ));
+    let catalog = permguard_postgres::catalog::PostgresCatalog::new(database.clone())
+        .with_fences(fences.clone());
+    let held = |call| Write {
+        fence: Some(WriteFence {
+            tenant: Tenant::Application,
+            call,
+        }),
+        ..Write::default()
+    };
+    let fence = |state| {
+        fences
+            .update(Tenant::Application, &mut |record| {
+                record.state = state;
+                record.generation += 1;
+                Ok(true)
+            })
+            .map(|updated| updated.record.generation)
+            .map_err(|failed| format!("{failed:?}"))
+            .expect("the fence changed")
+    };
+    let zone = catalog
+        .create_zone_with("payments", Tenant::Application, &held(FencedCall::Other))
+        .expect("open: served");
+
+    // The call's check reads `open`; the fence commits `suspended` before its write.
+    let checked = fences.get(Tenant::Application).expect("read");
+    assert!(checked.is_none_or(|record| record.state == FenceState::Open));
+    let generation = fence(FenceState::Suspended);
+    let refused = catalog
+        .create_ledger_with(
+            &Selector::Id(zone.id.clone()),
+            "orders",
+            &held(FencedCall::Other),
+        )
+        .expect_err("the fence read where the write commits refuses it");
+    assert!(
+        matches!(
+            refused,
+            CatalogError::Fenced(Fenced {
+                tenant: Tenant::Application,
+                state: FenceState::Suspended,
+                generation: held_at,
+            }) if held_at == generation
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        catalog
+            .list_ledgers(&Selector::Id(zone.id.clone()))
+            .expect("listed")
+            .is_empty(),
+        "nothing written"
+    );
+
+    // `deleting` serves the deletion sequence and nothing else.
+    fence(FenceState::Deleting);
+    assert!(matches!(
+        catalog.rename_zone_with(
+            &Selector::Id(zone.id.clone()),
+            "renamed",
+            &held(FencedCall::Other)
+        ),
+        Err(CatalogError::Fenced(_))
+    ));
+    catalog
+        .delete_zone_with(&Selector::Id(zone.id.clone()), &held(FencedCall::Deletion))
+        .expect("a deletion is served under `deleting`");
+
+    // A write holding the fence keeps an update of it waiting until the write commits.
+    let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+    let (holding, held_now) = std::sync::mpsc::channel();
+    let writer = {
+        let (database, fences) = (database.clone(), fences.clone());
+        std::thread::spawn(move || {
+            database
+                .transaction(|unit| {
+                    fences.hold(
+                        unit,
+                        WriteFence {
+                            tenant: other,
+                            call: FencedCall::Other,
+                        },
+                    )?;
+                    let _ = holding.send(());
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    Ok(())
+                })
+                .expect("the database answered")
+                .expect("open: served");
+            std::time::Instant::now()
+        })
+    };
+    held_now.recv().expect("the writer holds the fence");
+    fences
+        .update(other, &mut |record| {
+            record.state = FenceState::Suspended;
+            record.generation += 1;
+            Ok(true)
+        })
+        .map_err(|failed| format!("{failed:?}"))
+        .expect("suspended");
+    let updated = std::time::Instant::now();
+    let committed = writer.join().expect("the writer ended");
+    assert!(
+        updated >= committed,
+        "the fence's update committed only after the write that held it"
+    );
+}
