@@ -301,7 +301,8 @@ pub struct Globals {
     #[arg(long, global = true, value_name = "FILE")]
     pub platform_anchor: Option<std::path::PathBuf>,
 
-    /// Where the Host listener is reached, for the `host` commands [env: PERMGUARD_HOST_ENDPOINT]
+    /// Where the Host's Operations API is reached (`admin`, `5444`), for the `host` commands; a
+    /// member reaches a coordinator at its Peer API instead [env: PERMGUARD_HOST_ENDPOINT]
     #[arg(long, global = true, value_name = "URL")]
     pub host_endpoint: Option<String>,
 
@@ -2777,10 +2778,10 @@ Examples:\n  permguard host identity show\n  permguard --host-endpoint grpcs://h
 pub enum PinAction {
     /// Add or exactly replay one endpoint and Host identity pin.
     #[command(
-        after_help = "Examples:\n  permguard host identity pin add https://peer.example:9443 --host-id 0198f2aa-0000-7000-8000-000000000001 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard host identity pin add grpcs://peer.example:9443 --host-id 0198f2aa-0000-7000-8000-000000000001 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
+        after_help = "Examples:\n  permguard host identity pin add https://peer.example:5445 --host-id 0198f2aa-0000-7000-8000-000000000001 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard host identity pin add grpcs://peer.example:5445 --host-id 0198f2aa-0000-7000-8000-000000000001 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
     )]
     Add {
-        /// The peer Host listener URL.
+        /// The peer Host's Peer API URL, as a join reaches it.
         url: String,
         /// The peer Host identity UUID.
         #[arg(long)]
@@ -2796,10 +2797,10 @@ pub enum PinAction {
     List,
     /// Remove one exact endpoint and Host identity pin.
     #[command(
-        after_help = "Examples:\n  permguard host identity pin remove https://peer.example:9443 --host-id 0198f2aa-0000-7000-8000-000000000001\n  permguard host identity pin remove grpcs://peer.example:9443 --host-id 0198f2aa-0000-7000-8000-000000000001 -o json"
+        after_help = "Examples:\n  permguard host identity pin remove https://peer.example:5445 --host-id 0198f2aa-0000-7000-8000-000000000001\n  permguard host identity pin remove grpcs://peer.example:5445 --host-id 0198f2aa-0000-7000-8000-000000000001 -o json"
     )]
     Remove {
-        /// The peer Host listener URL.
+        /// The peer Host's Peer API URL, as a join reaches it.
         url: String,
         /// The peer Host identity UUID.
         #[arg(long)]
@@ -2817,10 +2818,11 @@ pub enum MembersAction {
     },
     /// Join a coordinator using the private invitation handoff file.
     #[command(
-        after_help = "Examples:\n  permguard --token-file invitation.json host members join https://coordinator.example:9443 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard --token-file invitation.json host members join grpcs://coordinator.example:9443 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
+        after_help = "Examples:\n  permguard --token-file invitation.json host members join https://coordinator.example:5445 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard --token-file invitation.json host members join grpcs://coordinator.example:5445 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
     )]
     Join {
-        /// The coordinator Host listener URL.
+        /// The coordinator Host's Peer API URL (`peer`, `5445`): the address its invitation handoff
+        /// names, as `invite create --coordinator-address` gave it.
         coordinator_url: String,
         /// The coordinator epoch-1 fingerprint received out of band; without it an exact local
         /// pin for the canonical URL and Host id is required.

@@ -2666,6 +2666,10 @@ impl Composition {
         context = context.with_extension(Arc::new(permguard_host::attestation::PeerApiSpaces::of(
             &space_attestations,
         )));
+        // Every space's attestation, what a Plane proves who it is with.
+        context = context.with_extension(Arc::new(permguard_host::attestation::SpaceAttestations(
+            space_attestations.clone(),
+        )));
         let bootstrap_principal = bootstrap
             .bootstrap()
             .context("reading the bootstrap commitment")?

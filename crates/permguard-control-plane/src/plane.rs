@@ -704,23 +704,23 @@ fn notp_facade(
         ledgers: std::sync::Arc::clone(&ledgers),
     };
     // The attestation that proves this Control Plane's identifier at a workspace's first
-    // contact; without one, a remote is refused by every client that checks the proof.
-    let attesting = match permguard_host::first_contact::Attesting::of(
-        config,
-        &permguard_host::attestation::CONTROL_PLANE,
-    ) {
-        Ok(attesting) => attesting,
-        Err(error) => {
-            tracing::warn!(
-                event.name = "notp.unattested",
-                component = COMPONENT,
-                error = %error,
-                "the Control Plane's attestation does not read: it proves no identifier at first \
-                 contact"
-            );
-            None
-        }
-    };
+    // contact, as the Host read it at start, its key a file or held by the Host's custody; without
+    // one, a remote is refused by every client that checks the proof.
+    let attesting = context
+        .identifier()
+        .zip(context.extension::<permguard_host::attestation::SpaceAttestations>())
+        .and_then(|(identifier, held)| {
+            held.of(identifier)
+                .and_then(permguard_host::first_contact::Attesting::of)
+        });
+    if attesting.is_none() {
+        tracing::warn!(
+            event.name = "notp.unattested",
+            component = COMPONENT,
+            "the Control Plane has no attestation read from files: it proves no identifier at \
+             first contact"
+        );
+    }
     if let Err(error) = mutations.recover(&domain) {
         tracing::error!(
             event.name = "notp.disabled",

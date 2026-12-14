@@ -156,9 +156,6 @@ fn registration(context: &PlaneContext<'_>) -> Option<Arc<Registration>> {
 }
 
 #[cfg(feature = "sync")]
-#[cfg(feature = "local-ledger")]
-/// The Host's holds (WP-7.3c), for the mirrors' reap: none for a plane no Host registered, which
-/// has no holds to keep; unavailable for a registered plane handed none, which then reaps nothing.
 /// The plane id of this Plane's space in the Host's registry: empty when the Host keeps none.
 pub(crate) fn plane_id(context: &PlaneContext<'_>) -> String {
     registration(context)
@@ -170,6 +167,10 @@ pub(crate) fn plane_id(context: &PlaneContext<'_>) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(feature = "sync")]
+#[cfg(feature = "local-ledger")]
+/// The Host's holds (WP-7.3c), for the mirrors' reap: none for a plane no Host registered, which
+/// has no holds to keep; unavailable for a registered plane handed none, which then reaps nothing.
 pub(crate) fn holds(context: &PlaneContext<'_>) -> crate::mirrors::round::Holds {
     match registration(context) {
         None => crate::mirrors::round::Holds::None,

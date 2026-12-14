@@ -2079,11 +2079,17 @@ fn zones_and_ledgers_name_their_tenant() {
     let mut routes = HashMap::new();
     routes.insert(
         ("GET", "/catalog/v1/zones"),
-        (200, format!("[{}]", zone_json("z-1", "acme"))),
+        (
+            200,
+            format!(
+                r#"{{"zones":[{}],"next_page_token":""}}"#,
+                zone_json("z-1", "acme")
+            ),
+        ),
     );
     routes.insert(
         ("POST", "/catalog/v1/zones"),
-        (200, zone_json("z-3", "gamma")),
+        (200, zone_answer(&zone_json("z-3", "gamma"))),
     );
     routes.insert(
         ("GET", "/catalog/v1/zones/acme/ledgers"),

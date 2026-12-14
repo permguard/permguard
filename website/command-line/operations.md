@@ -258,7 +258,7 @@ It is written once: a second bootstrap naming the same fingerprint is the first,
 Membership enrollment, approval and lifecycle on the Host listener: a coordinator invites, a member joins, and the coordinator approves.
 
 ```sh
-permguard host members invite create [OPTIONS] --selector <SELECTOR> --tasks <FILE>
+permguard host members invite create [OPTIONS] --selector <SELECTOR> --tasks <FILE> --coordinator-address <URL>
 permguard host members invite list [OPTIONS]
 permguard host members invite revoke [OPTIONS] <ID>
 permguard host members join [OPTIONS] <COORDINATOR_URL>
@@ -304,7 +304,7 @@ permguard host members control release [OPTIONS] --reason <REASON>
 | `--expires <EXPIRES>`              | `invite create`: the invitation's expiry, RFC 3339                              |
 | `--expect-fingerprint <FP>`        | `invite create`: the member's epoch-1 fingerprint expected out of band          |
 | `--min-assurance <PROFILE>`        | `invite create`: the minimum assurance profile the member must prove            |
-| `--coordinator-address <URL>`      | `invite create`: where members reach this Host, when not where this command did |
+| `--coordinator-address <URL>`      | `invite create`: where members reach this Host's Peer API (`peer`), required    |
 | `--pin-fingerprint <FP>`           | `join`: the coordinator's epoch-1 fingerprint received out of band              |
 | `--name <NAME>`, `--group <GROUP>` | the member's name, `a-z`, `0-9`, `-`, `_`, `.`; a group, repeated for several   |
 | `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                      |
@@ -317,8 +317,8 @@ permguard host members control release [OPTIONS] --reason <REASON>
 | `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept          |
 
 ```sh
-permguard host members invite create --selector zone/acme/ledger/main --tasks tasks.json
-permguard --token-file invitation.json host members join https://coordinator.example:9443 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+permguard host members invite create --selector zone/acme/ledger/main --tasks tasks.json --coordinator-address https://coordinator.example:5445
+permguard --token-file invitation.json host members join https://coordinator.example:5445 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 permguard host members pending
 permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
 permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json

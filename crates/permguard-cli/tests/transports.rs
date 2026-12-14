@@ -2769,7 +2769,10 @@ fn an_answer_that_is_not_a_decision_is_refused() {
         let answered = body.to_owned();
         let router = Router::new().route(
             "/access/v1/evaluation",
-            post(move || {
+            // The request's body read before the answer, as a Plane reads it: an answer sent with
+            // the body still unread closes the connection under it, and the client may meet the
+            // reset before the answer.
+            post(move |_request: axum::body::Bytes| {
                 let answered = answered.clone();
                 async move { ([("content-type", "application/json")], answered) }
             }),

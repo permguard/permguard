@@ -549,6 +549,19 @@ impl PeerApiSpaces {
     }
 }
 
+/// Every space's attestation the Host read at start, the Host's first, its key file or the key its
+/// custody opened: what a Plane proves who it is with, as the Control Plane's first-contact proof
+/// does (`req1-iam-community.md` Workspace remotes).
+#[derive(Debug, Clone, Default)]
+pub struct SpaceAttestations(pub Vec<SpaceAttestation>);
+
+impl SpaceAttestations {
+    /// The attestation of the space attested as `identifier`.
+    pub fn of(&self, identifier: &Identifier) -> Option<&SpaceAttestation> {
+        self.0.iter().find(|held| &held.identifier == identifier)
+    }
+}
+
 /// What an attestation certificate says, as `host attestation show` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Certificate {
@@ -1012,6 +1025,71 @@ mod tests {
             .expect_err("no KMS here");
         assert!(
             refused.contains("has no provider in this process"),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Control Plane whose attestation key the Host's custody holds proves its identifier at a
+    /// workspace's first contact through the custody: the proof verifies under the certificate it
+    /// carries, and a certificate of another key is refused before anything is signed.
+    #[test]
+    fn sec_015_a_held_attestation_key_signs_the_first_contact_proof_in_the_custody() {
+        use crate::first_contact::{self, Attesting, Claims};
+        use permguard_core::attestation::KeyCustodian;
+
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        let dir = scratch("held-first-contact");
+        let suite = crate::identity::Suite::P256Sha256V1;
+        let pkcs8 = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
+            .expect("the workload's key");
+        let custodian =
+            crate::keys::custody::Custodian::development().with_hsm(std::sync::Arc::new(Token {
+                pkcs8: pkcs8.to_vec(),
+            }));
+        let certificate = certificate_of_key(&dir, "billing", &pkcs8, BILLING);
+        let (_, public) = public_key_of(&certificate).expect("a P-256 certificate");
+        let thumbprint =
+            permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, &public).expect("a jkt");
+        let key = std::sync::Arc::new(
+            HeldKey::in_custody(
+                &custodian,
+                KeyCustodian::Pkcs11,
+                &format!("{HELD}:{thumbprint}"),
+                &certificate,
+            )
+            .expect("the custody holds the certificate's key"),
+        );
+        let attested = |certificate: PathBuf| SpaceAttestation {
+            space: None,
+            identifier: Identifier::parse(BILLING).expect("an identifier"),
+            source: Source::Files {
+                certificate,
+                key: KeyAt::Held(std::sync::Arc::clone(&key)),
+            },
+        };
+        let claims = Claims {
+            challenge: first_contact::challenge().expect("a challenge"),
+            identifier: BILLING.to_owned(),
+            host_identity: "sha256:21fe".to_owned(),
+            key_ring: first_contact::ring_digest(b"statement"),
+        };
+
+        let attesting = Attesting::of(&attested(certificate)).expect("a certificate's attestation");
+        let proof = attesting.sign(&claims).expect("signed in the custody");
+        let (verified, chain) = first_contact::verify(&proof).expect("the proof verifies");
+        assert_eq!(verified, claims);
+        assert_eq!(chain.len(), 1);
+
+        let other = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
+            .expect("another key");
+        let stranger = certificate_of_key(&dir, "stranger", &other, BILLING);
+        let refused = Attesting::of(&attested(stranger))
+            .expect("a certificate's attestation")
+            .sign(&claims)
+            .expect_err("a certificate of another key");
+        assert!(
+            refused.contains("not of the key the custody holds"),
             "{refused}"
         );
         let _ = std::fs::remove_dir_all(dir);

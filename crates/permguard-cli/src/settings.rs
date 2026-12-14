@@ -133,7 +133,7 @@ pub const SETTINGS: &[Setting] = &[
     // default: an unset one is absent, never a guess.
     Setting {
         key: "host.endpoint",
-        description: "Where the Host listener is reached",
+        description: "Where the Host's Operations API is reached",
         env: "PERMGUARD_HOST_ENDPOINT",
         default: "",
         read: |file| file.host.endpoint.as_deref(),

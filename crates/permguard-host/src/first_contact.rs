@@ -25,17 +25,17 @@
 //! the chain's end entity, and every member against what it sent and what it was presented.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use permguard_core::Config;
-use permguard_core::attestation::Attestation;
 use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 use serde::{Deserialize, Serialize};
 use x509_parser::prelude::{FromDer as _, X509Certificate};
 
-use crate::attestation::Space;
+use crate::attestation::{HeldKey, KeyAt, Source, SpaceAttestation};
+use crate::identity::Suite;
 
 /// The `typ` of a first-contact proof.
 pub const PROOF_TYPE: &str = "permguard-first-contact+jwt";
@@ -101,6 +101,16 @@ pub fn challenge() -> Result<String, String> {
 /// Signs `claims` with the attestation `chain_pem` names and its key `key_pem`: a compact JWS of
 /// [`PROOF_TYPE`] whose `x5c` carries the chain. Refused when the key is not the certificate's.
 pub fn sign(chain_pem: &[u8], key_pem: &[u8], claims: &Claims) -> Result<String, String> {
+    signed(chain_pem, claims, |leaf| Signer::of(leaf, key_pem))
+}
+
+/// Signs `claims` with the attestation `chain_pem` names and the key `signer` gives for its end
+/// entity in DER.
+fn signed(
+    chain_pem: &[u8],
+    claims: &Claims,
+    signer: impl FnOnce(&[u8]) -> Result<Signer, String>,
+) -> Result<String, String> {
     check_challenge(&claims.challenge)?;
     let chain = crate::x509::pem_certificates(
         std::str::from_utf8(chain_pem).map_err(|_| "the attestation is not PEM text".to_owned())?,
@@ -108,7 +118,7 @@ pub fn sign(chain_pem: &[u8], key_pem: &[u8], claims: &Claims) -> Result<String,
     let leaf = chain
         .first()
         .ok_or_else(|| "the attestation holds no certificate".to_owned())?;
-    let signer = Signer::of(leaf, key_pem)?;
+    let signer = signer(leaf)?;
     let header = serde_json::json!({
         "typ": PROOF_TYPE,
         "alg": signer.alg(),
@@ -192,41 +202,34 @@ pub fn verify(proof: &str) -> Result<(Claims, Vec<Vec<u8>>), String> {
     Ok((claims, chain))
 }
 
-/// A space that proves who it is at first contact: its attestation's files, read again for every
-/// proof, so a certificate replaced on disk is the one the next proof carries.
+/// A space that proves who it is at first contact: its attestation's certificate, read again for
+/// every proof, so a certificate replaced on disk is the one the next proof carries, and its key, a
+/// file read with it or a key the Host's custody holds, which signs there.
 #[derive(Debug, Clone)]
 pub struct Attesting {
     certificate: PathBuf,
-    key: PathBuf,
+    key: KeyAt,
 }
 
 impl Attesting {
-    /// The attestation of `space` in `config`: the configured files, or under `autogenerate` the
-    /// ones provisioning wrote. `None` for a space without one, or whose attestation is an SVID,
-    /// whose certificate the Host reads from the Workload API: it proves no identifier here.
-    pub fn of(config: &Config, space: &Space) -> Result<Option<Self>, String> {
-        let stated = Attestation::stated(space.keys, |key| config.setting(key))
-            .map_err(|error| format!("{error:#}"))?;
-        let (certificate, key) = match stated {
-            Some(Attestation::Files { cert, key, .. }) => {
-                (config.resolve(&cert), config.resolve(&key))
-            }
-            Some(Attestation::Spiffe { .. }) => return Ok(None),
-            None => {
-                let (certificate, key) =
-                    crate::attestation::development_files(config.working_dir(), space.development);
-                if !config.autogenerate() || !certificate.exists() {
-                    return Ok(None);
-                }
-                (certificate, key)
-            }
-        };
-        Ok(Some(Self { certificate, key }))
+    /// The attestation the Host read for a space at start: `None` for an SVID, whose certificate
+    /// the Host reads from the Workload API: it proves no identifier here.
+    pub fn of(attestation: &SpaceAttestation) -> Option<Self> {
+        match &attestation.source {
+            Source::Files { certificate, key } => Some(Self {
+                certificate: certificate.clone(),
+                key: key.clone(),
+            }),
+            Source::Svid { .. } => None,
+        }
     }
 
     /// The attestation at `certificate` and `key`.
     pub fn at(certificate: PathBuf, key: PathBuf) -> Self {
-        Self { certificate, key }
+        Self {
+            certificate,
+            key: KeyAt::File(key),
+        }
     }
 
     /// The proof of the Host `presentation` and the ring `statement` presented beside it, for the
@@ -248,22 +251,29 @@ impl Attesting {
         )
         .map_err(|error| format!("the Host identity does not verify: {error}"))?;
         let identifier = crate::attestation::identifier_of(&self.certificate)?;
+        self.sign(&Claims {
+            challenge: challenge.to_owned(),
+            identifier: identifier.to_string(),
+            host_identity: identity.first_fingerprint().to_owned(),
+            key_ring: ring_digest(statement),
+        })
+    }
+
+    /// `claims` signed with the attestation as it is now: its key file read with the certificate,
+    /// or its key signing in the custody.
+    pub(crate) fn sign(&self, claims: &Claims) -> Result<String, String> {
         let chain = std::fs::read(&self.certificate)
             .map_err(|error| format!("reading {}: {error}", self.certificate.display()))?;
-        let key = zeroize::Zeroizing::new(
-            std::fs::read(&self.key)
-                .map_err(|error| format!("reading {}: {error}", self.key.display()))?,
-        );
-        sign(
-            &chain,
-            &key,
-            &Claims {
-                challenge: challenge.to_owned(),
-                identifier: identifier.to_string(),
-                host_identity: identity.first_fingerprint().to_owned(),
-                key_ring: ring_digest(statement),
-            },
-        )
+        match &self.key {
+            KeyAt::File(path) => {
+                let key = zeroize::Zeroizing::new(
+                    std::fs::read(path)
+                        .map_err(|error| format!("reading {}: {error}", path.display()))?,
+                );
+                sign(&chain, &key, claims)
+            }
+            KeyAt::Held(key) => signed(&chain, claims, |leaf| Signer::held(leaf, key)),
+        }
     }
 }
 
@@ -272,9 +282,23 @@ enum Signer {
     Ecdsa(EcdsaKeyPair, &'static str),
     Ed25519(Ed25519KeyPair),
     Rsa(RsaKeyPair),
+    /// A key the Host's custody holds: Ed25519 or ECDSA P-256, signing there.
+    Held(Arc<HeldKey>),
 }
 
 impl Signer {
+    /// The key `key` the custody holds, refused unless it is the key of the certificate `leaf`.
+    fn held(leaf: &[u8], key: &Arc<HeldKey>) -> Result<Self, String> {
+        let (_, certificate) = X509Certificate::from_der(leaf)
+            .map_err(|error| format!("the attestation does not read: {error}"))?;
+        if certificate.public_key().subject_public_key.data.as_ref() != key.public() {
+            return Err(format!(
+                "the attestation's certificate is not of the key the custody holds ({key:?})"
+            ));
+        }
+        Ok(Self::Held(Arc::clone(key)))
+    }
+
     /// The key `key_pem` holds, PKCS#8 or, for RSA, PKCS#1, refused unless it is the key of the
     /// certificate `leaf`.
     fn of(leaf: &[u8], key_pem: &[u8]) -> Result<Self, String> {
@@ -330,6 +354,7 @@ impl Signer {
             Self::Ecdsa(pair, _) => pair.public_key().as_ref().to_vec(),
             Self::Ed25519(pair) => pair.public_key().as_ref().to_vec(),
             Self::Rsa(pair) => pair.public_key().as_ref().to_vec(),
+            Self::Held(key) => key.public().to_vec(),
         };
         if held != public {
             return Err(mismatch());
@@ -342,6 +367,10 @@ impl Signer {
             Self::Ecdsa(_, alg) => alg,
             Self::Ed25519(_) => "EdDSA",
             Self::Rsa(_) => "PS256",
+            Self::Held(key) => match key.suite() {
+                Suite::Ed25519Sha256V1 => "EdDSA",
+                Suite::P256Sha256V1 => "ES256",
+            },
         }
     }
 
@@ -356,6 +385,12 @@ impl Signer {
                 let mut signature = vec![0; pair.public().modulus_len()];
                 pair.sign(&signature::RSA_PSS_SHA256, &random, message, &mut signature)
                     .map(|()| signature)
+            }
+            // The custody signs as a JWS takes it: `R ‖ S` for Ed25519, `r ‖ s` for P-256.
+            Self::Held(key) => {
+                return key
+                    .sign(message)
+                    .map_err(|error| format!("the proof could not be signed: {error}"));
             }
         }
         .map_err(|_| "the proof could not be signed".to_owned())
