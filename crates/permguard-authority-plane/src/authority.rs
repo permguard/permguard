@@ -1296,10 +1296,14 @@ impl Authority {
         let Some(trust) = &self.trust else {
             return;
         };
-        trust.announce(&self.issuer);
+        trust.announce(&self.issuer, &self.own);
         match self.keys_document() {
             Ok(jwks) => {
-                if let Err(reason) = trust.accept_keys(&jwks, self.now()) {
+                if let Err(reason) = trust.accept_keys(
+                    &jwks,
+                    self.now(),
+                    permguard_host::authz::authority::Contact::InProcess,
+                ) {
                     tracing::warn!(
                         event.name = "authority.trust_keys_refused",
                         component = crate::COMPONENT,

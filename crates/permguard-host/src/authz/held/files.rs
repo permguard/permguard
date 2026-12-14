@@ -5,8 +5,9 @@
 //!
 //! ```text
 //! host/authority/
-//! ├── keys.json        the last good key sets, with the issuer they were taken for and the
-//! │                    published authorities held under them
+//! ├── keys.json        the Authority Plane's Host identity trusted, and the last good key sets
+//! │                    bound to it, with the issuer they were taken for and the published
+//! │                    authorities held under them
 //! └── lists/           every status list held, a signed statuslist+jwt each
 //! ```
 //!
@@ -99,6 +100,14 @@ impl FileHeld {
     }
 }
 
+impl FileHeld {
+    fn write_keys(&self, keys: &KeptKeys) -> Result<(), HeldError> {
+        let bytes = serde_json::to_vec(keys).map_err(|error| HeldError(Box::new(error)))?;
+        write::replace_bytes(&self.dir, KEYS, &bytes)?;
+        Ok(())
+    }
+}
+
 impl HeldStore for FileHeld {
     fn keys(&self) -> Result<Option<KeptKeys>, HeldError> {
         Ok(self
@@ -111,12 +120,24 @@ impl HeldStore for FileHeld {
         // One writer on a volume: the lists' lock holds the comparison to the write.
         let _kept = self.kept();
         if let Some(held) = self.keys()?
-            && keys.goes_back_from(&held)
+            && !keys.replaces(&held)
         {
             return Ok(false);
         }
-        let bytes = serde_json::to_vec(keys).map_err(|error| HeldError(Box::new(error)))?;
-        write::replace_bytes(&self.dir, KEYS, &bytes)?;
+        self.write_keys(keys)?;
+        Ok(true)
+    }
+
+    fn trust_identity(&self, identity: &str, issuer: &str) -> Result<bool, HeldError> {
+        let _kept = self.kept();
+        if self.keys()?.is_some_and(|held| held.identity == identity) {
+            return Ok(false);
+        }
+        self.write_keys(&KeptKeys {
+            issuer: issuer.to_owned(),
+            identity: identity.to_owned(),
+            sets: None,
+        })?;
         Ok(true)
     }
 

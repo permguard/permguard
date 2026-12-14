@@ -18,7 +18,7 @@ use permguard_core::tls::ClientTrust;
 
 use crate::authorities::{State, Trusted, X509};
 use crate::state::{StateError, Table};
-use crate::x509;
+use permguard_host::x509;
 
 /// One authority's material, as a handshake verifies a chain against it.
 struct Anchored {
@@ -117,7 +117,7 @@ mod tests {
     use crate::authorities::Crl;
     use crate::key::Key;
     use crate::state::Written;
-    use crate::x509::testing::Ca;
+    use permguard_host::x509::testing::Ca;
 
     fn authority(ca: &Ca, id: &str, state: State) -> Trusted {
         Trusted {

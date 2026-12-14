@@ -174,6 +174,11 @@ const SHAPED: &[&str] = &[
     "RunIdentityResetResponse",
     "ResetEnded",
     "ResetOrphaned",
+    // The Authority Plane's Host identity an operator confirms (`host authority trust`, WP-13).
+    "PlanAuthorityTrustRequest",
+    "PlanAuthorityTrustResponse",
+    "RunAuthorityTrustRequest",
+    "RunAuthorityTrustResponse",
     // A peer's identity verified and a member's proof asked for (WP-4.8).
     "VerifyIdentityRequest",
     "VerifyIdentityResponse",

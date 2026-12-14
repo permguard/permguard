@@ -40,7 +40,6 @@ pub mod rights;
 pub mod security;
 pub mod state;
 pub mod tokens;
-pub mod x509;
 
 pub use plane::{Composition, issuer_of};
 

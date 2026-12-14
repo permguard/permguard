@@ -1440,6 +1440,7 @@ impl Composition {
         let AuthzStores {
             bootstrap,
             held: kept,
+            trail,
         } = stores;
         // A commitment a crash left open is committed or failed before anything reads it.
         mutations
@@ -1505,6 +1506,11 @@ impl Composition {
             .unwrap_or(permguard_host::authz::authority::DEFAULT_AUDIENCE);
         let trust = Arc::new(
             AuthorityTrust::kept_in(kept, issuer, audience, time.now_secs())
+                // The Authority Plane's Host identity trusted at first contact, in the Host's
+                // trail before it is held (`req1-iam-community.md` Who the server is).
+                .recording(Arc::new(permguard_host::authz::authority::TrailRecorder(
+                    trail,
+                )))
                 .regulated(
                     config.assurance().profile()
                         == permguard_core::assurance::AssuranceProfile::Regulated,
@@ -1584,6 +1590,19 @@ impl Composition {
                              `host_id` is {host_id}: give it an attestation of its own \
                              (attestation.cert and .key)"
                         );
+                    }
+                    // The Platform Plane of the Host's own org and partition, and the authority
+                    // that attests it and the Authority Plane, read now so a wrong one stops the
+                    // start (`req1-iam-community.md` Run a Plane with its attestation, Who the
+                    // server is).
+                    if space.kind == permguard_core::identifier::Kind::Host
+                        && let Some(platform) = config.platform()
+                    {
+                        platform.check_host(&identifier)?;
+                        permguard_host::authz::server::PlatformAnchor::read(
+                            &config.resolve(platform.anchor()),
+                        )
+                        .map_err(anyhow::Error::msg)?;
                     }
                     context = context.with_identifier(key, identifier);
                 }
@@ -2552,10 +2571,12 @@ impl Composition {
                             },
                         )?,
                     ),
+                    trail: Arc::clone(&audit_engine),
                 },
                 (None, Some(shared)) => AuthzStores {
                     bootstrap: Arc::clone(&shared.bootstrap),
                     held: Arc::clone(&shared.held),
+                    trail: Arc::clone(&audit_engine),
                 },
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             },
@@ -2963,6 +2984,8 @@ impl Composition {
                 config.dual_control_approval_ttl(),
                 Arc::clone(&trust) as Arc<dyn permguard_host::authz::access_tokens::TokenStanding>,
             );
+            // The Authority Plane's Host identity an operator confirms (`host authority trust`).
+            let api = api.with_authority(Arc::clone(&trust));
             // The application-consistent snapshot's barrier (WP-7.8).
             let api = api.with_backend(config.storage_backend());
             let api = match (&backups, &file_mutations) {
@@ -3855,11 +3878,13 @@ fn shared_stream_parts(
     ))
 }
 
-/// The stores the Host's authorization reads: the recovery principal's commitment, and what it
-/// holds of the Authority Plane.
+/// The stores the Host's authorization reads: the recovery principal's commitment, what it
+/// holds of the Authority Plane, and the trail its first contact with the Authority Plane's Host
+/// identity is recorded in.
 struct AuthzStores {
     bootstrap: Arc<dyn permguard_host::authz::BootstrapStore>,
     held: Arc<dyn permguard_host::authz::held::HeldStore>,
+    trail: Arc<permguard_host::audit::Engine>,
 }
 
 /// The rings of a shared backend, as the registry's opener takes them.

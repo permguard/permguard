@@ -184,6 +184,13 @@ pub const AUDIT_ADMIN_KEY_OFFLINE: &str = "authority.admin_key.offline";
 pub const AUDIT_TOKENS_COMPLETED: &str = "authority.tokens.completed";
 /// The bootstrap principal acting on a joined member (WP-12.4).
 pub const AUDIT_AUTHZ_BOOTSTRAP: &str = "host.authz.bootstrap";
+/// The Authority Plane's Host identity a Host trusts at first contact (`req1-iam-community.md`
+/// Who the server is).
+pub const AUDIT_AUTHORITY_FIRST_CONTACT: &str = "host.authority.first_contact";
+/// An operator's plan to trust another Host identity of the Authority Plane, and its run
+/// (`permguard host authority trust`).
+pub const AUDIT_AUTHORITY_TRUST_PLANNED: &str = "host.authority.trust_planned";
+pub const AUDIT_AUTHORITY_TRUSTED: &str = "host.authority.trusted";
 
 /// never the token.
 pub const AUTHZ_TOKEN: &str = "host.authz.token";
@@ -360,6 +367,23 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 4 * 1024,
         phases: false,
     },
+    // The Authority Plane's Host identity this Host trusts (`req1-iam-community.md` Who the
+    // server is): the first one seen, with how it was seen, and each an operator confirmed,
+    // planned then run, the fingerprint the plan's target.
+    ActionSchema {
+        action: AUDIT_AUTHORITY_FIRST_CONTACT,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("identity", FactType::Text(80)),
+            ("issuer", FactType::Text(2048)),
+            ("contact", FactType::Text(16)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
+    mutation_with_reason(AUDIT_AUTHORITY_TRUST_PLANNED, HOST),
+    mutation(AUDIT_AUTHORITY_TRUSTED, HOST),
     // A Host API call an access token allowed: its `jti` and operation.
     ActionSchema {
         action: AUTHZ_TOKEN,

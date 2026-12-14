@@ -148,6 +148,17 @@ pub trait ClientTrust: Send + Sync {
     fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String>;
 }
 
+/// Who a server must prove it is (`req1-iam-community.md` Who the server is): a Host reaches the
+/// Platform Plane and the Planes it names only when each shows the attestation of the identifier
+/// expected, chained to `platform.anchor`, and a peer only when it shows the identifier expected
+/// under an authority the Authority Plane publishes for it. The name the caller dialled says
+/// where, never who.
+pub trait ServerTrust: Send + Sync {
+    /// Whether `chain`, the server's end entity first, as DER, proves the identifier expected at
+    /// `now`, seconds since the epoch; why not, otherwise, for a log and the caller's refusal.
+    fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String>;
+}
+
 /// What replaces a listener setting the target removed, `client_ca`, `allow` or `crl`
 /// (`req1-iam-community.md` Configure a listener, What goes away): the configuration file and the
 /// environment refuse each at start with these words, never read it as anything else.

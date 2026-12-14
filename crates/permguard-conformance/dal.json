@@ -295,6 +295,10 @@
       "reason": "reads the certificate of the attestation the configuration names for the Host and each Plane, or the one provisioning wrote below the working directory in development, for its identifier"
     },
     {
+      "source": "crates/permguard-host/src/authz/server.rs",
+      "reason": "reads the certificate of the authority `platform.anchor` names, which attests the Platform Plane and the Authority Plane every Host reaches"
+    },
+    {
       "source": "crates/permguard-offline/src/custody/transit.rs",
       "reason": "reads the certificate authority file the configuration names for the KMS (`PERMGUARD_KEYS_KMS_CA`), to verify the KMS it calls"
     },

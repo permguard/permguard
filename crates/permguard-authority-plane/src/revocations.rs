@@ -28,7 +28,7 @@ use crate::authorities::{self, State, Trusted};
 use crate::rights::identifier_text;
 use crate::state::{self, Item};
 use crate::tokens::IssuedToken;
-use crate::x509;
+use permguard_host::x509;
 
 /// The table's name among the Authority Plane's state.
 pub const STORE: &str = "revocations";

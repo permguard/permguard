@@ -162,19 +162,12 @@ pub fn verify_key_sets(document: &serde_json::Value, now: u64) -> Result<KeySets
 
 impl KeySets {
     /// Whether these sets, offered, change what `held` holds: `false` when every set is the one
-    /// held. Refused when they are bound to another Host identity than the one held, or when a
-    /// set goes back below the epoch held or holds another digest at it.
+    /// held. Refused when a set goes back below the epoch held or holds another digest at it.
+    /// Both are bound to the Host identity the Host trusts: the trust checks it before.
     pub fn changes(&self, held: Option<&KeySets>) -> Result<bool, String> {
         let Some(held) = held else {
             return Ok(true);
         };
-        if self.identity != held.identity {
-            return Err(format!(
-                "the key sets are bound to the Host identity `{}`, not the `{}` held: an \
-                 operator confirms another one",
-                self.identity, held.identity
-            ));
-        }
         let mut changed = false;
         for (purpose, offered, kept) in [
             ("tokens", &self.tokens, &held.tokens),

@@ -904,6 +904,254 @@
         ]
       }
     },
+    "/host/v1/authority/trust/plan": {
+      "post": {
+        "operationId": "planAuthorityTrust",
+        "summary": "Plan the trust of the Authority Plane's Host identity",
+        "description": "Under `identity.admin` on the Host (`req1-iam-community.md` Who the server is: `permguard host authority trust`). The first step of an operator's confirmation of the Authority Plane's Host identity this Host trusts, given before the first contact or in place of the one trusted: the plan, bound to the fingerprint and to the identity trusted now, is held by the server and consumed once by the run; under `operations.dual_control` another principal holding `identity.admin` approves it first.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The fingerprint and the reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanAuthorityTrustBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The plan, to present to the run step within its lifetime; a retry under the same idempotency key answers the same plan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorityTrustPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the fingerprint is not `sha256:` and 64 lower-case hex characters, or the reason is malformed (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Host trusts that Host identity already (`conflict`), or the idempotency key was used for another request (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Host holds no trust of an Authority Plane (`unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.IdentityService/PlanAuthorityTrust",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "identity",
+          "credential": "access token",
+          "operation": "identity.admin",
+          "target": "host"
+        }
+      }
+    },
+    "/host/v1/authority/trust/run": {
+      "post": {
+        "operationId": "runAuthorityTrust",
+        "summary": "Run the planned trust of the Authority Plane's Host identity",
+        "description": "Under `identity.admin` on the Host. Presents the plan the plan step answered; the plan is consumed, the Host trusts the fingerprint from then on, the key sets of another Host identity are dropped and fetched again, and a receipt answered; recorded in the Host's trail, a security mutation.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The receipt the plan step answered.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunAuthorityTrustBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The Host trusts the fingerprint; a retry under the same idempotency key answers the stored receipt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorityTrusted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the receipt is not one, or not the one the plan step answered (`invalid_argument`, `plan_digest_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No plan of that id is held to trust an Authority Plane's Host identity (`plan_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Host trusts another Host identity than the plan was made against (`revision_mismatch`), the plan expired or ran (`plan_expired`), or the idempotency key was used for another request (`idempotency_conflict`); the plan holds fewer approvals than it requires (`plan_approvals_missing`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Host holds no trust of an Authority Plane, or it could not keep the fingerprint (`unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.IdentityService/RunAuthorityTrust",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "identity",
+          "credential": "access token",
+          "operation": "identity.admin",
+          "target": "host"
+        }
+      }
+    },
     "/host/v1/imports/gaps/accept": {
       "post": {
         "operationId": "acceptImportGaps",
@@ -10032,6 +10280,134 @@
         "additionalProperties": false,
         "description": "What an identity reset plan answers, with the receipt its run presents (WP-3.9).",
         "x-grpc-message": "permguard.host.v1.PlanIdentityResetResponse"
+      },
+      "PlanAuthorityTrustBody": {
+        "type": "object",
+        "properties": {
+          "identity": {
+            "type": "string",
+            "description": "The first fingerprint of the Authority Plane's Host identity to trust, `sha256:` and 64 lower-case hex characters, as `permguard host identity show` prints it on the Authority Plane's Host; any other form is `invalid_argument`.",
+            "x-grpc-field": "identity",
+            "minLength": 71,
+            "maxLength": 71
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Why, printable: kept in the audit.",
+            "x-grpc-field": "reason"
+          }
+        },
+        "required": [
+          "identity",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "description": "What `POST /host/v1/authority/trust/plan` carries. A closed body.",
+        "x-grpc-message": "permguard.host.v1.PlanAuthorityTrustRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
+      },
+      "AuthorityTrustPlan": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "description": "The plan's id, 32 hex characters: what `POST /host/v1/plans/{id}/approve` names.",
+            "x-grpc-field": "plan_id"
+          },
+          "plan_digest": {
+            "type": "string",
+            "description": "What the plan changes, `sha256:<hex>`: SHA-256 over `permguard.operation.plan-body.v1\\n` and the canonical CBOR of its operation, target, revision and parameters; what each approval names.",
+            "x-grpc-field": "plan_digest"
+          },
+          "expires": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the plan can no longer be run, RFC 3339: ten minutes after it was made, a day when it requires approvals.",
+            "x-grpc-field": "expires"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Always 0: the plan is bound to the identity trusted when it was made, which its run finds again or refuses (`revision_mismatch`).",
+            "x-grpc-field": "revision"
+          },
+          "receipt": {
+            "type": "string",
+            "description": "The receipt the run presents: COSE_Sign1 `permguard.operation.plan.v1` under `host.operations`, base64url without padding, binding the planner, the exact target, the revision, the plan digest, the expiry, a nonce and the operation (WP-3.9).",
+            "x-grpc-field": "receipt"
+          },
+          "approvals_required": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many principals other than the planner, holding `identity.admin`, must approve the plan (`POST /host/v1/plans/{id}/approve`) before it runs: 1 with `operations.dual_control` in force, 0 otherwise.",
+            "x-grpc-field": "approvals_required"
+          }
+        },
+        "required": [
+          "plan_id",
+          "plan_digest",
+          "expires",
+          "revision",
+          "receipt",
+          "approvals_required"
+        ],
+        "additionalProperties": false,
+        "description": "What a plan to trust the Authority Plane's Host identity answers: a server-held plan bound to the fingerprint and to the identity trusted now, consumed once by its run, with the receipt its run presents (WP-3.9).",
+        "x-grpc-message": "permguard.host.v1.PlanAuthorityTrustResponse"
+      },
+      "RunAuthorityTrustBody": {
+        "type": "object",
+        "properties": {
+          "receipt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The receipt the plan step answered, byte for byte, base64url without padding; presented by the planner it names, once the approvals it requires are given.",
+            "x-grpc-field": "receipt"
+          }
+        },
+        "required": [
+          "receipt"
+        ],
+        "additionalProperties": false,
+        "description": "What `POST /host/v1/authority/trust/run` carries. A closed body.",
+        "x-grpc-message": "permguard.host.v1.RunAuthorityTrustRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
+      },
+      "AuthorityTrusted": {
+        "type": "object",
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/Receipt",
+            "description": "The receipt of the confirmation.",
+            "x-grpc-field": "receipt"
+          },
+          "identity": {
+            "type": "string",
+            "description": "The fingerprint the Host trusts from now on.",
+            "x-grpc-field": "identity"
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The one it trusted before, when it trusted one; `null` is none.",
+            "x-grpc-field": "previous"
+          }
+        },
+        "required": [
+          "receipt",
+          "identity"
+        ],
+        "additionalProperties": false,
+        "description": "What a confirmation of the Authority Plane's Host identity answers.",
+        "x-grpc-message": "permguard.host.v1.RunAuthorityTrustResponse"
       },
       "RunIdentityResetBody": {
         "type": "object",

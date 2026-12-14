@@ -14,15 +14,22 @@
 //! the [`HeldStore`], so a restart decides at once, and an Authority Plane away keeps a Plane
 //! deciding until a list's `exp`.
 //!
-//! The Host identity held is the first one whose key sets verified: another one is refused here,
-//! and its first contact under `platform.anchor` and an operator's confirmation of another are
-//! the Host's own steps (`host authority trust`).
+//! | The Authority Plane's | Held                                                                     |
+//! | --------------------- | ------------------------------------------------------------------------ |
+//! | Host identity         | the first one seen, recorded in the Host's trail, unless an operator gave one before; a succession it signed followed; any other refused, no key set of it held and so no token of it verified, until an operator confirms its fingerprint ([`AuthorityTrust::trust_identity`], `permguard host authority trust`) |
+//! | identifier            | stored beside every subject a token names, never its issuer URL, so a new URL changes no principal; given by the Authority Plane in this process, or read from the first published document, which every later one must name |
+//!
+//! The issuer may change, a new URL for the same Authority Plane: the Host identity, the key
+//! sets bound to it and the order they are held in stay, so a new URL keeps the principals only
+//! when the Authority Plane behind it shows the same Host identity.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use permguard_core::identifier::Identifier;
+
 use super::access_tokens::{Anchor, StatusLists, Trust};
-use super::held::{HeldStore, KeptAuthorities, KeptKeys, KeptSet};
+use super::held::{HeldStore, KeptAuthorities, KeptKeys, KeptSet, KeptSets};
 use super::published::{self, DocumentRefusal, KeySets, Order, PublishedDocument};
 use super::status_lists::{HeldLists, ListRefusal, PinnedKey, Standing, verify_list};
 
@@ -36,11 +43,73 @@ pub const MAX_KEYS: usize = 16;
 /// The capability a Host reports degraded while a held list has expired.
 pub const CAPABILITY: &str = "token-status";
 
+/// How a Host came to see the Authority Plane's Host identity, as its trail records the first
+/// contact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contact {
+    /// The Authority Plane in this process: its Host identity is this Host's.
+    InProcess,
+    /// Over a connection whose server proved the Authority Plane's identifier under
+    /// `platform.anchor`.
+    Attested,
+    /// Over `authority.url`, a connection the system's authorities and `authority.tls.ca` check
+    /// by its DNS name only, until the Platform Plane names the Authority Plane (WP-42).
+    Unattested,
+}
+
+impl Contact {
+    /// How the trail names it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InProcess => "in_process",
+            Self::Attested => "attested",
+            Self::Unattested => "unattested",
+        }
+    }
+}
+
+/// Where a Host records the Authority Plane's Host identity it came to trust at first contact: its
+/// trail, before the identity is held.
+pub trait IdentityRecorder: Send + Sync {
+    /// Records that the Host trusts `identity`, the Authority Plane's Host identity's first
+    /// fingerprint, first seen at `issuer` over `contact`; refused, the identity is not trusted
+    /// and its key sets not held.
+    fn first_contact(&self, identity: &str, issuer: &str, contact: Contact) -> Result<(), String>;
+}
+
+/// The Host's trail as the [`IdentityRecorder`]: each first contact a `security` record,
+/// `host.authority.first_contact`, naming the identity, the issuer and how it was seen.
+pub struct TrailRecorder(pub Arc<crate::audit::Engine>);
+
+impl IdentityRecorder for TrailRecorder {
+    fn first_contact(&self, identity: &str, issuer: &str, contact: Contact) -> Result<(), String> {
+        let facts = [
+            ("identity", permguard_core::Fact::Text(identity)),
+            ("issuer", permguard_core::Fact::Text(issuer)),
+            ("contact", permguard_core::Fact::Text(contact.as_str())),
+        ];
+        let event = permguard_core::AuditEvent::new(
+            crate::audit::AUDIT_AUTHORITY_FIRST_CONTACT,
+            permguard_core::Subject::System("authority-trust"),
+        )
+        .with_facts(&facts);
+        self.0
+            .append(&event, None)
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// The Authority Plane's key set and lists, as a Host holds them.
 pub struct AuthorityTrust {
     /// The issuer every token and list must name: `authority.url`, or what the Authority Plane
     /// in this process announces.
     issuer: RwLock<Option<String>>,
+    /// The Authority Plane's identifier, stored beside every subject its tokens name.
+    authority: RwLock<Option<Identifier>>,
+    /// The first fingerprint of the Authority Plane's Host identity this Host trusts.
+    identity: RwLock<Option<String>>,
+    /// Where a first contact is recorded: none in a test that holds a trust alone.
+    recorder: Option<Arc<dyn IdentityRecorder>>,
     audience: String,
     /// The `regulated` profile: only tokens bound to a key are admitted (D17), and a list older
     /// than `max_staleness` refuses decisions too.
@@ -109,6 +178,9 @@ impl AuthorityTrust {
     pub fn in_memory(issuer: Option<&str>, audience: &str) -> Self {
         Self {
             issuer: RwLock::new(issuer.map(normalized)),
+            authority: RwLock::default(),
+            identity: RwLock::default(),
+            recorder: None,
             audience: audience.to_owned(),
             regulated: false,
             max_staleness: DEFAULT_MAX_STALENESS,
@@ -133,6 +205,26 @@ impl AuthorityTrust {
         self
     }
 
+    /// The same trust, the Authority Plane named `identifier`: every published document must
+    /// name it, and every subject is stored beside it. What the platform record names, or the
+    /// Authority Plane in this process.
+    #[must_use]
+    pub fn authority_plane(self, identifier: Identifier) -> Self {
+        *self
+            .authority
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(identifier);
+        self
+    }
+
+    /// The same trust, recording each first contact with the Authority Plane's Host identity
+    /// through `recorder`, the Host's trail.
+    #[must_use]
+    pub fn recording(mut self, recorder: Arc<dyn IdentityRecorder>) -> Self {
+        self.recorder = Some(recorder);
+        self
+    }
+
     /// The same trust, running degraded once a held list is older than `max_staleness`
     /// (`revocation.max_staleness`).
     #[must_use]
@@ -141,10 +233,11 @@ impl AuthorityTrust {
         self
     }
 
-    /// A trust kept in `store`, what it held restored: the key sets kept for the same issuer,
-    /// when they still verify at `now`, the published authorities that verify under them, then
-    /// every list that still verifies and has not expired. What the store cannot read is not
-    /// held: it is fetched again, and until then no token verifies.
+    /// A trust kept in `store`, what it held restored: the Authority Plane's Host identity it
+    /// trusts, whatever issuer it was trusted at, the key sets bound to it when they still verify
+    /// at `now`, the published authorities that verify under them, then every list that still
+    /// verifies and has not expired. What the store cannot read is not held: it is fetched again,
+    /// and until then no token verifies.
     pub fn kept_in(
         store: Arc<dyn HeldStore>,
         issuer: Option<&str>,
@@ -153,6 +246,9 @@ impl AuthorityTrust {
     ) -> Self {
         let trust = Self {
             issuer: RwLock::new(issuer.map(normalized)),
+            authority: RwLock::default(),
+            identity: RwLock::default(),
+            recorder: None,
             audience: audience.to_owned(),
             regulated: false,
             max_staleness: DEFAULT_MAX_STALENESS,
@@ -177,33 +273,7 @@ impl AuthorityTrust {
             None
         });
         if let Some(kept) = kept {
-            // Key sets kept for another issuer are not this one's: the first fetch replaces them.
-            let configured = trust.issuer();
-            if configured.is_none() || configured.as_deref() == Some(kept.issuer.as_str()) {
-                *trust.issuer.write().unwrap_or_else(PoisonError::into_inner) =
-                    Some(kept.issuer.clone());
-                match published::verify_key_sets(&kept.keys, now) {
-                    Ok(sets) => {
-                        // The document kept is held only as it verifies under the sets kept.
-                        let document = kept.authorities.as_ref().and_then(|authorities| {
-                            published::verify_document(&authorities.token, &sets.trust.keys, now)
-                                .ok()
-                        });
-                        *trust
-                            .document
-                            .write()
-                            .unwrap_or_else(PoisonError::into_inner) = document;
-                        *trust.sets.write().unwrap_or_else(PoisonError::into_inner) = Some(sets);
-                    }
-                    Err(reason) => tracing::warn!(
-                        event.name = "authz.authority_keys_unrestored",
-                        component = "host",
-                        reason = %reason,
-                        "the Authority Plane's key sets kept no longer verify: none is held \
-                         until they are fetched"
-                    ),
-                }
-            }
+            trust.restore(&kept, now);
         }
         if let Some(issuer) = trust.issuer() {
             let keys = trust.keys();
@@ -214,9 +284,92 @@ impl AuthorityTrust {
         trust
     }
 
+    /// Holds what `kept` restores at `now`: its Host identity, and the key sets and document bound
+    /// to it that still verify.
+    fn restore(&self, kept: &KeptKeys, now: u64) {
+        *self
+            .identity
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(kept.identity.clone());
+        let mut issuer = self.issuer.write().unwrap_or_else(PoisonError::into_inner);
+        if issuer.is_none() {
+            *issuer = Some(kept.issuer.clone());
+        }
+        drop(issuer);
+        let Some(held) = &kept.sets else {
+            return;
+        };
+        match published::verify_key_sets(&held.keys, now) {
+            Ok(sets) if sets.identity == kept.identity => {
+                // The document kept is held only as it verifies under the sets kept, and names
+                // the Authority Plane this trust is for.
+                let document = held.authorities.as_ref().and_then(|authorities| {
+                    published::verify_document(&authorities.token, &sets.trust.keys, now).ok()
+                });
+                if let Some(document) = document
+                    && self.names(&document)
+                {
+                    *self
+                        .document
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(document);
+                }
+                *self.sets.write().unwrap_or_else(PoisonError::into_inner) = Some(sets);
+            }
+            Ok(_) => tracing::warn!(
+                event.name = "authz.authority_keys_unrestored",
+                component = "host",
+                "the Authority Plane's key sets kept are bound to another Host identity than the \
+                 one trusted: none is held until they are fetched"
+            ),
+            Err(reason) => tracing::warn!(
+                event.name = "authz.authority_keys_unrestored",
+                component = "host",
+                reason = %reason,
+                "the Authority Plane's key sets kept no longer verify: none is held until they \
+                 are fetched"
+            ),
+        }
+    }
+
+    /// Whether `document` names the Authority Plane this trust is for, taking its identifier
+    /// when none is known yet.
+    fn names(&self, document: &PublishedDocument) -> bool {
+        let Ok(named) = Identifier::parse(&document.authorities.authority_plane) else {
+            return false;
+        };
+        let mut authority = self
+            .authority
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        match authority.as_ref() {
+            Some(held) => *held == named,
+            None => {
+                *authority = Some(named);
+                true
+            }
+        }
+    }
+
     /// The issuer tokens are verified for, once known.
     pub fn issuer(&self) -> Option<String> {
         self.issuer
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The Authority Plane's identifier, once known: what every principal is stored beside.
+    pub fn authority(&self) -> Option<Identifier> {
+        self.authority
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The first fingerprint of the Authority Plane's Host identity this Host trusts, once one is.
+    pub fn identity(&self) -> Option<String> {
+        self.identity
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -256,31 +409,103 @@ impl AuthorityTrust {
             .filter(|document| document.in_force(now))
     }
 
-    /// The Authority Plane in this process announces its issuer. Another issuer than the one held
-    /// drops the key set: nothing signed for one issuer stands for another.
-    pub fn announce(&self, issuer: &str) {
-        let issuer = normalized(issuer);
-        let mut held = self.issuer.write().unwrap_or_else(PoisonError::into_inner);
-        if held.as_deref() != Some(issuer.as_str()) {
-            *self.sets.write().unwrap_or_else(PoisonError::into_inner) = None;
+    /// The Authority Plane in this process announces its issuer and its identifier. Another issuer
+    /// keeps the Host identity and the key sets bound to it, which are the installation's, never
+    /// the URL's; a document naming another Authority Plane is dropped.
+    pub fn announce(&self, issuer: &str, identifier: &Identifier) {
+        *self.issuer.write().unwrap_or_else(PoisonError::into_inner) = Some(normalized(issuer));
+        let mut authority = self
+            .authority
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if authority.as_ref() != Some(identifier) {
+            *authority = Some(identifier.clone());
+            let mut document = self
+                .document
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if document
+                .as_ref()
+                .is_some_and(|held| held.authorities.authority_plane != identifier.to_string())
+            {
+                *document = None;
+            }
+        }
+    }
+
+    /// Trusts `identity`, the first fingerprint of the Authority Plane's Host identity an operator
+    /// confirmed (`permguard host authority trust`), given before the first contact or in place
+    /// of the one trusted: kept first, then held. The key sets and the document of another
+    /// identity are dropped, so no token of it verifies, and the next fetch takes the key sets
+    /// bound to `identity` from any epoch. Answers whether it changed what was trusted.
+    pub fn trust_identity(&self, identity: &str) -> Result<bool, String> {
+        check_fingerprint(identity)?;
+        let mut held = self
+            .identity
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if held.as_deref() == Some(identity) {
+            return Ok(false);
+        }
+        if let Some(store) = &self.store {
+            store
+                .trust_identity(identity, &self.issuer().unwrap_or_default())
+                .map_err(|error| format!("the Host identity could not be kept: {error}"))?;
+        }
+        *held = Some(identity.to_owned());
+        let mut sets = self.sets.write().unwrap_or_else(PoisonError::into_inner);
+        if sets.as_ref().is_some_and(|sets| sets.identity != identity) {
+            *sets = None;
             *self
                 .document
                 .write()
                 .unwrap_or_else(PoisonError::into_inner) = None;
-            *held = Some(issuer);
         }
+        // The key sets of the identity now trusted are fetched at once.
+        self.keys_wanted.store(true, Ordering::SeqCst);
+        Ok(true)
     }
 
-    /// Holds the key sets `document` publishes, verified at `now` ([`published::verify_key_sets`])
-    /// and ordered against the ones held ([`KeySets::changes`]): kept first, then held. Answers
-    /// how many `tokens` keys it holds; refused when they do not verify, are bound to another
-    /// Host identity than the one held, or go back, here or in the store.
-    pub fn accept_keys(&self, document: &serde_json::Value, now: u64) -> Result<usize, String> {
+    /// Holds the key sets `document` publishes, seen over `contact`, verified at `now`
+    /// ([`published::verify_key_sets`]) and ordered against the ones held ([`KeySets::changes`]):
+    /// kept first, then held. The first Host identity seen is trusted once the Host's trail
+    /// records it, unless an operator gave one before; another one is refused. Answers how many
+    /// `tokens` keys it holds; refused when they do not verify, are bound to another Host
+    /// identity than the one trusted, or go back, here or in the store.
+    pub fn accept_keys(
+        &self,
+        document: &serde_json::Value,
+        now: u64,
+        contact: Contact,
+    ) -> Result<usize, String> {
         let issuer = self
             .issuer()
             .ok_or_else(|| "no issuer is known to take a key set for".to_owned())?;
         let accepted = (|| {
             let offered = published::verify_key_sets(document, now)?;
+            let mut identity = self
+                .identity
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            let first = match identity.as_deref() {
+                None => true,
+                Some(trusted) if trusted == offered.identity => false,
+                Some(trusted) => {
+                    return Err(format!(
+                        "the key sets are bound to the Host identity `{}`, not the `{trusted}` \
+                         this Host trusts: an operator confirms another one with `permguard host \
+                         authority trust`",
+                        offered.identity
+                    ));
+                }
+            };
+            if first && let Some(recorder) = &self.recorder {
+                recorder
+                    .first_contact(&offered.identity, &issuer, contact)
+                    .map_err(|why| {
+                        format!("the first contact with its Host identity is not recorded: {why}")
+                    })?;
+            }
             let mut sets = self.sets.write().unwrap_or_else(PoisonError::into_inner);
             if offered.changes(sets.as_ref())? {
                 let held = self
@@ -289,11 +514,19 @@ impl AuthorityTrust {
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone();
                 if !self.keep(&issuer, &offered, held.as_ref()) {
-                    return Err(
-                        "the key sets go back from the ones this Host keeps: a rollback".to_owned(),
-                    );
+                    return Err(self.refused_by_store(&mut identity, &mut sets));
                 }
-                *sets = Some(offered);
+                *sets = Some(offered.clone());
+            }
+            if first {
+                tracing::info!(
+                    event.name = "authz.authority_identity_trusted",
+                    component = "host",
+                    identity = %offered.identity,
+                    contact = contact.as_str(),
+                    "the Authority Plane's Host identity is trusted at first contact"
+                );
+                *identity = Some(offered.identity);
             }
             Ok(sets.as_ref().map_or(0, |sets| sets.tokens.keys.len()))
         })();
@@ -303,6 +536,37 @@ impl AuthorityTrust {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         asked.answered = asked.taken;
         accepted
+    }
+
+    /// Why the store refused key sets this Host verified: another instance trusts another Host
+    /// identity, which this one follows, dropping what it held of the one before, or the sets go
+    /// back from the ones kept.
+    fn refused_by_store(
+        &self,
+        identity: &mut Option<String>,
+        sets: &mut Option<KeySets>,
+    ) -> String {
+        let kept = self
+            .store
+            .as_ref()
+            .and_then(|store| store.keys().ok().flatten());
+        match kept {
+            Some(kept) if identity.as_deref() != Some(kept.identity.as_str()) => {
+                *identity = Some(kept.identity.clone());
+                *sets = None;
+                *self
+                    .document
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+                self.keys_wanted.store(true, Ordering::SeqCst);
+                format!(
+                    "this Host trusts the Host identity `{}` an operator confirmed: the key sets \
+                     are fetched again",
+                    kept.identity
+                )
+            }
+            _ => "the key sets go back from the ones this Host keeps: a rollback".to_owned(),
+        }
     }
 
     /// Holds the published authorities `token`, verified under the held `trust` set at `now`
@@ -320,6 +584,13 @@ impl AuthorityTrust {
             let offered = published::verify_document(token, &sets.trust.keys, now)?;
             if !offered.in_force(now) {
                 return Err(DocumentRefusal::Expired(offered.authorities.expires_at));
+            }
+            // The Authority Plane this trust is for: the first document names it when nothing
+            // else did, every later one must name it.
+            if !self.names(&offered) {
+                return Err(DocumentRefusal::Elsewhere(
+                    offered.authorities.authority_plane.clone(),
+                ));
             }
             let mut held = self
                 .document
@@ -486,9 +757,11 @@ impl super::access_tokens::TokenStanding for AuthorityTrust {
 impl Trust for AuthorityTrust {
     fn anchor(&self) -> Option<Anchor> {
         let issuer = self.issuer()?;
+        let authority = self.authority()?;
         let keys = self.keys();
         (!keys.is_empty()).then_some(Anchor {
             issuer,
+            authority,
             keys,
             regulated: self.regulated,
             max_staleness: self.max_staleness,
@@ -555,16 +828,31 @@ pub fn kept_keys(issuer: &str, sets: &KeySets, document: Option<&PublishedDocume
     KeptKeys {
         issuer: issuer.to_owned(),
         identity: sets.identity.clone(),
-        tokens: set(&sets.tokens),
-        trust: set(&sets.trust),
-        keys: sets.document.clone(),
-        authorities: document.map(|document| KeptAuthorities {
-            revision: document.authorities.revision,
-            issued_at: document.authorities.issued_at,
-            digest: document.authorities.digest.clone(),
-            token: document.token.clone(),
+        sets: Some(KeptSets {
+            tokens: set(&sets.tokens),
+            trust: set(&sets.trust),
+            keys: sets.document.clone(),
+            authorities: document.map(|document| KeptAuthorities {
+                revision: document.authorities.revision,
+                issued_at: document.authorities.issued_at,
+                digest: document.authorities.digest.clone(),
+                token: document.token.clone(),
+            }),
         }),
     }
+}
+
+/// Refuses a Host identity's fingerprint that is not one: `sha256:` and 64 lower-case hex
+/// characters, as the Host identity names its keys.
+pub fn check_fingerprint(fingerprint: &str) -> Result<(), String> {
+    permguard_objects::digest::Digest::parse(fingerprint)
+        .map(|_| ())
+        .map_err(|why| {
+            format!(
+                "`{fingerprint}` is no Host identity fingerprint: {why}, as `permguard host \
+                 identity show` prints the first one"
+            )
+        })
 }
 
 /// Carries what a Host held into `to`: the key sets `keys`, when they verify at `now`, and of
@@ -578,9 +866,10 @@ pub fn carry_held(
     now: u64,
 ) -> Result<(usize, usize), super::held::HeldError> {
     // Without key sets that verify no list verifies, as at a start.
-    let Some((keys, sets)) =
-        keys.and_then(|keys| Some((keys, published::verify_key_sets(&keys.keys, now).ok()?)))
-    else {
+    let Some((keys, sets)) = keys.and_then(|keys| {
+        let sets = published::verify_key_sets(&keys.sets.as_ref()?.keys, now).ok()?;
+        (sets.identity == keys.identity).then_some((keys, sets))
+    }) else {
         return Ok((0, tokens.len()));
     };
     to.keep_keys(keys)?;
@@ -706,7 +995,9 @@ mod tests {
         let store = store_of(&volume);
         let trust =
             AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
-        trust.accept_keys(&jwks(&pair), *NOW).expect("held");
+        trust
+            .accept_keys(&jwks(&pair), *NOW, Contact::Unattested)
+            .expect("held");
         // Another instance of this Host fetched a later list and kept it.
         let later = crate::authz::held::Named {
             issuer: ISSUER.to_owned(),
@@ -752,7 +1043,8 @@ mod tests {
             Some(&format!("{ISSUER}/")),
             DEFAULT_AUDIENCE,
             *NOW,
-        );
+        )
+        .authority_plane(crate::authz::testing::authority_plane());
         assert_eq!(trust.anchor(), None, "no key set yet");
         // A list before its key set does not verify.
         assert!(
@@ -760,9 +1052,15 @@ mod tests {
                 .accept_list(&list_token(&pair, *NOW, &[]), *NOW)
                 .is_err()
         );
-        assert_eq!(trust.accept_keys(&jwks(&pair), *NOW).expect("held"), 1);
+        assert_eq!(
+            trust
+                .accept_keys(&jwks(&pair), *NOW, Contact::Unattested)
+                .expect("held"),
+            1
+        );
         let anchor = trust.anchor().expect("an anchor");
         assert_eq!(anchor.issuer, ISSUER);
+        assert_eq!(anchor.authority, crate::authz::testing::authority_plane());
         assert!(
             trust
                 .accept_list(&list_token(&pair, *NOW, &[]), *NOW)
@@ -795,14 +1093,17 @@ mod tests {
         let held = restored.lists().list(ISSUER, URI).expect("restored");
         assert_eq!(held.iat, *NOW + 5);
         assert_eq!(held.list.get(4).expect("in range"), 1);
-        // Another issuer configured: what was kept is not its.
-        let elsewhere = AuthorityTrust::kept_in(
+        // Another issuer configured, a new URL: the Host identity and the key sets bound to it
+        // are the installation's and stay; the lists, signed for the issuer before, do not.
+        let moved = AuthorityTrust::kept_in(
             store_of(&volume),
             Some("https://other.example"),
             DEFAULT_AUDIENCE,
             *NOW + 10,
         );
-        assert_eq!(elsewhere.anchor(), None);
+        assert_eq!(moved.keys().len(), 1);
+        assert_eq!(moved.identity(), restored.identity());
+        assert!(moved.lists().list("https://other.example", URI).is_none());
     }
 
     /// SEC-013: the key sets never go back to an older version, nor change at the same one:
@@ -828,11 +1129,11 @@ mod tests {
         let trust_held =
             AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
         trust_held
-            .accept_keys(&sets((2, &tokens_2), 1), *NOW)
+            .accept_keys(&sets((2, &tokens_2), 1), *NOW, Contact::Unattested)
             .expect("the first sets");
         let refused = |trust: &AuthorityTrust, document: &serde_json::Value, why: &str| {
             let refusal = trust
-                .accept_keys(document, *NOW)
+                .accept_keys(document, *NOW, Contact::Unattested)
                 .expect_err(why)
                 .to_string();
             assert_eq!(
@@ -895,12 +1196,12 @@ mod tests {
         // A later epoch is held, the same sets again change nothing, and a restart holds them.
         assert_eq!(
             trust_held
-                .accept_keys(&sets((3, &tokens_3), 2), *NOW)
+                .accept_keys(&sets((3, &tokens_3), 2), *NOW, Contact::Unattested)
                 .expect("a later epoch"),
             1
         );
         trust_held
-            .accept_keys(&sets((3, &tokens_3), 2), *NOW)
+            .accept_keys(&sets((3, &tokens_3), 2), *NOW, Contact::Unattested)
             .expect("the same again");
         drop(trust_held);
         let restarted = AuthorityTrust::kept_in(store, Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
@@ -908,7 +1209,7 @@ mod tests {
         assert_eq!((held.tokens.epoch, held.trust.epoch), (3, 2));
         assert!(
             restarted
-                .accept_keys(&sets((2, &tokens_2), 1), *NOW)
+                .accept_keys(&sets((2, &tokens_2), 1), *NOW, Contact::Unattested)
                 .is_err(),
             "a restart goes back to nothing older"
         );
@@ -943,7 +1244,7 @@ mod tests {
             )
         );
         trust
-            .accept_keys(&publisher.key_set(), *NOW)
+            .accept_keys(&publisher.key_set(), *NOW, Contact::Unattested)
             .expect("the key sets");
         let acme = vec![authority(
             "acme-ca",
@@ -1077,6 +1378,181 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// What a test's trail records of the first contacts.
+    #[derive(Default)]
+    struct Contacts(Mutex<Vec<(String, String, Contact)>>);
+
+    impl IdentityRecorder for Contacts {
+        fn first_contact(
+            &self,
+            identity: &str,
+            issuer: &str,
+            contact: Contact,
+        ) -> Result<(), String> {
+            self.0.lock().expect("the record").push((
+                identity.to_owned(),
+                issuer.to_owned(),
+                contact,
+            ));
+            Ok(())
+        }
+    }
+
+    /// SEC-013, the Authority Plane's Host identity (`req1-iam-community.md` Who the server is):
+    /// the first one seen is trusted once the Host's trail records it; a succession it signed is
+    /// followed; any other is refused, its key sets and so its tokens never held, until an
+    /// operator confirms its fingerprint, which drops the key sets of the one before and takes
+    /// the new one's from any epoch; the confirmation is kept across a restart, whoever keeps,
+    /// and one given before the first contact is the only one trusted.
+    #[test]
+    fn sec_013_the_authority_plane_s_host_identity_changes_only_by_a_succession_or_an_operator() {
+        use crate::authz::testing::{AuthorityRings, TestIdentity};
+
+        let root = scratch("sec-013-identity");
+        let volume = Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let store = store_of(&volume);
+        let contacts = Arc::new(Contacts::default());
+        let rings = AuthorityRings::new(&root.join("authority-rings"));
+        // After the rings bound their sets: their bindings are valid from now.
+        let now = permguard_core::time::unix_now();
+        let trust =
+            AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, now)
+                .recording(Arc::clone(&contacts) as Arc<dyn IdentityRecorder>);
+        let first = rings.key_sets();
+        let installation = published::verify_key_sets(&first, now)
+            .expect("verified")
+            .identity;
+
+        // First contact: trusted, recorded with how it was seen.
+        trust
+            .accept_keys(&first, now, Contact::Attested)
+            .expect("the first contact");
+        assert_eq!(trust.identity().as_deref(), Some(installation.as_str()));
+        assert_eq!(
+            contacts.0.lock().expect("the record").as_slice(),
+            &[(installation.clone(), ISSUER.to_owned(), Contact::Attested)]
+        );
+
+        // A succession the held identity signed: followed, the identity the same.
+        rings.rotate_identity();
+        let rotated = rings.key_sets();
+        assert_ne!(rotated, first, "the presentation names the succession");
+        trust
+            .accept_keys(&rotated, now, Contact::Attested)
+            .expect("a succession is followed");
+        assert_eq!(trust.identity().as_deref(), Some(installation.as_str()));
+
+        // Another identity: refused, its sets never held, so none of its tokens verifies.
+        let other = Ed25519KeyPair::from_seed_unchecked(&[61; 32]).expect("a key");
+        let trust_key = Ed25519KeyPair::from_seed_unchecked(&[62; 32]).expect("a key");
+        let another = TestIdentity::new(9);
+        let reinstalled = another.key_sets((1, &[&other]), (1, &[&trust_key]));
+        let refused = trust
+            .accept_keys(&reinstalled, now, Contact::Attested)
+            .expect_err("another installation");
+        assert!(
+            refused.contains("permguard host authority trust"),
+            "{refused}"
+        );
+        assert_eq!(trust.identity().as_deref(), Some(installation.as_str()));
+        assert!(
+            !trust.keys().iter().any(|key| key.kid
+                == crate::authz::testing::kid_of(crate::keys::ring::AUTHORITY_TOKENS, &other)),
+            "no key of another identity verifies a token"
+        );
+        assert_eq!(contacts.0.lock().expect("the record").len(), 1);
+
+        // An operator confirms the new fingerprint: the sets of the one before are dropped, the
+        // new one's held from its first epoch, and no first contact is recorded for it.
+        let fingerprint = published::verify_key_sets(&reinstalled, now)
+            .expect("verified")
+            .identity;
+        assert!(trust.trust_identity("sha256:nothex").is_err());
+        assert!(trust.trust_identity(&fingerprint).expect("trusted"));
+        assert!(trust.key_sets().is_none(), "the sets of the one before");
+        assert!(trust.take_keys_wanted(), "fetched again at once");
+        trust
+            .accept_keys(&reinstalled, now, Contact::Attested)
+            .expect("the confirmed identity");
+        assert_eq!(contacts.0.lock().expect("the record").len(), 1);
+        assert!(
+            trust.accept_keys(&rotated, now, Contact::Attested).is_err(),
+            "the one before is now another"
+        );
+
+        // A restart trusts what the operator confirmed.
+        drop(trust);
+        let restarted =
+            AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, now);
+        assert_eq!(restarted.identity().as_deref(), Some(fingerprint.as_str()));
+        assert_eq!(
+            restarted.key_sets().expect("restored").identity,
+            fingerprint
+        );
+
+        // Given before the first contact: the only one trusted, no other seen first.
+        let given = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+            .recording(Arc::clone(&contacts) as Arc<dyn IdentityRecorder>);
+        given.trust_identity(&installation).expect("given");
+        assert!(
+            given
+                .accept_keys(&reinstalled, now, Contact::Attested)
+                .is_err()
+        );
+        given
+            .accept_keys(&rotated, now, Contact::Attested)
+            .expect("the one given");
+        assert_eq!(contacts.0.lock().expect("the record").len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `req1-iam-community.md` Every caller has an identifier: the Authority Plane's identifier is
+    /// stored beside every subject, never its issuer URL; it is the one the Authority Plane in this
+    /// process names, or the one the first published document names, and a document of another
+    /// Authority Plane is refused.
+    #[test]
+    fn the_issuer_stored_is_the_authority_plane_s_identifier() {
+        use crate::authz::testing::{AUTHORITY_PLANE, TestAuthority};
+
+        let publisher = TestAuthority::new();
+        let fetched =
+            AuthorityTrust::in_memory(Some(crate::authz::testing::ISSUER), DEFAULT_AUDIENCE);
+        fetched
+            .accept_keys(&publisher.key_set(), *NOW, Contact::Unattested)
+            .expect("the key sets");
+        assert_eq!(fetched.anchor(), None, "no identifier is known yet");
+        assert!(
+            fetched
+                .accept_authorities(&publisher.published_authorities(), *NOW)
+                .expect("the first document")
+        );
+        assert_eq!(
+            fetched.anchor().expect("an anchor").authority.to_string(),
+            AUTHORITY_PLANE
+        );
+
+        // A Host that expects another Authority Plane refuses this one's documents.
+        let other = Identifier::parse(
+            "permguard://acme.com/0198f2aa-0000-7000-8000-000000000001/eu-west-1/authority-plane",
+        )
+        .expect("an identifier");
+        let elsewhere =
+            AuthorityTrust::in_memory(Some(crate::authz::testing::ISSUER), DEFAULT_AUDIENCE)
+                .authority_plane(other);
+        elsewhere
+            .accept_keys(&publisher.key_set(), *NOW, Contact::Unattested)
+            .expect("the key sets");
+        assert!(matches!(
+            elsewhere.accept_authorities(&publisher.published_authorities(), *NOW),
+            Err(DocumentRefusal::Elsewhere(_))
+        ));
+        assert!(elsewhere.authorities(*NOW).is_none());
+    }
+
     /// BUG-0336: an unknown list asks for the lists once per uri in a while, another uri asks
     /// again at once; the ask is taken once.
     #[test]
@@ -1099,7 +1575,9 @@ mod tests {
     #[test]
     fn an_unknown_key_waits_for_the_fetch_it_asked_for() {
         let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE);
-        trust.accept_keys(&jwks(&pair()), *NOW).expect("held");
+        trust
+            .accept_keys(&jwks(&pair()), *NOW, Contact::Unattested)
+            .expect("held");
         assert!(
             trust.unknown_key("authority.tokens:forged"),
             "asked, not judged"
@@ -1109,7 +1587,9 @@ mod tests {
             trust.unknown_key("authority.tokens:forged"),
             "the fetch is not in"
         );
-        trust.accept_keys(&jwks(&pair()), *NOW).expect("fetched");
+        trust
+            .accept_keys(&jwks(&pair()), *NOW, Contact::Unattested)
+            .expect("fetched");
         assert!(
             !trust.unknown_key("authority.tokens:forged"),
             "missing from the set fetched since its ask"
@@ -1120,7 +1600,7 @@ mod tests {
         assert!(trust.unknown_key("authority.tokens:new"));
         // A fetch that started before the ask, and so did not take it, does not answer it.
         trust
-            .accept_keys(&jwks(&pair()), *NOW)
+            .accept_keys(&jwks(&pair()), *NOW, Contact::Unattested)
             .expect("a fetch already under way");
         assert!(
             trust.unknown_key("authority.tokens:new"),
@@ -1131,25 +1611,35 @@ mod tests {
             "the other key does not hold it back"
         );
         trust
-            .accept_keys(&jwks(&pair()), *NOW)
+            .accept_keys(&jwks(&pair()), *NOW, Contact::Unattested)
             .expect("the fetch it asked for");
         assert!(!trust.unknown_key("authority.tokens:new"));
     }
 
     #[test]
     fn an_announced_issuer_and_an_unknown_key_are_taken_in_turn() {
+        let plane = crate::authz::testing::authority_plane();
         let trust = AuthorityTrust::in_memory(None, DEFAULT_AUDIENCE);
         assert!(
-            trust.accept_keys(&jwks(&pair()), *NOW).is_err(),
+            trust
+                .accept_keys(&jwks(&pair()), *NOW, Contact::InProcess)
+                .is_err(),
             "no issuer yet"
         );
-        trust.announce(ISSUER);
-        trust.accept_keys(&jwks(&pair()), *NOW).expect("held");
+        trust.announce(ISSUER, &plane);
+        trust
+            .accept_keys(&jwks(&pair()), *NOW, Contact::InProcess)
+            .expect("held");
         assert!(trust.anchor().is_some());
-        trust.announce(ISSUER);
+        trust.announce(ISSUER, &plane);
         assert!(trust.anchor().is_some(), "the same issuer keeps its keys");
-        trust.announce("https://moved.example");
-        assert_eq!(trust.anchor(), None, "another issuer drops them");
+        // A new URL of the same Authority Plane keeps the key sets bound to its Host identity.
+        trust.announce("https://moved.example", &plane);
+        let anchor = trust.anchor().expect("the key sets stay");
+        assert_eq!(
+            (anchor.issuer.as_str(), anchor.authority),
+            ("https://moved.example", plane)
+        );
         assert!(!trust.take_keys_wanted());
         trust.unknown_key("k9");
         trust.unknown_key("k9");
@@ -1157,7 +1647,7 @@ mod tests {
         assert!(!trust.take_keys_wanted(), "asked once a minute at most");
         assert!(
             trust
-                .accept_keys(&json!({"keys": [{"kty": "RSA", "kid": "r", "x": "", "alg": "RS256", "use": "sig"}]}), *NOW)
+                .accept_keys(&json!({"keys": [{"kty": "RSA", "kid": "r", "x": "", "alg": "RS256", "use": "sig"}]}), *NOW, Contact::Unattested)
                 .is_err()
         );
     }

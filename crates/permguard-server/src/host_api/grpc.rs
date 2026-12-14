@@ -400,6 +400,66 @@ impl IdentityService for Served {
         }))
     }
 
+    async fn plan_authority_trust(
+        &self,
+        request: Request<v1::PlanAuthorityTrustRequest>,
+    ) -> Answer<v1::PlanAuthorityTrustResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
+        let asked = request.into_inner();
+        let planned = self
+            .api
+            .plan_authority_trust(
+                &actor,
+                api::authority::PlanAuthorityTrust {
+                    idempotency,
+                    identity: asked.identity,
+                    reason: asked.reason,
+                },
+            )
+            .await
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::PlanAuthorityTrustResponse {
+            plan_id: planned.plan_id,
+            plan_digest: planned.plan_digest,
+            expires: planned.expires,
+            revision: planned.revision,
+            receipt: raw(&planned.receipt)?,
+            approvals_required: planned.approvals_required,
+        }))
+    }
+
+    async fn run_authority_trust(
+        &self,
+        request: Request<v1::RunAuthorityTrustRequest>,
+    ) -> Answer<v1::RunAuthorityTrustResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
+        let asked = request.into_inner();
+        let trusted = self
+            .api
+            .run_authority_trust(
+                &actor,
+                api::authority::RunAuthorityTrust {
+                    idempotency,
+                    receipt: b64(&asked.receipt),
+                },
+            )
+            .await
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::RunAuthorityTrustResponse {
+            receipt: Some(receipt(trusted.receipt)),
+            identity: trusted.identity,
+            previous: trusted.previous,
+        }))
+    }
+
     async fn list_ring_bindings(
         &self,
         request: Request<v1::ListRingBindingsRequest>,

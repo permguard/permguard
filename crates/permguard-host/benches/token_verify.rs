@@ -47,6 +47,10 @@ fn main() {
     let now = 1_800_000_000_u64;
     let anchor = Anchor {
         issuer: ISSUER.to_owned(),
+        authority: permguard_core::identifier::Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/authority-plane",
+        )
+        .expect("the Authority Plane's identifier"),
         keys: vec![PinnedKey {
             kid: "authority.tokens:k1".to_owned(),
             algorithm: "EdDSA",

@@ -56,8 +56,8 @@ use crate::state::files::FileTable;
 use crate::state::{self, Table};
 use crate::tokens::files::FileTokens;
 use crate::tokens::{TokenStore, status};
-use crate::x509::testing::Ca;
 use crate::{PLANE, access_keys};
+use permguard_host::x509::testing::Ca;
 
 type Ring = Arc<dyn permguard_core::KeyManager>;
 
@@ -883,7 +883,7 @@ fn a_workload_gets_a_token_bound_to_its_certificate() {
     assert_eq!(recorded.authority.as_deref(), Some("platform/acme-ca"));
     assert_eq!(
         recorded.anchor.as_deref(),
-        Some(crate::x509::sha256_hex(&bench.ca.der()).as_str())
+        Some(permguard_host::x509::sha256_hex(&bench.ca.der()).as_str())
     );
     assert!(recorded.key.is_some(), "the key's thumbprint is kept");
     // The URI SAN is not `client_id`: no token.

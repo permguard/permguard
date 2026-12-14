@@ -87,17 +87,19 @@ The **State** cell is one of:
 
 ## Host identity
 
-| Command                    | Grant            | State   | Why |
-| -------------------------- | ---------------- | ------- | --- |
-| `host identity provision`  | offline          | present |     |
-| `host identity show`       | transport        | present |     |
-| `host identity verify`     | transport        | present |     |
-| `host identity pin add`    | local            | present |     |
-| `host identity pin list`   | local            | present |     |
-| `host identity pin remove` | local            | present |     |
-| `host identity rotate`     | `identity.admin` | present |     |
-| `host identity reset plan` | `identity.admin` | present |     |
-| `host identity reset run`  | `identity.admin` | present |     |
+| Command                         | Grant            | State   | Why |
+| ------------------------------- | ---------------- | ------- | --- |
+| `host identity provision`       | offline          | present |     |
+| `host identity show`            | transport        | present |     |
+| `host identity verify`          | transport        | present |     |
+| `host identity pin add`         | local            | present |     |
+| `host identity pin list`        | local            | present |     |
+| `host identity pin remove`      | local            | present |     |
+| `host identity rotate`          | `identity.admin` | present |     |
+| `host identity reset plan`      | `identity.admin` | present |     |
+| `host identity reset run`       | `identity.admin` | present |     |
+| `host authority trust plan`     | `identity.admin` | present |     |
+| `host authority trust run`      | `identity.admin` | present |     |
 
 ## Membership
 

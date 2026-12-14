@@ -100,6 +100,8 @@ host,backup,GET,/host/v1/backups,access token,backup.read,host
 host,configuration,GET,/host/v1/config/effective,access token,config.read,host
 host,garbage collection,POST,/host/v1/gc/{job}/plan,access token,gc.manage,plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
 host,garbage collection,POST,/host/v1/gc/{job}/run,access token,gc.manage,plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]
+host,identity,POST,/host/v1/authority/trust/plan,access token,identity.admin,host
+host,identity,POST,/host/v1/authority/trust/run,access token,identity.admin,host
 host,identity,GET,/host/v1/identity,access token,identity.read,host
 host,identity,POST,/host/v1/identity/reset/plan,access token,identity.admin,host
 host,identity,POST,/host/v1/identity/reset/run,access token,identity.admin,host

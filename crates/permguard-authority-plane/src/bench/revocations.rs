@@ -21,7 +21,7 @@ use crate::authorities::Crl;
 use crate::authority::{DpopProof, RevokeHost, RevokeToken};
 use crate::revocations::{Revocation, Revoked};
 use crate::security::Mutation;
-use crate::x509;
+use permguard_host::x509;
 
 /// The URL a proof sent to the bench's token endpoint names.
 const TOKEN_URL: &str = "https://authority.example:8443/authority/v1/token";

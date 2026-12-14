@@ -1174,6 +1174,9 @@ pub enum Principal {
     /// A workload or a principal of the Authority Plane, by its identifier: every token's `sub`
     /// (`req1-iam-community.md` Every caller has an identifier).
     Identifier {
+        /// The Authority Plane that vouched for it, by its identifier, `…/authority-plane`, never
+        /// its issuer URL: what every record keeps beside the identifier, so a new URL changes no
+        /// principal.
         issuer: String,
         identifier: Identifier,
     },
@@ -1213,7 +1216,8 @@ impl Principal {
         }
     }
 
-    /// The issuer that vouched for a token's subject; `None` for a principal no token names.
+    /// The Authority Plane that vouched for a token's subject, by its identifier; `None` for a
+    /// principal no token names.
     pub fn issuer(&self) -> Option<&str> {
         match self {
             Self::Identifier { issuer, .. } => Some(issuer),

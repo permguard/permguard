@@ -32,11 +32,12 @@ use super::{
     Authority, CLIENT_CREDENTIALS, DpopProof, Issued, SOURCE_REQUESTS_PER_MINUTE, TokenAnswer,
     TokenRefusal, TokenRequest, max_lifetime, source_key,
 };
+use crate::access_keys;
 use crate::accounts::{self, Status};
 use crate::authorities::{self, State};
 use crate::rights;
 use crate::tokens::{IssuedToken, TokenDraft, status};
-use crate::{access_keys, x509};
+use permguard_host::x509;
 
 /// A workload's token: ten minutes, never past its attestation's `notAfter`.
 pub const WORKLOAD_LIFETIME: u64 = 600;
@@ -522,7 +523,7 @@ impl Authority {
             let key = request
                 .chain
                 .first()
-                .and_then(|leaf| crate::x509::key_of(leaf))
+                .and_then(|leaf| permguard_host::x509::key_of(leaf))
                 .ok_or(TokenRefusal::Dpop(dpop::Refusal::Invalid(
                     "the certificate's key is of no type a DPoP proof's key may be",
                 )))?;

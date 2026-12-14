@@ -15,6 +15,7 @@
 //! | `nothing_is_kept`                 | no key set, no list                                     |
 //! | `a_key_set_replaces_the_one_kept` | the last one kept is the one read                       |
 //! | `key_sets_never_go_back`          | no keep goes back from the key sets or authorities kept |
+//! | `another_identity_only_by_trust`  | key sets of another Host identity are never kept; a trusted identity drops the sets of the one before |
 //! | `key_sets_together_keep_the_last` | key sets that arrive late never replace later ones      |
 //! | `a_list_is_kept_and_restored`     | every list kept is restored once, as it was given       |
 //! | `an_older_list_is_not_kept`       | a list not newer than the one kept changes nothing      |
@@ -26,7 +27,7 @@
 
 use std::sync::{Arc, Barrier};
 
-use super::{HeldStore, KeptAuthorities, KeptKeys, KeptSet, Named};
+use super::{HeldStore, KeptAuthorities, KeptKeys, KeptSet, KeptSets, Named};
 
 const ISSUER: &str = "https://authority.example";
 const OTHER: &str = "https://other.example";
@@ -75,6 +76,7 @@ pub fn run<S: HeldStore + ?Sized>(make: &dyn Fn() -> Arc<S>) {
     nothing_is_kept(&*make());
     a_key_set_replaces_the_one_kept(&*make());
     key_sets_never_go_back(&*make());
+    another_identity_only_by_trust(&*make());
     key_sets_together_keep_the_last(&*make());
     a_list_is_kept_and_restored(&*make());
     an_older_list_is_not_kept(&*make());
@@ -103,20 +105,22 @@ fn sets(
     KeptKeys {
         issuer: issuer.to_owned(),
         identity: identity.to_owned(),
-        tokens: KeptSet {
-            epoch: epochs.0,
-            digest: digest.to_owned(),
-        },
-        trust: KeptSet {
-            epoch: epochs.1,
-            digest: digest.to_owned(),
-        },
-        keys: serde_json::json!({"keys": [{"kid": format!("k{}", epochs.0), "kty": "OKP"}]}),
-        authorities: authorities.map(|(revision, issued_at, digest)| KeptAuthorities {
-            revision,
-            issued_at,
-            digest: digest.to_owned(),
-            token: format!("{revision}|{issued_at}"),
+        sets: Some(KeptSets {
+            tokens: KeptSet {
+                epoch: epochs.0,
+                digest: digest.to_owned(),
+            },
+            trust: KeptSet {
+                epoch: epochs.1,
+                digest: digest.to_owned(),
+            },
+            keys: serde_json::json!({"keys": [{"kid": format!("k{}", epochs.0), "kty": "OKP"}]}),
+            authorities: authorities.map(|(revision, issued_at, digest)| KeptAuthorities {
+                revision,
+                issued_at,
+                digest: digest.to_owned(),
+                token: format!("{revision}|{issued_at}"),
+            }),
         }),
     }
 }
@@ -128,10 +132,40 @@ fn a_key_set_replaces_the_one_kept<S: HeldStore + ?Sized>(store: &S) {
     let second = sets(ISSUER, "sha256:a", (2, 2), "d2", Some((4, 100, "r4")));
     assert!(store.keep_keys(&second).expect("kept"));
     assert_eq!(store.keys().expect("reads"), Some(second));
-    // Another issuer's, or another Host identity's, stands on its own.
-    let elsewhere = sets(OTHER, "sha256:b", (1, 1), "d1", None);
-    assert!(store.keep_keys(&elsewhere).expect("kept"));
-    assert_eq!(store.keys().expect("reads"), Some(elsewhere));
+    // Another issuer's, the same Host identity's: a new URL reaching the same installation.
+    let moved = sets(OTHER, "sha256:a", (3, 3), "d3", Some((5, 200, "r5")));
+    assert!(store.keep_keys(&moved).expect("kept"));
+    assert_eq!(store.keys().expect("reads"), Some(moved));
+}
+
+fn another_identity_only_by_trust<S: HeldStore + ?Sized>(store: &S) {
+    let held = sets(ISSUER, "sha256:a", (3, 3), "d", Some((7, 100, "r7")));
+    assert!(store.keep_keys(&held).expect("kept"));
+    // Another installation's sets, whatever their epochs, are never kept over the one trusted.
+    let other = sets(ISSUER, "sha256:b", (9, 9), "e", Some((9, 900, "r9")));
+    assert!(!store.keep_keys(&other).expect("answered"));
+    assert_eq!(store.keys().expect("reads"), Some(held.clone()));
+    // An operator trusts it: the sets of the one before are dropped, and the new identity's are
+    // kept from any epoch.
+    assert!(store.trust_identity("sha256:b", OTHER).expect("trusted"));
+    assert!(
+        !store
+            .trust_identity("sha256:b", OTHER)
+            .expect("the same again")
+    );
+    let trusted = store.keys().expect("reads").expect("kept");
+    assert_eq!(
+        (
+            trusted.identity.as_str(),
+            trusted.issuer.as_str(),
+            trusted.sets
+        ),
+        ("sha256:b", OTHER, None)
+    );
+    assert!(!store.keep_keys(&held).expect("answered"), "the one before");
+    let first = sets(OTHER, "sha256:b", (1, 1), "f", None);
+    assert!(store.keep_keys(&first).expect("kept"));
+    assert_eq!(store.keys().expect("reads"), Some(first));
 }
 
 fn key_sets_never_go_back<S: HeldStore + ?Sized>(store: &S) {
@@ -196,7 +230,11 @@ fn key_sets_together_keep_the_last<S: HeldStore + ?Sized>(store: &S) {
         }
     });
     assert_eq!(
-        store.keys().expect("reads").map(|kept| kept.tokens.epoch),
+        store
+            .keys()
+            .expect("reads")
+            .and_then(|kept| kept.sets)
+            .map(|sets| sets.tokens.epoch),
         Some(THREADS),
         "the last epoch is the one kept"
     );

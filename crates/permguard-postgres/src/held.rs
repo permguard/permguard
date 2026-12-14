@@ -5,8 +5,9 @@
 //! sets, the published authorities and the status list tokens it verified.
 //!
 //! A list is kept only when it is newer than the one held, by the statement that keeps it, and
-//! key sets only when they do not go back from the ones held, read in the transaction that keeps
-//! them: whichever instance fetched them, what is fetched late never puts an older one back.
+//! key sets only when they are bound to the Host identity held and do not go back from the ones
+//! held, read in the transaction that keeps them: whichever instance fetched them, what is
+//! fetched late never puts an older one back, nor another identity than an operator trusted.
 
 use permguard_host::authz::held::{HeldError, HeldStore, KeptKeys, Named};
 
@@ -53,7 +54,32 @@ impl HeldStore for PostgresHeld {
             let held: Option<KeptKeys> = unit
                 .query_opt("SELECT key_set FROM permguard_held_keys", &[])?
                 .and_then(|row| serde_json::from_str(&row.get::<_, String>(0)).ok());
-            if held.is_some_and(|held| keys.goes_back_from(&held)) {
+            if held.is_some_and(|held| !keys.replaces(&held)) {
+                return Ok(false);
+            }
+            unit.execute(
+                "INSERT INTO permguard_held_keys (key_set) VALUES ($1)
+                 ON CONFLICT (only_one) DO UPDATE SET key_set = EXCLUDED.key_set",
+                &[&text],
+            )?;
+            Ok(true)
+        })?)
+    }
+
+    fn trust_identity(&self, identity: &str, issuer: &str) -> Result<bool, HeldError> {
+        let text = serde_json::to_string(&KeptKeys {
+            issuer: issuer.to_owned(),
+            identity: identity.to_owned(),
+            sets: None,
+        })
+        .map_err(|error| HeldError(Box::new(error)))?;
+        Ok(self.database.write(|unit| {
+            // Read in the transaction that trusts, as a keep reads: an instance that keeps the
+            // sets of the identity it held meanwhile is ordered with it, never after it.
+            let held: Option<KeptKeys> = unit
+                .query_opt("SELECT key_set FROM permguard_held_keys", &[])?
+                .and_then(|row| serde_json::from_str(&row.get::<_, String>(0)).ok());
+            if held.is_some_and(|held| held.identity == identity) {
                 return Ok(false);
             }
             unit.execute(

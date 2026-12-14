@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::key::{self, Key};
 use crate::state::{self, Item};
-use crate::x509;
+use permguard_host::x509;
 
 /// The table's name among the Authority Plane's state.
 pub const STORE: &str = "authorities";
@@ -307,7 +307,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::x509::testing::Ca;
+    use permguard_host::x509::testing::Ca;
 
     const AP: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
 

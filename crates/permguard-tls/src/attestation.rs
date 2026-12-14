@@ -9,22 +9,26 @@
 //! | [`AttestationClients`]     | required            | the handshake signature, the dates, `clientAuth` when an EKU is stated; no authority |
 //! | [`TrustedClients`]         | asked, not required | the same, and a chain to an authority the [`ClientTrust`] holds now |
 //! | [`AttestationServer`]      | the server's        | the handshake signature, the dates, `serverAuth` when an EKU is stated; no authority |
+//! | [`AttestedServer`]         | the server's        | the same, and the identifier expected, chained to what the [`ServerTrust`] holds now |
 //!
 //! An `attestation` listener names no authority: the Authority Plane checked the chain at `/token`
 //! and wrote the certificate's thumbprint into the token, so the listener proves only the key and
 //! that the certificate is current. The Authority Plane's own listener asks for a certificate
 //! without requiring one, verified against every authority it registered: [`TrustedClients`], whose
 //! trust the Authority Plane rebuilds and swaps on each change, so a connection is never dropped
-//! for it.
+//! for it. A Host reaching a Plane checks who answers by its attestation ([`AttestedServer`]),
+//! never by the name it dialled (`req1-iam-community.md` Who the server is).
 
 use std::sync::Arc;
 
-use permguard_core::tls::ClientTrust;
+use permguard_core::tls::{ClientTrust, ServerTrust};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
+use rustls::{
+    CertificateError, DigitallySignedStruct, DistinguishedName, Error, OtherError, SignatureScheme,
+};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 /// Which end of a connection a certificate authenticates: what its extended key usage must
@@ -264,6 +268,97 @@ impl ServerCertVerifier for AttestationServer {
     }
 }
 
+/// A server proved to be the identifier expected (`req1-iam-community.md` Who the server is): the
+/// handshake signature, its dates, `serverAuth` when it states an extended key usage, and its chain
+/// verified by `trust` at the moment of the handshake, which checks its one URI SAN against the
+/// identifier expected under the authority it roots that trust in. The name the caller dialled is
+/// not checked: it says where, never who.
+pub struct AttestedServer {
+    trust: Arc<dyn ServerTrust>,
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl std::fmt::Debug for AttestedServer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AttestedServer")
+            .finish_non_exhaustive()
+    }
+}
+
+impl AttestedServer {
+    /// The verifier of the servers `trust` proves.
+    pub fn new(trust: Arc<dyn ServerTrust>) -> Arc<Self> {
+        Arc::new(Self {
+            trust,
+            algorithms: crate::provider().signature_verification_algorithms,
+        })
+    }
+}
+
+impl ServerCertVerifier for AttestedServer {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        current(end_entity, End::Server, now)?;
+        let chain: Vec<Vec<u8>> = std::iter::once(end_entity)
+            .chain(intermediates)
+            .map(|certificate| certificate.as_ref().to_vec())
+            .collect();
+        self.trust.verify(&chain, now.as_secs()).map_err(|why| {
+            Error::InvalidCertificate(CertificateError::Other(OtherError(Arc::new(Unattested(
+                why,
+            )))))
+        })?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+/// Why a server's attestation was refused, carried by the handshake's error to the caller's log,
+/// which rustls writes with `Debug`: both read as the reason.
+struct Unattested(String);
+
+impl std::fmt::Debug for Unattested {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
+}
+
+impl std::fmt::Display for Unattested {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "the server's attestation: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unattested {}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -348,6 +443,44 @@ mod tests {
         assert!(matches!(
             AttestationServer::new().verify_server_cert(&client_only, &[], &name, &[], at(2030)),
             Err(Error::InvalidCertificate(CertificateError::InvalidPurpose))
+        ));
+    }
+
+    /// An attested server is checked by its trust at each handshake, whatever name was dialled:
+    /// a refusal is the trust's, with its reason, and a client-only certificate serves nobody.
+    #[test]
+    fn an_attested_server_is_the_one_its_trust_proves() {
+        struct Expected(Vec<u8>);
+        impl ServerTrust for Expected {
+            fn verify(&self, chain: &[Vec<u8>], _now: u64) -> Result<(), String> {
+                if chain.first() == Some(&self.0) {
+                    Ok(())
+                } else {
+                    Err("another identifier".to_owned())
+                }
+            }
+        }
+        let server = certificate(
+            (2020, 1, 1),
+            (2040, 1, 1),
+            vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+        );
+        let other = certificate((2020, 1, 1), (2040, 1, 1), Vec::new());
+        let verifier = AttestedServer::new(Arc::new(Expected(server.as_ref().to_vec())));
+        let name = ServerName::try_from("anywhere.example").expect("a name");
+        verifier
+            .verify_server_cert(&server, &[], &name, &[], at(2030))
+            .expect("the identifier expected");
+        let refused = verifier
+            .verify_server_cert(&other, &[], &name, &[], at(2030))
+            .expect_err("another identifier");
+        assert!(
+            refused.to_string().contains("another identifier"),
+            "{refused}"
+        );
+        assert!(matches!(
+            verifier.verify_server_cert(&server, &[], &name, &[], at(2041)),
+            Err(Error::InvalidCertificate(CertificateError::Expired))
         ));
     }
 

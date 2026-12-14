@@ -37,6 +37,10 @@ service IdentityService {
   rpc PlanIdentityReset(PlanIdentityResetRequest) returns (PlanIdentityResetResponse);
   // `POST /host/v1/identity/reset/run`.
   rpc RunIdentityReset(RunIdentityResetRequest) returns (RunIdentityResetResponse);
+  // `POST /host/v1/authority/trust/plan`.
+  rpc PlanAuthorityTrust(PlanAuthorityTrustRequest) returns (PlanAuthorityTrustResponse);
+  // `POST /host/v1/authority/trust/run`.
+  rpc RunAuthorityTrust(RunAuthorityTrustRequest) returns (RunAuthorityTrustResponse);
   // `GET /host/v1/ring-bindings`.
   rpc ListRingBindings(ListRingBindingsRequest) returns (ListRingBindingsResponse);
 }
@@ -285,6 +289,40 @@ message ResetMembership {
   optional string address = 5;
   // `revoke_remote`, `revoke_local` or `reject_local`.
   string step = 6;
+}
+// `POST /host/v1/authority/trust/plan`, under `identity.admin`: the Authority Plane's Host
+// identity this Host trusts, given before the first contact or confirmed in place of the one
+// trusted (`permguard host authority trust`).
+message PlanAuthorityTrustRequest {
+  string idempotency_key = 1;
+  // The first fingerprint of the Host identity to trust, `sha256:` and 64 lower-case hex.
+  string identity = 2;
+  string reason = 3;
+}
+message PlanAuthorityTrustResponse {
+  string plan_id = 1;
+  string plan_digest = 2;
+  // RFC 3339: when the plan can no longer be run.
+  string expires = 3;
+  uint64 revision = 4;
+  // The receipt the run presents, COSE_Sign1 `permguard.operation.plan.v1` (WP-3.9).
+  bytes receipt = 5;
+  // How many principals other than the planner must approve it before it runs: one under
+  // `operations.dual_control`.
+  uint64 approvals_required = 6;
+}
+// `POST /host/v1/authority/trust/run`, under `identity.admin`.
+message RunAuthorityTrustRequest {
+  string idempotency_key = 1;
+  // The receipt the plan step answered.
+  bytes receipt = 2;
+}
+message RunAuthorityTrustResponse {
+  Receipt receipt = 1;
+  // The fingerprint the Host trusts from now on.
+  string identity = 2;
+  // The one it trusted before, when it trusted one.
+  optional string previous = 3;
 }
 // `POST /host/v1/identity/reset/run` (WP-4.1), under `identity.admin`.
 message RunIdentityResetRequest {

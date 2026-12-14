@@ -60,7 +60,7 @@ pub struct ApprovalView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanView {
     pub plan_id: String,
-    /// `grant.revoke`, `keys.revoke`, `membership.revoke` or `identity.reset`.
+    /// `grant.revoke`, `keys.revoke`, `membership.revoke`, `identity.reset` or `authority.trust`.
     pub operation: String,
     pub target: String,
     pub revision: u64,
@@ -274,7 +274,7 @@ fn grant_of(kind: &str) -> Option<&'static str> {
     match kind {
         KEYS_REVOKE => Some(operations::KEYS_ADMIN),
         MEMBERSHIP_REVOKE => Some(operations::MEMBERSHIP_ADMIN),
-        IDENTITY_RESET => Some(operations::IDENTITY_ADMIN),
+        IDENTITY_RESET | plan::AUTHORITY_TRUST => Some(operations::IDENTITY_ADMIN),
         plan::GC_OBJECTS => Some(operations::GC_MANAGE),
         _ => None,
     }
@@ -286,6 +286,7 @@ fn approval_of(kind: &str) -> Option<&'static str> {
         KEYS_REVOKE => Some("keys.revoke.approve"),
         MEMBERSHIP_REVOKE => Some("members.revoke.approve"),
         IDENTITY_RESET => Some("identity.reset.approve"),
+        plan::AUTHORITY_TRUST => Some("authority.trust.approve"),
         _ => None,
     }
 }

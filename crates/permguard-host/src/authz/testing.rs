@@ -46,6 +46,12 @@ pub const LIST_ID: &str = "0198f2aa-0000-7000-8000-000000000001";
 /// The Authority Plane every test document names.
 pub const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
 
+/// [`AUTHORITY_PLANE`], as a trust that expects it names it.
+pub fn authority_plane() -> permguard_core::identifier::Identifier {
+    permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE)
+        .expect("the test Authority Plane")
+}
+
 /// A Host identity of one epoch, its key derived from a seed, and what it signs: its
 /// presentation and the binding of a key set, as an Authority Plane's Host presents them.
 pub struct TestIdentity {
@@ -227,7 +233,7 @@ pub struct AuthorityRings {
     pub trust: Arc<crate::keys::ring::Ring>,
     /// The Host's presentation and each ring's statement.
     pub presenter: Arc<crate::keys::registry::Registry>,
-    _volume: crate::storage::volume::Volume,
+    volume: crate::storage::volume::Volume,
     root: std::path::PathBuf,
 }
 
@@ -290,9 +296,40 @@ impl AuthorityRings {
             tokens,
             trust,
             presenter,
-            _volume: volume,
+            volume,
             root: root.to_path_buf(),
         }
+    }
+
+    /// The key sets' document, as `GET /authority/v1/keys` answers it from these rings now.
+    pub fn key_sets(&self) -> serde_json::Value {
+        use crate::composition::Presenter as _;
+        let tokens = self
+            .presenter
+            .ring_statement(crate::composition::AUTHORITY_TOKENS)
+            .expect("the tokens statement");
+        let trust = self
+            .presenter
+            .ring_statement(crate::composition::AUTHORITY_TRUST)
+            .expect("the trust statement");
+        let presentation = self.presenter.presentation().expect("the presentation");
+        published::keys_document(&presentation, &tokens, &trust).expect("the key sets")
+    }
+
+    /// Rotates the Host identity to its next epoch, a succession it signs, as `host identity
+    /// rotate` does.
+    pub fn rotate_identity(&self) {
+        let identity = self.presenter.identity().expect("an identity");
+        let mutations = crate::operations::mutation::Mutations::open_offline(&self.volume, "test")
+            .expect("the journal opens");
+        crate::identity::rotate(
+            &mutations,
+            identity,
+            crate::operations::journal::Initiator::System("test".to_owned()),
+            identity.epoch(),
+            permguard_core::time::unix_now(),
+        )
+        .expect("rotated");
     }
 }
 
@@ -347,7 +384,11 @@ impl TestAuthority {
         };
         authority
             .trust
-            .accept_keys(&authority.key_set(), permguard_core::time::unix_now())
+            .accept_keys(
+                &authority.key_set(),
+                permguard_core::time::unix_now(),
+                super::authority::Contact::InProcess,
+            )
             .expect("the key set is held");
         authority.publish();
         authority.publish_authorities(1, permguard_core::time::unix_now(), Vec::new());
@@ -447,7 +488,11 @@ impl TestAuthority {
             );
         }
         self.trust
-            .accept_keys(&self.key_set(), permguard_core::time::unix_now())
+            .accept_keys(
+                &self.key_set(),
+                permguard_core::time::unix_now(),
+                super::authority::Contact::InProcess,
+            )
             .expect("the key set is held");
         self.publish();
     }

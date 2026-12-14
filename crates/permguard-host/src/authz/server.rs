@@ -1,0 +1,371 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Who the server is (`req1-iam-community.md` Who the server is, Platform Plane): without pins a
+//! Host still checks that it reached the Plane it meant, not only a server with a valid
+//! certificate.
+//!
+//! | Server                                         | Proved by                                                   |
+//! | ---------------------------------------------- | ----------------------------------------------------------- |
+//! | the Platform Plane, and each Plane it names    | its attestation chained to `platform.anchor`, its one URI SAN the identifier expected ([`UnderAnchor`]) |
+//! | a peer: Host to Host, Plane to Plane           | its attestation chained to the authority the Authority Plane publishes for the identifier expected, the longest prefix that covers it, `active`, under a published document still in force ([`verify_peer`], on the authorities [`AuthorityTrust::authorities`] holds) |
+//!
+//! Every Host roots that trust in one setting, `platform.anchor`: the certificate of the authority
+//! that attests the Platform Plane and the Authority Plane ([`PlatformAnchor`]). The name the
+//! caller dialled is never what proves who answers: an address says where, never who. A server
+//! shows its attestation with `serverAuth` when its extended key usage is stated.
+//!
+//! [`AuthorityTrust::authorities`]: super::authority::AuthorityTrust::authorities
+
+use std::path::Path;
+use std::sync::Arc;
+
+use permguard_core::identifier::{Identifier, Prefix};
+use permguard_core::tls::ServerTrust;
+
+use super::published::{PublishedAuthority, PublishedDocument};
+use crate::x509;
+
+/// The certificates of `platform.anchor`: the authority that attests the Platform Plane and the
+/// Authority Plane, every Host's one root of who answers. A CA rotates by adding its new
+/// certificate first, so the file holds one or more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformAnchor {
+    anchors: Vec<Vec<u8>>,
+}
+
+impl PlatformAnchor {
+    /// The anchor `path` holds: PEM certificates, each a CA's.
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let pem = std::fs::read_to_string(path)
+            .map_err(|error| format!("reading platform.anchor `{}`: {error}", path.display()))?;
+        Self::from_pem(&pem).map_err(|why| format!("platform.anchor `{}`: {why}", path.display()))
+    }
+
+    /// The anchor of `pem`: one or more CA certificates.
+    pub fn from_pem(pem: &str) -> Result<Self, String> {
+        let anchors = x509::pem_certificates(pem)?;
+        for anchor in &anchors {
+            x509::check_anchor(anchor)?;
+        }
+        Ok(Self { anchors })
+    }
+
+    /// Whether `chain`, a server's, chains to this anchor at `now` and proves `expected`: its one
+    /// URI SAN, and nothing the name it was reached by says.
+    fn verify(
+        &self,
+        chain: &[Vec<u8>],
+        expected: &Identifier,
+        now: u64,
+    ) -> Result<x509::Proved, String> {
+        let proved = x509::verify_server(chain, &self.anchors, None, now)
+            .map_err(|refused| format!("it does not chain to platform.anchor: {refused}"))?;
+        proves(proved, expected)
+    }
+}
+
+/// A server reached under `platform.anchor`: the Platform Plane `platform.identifier` names, or a
+/// Plane its document names, each the identifier expected.
+#[derive(Debug, Clone)]
+pub struct UnderAnchor {
+    anchor: Arc<PlatformAnchor>,
+    expected: Identifier,
+}
+
+impl UnderAnchor {
+    pub fn new(anchor: Arc<PlatformAnchor>, expected: Identifier) -> Self {
+        Self { anchor, expected }
+    }
+
+    /// The identifier the server must prove.
+    pub fn expected(&self) -> &Identifier {
+        &self.expected
+    }
+}
+
+impl ServerTrust for UnderAnchor {
+    fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String> {
+        self.anchor.verify(chain, &self.expected, now).map(|_| ())
+    }
+}
+
+/// Whether `chain`, a peer server's, proves `expected` at `now` under `document`, the published
+/// authorities in force: refused with none, since no new peer connection is accepted under a
+/// document past its `expires_at`; then the one authority whose prefix is the longest that covers
+/// `expected`, which must be `active` and `x509`, never a shorter one in its place; then the chain
+/// to one of its anchors, its CRL when the document carries it, and its one URI SAN `expected`.
+pub fn verify_peer(
+    document: Option<&PublishedDocument>,
+    chain: &[Vec<u8>],
+    expected: &Identifier,
+    now: u64,
+) -> Result<x509::Proved, String> {
+    let document = document
+        .filter(|document| document.in_force(now))
+        .ok_or_else(|| {
+            "no published authorities in force are held: no new peer connection is accepted"
+                .to_owned()
+        })?;
+    let authority = longest(&document.authorities.authorities, expected).ok_or_else(|| {
+        format!("no authority the Authority Plane publishes attests `{expected}`")
+    })?;
+    if authority.state != "active" || authority.format != "x509" {
+        return Err(format!(
+            "`{expected}` is attested by the {} `{}` authority `{}` of {}, which attests nothing",
+            authority.state, authority.format, authority.id, authority.owner
+        ));
+    }
+    let anchors = authority
+        .anchors
+        .iter()
+        .map(|pem| x509::pem_certificates(pem))
+        .collect::<Result<Vec<_>, _>>()?
+        .concat();
+    let crl = authority
+        .crl
+        .as_ref()
+        .and_then(|crl| crl.pem.as_deref())
+        .map(x509::pem_crl)
+        .transpose()?;
+    let proved = x509::verify_server(chain, &anchors, crl.as_deref(), now).map_err(|refused| {
+        format!(
+            "it does not chain to the authority `{}` of {}: {refused}",
+            authority.id, authority.owner
+        )
+    })?;
+    proves(proved, expected)
+}
+
+/// The one authority whose prefix is the longest that covers `identifier`: a prefix without a
+/// trailing `/` is one identifier, with it everything below it, segment by segment.
+fn longest<'a>(
+    authorities: &'a [PublishedAuthority],
+    identifier: &Identifier,
+) -> Option<&'a PublishedAuthority> {
+    authorities
+        .iter()
+        .filter_map(|authority| {
+            authority
+                .prefixes
+                .iter()
+                .filter_map(|prefix| depth_covering(prefix, identifier))
+                .max()
+                .map(|depth| (depth, authority))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, authority)| authority)
+}
+
+/// How many segments `prefix` names below the partition, when it covers `identifier`.
+fn depth_covering(prefix: &str, identifier: &Identifier) -> Option<usize> {
+    if prefix.ends_with('/') {
+        let prefix = Prefix::parse(prefix).ok()?;
+        prefix.covers(identifier).then(|| prefix.segments().len())
+    } else {
+        let one = Identifier::parse(prefix).ok()?;
+        (one == *identifier).then(|| one.path().len())
+    }
+}
+
+/// `proved`, when its one URI SAN is `expected`.
+fn proves(proved: x509::Proved, expected: &Identifier) -> Result<x509::Proved, String> {
+    if proved.identifier != *expected {
+        return Err(format!(
+            "it is attested as `{}`, not `{expected}`",
+            proved.identifier
+        ));
+    }
+    Ok(proved)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::authz::published::{Authorities, PublishedCrl};
+    use crate::x509::testing::Ca;
+
+    const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
+    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+
+    fn id(text: &str) -> Identifier {
+        Identifier::parse(text).expect("an identifier")
+    }
+
+    fn now() -> u64 {
+        permguard_core::time::unix_now()
+    }
+
+    fn authority(id: &str, state: &str, ca: &Ca, prefixes: &[&str]) -> PublishedAuthority {
+        PublishedAuthority {
+            owner: "platform".to_owned(),
+            id: id.to_owned(),
+            state: state.to_owned(),
+            format: "x509".to_owned(),
+            anchors: vec![ca.pem()],
+            crl: None,
+            prefixes: prefixes.iter().map(|prefix| (*prefix).to_owned()).collect(),
+        }
+    }
+
+    fn document(authorities: Vec<PublishedAuthority>, issued_at: u64) -> PublishedDocument {
+        PublishedDocument {
+            authorities: Authorities::new(&id(AUTHORITY_PLANE), 1, issued_at, authorities)
+                .expect("a document"),
+            token: String::new(),
+        }
+    }
+
+    /// `req1-iam-community.md` Who the server is: the Platform Plane and the Authority Plane are
+    /// reached only when their attestation is the identifier expected under `platform.anchor`;
+    /// another identifier, a certificate of another CA, and a client-only attestation are refused.
+    #[test]
+    fn a_server_under_the_platform_anchor_proves_the_identifier_expected() {
+        let ca = Ca::new("acme attestation CA", None);
+        let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("an anchor"));
+        let (server, _) = ca.attest_server(AUTHORITY_PLANE, &["ap.acme.com"]);
+        UnderAnchor::new(Arc::clone(&anchor), id(AUTHORITY_PLANE))
+            .verify(std::slice::from_ref(&server), now())
+            .expect("the Authority Plane named");
+        let elsewhere = UnderAnchor::new(Arc::clone(&anchor), id(CONTROL_PLANE))
+            .verify(std::slice::from_ref(&server), now())
+            .expect_err("another identifier");
+        assert!(elsewhere.contains("not `"), "{elsewhere}");
+        let other = Ca::new("another CA", None);
+        let (foreign, _) = other.attest_server(AUTHORITY_PLANE, &["ap.acme.com"]);
+        let refused = UnderAnchor::new(Arc::clone(&anchor), id(AUTHORITY_PLANE))
+            .verify(&[foreign], now())
+            .expect_err("another CA");
+        assert!(refused.contains("platform.anchor"), "{refused}");
+        let (client_only, _) = ca.attest(AUTHORITY_PLANE);
+        assert!(
+            UnderAnchor::new(anchor, id(AUTHORITY_PLANE))
+                .verify(&[client_only], now())
+                .is_err()
+        );
+        let (leaf, _) = ca.attest(CONTROL_PLANE);
+        let pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, leaf)
+        );
+        assert!(
+            PlatformAnchor::from_pem(&pem).is_err(),
+            "an attestation is no anchor"
+        );
+    }
+
+    /// A peer is checked under the authority whose prefix is the longest that covers the
+    /// identifier expected, never a shorter one: a disabled authority refuses what its prefixes
+    /// cover, and a CA trusted for one prefix vouches for no server outside it.
+    #[test]
+    fn a_peer_is_proved_by_the_longest_authority_only() {
+        let region = Ca::new("acme region CA", None);
+        let carve = Ca::new("billing CA", None);
+        let (billing, _) = region.attest_server(CONTROL_PLANE, &["cp.billing.acme.internal"]);
+        let held = document(
+            vec![authority(
+                "acme-ca",
+                "active",
+                &region,
+                &["permguard://acme.com/global/eu-west-1/"],
+            )],
+            now(),
+        );
+        verify_peer(
+            Some(&held),
+            std::slice::from_ref(&billing),
+            &id(CONTROL_PLANE),
+            now(),
+        )
+        .expect("attested by the region's authority");
+        let carved = document(
+            vec![
+                authority(
+                    "acme-ca",
+                    "active",
+                    &region,
+                    &["permguard://acme.com/global/eu-west-1/"],
+                ),
+                authority("billing-ca", "disabled", &carve, &[CONTROL_PLANE]),
+            ],
+            now(),
+        );
+        let refused = verify_peer(
+            Some(&carved),
+            std::slice::from_ref(&billing),
+            &id(CONTROL_PLANE),
+            now(),
+        )
+        .expect_err("the longest authority is disabled");
+        assert!(refused.contains("billing-ca"), "{refused}");
+        let elsewhere = document(
+            vec![authority(
+                "acme-ca",
+                "active",
+                &region,
+                &["permguard://acme.com/global/us-east-1/"],
+            )],
+            now(),
+        );
+        assert!(
+            verify_peer(
+                Some(&elsewhere),
+                std::slice::from_ref(&billing),
+                &id(CONTROL_PLANE),
+                now()
+            )
+            .is_err(),
+            "a CA trusted for another prefix vouches for nothing here"
+        );
+        let other = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+        assert!(
+            verify_peer(Some(&held), &[billing], &id(other), now())
+                .expect_err("another identifier")
+                .contains("not `"),
+        );
+    }
+
+    /// `req1-iam-community.md` Who the server is: no new peer connection is accepted under a
+    /// document past its `expires_at`, nor with none held; a certificate its authority's CRL
+    /// revokes is refused.
+    #[test]
+    fn no_peer_is_accepted_past_the_document_s_expiry_or_once_revoked() {
+        let region = Ca::new("acme region CA", None);
+        let (billing, _) = region.attest_server(CONTROL_PLANE, &[]);
+        let prefixes = ["permguard://acme.com/global/eu-west-1/"];
+        let stale = document(
+            vec![authority("acme-ca", "active", &region, &prefixes)],
+            now() - 3_700,
+        );
+        let refused = verify_peer(
+            Some(&stale),
+            std::slice::from_ref(&billing),
+            &id(CONTROL_PLANE),
+            now(),
+        )
+        .expect_err("past expires_at");
+        assert!(refused.contains("no new peer connection"), "{refused}");
+        assert!(
+            verify_peer(
+                None,
+                std::slice::from_ref(&billing),
+                &id(CONTROL_PLANE),
+                now()
+            )
+            .is_err()
+        );
+        let mut revoking = authority("acme-ca", "active", &region, &prefixes);
+        revoking.crl = Some(PublishedCrl {
+            url: None,
+            pem: Some(region.crl_pem(&[&billing])),
+        });
+        let revoked = document(vec![revoking], now());
+        assert!(
+            verify_peer(Some(&revoked), &[billing], &id(CONTROL_PLANE), now())
+                .expect_err("revoked")
+                .contains("revoked"),
+        );
+    }
+}

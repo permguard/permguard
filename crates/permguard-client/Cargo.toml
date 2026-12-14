@@ -39,11 +39,13 @@ host = ["permguard-contracts?/host-client"]
 authority = ["permguard-contracts?/authority-client"]
 documents = ["permguard-contracts?/authority-client"]
 # The Authority Plane's key set and status lists, fetched into the trust a Host verifies tokens
-# with: one task, never a request. Over REST and over gRPC, the scheme of the source deciding.
+# with: one task, never a request. Over REST and over gRPC, the scheme of the source deciding; the
+# Authority Plane the platform record names proved by its attestation under `platform.anchor`.
 authority-refresh = [
     "http",
     "grpc",
     "permguard-contracts?/authority-client",
+    "dep:permguard-tls",
     "dep:anyhow",
     "dep:hyper",
     "dep:hyper-util",

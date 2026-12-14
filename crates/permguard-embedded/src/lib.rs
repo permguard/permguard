@@ -220,6 +220,9 @@ impl Embedded {
                         ca: source.ca,
                         allow_http: source.allow_http,
                         refresh: source.refresh,
+                        // `authority.url` names no identifier to prove under `platform.anchor`:
+                        // the Platform Plane's record does, once a Host holds it (WP-42).
+                        reach: None,
                     },
                     authority_refresh::Observing {
                         health: observing.health,

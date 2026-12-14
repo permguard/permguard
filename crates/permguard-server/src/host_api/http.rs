@@ -18,6 +18,7 @@ use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
 use permguard_host::api::audit::{
     AuditCheckpointQuery, AuditCheckpointRequest, AuditExportQuery, AuditQuery,
 };
+use permguard_host::api::authority::{PlanAuthorityTrust, RunAuthorityTrust};
 use permguard_host::api::members::{
     AppraiseMember, ApproveMember, ChangeMember, ChangeMemberRecord, CreateInvite, JoinMembership,
     PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, SyncMembership,
@@ -59,6 +60,8 @@ fn host_routes() -> Router<Served> {
         .route("/host/v1/identity/rotate", post(rotate_identity))
         .route("/host/v1/identity/reset/plan", post(plan_identity_reset))
         .route("/host/v1/identity/reset/run", post(run_identity_reset))
+        .route("/host/v1/authority/trust/plan", post(plan_authority_trust))
+        .route("/host/v1/authority/trust/run", post(run_authority_trust))
         .route("/host/v1/ring-bindings", get(ring_bindings))
         .route("/host/v1/sessions/hello", post(session_over_rest))
         .route("/host/v1/sessions/prove", post(session_over_rest))
@@ -262,6 +265,34 @@ async fn run_identity_reset(
         &served,
         StatusCode::OK,
         served.api.run_identity_reset(&actor, run).await,
+    )
+}
+
+async fn plan_authority_trust(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<PlanAuthorityTrust>,
+) -> Response {
+    plan.idempotency = idempotency;
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.plan_authority_trust(&actor, plan).await,
+    )
+}
+
+async fn run_authority_trust(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<RunAuthorityTrust>,
+) -> Response {
+    run.idempotency = idempotency;
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.run_authority_trust(&actor, run).await,
     )
 }
 

@@ -24,7 +24,7 @@ use crate::authorities::{Crl, State, Trusted, X509};
 use crate::key::Key;
 use crate::rights::{Entry, Grant, Rights, Written};
 use crate::state::{self, StateError, Table};
-use crate::x509;
+use permguard_host::x509;
 
 /// The local authority's `id`.
 pub const LOCAL: &str = "local";
@@ -148,7 +148,7 @@ mod tests {
 
     use super::*;
     use crate::state::files::FileTable;
-    use crate::x509::testing::Ca;
+    use permguard_host::x509::testing::Ca;
 
     const AP: &str = "permguard://localhost/global/local/authority-plane";
 

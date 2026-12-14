@@ -26,6 +26,7 @@ pub mod dpop;
 pub mod held;
 pub mod mapper;
 pub mod published;
+pub mod server;
 pub mod status_lists;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]

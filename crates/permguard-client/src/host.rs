@@ -18,6 +18,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_host::api::authority::{AuthorityTrusted, PlanAuthorityTrust, RunAuthorityTrust};
 use permguard_host::api::identity::{
     IdentityRotated, IdentityVerified, IdentityView, RotateIdentity, VerifyIdentity,
 };
@@ -105,6 +106,11 @@ pub trait Host: Operations {
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure>;
     /// `POST /host/v1/identity/rotate`, `IdentityService.RotateIdentity`.
     fn rotate_identity(&self, request: &RotateIdentity) -> Result<IdentityRotated, Failure>;
+    /// `POST /host/v1/authority/trust/plan`, `IdentityService.PlanAuthorityTrust`.
+    fn plan_authority_trust(&self, request: &PlanAuthorityTrust) -> Result<Planned, Failure>;
+    /// `POST /host/v1/authority/trust/run`, `IdentityService.RunAuthorityTrust`.
+    fn run_authority_trust(&self, request: &RunAuthorityTrust)
+    -> Result<AuthorityTrusted, Failure>;
 
     /// `POST /host/v1/members/invites`, `MembershipService.CreateInvite`.
     fn create_invite(&self, request: &CreateInvite) -> Result<InviteCreated, Failure>;
@@ -327,6 +333,25 @@ impl Host for RestHost {
     fn rotate_identity(&self, request: &RotateIdentity) -> Result<IdentityRotated, Failure> {
         self.post_keyed(
             "/host/v1/identity/rotate",
+            &json(request)?,
+            request.idempotency.given(),
+        )
+    }
+
+    fn plan_authority_trust(&self, request: &PlanAuthorityTrust) -> Result<Planned, Failure> {
+        self.post_keyed(
+            "/host/v1/authority/trust/plan",
+            &json(request)?,
+            request.idempotency.given(),
+        )
+    }
+
+    fn run_authority_trust(
+        &self,
+        request: &RunAuthorityTrust,
+    ) -> Result<AuthorityTrusted, Failure> {
+        self.post_keyed(
+            "/host/v1/authority/trust/run",
             &json(request)?,
             request.idempotency.given(),
         )
@@ -824,6 +849,54 @@ impl Host for GrpcHost {
         Ok(IdentityRotated {
             receipt: map::receipt(answer.receipt),
             succession: map::b64(&answer.succession),
+        })
+    }
+
+    fn plan_authority_trust(&self, request: &PlanAuthorityTrust) -> Result<Planned, Failure> {
+        let mut client =
+            proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
+        let answer = self
+            .0
+            .run(
+                "PlanAuthorityTrust",
+                client.plan_authority_trust(proto::PlanAuthorityTrustRequest {
+                    idempotency_key: request.idempotency.given().to_owned(),
+                    identity: request.identity.clone(),
+                    reason: request.reason.clone(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(map::planned(
+            answer.plan_id,
+            answer.plan_digest,
+            answer.expires,
+            answer.revision,
+            &answer.receipt,
+            answer.approvals_required,
+        ))
+    }
+
+    fn run_authority_trust(
+        &self,
+        request: &RunAuthorityTrust,
+    ) -> Result<AuthorityTrusted, Failure> {
+        let receipt = map::raw(&request.receipt).map_err(usage)?;
+        let mut client =
+            proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
+        let answer = self
+            .0
+            .run(
+                "RunAuthorityTrust",
+                client.run_authority_trust(proto::RunAuthorityTrustRequest {
+                    idempotency_key: request.idempotency.given().to_owned(),
+                    receipt,
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(AuthorityTrusted {
+            receipt: map::receipt(answer.receipt),
+            identity: answer.identity,
+            previous: answer.previous,
         })
     }
 

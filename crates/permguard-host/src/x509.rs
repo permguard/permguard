@@ -1,22 +1,25 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! An X.509 attestation checked at `/token` (`req1-iam-community.md` Attestation, Exchange it
-//! for a token): the certificate chains to an anchor of the authority, within every validity, its
-//! name constraints holding, not revoked by the authority's CRL, and its one URI SAN the
-//! workload's identifier.
+//! An X.509 attestation checked against the anchors of an authority (`req1-iam-community.md`
+//! Attestation, Exchange it for a token, Who the server is): the certificate chains to an anchor,
+//! within every validity, its name constraints holding, not revoked by the authority's CRL, and its
+//! one URI SAN the workload's identifier. The Authority Plane checks a client's at `/token`
+//! ([`verify`]); a Host checks a server's, the Platform Plane's and the Authority Plane's under
+//! `platform.anchor` and a peer's under the authorities the Authority Plane publishes
+//! ([`verify_server`]).
 //!
 //! | Check                     | Rule                                                              |
 //! | ------------------------- | ----------------------------------------------------------------- |
-//! | the end entity            | not a CA; `digitalSignature` when it states a key usage; `clientAuth` when it states an extended key usage |
+//! | the end entity            | not a CA; `digitalSignature` when it states a key usage; `clientAuth`, or `serverAuth` for a server, when it states an extended key usage |
 //! | the path                  | each issuer a CA, within its dates and `pathlen`, its signature verified, ending at an anchor |
 //! | name constraints          | URI and DNS subtrees, as RFC 5280 4.2.1.10 reads them; any other form refuses the chain |
 //! | critical extensions       | one this verifier does not read refuses the chain                 |
 //! | the CRL                   | signed by the anchor, its `nextUpdate` not passed, the serial not in it |
 //! | the identity              | exactly one URI SAN, an identifier in its canonical form          |
 //!
-//! The verifier is the Authority Plane's own, not `webpki`'s: `webpki` refuses every chain under a
-//! URI name constraint, which is how the domain's CA states the trust domain it attests for.
+//! The verifier is Permguard's own, not `webpki`'s: `webpki` refuses every chain under a URI name
+//! constraint, which is how the domain's CA states the trust domain it attests for.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -162,9 +165,40 @@ pub fn uri_of(der: &[u8]) -> Result<String, String> {
     }
 }
 
+/// Which end of a connection a chain authenticates: what the end entity's extended key usage
+/// must allow when it states one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Client,
+    Server,
+}
+
 /// Verifies `chain`, the end entity first and the intermediates the client sent after it,
 /// against `anchors`, at `now`; `crl`, when the authority holds one, revokes by serial.
 pub fn verify(
+    chain: &[Vec<u8>],
+    anchors: &[Vec<u8>],
+    crl: Option<&[u8]>,
+    now: u64,
+) -> Result<Proved, Refused> {
+    verify_end(End::Client, chain, anchors, crl, now)
+}
+
+// conformance: boundary
+/// Verifies `chain`, a server's, as [`verify`] does a client's: its end entity's extended key
+/// usage, when it states one, allows server authentication (`req1-iam-community.md` Who the
+/// server is: a Peer API listener serves the space's attestation with `serverAuth`).
+pub fn verify_server(
+    chain: &[Vec<u8>],
+    anchors: &[Vec<u8>],
+    crl: Option<&[u8]>,
+    now: u64,
+) -> Result<Proved, Refused> {
+    verify_end(End::Server, chain, anchors, crl, now)
+}
+
+fn verify_end(
+    end: End,
     chain: &[Vec<u8>],
     anchors: &[Vec<u8>],
     crl: Option<&[u8]>,
@@ -189,11 +223,18 @@ pub fn verify(
     if let Some(usage) = leaf
         .extended_key_usage()
         .map_err(|error| refused(format!("its extended key usage does not read: {error}")))?
-        && !(usage.value.client_auth || usage.value.any)
     {
-        return Err(refused(
-            "its extended key usage does not allow client authentication",
-        ));
+        let allowed = usage.value.any
+            || match end {
+                End::Client => usage.value.client_auth,
+                End::Server => usage.value.server_auth,
+            };
+        if !allowed {
+            return Err(refused(match end {
+                End::Client => "its extended key usage does not allow client authentication",
+                End::Server => "its extended key usage does not allow server authentication",
+            }));
+        }
     }
     let uris = uris(&leaf)?;
     let [uri] = uris.as_slice() else {
@@ -531,8 +572,8 @@ fn key_thumbprint(certificate: &X509Certificate<'_>) -> Option<String> {
     Some(encode(&sha2::Sha256::digest(jwk.as_bytes())))
 }
 
-#[cfg(test)]
-pub(crate) mod testing {
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
     //! Certificates made for the tests: a CA, and attestations it signs.
     #![allow(clippy::expect_used)]
 
@@ -615,22 +656,63 @@ pub(crate) mod testing {
                 .expect("PEM")
         }
 
-        /// An attestation for `uri`, signed by this CA, valid from `not_before` for `days`.
+        /// An attestation for `uri`, signed by this CA, for client authentication.
         pub fn attest(&self, uri: &str) -> (Vec<u8>, rcgen::KeyPair) {
-            let key = rcgen::KeyPair::generate().expect("a key");
-            (self.attest_key(uri, &key), key)
+            self.attest_for(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth])
         }
 
-        /// An attestation for `uri` of `key`, signed by this CA: a new certificate for a key.
+        /// An attestation for `uri` of `key`, signed by this CA, for client authentication: a new
+        /// certificate for a key.
         pub fn attest_key(&self, uri: &str, key: &rcgen::KeyPair) -> Vec<u8> {
+            self.certify(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth], key)
+        }
+
+        /// An attestation a server shows: `uri` and the DNS names `dns`, for client and server
+        /// authentication, as a space that serves with it holds.
+        pub fn attest_server(&self, uri: &str, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
+            self.attest_for(
+                uri,
+                dns,
+                &[
+                    rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+                    rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+                ],
+            )
+        }
+
+        /// An attestation for `uri` and `dns` of a new key, signed by this CA, its extended key
+        /// usage `usage`.
+        pub fn attest_for(
+            &self,
+            uri: &str,
+            dns: &[&str],
+            usage: &[rcgen::ExtendedKeyUsagePurpose],
+        ) -> (Vec<u8>, rcgen::KeyPair) {
+            let key = rcgen::KeyPair::generate().expect("a key");
+            (self.certify(uri, dns, usage, &key), key)
+        }
+
+        /// A certificate for `uri` and `dns` of `key`, signed by this CA, its extended key usage
+        /// `usage`.
+        fn certify(
+            &self,
+            uri: &str,
+            dns: &[&str],
+            usage: &[rcgen::ExtendedKeyUsagePurpose],
+            key: &rcgen::KeyPair,
+        ) -> Vec<u8> {
             let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
             params
                 .distinguished_name
                 .push(rcgen::DnType::CommonName, "workload");
-            params.subject_alt_names = vec![rcgen::SanType::URI(
+            params.subject_alt_names = std::iter::once(rcgen::SanType::URI(
                 rcgen::string::Ia5String::try_from(uri).expect("a URI"),
-            )];
-            params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+            ))
+            .chain(dns.iter().map(|name| {
+                rcgen::SanType::DnsName(rcgen::string::Ia5String::try_from(*name).expect("a name"))
+            }))
+            .collect();
+            params.extended_key_usages = usage.to_vec();
             params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
             let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
             let certificate = params.signed_by(key, &issuer).expect("signed");
@@ -665,6 +747,24 @@ mod tests {
         assert_eq!(proved.anchor, sha256_hex(&ca.der()));
         assert!(proved.key.is_some(), "a P-256 key has a thumbprint");
         assert!(proved.not_after > now());
+    }
+
+    /// A server's chain proves its identifier as a client's does, and its extended key usage
+    /// allows server authentication: a client-only attestation serves nobody.
+    #[test]
+    fn a_server_s_chain_allows_server_authentication() {
+        let ca = Ca::new("acme CA", None);
+        let (server, _) = ca.attest_server(DP, &["dp-01.billing.acme.internal"]);
+        let proved =
+            verify_server(std::slice::from_ref(&server), &[ca.der()], None, now()).expect("proved");
+        assert_eq!(proved.identifier.to_string(), DP);
+        let (client_only, _) = ca.attest(DP);
+        assert_eq!(
+            verify_server(&[client_only], &[ca.der()], None, now()),
+            Err(Refused(
+                "its extended key usage does not allow server authentication".to_owned()
+            ))
+        );
     }
 
     #[test]

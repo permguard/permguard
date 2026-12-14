@@ -11,8 +11,9 @@
 //! | authorities | `<url>/authority/v1/authorities` every `revocation.refresh`, under the held `trust` set, ordered by (`revision`, `issued_at`): an earlier one, or another digest at the revision held, refused and counted |
 //! | lists       | `<url>/authority/v1/status-lists`, then each list, every `revocation.refresh` (`req1-iam-community.md` Revocation) |
 //! | verified    | every list a signed `statuslist+jwt`, checked under the held key set and the issuer before it is held |
-//! | source      | `authority.endpoint`, else `authority.url`: REST at `https://`, `TokenService` over gRPC at `grpcs://` (owner decision of 2026-11-15), the same bounds on either |
-//! | transport   | TLS with the system's authorities and `authority.tls.ca`; in the clear only under `development`; no redirect; 5 s to connect, 15 s in all |
+//! | source      | the Authority Plane the platform record names, at the address it publishes ([`Source::of_record`]); until the Platform Plane names it (WP-42), `authority.endpoint`, else `authority.url`: REST at `https://`, `TokenService` over gRPC at `grpcs://` (owner decision of 2026-11-15), the same bounds on either |
+//! | transport   | from the record, TLS whose server proves the Authority Plane's identifier under `platform.anchor` (`req1-iam-community.md` Who the server is), whatever name it is reached by; from `authority.url`, TLS with the system's authorities and `authority.tls.ca`, in the clear only under `development`; no redirect; 5 s to connect, 15 s in all |
+//! | identity    | the first Host identity the key sets are bound to trusted and recorded in the Host's trail, `attested` over a connection proved under `platform.anchor`; any other refused until an operator confirms it |
 //! | size        | a key set over 256 KiB, a list over 1 MiB, refused                                         |
 //! | failure     | counted, retried from 5 s, doubling up to `revocation.refresh`; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
 //! | reported    | every 15 s: `degraded: token-status` on the Host while a held list has expired, and the metrics below |
@@ -20,9 +21,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use permguard_core::identifier::Identifier;
 use permguard_core::metrics::labels;
+use permguard_core::platform::PlatformRecord;
 use permguard_host::authz::AuthorityTrust;
 use permguard_host::authz::access_tokens::Trust as _;
+use permguard_host::authz::authority::Contact;
+use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 
 /// The first retry after a failed fetch.
 pub const FIRST_RETRY: Duration = Duration::from_secs(5);
@@ -74,14 +79,51 @@ pub const LISTS_REFUSED: permguard_core::Metric = permguard_core::Metric::counte
 /// Where the Authority Plane is.
 #[derive(Debug, Clone)]
 pub struct Source {
-    /// `authority.endpoint`, else `authority.url`, without a trailing slash: `https://` or
-    /// `grpcs://`, and their clear forms under `development`.
+    /// The address the platform record publishes, or `authority.endpoint`, else `authority.url`,
+    /// without a trailing slash: `https://` or `grpcs://`, and their clear forms under
+    /// `development` from `authority.url` only.
     pub url: String,
-    /// `authority.tls.ca`, beside the system's authorities.
+    /// `authority.tls.ca`, beside the system's authorities, when no `reach` proves who answers.
     pub ca: Option<std::path::PathBuf>,
     pub allow_http: bool,
     /// `revocation.refresh`: how often the key set and the status lists are read.
     pub refresh: Duration,
+    /// Who must answer at `url`, proved under `platform.anchor`: the Authority Plane the platform
+    /// record names. `None` only on `authority.url`, until the Platform Plane names it (WP-42).
+    pub reach: Option<UnderAnchor>,
+}
+
+impl Source {
+    /// The Authority Plane `record` names, reached at the address it publishes, its attestation
+    /// the identifier it names under `anchor` (`req1-iam-community.md` Who the server is, Reach).
+    pub fn of_record(
+        record: &PlatformRecord,
+        anchor: Arc<PlatformAnchor>,
+        refresh: Duration,
+    ) -> Self {
+        let authority = record.authority();
+        Self {
+            url: authority.url.trim_end_matches('/').to_owned(),
+            ca: None,
+            allow_http: false,
+            refresh,
+            reach: Some(UnderAnchor::new(anchor, authority.identifier.clone())),
+        }
+    }
+
+    /// The identifier the Authority Plane must prove, when the source names one.
+    pub fn expected(&self) -> Option<&Identifier> {
+        self.reach.as_ref().map(UnderAnchor::expected)
+    }
+
+    /// How the Host comes to see the Authority Plane's Host identity through this source.
+    fn contact(&self) -> Contact {
+        if self.reach.is_some() {
+            Contact::Attested
+        } else {
+            Contact::Unattested
+        }
+    }
 }
 
 /// Where the standing is reported.
@@ -180,7 +222,7 @@ async fn run(
     let mut retry = FIRST_RETRY;
     loop {
         let outcome = async {
-            let keys = if trust.anchor().is_none()
+            let keys = if trust.key_sets().is_none()
                 || trust.take_keys_wanted()
                 || std::time::Instant::now() >= keys_due
             {
@@ -194,7 +236,7 @@ async fn run(
             };
             // The lists are fetched under the key set held even when a new one could not be:
             // a revocation still reaches this Host while the key set's endpoint fails.
-            if trust.anchor().is_none() {
+            if trust.key_sets().is_none() {
                 return keys.and(Err("no key set is held to verify the lists with".to_owned()));
             }
             let authorities = fetch_authorities(&trust, &source, &tls, time.now_secs()).await;
@@ -262,11 +304,18 @@ pub enum Fetcher {
 impl Fetcher {
     /// The fetcher `source`'s scheme names.
     pub fn of(source: &Source) -> Result<Self, String> {
+        if source.reach.is_some() && !source.url.starts_with("https://") {
+            return Err(format!(
+                "`{}`: the Authority Plane the platform record names is reached over https, where \
+                 its attestation proves who answers",
+                source.url
+            ));
+        }
         if source.url.starts_with("grpc://") || source.url.starts_with("grpcs://") {
             // HTTP/2, negotiated by ALPN, as gRPC over TLS is.
-            Ok(Self::Grpc(connector(source.ca.as_deref(), &[b"h2"])?))
+            Ok(Self::Grpc(connector(source, &[b"h2"])?))
         } else {
-            Ok(Self::Rest(connector(source.ca.as_deref(), &[])?))
+            Ok(Self::Rest(connector(source, &[])?))
         }
     }
 
@@ -514,7 +563,7 @@ async fn fetch_keys(
     let before: std::collections::BTreeSet<String> =
         trust.keys().into_iter().map(|key| key.kid).collect();
     let held = trust
-        .accept_keys(&jwks, now)
+        .accept_keys(&jwks, now, source.contact())
         .map_err(|reason| format!("the key set at {url}: {reason}"))?;
     let after: std::collections::BTreeSet<String> =
         trust.keys().into_iter().map(|key| key.kid).collect();
@@ -661,10 +710,34 @@ fn is_list_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-fn connector(
-    ca: Option<&std::path::Path>,
-    alpn: &[&[u8]],
-) -> Result<tokio_rustls::TlsConnector, String> {
+/// The TLS client of `source`: its server proved to be the Authority Plane the platform record
+/// names under `platform.anchor`, whatever name it is reached by; or, on `authority.url`, its DNS
+/// name under the system's authorities and `authority.tls.ca`.
+fn connector(source: &Source, alpn: &[&[u8]]) -> Result<tokio_rustls::TlsConnector, String> {
+    // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+    #[allow(deprecated)]
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|error| format!("the TLS versions: {error}"))?;
+    let mut config = match &source.reach {
+        Some(reach) => builder
+            .dangerous()
+            .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(Arc::new(
+                reach.clone(),
+            )))
+            .with_no_client_auth(),
+        None => builder
+            .with_root_certificates(roots(source.ca.as_deref())?)
+            .with_no_client_auth(),
+    };
+    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
+    Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
+}
+
+/// The system's authorities, and `ca`'s certificates beside them.
+fn roots(ca: Option<&std::path::Path>) -> Result<rustls::RootCertStore, String> {
     let mut roots = rustls::RootCertStore::empty();
     for certificate in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(certificate);
@@ -681,18 +754,7 @@ fn connector(
                 .map_err(|error| format!("adding {}: {error}", path.display()))?;
         }
     }
-    // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
-    #[allow(deprecated)]
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|error| format!("the TLS versions: {error}"))?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    let mut config = config;
-    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
-    Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
+    Ok(roots)
 }
 
 /// One `GET`, bounded: HTTPS unless `allow_http`, no redirect followed, 200 only, at most `max`
@@ -814,7 +876,7 @@ mod tests {
     use permguard_core::identifier::Identifier;
     use permguard_host::authz::access_tokens::{TokenAuthenticator, Trust};
     use permguard_host::authz::authority::DEFAULT_AUDIENCE;
-    use permguard_host::authz::testing::{ISSUER, LIST_ID, TestAuthority};
+    use permguard_host::authz::testing::{ISSUER, LIST_ID, TestAuthority, authority_plane};
 
     /// `token`, on a TLS listener answering as `audiences`.
     fn presented<'a>(token: &'a str, audiences: &'a [Identifier]) -> Presented<'a> {
@@ -948,10 +1010,14 @@ mod tests {
             ca: Some(ca.clone()),
             allow_http: false,
             refresh: Duration::from_secs(30),
+            reach: None,
         };
         let tls = Fetcher::of(&source).expect("the fetcher");
 
-        let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+        let trust = Arc::new(
+            AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+                .authority_plane(authority_plane()),
+        );
         assert!(trust.anchor().is_none(), "nothing held before the fetch");
         fetch_keys(&trust, &source, &tls, permguard_core::time::unix_now())
             .await
@@ -1015,9 +1081,13 @@ mod tests {
             ca: Some(ca),
             allow_http: false,
             refresh,
+            reach: None,
         };
         let tls = Fetcher::of(&source).expect("the fetcher");
-        let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+        let trust = Arc::new(
+            AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+                .authority_plane(authority_plane()),
+        );
         let running = tokio::spawn(run(
             Arc::clone(&trust),
             source,
@@ -1085,10 +1155,12 @@ mod tests {
             ca: Some(ca),
             allow_http: false,
             refresh: Duration::from_secs(30),
+            reach: None,
         };
         let tls = Fetcher::of(&source).expect("the fetcher");
         let now = permguard_core::time::unix_now();
-        let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE);
+        let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+            .authority_plane(authority_plane());
         fetch_keys(&trust, &source, &tls, now)
             .await
             .expect("the key sets");
@@ -1148,9 +1220,13 @@ mod tests {
             ca: Some(ca),
             allow_http: false,
             refresh: Duration::from_secs(30),
+            reach: None,
         };
         let tls = Fetcher::of(&source).expect("the fetcher");
-        let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+        let trust = Arc::new(
+            AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+                .authority_plane(authority_plane()),
+        );
         let refreshing = tokio::spawn(run(
             Arc::clone(&trust),
             source,
@@ -1224,18 +1300,29 @@ mod tests {
         let (ca, config) = pki(&directory);
         let authority = Arc::new(TestAuthority::new());
         let port = serve(authority, config).await;
-        let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE);
+        let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+            .authority_plane(authority_plane());
         let https = |path: &str| Source {
             url: format!("https://localhost:{port}{path}"),
             ca: Some(ca.clone()),
             allow_http: false,
             refresh: Duration::from_secs(30),
+            reach: None,
         };
 
         // Another authority: the handshake fails, whatever the server answers.
         let elsewhere = scratch("elsewhere");
         let (other, _) = pki(&elsewhere);
-        let untrusted = Fetcher::Rest(connector(Some(&other), &[]).expect("the connector"));
+        let untrusted = Fetcher::Rest(
+            connector(
+                &Source {
+                    ca: Some(other.clone()),
+                    ..https("")
+                },
+                &[],
+            )
+            .expect("the connector"),
+        );
         let refused = fetch_keys(
             &trust,
             &https(""),
@@ -1247,7 +1334,7 @@ mod tests {
         assert!(refused.contains("TLS handshake"), "{refused}");
 
         // A redirect is never followed.
-        let tls = Fetcher::Rest(connector(Some(&ca), &[]).expect("the connector"));
+        let tls = Fetcher::Rest(connector(&https(""), &[]).expect("the connector"));
         let refused = fetch_keys(
             &trust,
             &https("/moved"),
@@ -1264,6 +1351,7 @@ mod tests {
             ca: None,
             allow_http: false,
             refresh: Duration::from_secs(30),
+            reach: None,
         };
         assert!(
             fetch_keys(&trust, &clear, &tls, permguard_core::time::unix_now())
@@ -1389,11 +1477,15 @@ mod tests {
             ca: Some(ca.clone()),
             allow_http: false,
             refresh: Duration::from_secs(30),
+            reach: None,
         };
         let tls = Fetcher::of(&source).expect("the fetcher");
         assert!(matches!(tls, Fetcher::Grpc(_)));
 
-        let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+        let trust = Arc::new(
+            AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+                .authority_plane(authority_plane()),
+        );
         fetch_keys(&trust, &source, &tls, permguard_core::time::unix_now())
             .await
             .expect("the key set over gRPC");
@@ -1447,7 +1539,8 @@ mod tests {
             ca: Some(other),
             ..source.clone()
         };
-        let fresh = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE);
+        let fresh = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+            .authority_plane(authority_plane());
         let refused = fetch_keys(
             &fresh,
             &untrusted,
@@ -1464,6 +1557,7 @@ mod tests {
             ca: None,
             allow_http: false,
             refresh: Duration::from_secs(30),
+            reach: None,
         };
         let refused = fetch_keys(
             &fresh,
@@ -1476,6 +1570,179 @@ mod tests {
         assert!(refused.contains("development"), "{refused}");
         let _ = std::fs::remove_dir_all(&directory);
         let _ = std::fs::remove_dir_all(&elsewhere);
+    }
+
+    /// The TLS configuration of a server showing the attestation `der`, its key `key`.
+    #[allow(deprecated)]
+    fn attested_config(der: Vec<u8>, key: &rcgen::KeyPair) -> Arc<rustls::ServerConfig> {
+        Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![der.into()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .expect("the server's attestation"),
+        )
+    }
+
+    /// A platform record naming the Authority Plane `authority` at `url`, issuing as [`ISSUER`].
+    fn record(authority: &str, url: &str) -> PlatformRecord {
+        use permguard_core::platform::{AuthorityPlane, SharedPlane};
+        let id = |text: &str| Identifier::parse(text).expect("an identifier");
+        let shared = |text: &str| SharedPlane {
+            identifier: id(text),
+            peer: "https://peer.acme.internal:5445".to_owned(),
+            url: "https://read.acme.com".to_owned(),
+            history: Vec::new(),
+        };
+        PlatformRecord::new(
+            PlatformRecord::VERSION,
+            id("permguard://acme.com/global/eu-west-1/platform-plane"),
+            AuthorityPlane {
+                identifier: id(authority),
+                url: url.to_owned(),
+                issuer: ISSUER.to_owned(),
+            },
+            shared("permguard://acme.com/global/eu-west-1/audit-plane"),
+            shared("permguard://acme.com/global/eu-west-1/inventory-plane"),
+            format!("sha256:{}", "0".repeat(64)),
+        )
+        .expect("a platform record")
+    }
+
+    /// What a test Host's trail records of its first contacts.
+    #[derive(Default)]
+    struct Contacts(std::sync::Mutex<Vec<(String, Contact)>>);
+
+    impl permguard_host::authz::authority::IdentityRecorder for Contacts {
+        fn first_contact(
+            &self,
+            identity: &str,
+            _issuer: &str,
+            contact: Contact,
+        ) -> Result<(), String> {
+            self.0
+                .lock()
+                .expect("the record")
+                .push((identity.to_owned(), contact));
+            Ok(())
+        }
+    }
+
+    /// SEC-047, the Authority Plane reached only under `platform.anchor`, tested against
+    /// `PlatformRecord` values (`req1-iam-community.md` Who the server is, Reach; Platform Plane):
+    /// the Host reaches the Authority Plane the record names at the address it publishes, and
+    /// takes its key sets only when its server proves that identifier under the anchor, whatever
+    /// name it answers to; its Host identity is then trusted at an attested first contact. A
+    /// server attested as another identifier, one attested by another authority than the anchor,
+    /// and a record naming another Authority Plane than the one answering are refused at the
+    /// handshake, and nothing is held.
+    #[tokio::test]
+    async fn sec_047_the_authority_plane_is_reached_only_under_the_platform_anchor() {
+        use permguard_host::authz::testing::AUTHORITY_PLANE;
+        use permguard_host::x509::testing::Ca;
+
+        let ca = Ca::new("acme attestation CA", None);
+        let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("the anchor"));
+        let publisher = Arc::new(TestAuthority::new());
+        let server = |ca: &Ca, identifier: &str| {
+            let (der, key) = ca.attest_server(identifier, &["localhost"]);
+            attested_config(der, &key)
+        };
+        let now = permguard_core::time::unix_now();
+        let trust = |record: &PlatformRecord, contacts: &Arc<Contacts>| {
+            AuthorityTrust::in_memory(Some(&record.authority().issuer), DEFAULT_AUDIENCE)
+                .authority_plane(record.authority().identifier.clone())
+                .recording(Arc::clone(contacts)
+                    as Arc<dyn permguard_host::authz::authority::IdentityRecorder>)
+        };
+
+        // The Authority Plane the record names, attested as named under the anchor: held.
+        let port = serve(Arc::clone(&publisher), server(&ca, AUTHORITY_PLANE)).await;
+        let named = record(AUTHORITY_PLANE, &format!("https://localhost:{port}"));
+        let source = Source::of_record(&named, Arc::clone(&anchor), Duration::from_secs(30));
+        assert_eq!(source.expected(), Some(&named.authority().identifier));
+        let contacts = Arc::new(Contacts::default());
+        let held = trust(&named, &contacts);
+        let tls = Fetcher::of(&source).expect("the fetcher");
+        fetch_keys(&held, &source, &tls, now)
+            .await
+            .expect("the key sets");
+        fetch_authorities(&held, &source, &tls, now)
+            .await
+            .expect("the authorities");
+        let identity = held.identity().expect("trusted at first contact");
+        assert_eq!(
+            contacts.0.lock().expect("the record").as_slice(),
+            &[(identity, Contact::Attested)]
+        );
+        assert_eq!(
+            held.anchor().expect("an anchor").authority.to_string(),
+            AUTHORITY_PLANE
+        );
+
+        // Refused at the handshake, nothing held: a server attested as another identifier, one
+        // attested by another CA, and a record naming another Authority Plane.
+        let other_ca = Ca::new("another CA", None);
+        let impostor = serve(
+            Arc::clone(&publisher),
+            server(
+                &ca,
+                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+            ),
+        )
+        .await;
+        let foreign = serve(Arc::clone(&publisher), server(&other_ca, AUTHORITY_PLANE)).await;
+        for (record, why) in [
+            (
+                record(AUTHORITY_PLANE, &format!("https://localhost:{impostor}")),
+                "another identifier answers",
+            ),
+            (
+                record(AUTHORITY_PLANE, &format!("https://localhost:{foreign}")),
+                "another CA attests it",
+            ),
+            (
+                record(
+                    "permguard://acme.com/global/us-east-1/authority-plane",
+                    &format!("https://localhost:{port}"),
+                ),
+                "the record names another Authority Plane",
+            ),
+        ] {
+            let source = Source::of_record(&record, Arc::clone(&anchor), Duration::from_secs(30));
+            let contacts = Arc::new(Contacts::default());
+            let fresh = trust(&record, &contacts);
+            let refused = fetch_keys(
+                &fresh,
+                &source,
+                &Fetcher::of(&source).expect("the fetcher"),
+                now,
+            )
+            .await
+            .expect_err(why);
+            assert!(refused.contains("TLS handshake"), "{why}: {refused}");
+            assert!(
+                refused.contains("the server's attestation"),
+                "{why}: {refused}"
+            );
+            assert!(fresh.key_sets().is_none(), "{why}");
+            assert!(fresh.identity().is_none(), "{why}");
+            assert!(contacts.0.lock().expect("the record").is_empty(), "{why}");
+        }
+
+        // Over anything but https, where no attestation proves who answers: refused at once.
+        let clear = Source::of_record(
+            &record(AUTHORITY_PLANE, &format!("http://localhost:{port}")),
+            anchor,
+            Duration::from_secs(30),
+        );
+        assert!(Fetcher::of(&clear).is_err());
     }
 
     #[test]

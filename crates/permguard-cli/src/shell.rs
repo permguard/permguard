@@ -560,7 +560,8 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
                 | HostAction::Status
                 | HostAction::Plans { .. }
                 | HostAction::Backup { .. }
-                | HostAction::Imports { .. } => Class::Host,
+                | HostAction::Imports { .. }
+                | HostAction::Authority { .. } => Class::Host,
             };
             ("host", class)
         }

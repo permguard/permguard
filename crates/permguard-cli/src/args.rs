@@ -2094,6 +2094,63 @@ Examples:\n  permguard host status\n  permguard --host-endpoint grpcs://host.exa
         #[command(subcommand)]
         action: HostImportsAction,
     },
+    /// What this Host trusts of the Authority Plane: its Host identity.
+    Authority {
+        #[command(subcommand)]
+        action: HostAuthorityAction,
+    },
+}
+
+/// `permguard host authority …`.
+#[derive(Debug, Subcommand)]
+pub enum HostAuthorityAction {
+    /// Give, or confirm, the Authority Plane's Host identity this Host trusts, planned then run.
+    #[command(
+        after_help = "A Host trusts the first Host identity of the Authority Plane it sees, and follows a succession that identity signs; any other is refused, and so are its tokens, until it is confirmed here. A new installation of the Authority Plane needs it; a `dr` keeps the Host identity and does not. Under `identity.admin` on the Host; under `regulated`, another operator approves the plan (`host plans approve`) before it runs."
+    )]
+    Trust {
+        #[command(subcommand)]
+        action: AuthorityTrustAction,
+    },
+}
+
+/// Two-step trust of the Authority Plane's Host identity.
+#[derive(Debug, Subcommand)]
+pub enum AuthorityTrustAction {
+    /// Plan the trust of a Host identity and write its private confirmation file.
+    #[command(
+        after_help = "Examples:\n  permguard host authority trust plan --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --identity sha256:21fe… --out trust.json\n  permguard host authority trust plan --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --identity sha256:21fe… --reason \"the Authority Plane was installed again\" --out trust.json -o json"
+    )]
+    Plan {
+        /// The Host whose trust changes, by its identifier: the Host the command reaches must be it.
+        #[arg(long, value_name = "IDENTIFIER")]
+        host: String,
+        /// The first fingerprint of the Authority Plane's Host identity, as `permguard host
+        /// identity show` prints it on the Authority Plane's Host.
+        #[arg(long, value_name = "FINGERPRINT")]
+        identity: String,
+        /// Why, kept in the audit.
+        #[arg(
+            long,
+            default_value = "an operator confirmed the Authority Plane's Host identity"
+        )]
+        reason: String,
+        /// A new owner-only file that receives the plan.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Run a planned trust of the Authority Plane's Host identity.
+    #[command(
+        after_help = "Examples:\n  permguard host authority trust run --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --confirm-file trust.json\n  permguard host authority trust run --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --confirm-file trust.json -o json"
+    )]
+    Run {
+        /// The Host whose trust changes, by its identifier: the Host the command reaches must be it.
+        #[arg(long, value_name = "IDENTIFIER")]
+        host: String,
+        /// The private plan file written by `trust plan`.
+        #[arg(long, value_name = "FILE")]
+        confirm_file: PathBuf,
+    },
 }
 
 /// `permguard host imports …` (BUG-0128).

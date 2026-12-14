@@ -483,6 +483,85 @@ pub(super) fn plans(
     Ok(ExitCode::SUCCESS)
 }
 
+/// `permguard host authority trust plan` and `run` (`req1-iam-community.md` Who the server is):
+/// the Authority Plane's Host identity the Host named by `--host` trusts, planned to a new
+/// owner-only file and run from it, as a key revocation is. The Host reached must be the one
+/// named, or nothing is sent.
+pub(super) fn authority(
+    globals: &Globals,
+    action: crate::args::HostAuthorityAction,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
+    use crate::args::{AuthorityTrustAction, HostAuthorityAction};
+    use permguard_host::api::authority::{PlanAuthorityTrust, RunAuthorityTrust};
+
+    let host = online_host(globals, trace, false)?;
+    let HostAuthorityAction::Trust { action } = action;
+    match action {
+        AuthorityTrustAction::Plan {
+            host: named,
+            identity,
+            reason,
+            out,
+        } => {
+            permguard_host::authz::authority::check_fingerprint(&identity)
+                .map_err(Failure::usage)?;
+            the_host_named(host.as_ref(), &named)?;
+            let reserved = reserve(globals, &out)?;
+            let planned = host
+                .plan_authority_trust(&PlanAuthorityTrust {
+                    idempotency: idempotency(),
+                    identity,
+                    reason,
+                })
+                .map_err(failed)?;
+            fill(reserved, &planned)?;
+            render_json(&planned, globals, trace)?;
+        }
+        AuthorityTrustAction::Run {
+            host: named,
+            confirm_file,
+        } => {
+            let plan: permguard_host::api::Planned = read_json(
+                &rooted_file(globals, &confirm_file),
+                "Authority Plane trust plan",
+            )?;
+            the_host_named(host.as_ref(), &named)?;
+            let trusted = host
+                .run_authority_trust(&RunAuthorityTrust {
+                    idempotency: idempotency(),
+                    receipt: plan.receipt,
+                })
+                .map_err(failed)?;
+            render_json(&trusted, globals, trace)?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Refuses to go on unless `host` is the Host `named`: a `host` identifier whose name, its
+/// `host_id`, is the one the Host reached answers with.
+fn the_host_named(host: &dyn permguard_client::host::Host, named: &str) -> Result<(), Failure> {
+    use permguard_core::identifier::{Identifier, Kind};
+    let identifier = Identifier::parse(named)
+        .ok()
+        .filter(|identifier| identifier.kind() == Kind::Host)
+        .ok_or_else(|| {
+            Failure::usage(format!(
+                "--host `{named}` is not a Host's identifier: permguard://<org>/<partition>/\
+                 <region>/host/<host_id>"
+            ))
+        })?;
+    let reached = host.identity().map_err(failed)?.host_id;
+    if identifier.name().map(|name| name.as_str()) != Some(reached.as_str()) {
+        return Err(Failure::usage(format!(
+            "the Host reached is `{reached}`, not the one --host names, `{named}`: nothing was \
+             sent"
+        )));
+    }
+    Ok(())
+}
+
 /// `permguard host imports …` (BUG-0128).
 pub(super) fn imports(
     globals: &Globals,

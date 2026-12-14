@@ -48,6 +48,10 @@ const VALID: u8 = 0;
 pub struct Anchor {
     /// The Authority Plane's issuer URL, as `iss` names it.
     pub issuer: String,
+    /// The Authority Plane's identifier: what every subject it vouches for is stored beside, so a
+    /// principal is (`…/authority-plane`, `sub`) and a new URL changes none
+    /// (`req1-iam-community.md` Every caller has an identifier).
+    pub authority: permguard_core::identifier::Identifier,
     /// The held `authority.tokens` set: the current keys, and those retiring while they overlap.
     pub keys: Vec<PinnedKey>,
     /// The `regulated` profile: only tokens bound to a key are admitted (iteration 06, D17), and a
@@ -600,7 +604,7 @@ pub fn verify(
     // worth nothing without it. A DPoP proof spends its principal's share of the `jti` cache only
     // once everything else of its token verified.
     let confirmation = confirmation_of(&claims).map_err(|why| refused(7, why))?;
-    let principal = format!("{} {subject}", anchor.issuer);
+    let principal = format!("{} {subject}", anchor.authority);
     proved(
         &confirmation,
         &subject,
@@ -611,7 +615,7 @@ pub fn verify(
         now,
     )?;
     Ok(Verified {
-        subject: Principal::identified(anchor.issuer.clone(), subject),
+        subject: Principal::identified(anchor.authority.to_string(), subject),
         client_id: text(&claims, "client_id").unwrap_or_default(),
         grant: TokenGrant {
             details,
@@ -819,6 +823,7 @@ mod tests {
     use serde_json::json;
 
     const ISSUER: &str = "https://authority.example:8443";
+    const AUTHORITY_PLANE: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
     const URI: &str = "https://authority.example:8443/authority/v1/status-lists/0198f2aa-0000-7000-8000-000000000003";
     const NOW: u64 = 1_800_000_000;
     const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
@@ -832,6 +837,7 @@ mod tests {
     fn anchor(pair: &Ed25519KeyPair) -> Anchor {
         Anchor {
             issuer: ISSUER.to_owned(),
+            authority: Identifier::parse(AUTHORITY_PLANE).expect("an identifier"),
             keys: vec![PinnedKey {
                 kid: "authority.tokens:k1".to_owned(),
                 algorithm: "EdDSA",
@@ -994,7 +1000,8 @@ mod tests {
         assert_eq!(verified.grant.expires_at, NOW + 3_600);
         assert!(!verified.grant.degraded);
         // The subject is the pair (`iss`, `sub`), and the token says how it is bound.
-        assert_eq!(verified.subject.issuer(), Some(ISSUER));
+        // Stored beside the Authority Plane's identifier, never its issuer URL.
+        assert_eq!(verified.subject.issuer(), Some(AUTHORITY_PLANE));
         assert_eq!(verified.grant.audience, AUD);
         assert_eq!(verified.grant.confirmation, Confirmation::Bearer);
     }

@@ -11,7 +11,7 @@
 //! | Label | Receipt field        | What it binds                                                 |
 //! | ----- | -------------------- | ------------------------------------------------------------- |
 //! | 1     | `plan_id`            | 16 bytes, the plan                                            |
-//! | 2     | `operation`          | `grant.revoke`, `keys.revoke`, `membership.revoke`, `identity.reset`, `restore` |
+//! | 2     | `operation`          | `grant.revoke`, `keys.revoke`, `membership.revoke`, `identity.reset`, `restore`, `authority.trust` |
 //! | 3     | `target`             | the exact resource                                            |
 //! | 4     | `revision`           | the target's revision or epoch the plan was made at           |
 //! | 5     | `principal`          | the planner, who alone runs it                                |
@@ -22,8 +22,8 @@
 //! | 10    | `host_id`            | 16 bytes, the Host                                            |
 //! | 11    | `created_at`         | seconds                                                       |
 //!
-//! With `operations.dual_control` in force (required by `regulated`), an identity reset and a key
-//! revocation require one approval: a principal other than the planner, holding the operation's
+//! With `operations.dual_control` in force (required by `regulated`), an identity reset, a key
+//! revocation and a confirmation of the Authority Plane's Host identity require one approval: a principal other than the planner, holding the operation's
 //! grant. Each approval is attested by the Host as a COSE_Sign1 `permguard.operation.approval.v1`
 //! under `host.operations` over {1 `plan_digest`, 2 `principal`, 3 `approved_at`, 4 `host_id`};
 //! operators authenticate by mTLS and hold no signing key.
@@ -55,6 +55,9 @@ pub const RESTORE: &str = "restore";
 pub const GC_OBJECTS: &str = "gc.objects";
 /// A subsystem's layout migration of a stopped server's volume, offline (TC-3).
 pub const MIGRATE: &str = "migrate";
+/// An operator's confirmation of the Authority Plane's Host identity this Host trusts
+/// (`req1-iam-community.md` Who the server is: `permguard host authority trust`).
+pub const AUTHORITY_TRUST: &str = "authority.trust";
 /// Every operation a receipt may name.
 pub const OPERATIONS: &[&str] = &[
     KEYS_REVOKE,
@@ -63,6 +66,7 @@ pub const OPERATIONS: &[&str] = &[
     RESTORE,
     GC_OBJECTS,
     MIGRATE,
+    AUTHORITY_TRUST,
 ];
 
 /// The name an offline command acts under in the records it writes, as its plans name their
@@ -82,9 +86,16 @@ pub const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
 type Result<T> = std::result::Result<T, RecordError>;
 
 /// How many approvals `operation` requires, with dual control in force or not (owner decision
-/// of 2026-10-11): one for an identity reset and a key revocation under it, none otherwise.
+/// of 2026-10-11): one for an identity reset, a key revocation, a restore and a confirmation of
+/// the Authority Plane's Host identity under it, none otherwise.
 pub fn approvals_required(operation: &str, dual_control: bool) -> u64 {
-    u64::from(dual_control && matches!(operation, IDENTITY_RESET | KEYS_REVOKE | RESTORE))
+    u64::from(
+        dual_control
+            && matches!(
+                operation,
+                IDENTITY_RESET | KEYS_REVOKE | RESTORE | AUTHORITY_TRUST
+            ),
+    )
 }
 
 /// How long a plan requiring `approvals` lives.

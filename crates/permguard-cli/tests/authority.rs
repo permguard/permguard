@@ -397,6 +397,7 @@ fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificat
                     ca: Some(ca.clone()),
                     allow_http: false,
                     refresh: Duration::from_secs(30),
+                    reach: None,
                 },
                 permguard_client::authority_refresh::Observing {
                     health: permguard_core::server::Health::default(),

@@ -35,3 +35,4 @@ pub mod secrets;
 pub mod session;
 pub mod storage;
 pub mod time;
+pub mod x509;

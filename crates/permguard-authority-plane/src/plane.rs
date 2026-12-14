@@ -967,7 +967,7 @@ mod verifier_tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
-        let ca = crate::x509::testing::Ca::new("acme CA", None);
+        let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
         let (der, key) = ca.attest(uri);
         let pem = format!(
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",

@@ -39,7 +39,7 @@ use crate::key::Key;
 use crate::revocations::{Revocation, Revoked};
 use crate::state::{Item, Written};
 use crate::tokens::{IssuedToken, status};
-use crate::x509;
+use permguard_host::x509;
 
 /// An authority's certificates, as the API carries them: one PEM text, one or more CA
 /// certificates.

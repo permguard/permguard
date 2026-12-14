@@ -405,7 +405,7 @@ fn two_replicas_serve_one_authorities_document_on_postgresql() {
     // A change of the authorities, committed by either: both serve the one new document.
     let authorities: PostgresTable<crate::authorities::Trusted> =
         PostgresTable::new(database.clone(), crate::authorities::STORE);
-    let ca = crate::x509::testing::Ca::new("acme CA", None);
+    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
     crate::state::Table::change(
         &authorities,
         None,
@@ -542,7 +542,7 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
     let now = permguard_core::time::unix_now();
     const HOST: &str =
         "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
-    let ca = crate::x509::testing::Ca::new("acme CA", None);
+    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
     one.authorities()
         .change(
             None,

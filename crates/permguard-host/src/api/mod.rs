@@ -22,6 +22,7 @@
 //! of the state.
 
 pub mod audit;
+pub mod authority;
 pub mod backups;
 pub mod bounds;
 pub mod config;
@@ -276,6 +277,9 @@ pub struct HostApi {
     token_standing: Option<Arc<dyn crate::authz::access_tokens::TokenStanding>>,
     /// The member's imported history, whose gaps an operator accepts (BUG-0128).
     imports: Option<Arc<dyn crate::composition::StreamImport>>,
+    /// The Authority Plane's trust, whose Host identity an operator confirms
+    /// (`permguard host authority trust`).
+    authority: Option<Arc<crate::authz::AuthorityTrust>>,
 }
 
 /// A wait of the given length, which the runtime's timer completes (iteration 05, decision C10).
@@ -328,6 +332,7 @@ impl HostApi {
             approval_ttl: plans::DEFAULT_APPROVAL_TTL,
             token_standing: None,
             imports: None,
+            authority: None,
         }
     }
 
