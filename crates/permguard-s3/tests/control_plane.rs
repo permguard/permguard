@@ -495,3 +495,80 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
         "the fence's update committed only after the write that held it"
     );
 }
+
+/// SEC-038, Tenants: on `postgresql-s3` a push's ref update reads its tenant's fence, the zone's,
+/// in its own transaction, never from a cache. A fence that commits between the push's check and
+/// its ref update refuses the update `tenant_fenced` and moves no ref, on any instance; once the
+/// fence serves writes again the same update moves it.
+#[test]
+fn sec_038_a_push_reads_its_fence_in_the_ref_updates_own_transaction_on_postgresql() {
+    use permguard_control_plane::fences::FenceStore as _;
+    use permguard_control_plane::store::{RefUpdate, StoreError};
+    use permguard_core::catalog::{Catalog as _, Write};
+    use permguard_core::fence::{FenceState, Fenced};
+    use permguard_core::identifier::Tenant;
+    use permguard_objects::digest::Digest;
+
+    let test = "sec_038_a_push_reads_its_fence_in_the_ref_updates_own_transaction_on_postgresql";
+    let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let fences = Arc::new(permguard_s3::control_plane::PostgresFences::new(
+        database.clone(),
+    ));
+    let zone = permguard_postgres::catalog::PostgresCatalog::new(database.clone())
+        .create_zone_with("payments", Tenant::Application, &Write::default())
+        .expect("a zone of `application`");
+    // Two instances of the Control Plane over the same database.
+    let instance = || {
+        PostgresLedgers::new(database.clone(), bucket.clone())
+            .with_fences(fences.clone())
+            .ledger(&zone.id, "orders")
+    };
+    let (one, two) = (instance(), instance());
+    let fence = |state| {
+        fences
+            .update(Tenant::Application, &mut |record| {
+                record.state = state;
+                record.generation += 1;
+                Ok(true)
+            })
+            .map(|updated| updated.record.generation)
+            .map_err(|failed| format!("{failed:?}"))
+            .expect("the fence changed")
+    };
+    let update = |store: &Arc<dyn permguard_control_plane::store::LedgerStore>, head: &[u8]| {
+        let mut answer = None;
+        cases.operate(REFS_DOMAIN, &mut |applying| {
+            answer = Some(store.update_ref(applying, "main", None, &Digest::compute(head)));
+        });
+        answer.expect("the operation ran")
+    };
+
+    // The push's check, on the first instance, reads `open`; the other commits `suspended`
+    // before the first instance's ref update.
+    let checked = fences.get(Tenant::Application).expect("read");
+    assert!(checked.is_none_or(|record| record.state == FenceState::Open));
+    let generation = fence(FenceState::Suspended);
+    let refused = update(&one, b"head").expect_err("the fence read where the update commits");
+    assert!(
+        matches!(
+            refused,
+            StoreError::Fenced(Fenced {
+                tenant: Tenant::Application,
+                state: FenceState::Suspended,
+                generation: held_at,
+            }) if held_at == generation
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(two.read_ref("main").expect("read"), None, "no ref moved");
+
+    fence(FenceState::Open);
+    assert!(matches!(
+        update(&two, b"head").expect("served again"),
+        RefUpdate::Updated(_)
+    ));
+}

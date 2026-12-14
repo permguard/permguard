@@ -93,6 +93,9 @@ pub enum EngineError {
     StoreUnavailable { detail: String },
     /// The store or the signer failed.
     Internal { detail: String },
+    /// The tenant's fence, read where the ref update commits, no longer serves the push: nothing
+    /// was applied (`req1-iam-community.md`, Tenants).
+    Fenced(permguard_core::fence::Fenced),
 }
 
 impl std::fmt::Display for EngineError {
@@ -125,6 +128,11 @@ impl std::fmt::Display for EngineError {
                 write!(f, "the ledger store does not answer: {detail}")
             }
             EngineError::Internal { detail } => write!(f, "internal: {detail}"),
+            EngineError::Fenced(fenced) => write!(
+                f,
+                "the tenant `{}` is fenced `{}`: the push is not served",
+                fenced.tenant, fenced.state
+            ),
         }
     }
 }
@@ -151,6 +159,7 @@ impl From<StoreError> for EngineError {
             },
             StoreError::Unavailable { detail } => EngineError::StoreUnavailable { detail },
             StoreError::Backend { detail } => EngineError::Internal { detail },
+            StoreError::Fenced(fenced) => EngineError::Fenced(fenced),
         }
     }
 }

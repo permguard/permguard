@@ -874,6 +874,7 @@ mod mutating {
     use permguard_host::operations::mutation::{
         Applied, Applying, Begin, Domain, Failure, MutationError, Mutations, Observed, Outcome,
     };
+    use permguard_host::spaces::PlaneId;
     use permguard_host::storage::volume::Volume;
 
     const DOMAIN: &str = "notes";
@@ -946,6 +947,11 @@ mod mutating {
         store: &Notes,
     ) -> Result<Outcome<String>, MutationError<String>> {
         mutations.run(begin(), |applying| {
+            // A security mutation of the Host's space: it takes its number before it writes, so
+            // a crash between the two is visited too (`req1-iam-community.md` Restore and clone).
+            mutations
+                .security_seq(applying.operation_id(), &PlaneId::HOST)
+                .map_err(Failure::Refused)?;
             let name = store.write(applying).map_err(Failure::Indeterminate)?;
             Ok(Applied {
                 revision: 1,
@@ -1013,10 +1019,13 @@ mod mutating {
             let recovered = mutations.recover(&store).expect("recovers");
             assert!(mutations.open_intents().is_empty(), "{point}");
             assert_eq!(mutations.pending(), 0, "{point}: every outcome recorded");
-            let applied = !matches!(point, "mutation.intent_written" | "mutation.intent_audited");
+            let applied = !matches!(
+                point,
+                "mutation.intent_written" | "mutation.intent_audited" | "mutation.numbered"
+            );
             assert_eq!(store.records().len(), usize::from(applied), "{point}");
             match point {
-                "mutation.intent_written" | "mutation.intent_audited" => {
+                "mutation.intent_written" | "mutation.intent_audited" | "mutation.numbered" => {
                     assert_eq!(recovered.failed.len(), 1, "{point}");
                 }
                 "mutation.applied" => assert_eq!(recovered.reconciled.len(), 1, "{point}"),
@@ -1027,7 +1036,7 @@ mod mutating {
             }
             let expected: &[&str] = match point {
                 "mutation.intent_written" => &["failed"],
-                "mutation.intent_audited" => &["intent", "failed"],
+                "mutation.intent_audited" | "mutation.numbered" => &["intent", "failed"],
                 "mutation.applied" => &["intent", "reconciled"],
                 // Written to the trail and not yet marked: written again, at least once.
                 "mutation.applied_audited" => &["intent", "applied", "applied"],
@@ -1037,9 +1046,10 @@ mod mutating {
             // The caller lost the answer: a retry of the same request learns the result.
             let retried = create(&mutations, &store).expect("the retry answers");
             match (point, retried) {
-                ("mutation.intent_written" | "mutation.intent_audited", Outcome::Applied(_)) => {
-                    assert_eq!(store.records().len(), 1, "{point}: applied anew, once")
-                }
+                (
+                    "mutation.intent_written" | "mutation.intent_audited" | "mutation.numbered",
+                    Outcome::Applied(_),
+                ) => assert_eq!(store.records().len(), 1, "{point}: applied anew, once"),
                 ("mutation.applied", Outcome::Reconciled { target, .. }) => {
                     assert_eq!(target, Some(store.records()[0].clone()), "{point}")
                 }
@@ -1049,6 +1059,13 @@ mod mutating {
                 (_, other) => panic!("{point}: {other:?}"),
             }
             assert_eq!(store.records().len(), 1, "{point}: never two notes");
+            // One mutation committed, one number: a number an operation the crash failed took is
+            // the space's no more, and a replay takes none.
+            assert_eq!(
+                mutations.last_security_seq(&PlaneId::HOST),
+                Some(permguard_core::security::SecuritySeq::FIRST),
+                "{point}"
+            );
             drop(mutations);
             drop(store);
             drop(volume);

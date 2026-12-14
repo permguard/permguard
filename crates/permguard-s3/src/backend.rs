@@ -695,10 +695,16 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             ))),
             Arc::new(consumer_runs(connected)),
             Arc::new(permguard_control_plane::plane::ZoneStores {
-                ledgers: Arc::new(crate::control_plane::PostgresLedgers::new(
-                    database.clone(),
-                    connected.bucket.clone(),
-                )),
+                // Every ref update held to its tenant's fence in its own transaction (Tenants).
+                ledgers: Arc::new(
+                    crate::control_plane::PostgresLedgers::new(
+                        database.clone(),
+                        connected.bucket.clone(),
+                    )
+                    .with_fences(Arc::new(
+                        crate::control_plane::PostgresFences::new(database.clone()),
+                    )),
+                ),
                 archives: Arc::new(crate::control_plane::PostgresArchives::new(
                     database.clone(),
                     connected.bucket.clone(),

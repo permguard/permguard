@@ -468,10 +468,10 @@ pub const REGISTRY: &[ActionSchema] = &[
     action("host.identity.provisioned", Class::Security, HOST),
     // A trail deleted whole, found at start (BUG-0156): its target names the trail.
     action(AUDIT_TRAIL_LOST, Class::Security, HOST),
-    mutation("host.identity.rotated", HOST),
+    numbered("host.identity.rotated", HOST),
     // Its reset (WP-4.1): planned, then run.
     mutation("host.identity.reset_planned", HOST),
-    mutation("host.identity.reset", HOST),
+    numbered("host.identity.reset", HOST),
     // A restore (WP-7.9): planned, then run.
     mutation("host.restore.planned", HOST),
     mutation("host.restore.completed", HOST),
@@ -497,9 +497,9 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: false,
     },
-    mutation("host.keys.rotated", HOST),
+    numbered("host.keys.rotated", HOST),
     mutation("host.keys.revoke_planned", HOST),
-    mutation("host.keys.revoked", HOST),
+    numbered("host.keys.revoked", HOST),
     // The memberships (WP-4.1): every change of an invitation or a membership a mutation, on
     // either side; no token, proof or key is ever a fact.
     mutation("host.membership.invited", HOST),

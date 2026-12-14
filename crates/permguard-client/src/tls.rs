@@ -102,6 +102,22 @@ impl TlsOptions {
         self
     }
 
+    /// These options sending no credential, what a request to a server not proved yet is sent
+    /// with (`req1-iam-community.md` CL CLI, Workspace remotes): the client certificate, or the
+    /// attestation of the client's own credential, still shown to a listener that asks for one,
+    /// and no token, so no `Authorization` header and no DPoP proof.
+    pub fn showing_only(&self) -> Self {
+        Self {
+            token: None,
+            authorizer: self.authorizer.as_ref().map(|authorizer| {
+                std::sync::Arc::new(crate::credentials::ShowingOnly(std::sync::Arc::clone(
+                    authorizer,
+                ))) as std::sync::Arc<dyn crate::credentials::Authorizer>
+            }),
+            ..self.clone()
+        }
+    }
+
     /// Whether the operator supplied a client identity.
     pub fn is_mutual(&self) -> bool {
         self.cert_file.is_some() || self.key_file.is_some() || self.key_pem.is_some()

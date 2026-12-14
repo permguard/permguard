@@ -823,13 +823,22 @@ pub fn workspace_command(
             resolved.address, resolved.by
         ));
         let tls = crate::target::tls(globals, &settings, trace, Some(&identifier))?;
+        // Proved first, on a connection that carries no credential; only then is the token
+        // asked for the identifier and sent.
+        let proved = crate::proof::prove(
+            &resolved.address,
+            &tls,
+            &identifier,
+            globals,
+            &settings,
+            trace,
+        )?;
         let remote =
             AnyRemote::connect(&resolved.address, &tls, narrator::for_run(globals.verbose))
                 .map_err(usage)?;
         if let Some(tenant) = tenant {
             remote.set_tenant(tenant);
         }
-        let proved = crate::proof::prove(&remote, &identifier, globals, &settings, trace)?;
         Ok((remote, proved, resolved.address))
     };
 

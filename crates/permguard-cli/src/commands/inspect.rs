@@ -118,15 +118,14 @@ pub fn inspect_command(
             inspected.unproved = Some("a Data Plane serves no first-contact proof".to_owned());
             continue;
         }
-        let proved = permguard_client::AnyRemote::connect(
+        let proved = crate::proof::prove(
             &reached.endpoint,
             &tls,
-            crate::narrator::for_run(globals.verbose),
-        )
-        .map_err(Failure::usage)
-        .and_then(|remote| {
-            crate::proof::prove(&remote, &reached.identifier, globals, &store, trace)
-        });
+            &reached.identifier,
+            globals,
+            &store,
+            trace,
+        );
         match proved {
             Ok(proved) => inspected.proves = Some(proved.identifier.to_string()),
             Err(failure) => {

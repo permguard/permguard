@@ -1926,10 +1926,11 @@ impl permguard_core::authz::Authenticator for Refusing {
 fn a_denial_reads_the_same_over_https_and_grpcs() {
     let dir = scratch("denial");
     let pki = pki(&dir);
+    let seen = Seen::default();
     let address = serve_with(
         rest().merge(grpc()),
         TlsSettings::new(&pki.certificate, &pki.key),
-        Seen::default(),
+        Arc::clone(&seen),
         Arc::new(Refusing),
     );
     let token = dir.join("denied");
@@ -2019,8 +2020,11 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
             assert_eq!(plane["reason"], "unauthenticated", "{scheme}: {plane}");
         }
     }
-    // A workspace command reads the same denial the same way (BUG-0087): its own remote client
-    // no longer reports it as `validation`/`usage`, nor prints a `(class/code)` suffix.
+    // A workspace remote is sent no token before its proof (`req1-iam-community.md` CL CLI): the
+    // plane that denies every token is never asked with one, and what it answers the first contact
+    // with, no proof, refuses it as the proof's failure, the operator's to fix, with no
+    // `(class/code)` suffix (BUG-0087).
+    seen.lock().unwrap().clear();
     let workspace = dir.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let init = cli(
@@ -2061,13 +2065,14 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
         let failure: Value = serde_json::from_slice(&output.stderr)
             .unwrap_or_else(|_| panic!("remote add {scheme}: {output:?}"));
         assert_eq!(
-            (
-                output.status.code(),
-                failure["class"].clone(),
-                failure["code"].clone()
-            ),
-            (Some(64), Value::Null, Value::from("unauthenticated")),
+            (output.status.code(), failure["code"].clone()),
+            (Some(64), Value::from("identity_mismatch")),
             "remote add {scheme}: {failure}"
+        );
+        assert!(
+            seen.lock().unwrap().iter().all(Option::is_none),
+            "remote add {scheme}: no token reached the unproved plane: {:?}",
+            seen.lock().unwrap()
         );
         assert!(
             !failure["message"]

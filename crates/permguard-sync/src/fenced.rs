@@ -126,3 +126,50 @@ fn keep(root: &std::path::Path, authority: &str, held: &Held) {
          served until a round keeps them"
     );
 }
+
+#[cfg(test)]
+mod tests {
+    /// D-290, Tenants (a fence acknowledged by replica, (`host_id`, `plane_id`)): the report a
+    /// round's first listing carries names the replica's space on its Host, the plane id of the
+    /// Host's registry, beside the Data Plane and its `expire_after`: what the coordinator records
+    /// the replica among a fence's participants by.
+    #[test]
+    fn a_round_reports_the_replicas_plane_id_beside_its_data_plane() {
+        let root = std::env::temp_dir().join(format!(
+            "permguard-sync-fenced-report-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("created");
+        let plane_id = "0198f2aa-0000-7000-8000-0000000000dd";
+        let context = super::super::round::Context {
+            expire_after: Some(std::time::Duration::from_secs(600)),
+            data_plane: "permguard://localhost/global/local/data-plane/billing-dp-01".to_owned(),
+            plane_id: plane_id.to_owned(),
+            tasks: None,
+            selections: Default::default(),
+            root: root.clone(),
+            decider: None,
+            deadline: std::time::Duration::from_secs(30),
+            parallelism: 1,
+            stale_after: None,
+            reap_grace: std::time::Duration::ZERO,
+            holds: Default::default(),
+            permits: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            metrics: permguard_core::Metrics::none(),
+        };
+        let report = super::report(&context, "coordinator");
+        assert_eq!(report.plane_id, plane_id);
+        assert_eq!(
+            report.data_plane,
+            "permguard://localhost/global/local/data-plane/billing-dp-01"
+        );
+        assert_eq!(report.expire_after, Some(600));
+        assert!(
+            report.fences.is_empty(),
+            "no fence held of this coordinator"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

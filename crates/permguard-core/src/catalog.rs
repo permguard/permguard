@@ -232,8 +232,8 @@ pub struct Write<'a> {
 /// The tenant's fence a catalog write is held to where it commits (`req1-iam-community.md`,
 /// Tenants): the tenant it writes and what it is to a fence. A backend whose fences share its
 /// transactions, `postgresql-s3`, reads the fence in the write's own and holds it there until the
-/// write commits, so a write served under one state never commits after a change of it; one whose
-/// fences do not, a volume's, leaves the check to the call's gate.
+/// write commits, so a write served under one state never commits after a change of it; on a
+/// volume the Control Plane holds the fence around the write instead (`FenceStore::hold_for_write`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteFence {
     pub tenant: Tenant,

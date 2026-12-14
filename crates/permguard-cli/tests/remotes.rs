@@ -14,10 +14,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::routing::get;
+use permguard_client::v1 as proto;
+use permguard_client::v1::git_like_store_server::{GitLikeStore, GitLikeStoreServer};
 use permguard_core::TlsSettings;
 use permguard_host::authz::published::PublishedAuthority;
 use permguard_host::authz::testing::{TestAuthority, TestIdentity};
@@ -91,9 +93,46 @@ fn serve(router: Router, certificate: &Path, key: &Path) -> std::net::SocketAddr
     address.recv().expect("started")
 }
 
+/// Every request the stubs here received, in order: who received it, its path, and
+/// the `authorization` and `dpop` headers it carried.
+type Log = Arc<Mutex<Vec<Received>>>;
+
+#[derive(Debug, Clone)]
+struct Received {
+    by: &'static str,
+    path: String,
+    authorization: Option<String>,
+    dpop: Option<String>,
+}
+
+/// `router`, each request it receives recorded in `log` as received by `by`.
+fn recorded(router: Router, by: &'static str, log: Log) -> Router {
+    router.layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let log = Arc::clone(&log);
+            let header = |name: &str| {
+                request
+                    .headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(ToOwned::to_owned)
+            };
+            let received = Received {
+                by,
+                path: request.uri().path().to_owned(),
+                authorization: header("authorization"),
+                dpop: header("dpop"),
+            };
+            log.lock().unwrap().push(received);
+            async move { next.run(request).await }
+        },
+    ))
+}
+
 /// The Authority Plane: its key sets, and the CA published as the authority of every workload of
-/// `permguard://localhost/global/local/`, reached under its attestation of [`AUTHORITY_PLANE`].
-fn authority_plane(ca: &Ca, dir: &Path) -> String {
+/// `permguard://localhost/global/local/`, reached under its attestation of [`AUTHORITY_PLANE`];
+/// every request it receives recorded in `log`.
+fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
     let authority = Arc::new(TestAuthority::new());
     let published = authority.authorities(
         1,
@@ -125,71 +164,105 @@ fn authority_plane(ca: &Ca, dir: &Path) -> String {
             }),
         );
     let (certificate, key) = attestation(ca, dir, "authority-plane", AUTHORITY_PLANE);
+    let router = recorded(router, "authority-plane", log);
     format!(
         "https://localhost:{}",
         serve(router, &certificate, &key).port()
     )
 }
 
+/// What a Control Plane answers a first contact: its Host's presentation and `control.attest` ring
+/// statement, and the proof of `proves` for the caller's challenge, signed by an attestation
+/// `attesting` issued.
+#[derive(Clone)]
+struct Prover {
+    presentation: Vec<u8>,
+    statement: Vec<u8>,
+    chain_pem: Vec<u8>,
+    key_pem: Vec<u8>,
+    proves: String,
+    fingerprint: String,
+}
+
+impl Prover {
+    fn new(attesting: &Ca, dir: &Path, proves: &str) -> Self {
+        let identity = TestIdentity::new(9);
+        let ring_key =
+            ring::signature::Ed25519KeyPair::from_seed_unchecked(&[3; 32]).expect("a key");
+        let presentation = identity.presentation();
+        let statement =
+            identity.statement(permguard_host::keys::ring::CONTROL_ATTEST, 1, &[&ring_key]);
+        let fingerprint = permguard_client::verify::verify_anchor(
+            &presentation,
+            &statement,
+            None,
+            permguard_core::time::unix_now(),
+        )
+        .expect("the Host's ring verifies")
+        .first_fingerprint;
+        let (attested, attested_key) = attestation(attesting, dir, "control-plane-proof", proves);
+        Self {
+            presentation,
+            statement,
+            chain_pem: std::fs::read(&attested).expect("read"),
+            key_pem: std::fs::read(&attested_key).expect("read"),
+            proves: proves.to_owned(),
+            fingerprint,
+        }
+    }
+
+    /// The proof of the identifier for `challenge`.
+    fn proof(&self, challenge: String) -> String {
+        first_contact::sign(
+            &self.chain_pem,
+            &self.key_pem,
+            &first_contact::Claims {
+                challenge,
+                identifier: self.proves.clone(),
+                host_identity: self.fingerprint.clone(),
+                key_ring: first_contact::ring_digest(&self.statement),
+            },
+        )
+        .expect("signed")
+    }
+
+    /// `GET /control-plane/v1/ring-statement?challenge=`.
+    fn router(self) -> Router {
+        Router::new().route(
+            "/control-plane/v1/ring-statement",
+            get(
+                move |axum::extract::RawQuery(query): axum::extract::RawQuery| {
+                    use base64::Engine as _;
+                    let encode = |bytes: &[u8]| {
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+                    };
+                    let challenge = query
+                        .as_deref()
+                        .and_then(|query| query.strip_prefix("challenge="))
+                        .unwrap_or_default()
+                        .to_owned();
+                    let answer = serde_json::json!({
+                        "presentation": encode(&self.presentation),
+                        "statement": encode(&self.statement),
+                        "proof": self.proof(challenge),
+                    })
+                    .to_string();
+                    async move { ([("content-type", "application/json")], answer) }
+                },
+            ),
+        )
+    }
+}
+
 /// A Control Plane served under a certificate `ca` issued, whose first-contact proof is signed by
 /// the attestation of `proves` `attesting` issued: its address, and the fingerprint of the Host
 /// identity it presents.
 fn control_plane(ca: &Ca, attesting: &Ca, dir: &Path, proves: &str) -> (String, String) {
-    let identity = TestIdentity::new(9);
-    let ring_key = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[3; 32]).expect("a key");
-    let presentation = identity.presentation();
-    let statement = identity.statement(permguard_host::keys::ring::CONTROL_ATTEST, 1, &[&ring_key]);
-    let fingerprint = permguard_client::verify::verify_anchor(
-        &presentation,
-        &statement,
-        None,
-        permguard_core::time::unix_now(),
-    )
-    .expect("the Host's ring verifies")
-    .first_fingerprint;
+    let prover = Prover::new(attesting, dir, proves);
+    let fingerprint = prover.fingerprint.clone();
     let (certificate, key) = attestation(ca, dir, "control-plane", proves);
-    let (attested, attested_key) = attestation(attesting, dir, "control-plane-proof", proves);
-    let (chain_pem, key_pem) = (
-        std::fs::read(&attested).expect("read"),
-        std::fs::read(&attested_key).expect("read"),
-    );
-    let proves = proves.to_owned();
-    let host_identity = fingerprint.clone();
-    let router = Router::new().route(
-        "/control-plane/v1/ring-statement",
-        get(
-            move |axum::extract::RawQuery(query): axum::extract::RawQuery| {
-                use base64::Engine as _;
-                let encode =
-                    |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-                let challenge = query
-                    .as_deref()
-                    .and_then(|query| query.strip_prefix("challenge="))
-                    .unwrap_or_default()
-                    .to_owned();
-                let proof = first_contact::sign(
-                    &chain_pem,
-                    &key_pem,
-                    &first_contact::Claims {
-                        challenge,
-                        identifier: proves.clone(),
-                        host_identity: host_identity.clone(),
-                        key_ring: first_contact::ring_digest(&statement),
-                    },
-                )
-                .expect("signed");
-                let answer = serde_json::json!({
-                    "presentation": encode(&presentation),
-                    "statement": encode(&statement),
-                    "proof": proof,
-                })
-                .to_string();
-                async move { ([("content-type", "application/json")], answer) }
-            },
-        ),
-    );
     // The catalog answers no ledger: a checkout, once the remote is proved, asks it by tenant.
-    let router = router.fallback(|uri: axum::http::Uri| async move {
+    let router = prover.router().fallback(|uri: axum::http::Uri| async move {
         (
             axum::http::StatusCode::NOT_FOUND,
             [("content-type", "application/json")],
@@ -236,6 +309,8 @@ struct Lab {
     ca: Ca,
     anchor: PathBuf,
     authority: String,
+    /// What the Authority Plane received.
+    log: Log,
 }
 
 impl Lab {
@@ -244,7 +319,8 @@ impl Lab {
         let ca = Ca::new("local", None);
         let anchor = dir.join("anchor.pem");
         std::fs::write(&anchor, ca.pem()).expect("the anchor");
-        let authority = authority_plane(&ca, &dir);
+        let log = Log::default();
+        let authority = authority_plane(&ca, &dir, Arc::clone(&log));
         let workspace = dir.join("workspace");
         std::fs::create_dir_all(&workspace).expect("created");
         let lab = Self {
@@ -253,6 +329,7 @@ impl Lab {
             ca,
             anchor,
             authority,
+            log,
         };
         let init = lab.run(&["init", "remotes"]);
         assert!(init.status.success(), "{}", stderr(&init));
@@ -474,4 +551,274 @@ fn sec_048_a_reference_in_another_profile_or_none_is_refused() {
         stderr(&today)
     );
     assert_eq!(lab.remotes()["remotes"], serde_json::json!([]));
+}
+
+/// The first contact over gRPC: `GetRingStatement` answered as the REST route answers it, and no
+/// other call served.
+#[derive(Clone)]
+struct GrpcProver(Prover);
+
+#[tonic::async_trait]
+impl GitLikeStore for GrpcProver {
+    async fn get_ref(
+        &self,
+        _: tonic::Request<proto::GetRefRequest>,
+    ) -> Result<tonic::Response<proto::GetRefResponse>, tonic::Status> {
+        Err(tonic::Status::not_found("no ledger is held here"))
+    }
+
+    async fn negotiate_push(
+        &self,
+        _: tonic::Request<proto::NegotiatePushRequest>,
+    ) -> Result<tonic::Response<proto::NegotiatePushResponse>, tonic::Status> {
+        Err(tonic::Status::not_found("no ledger is held here"))
+    }
+
+    async fn upload_objects(
+        &self,
+        _: tonic::Request<proto::UploadObjectsRequest>,
+    ) -> Result<tonic::Response<proto::UploadObjectsResponse>, tonic::Status> {
+        Err(tonic::Status::not_found("no ledger is held here"))
+    }
+
+    async fn commit_push(
+        &self,
+        _: tonic::Request<proto::CommitPushRequest>,
+    ) -> Result<tonic::Response<proto::CommitPushResponse>, tonic::Status> {
+        Err(tonic::Status::not_found("no ledger is held here"))
+    }
+
+    async fn negotiate_pull(
+        &self,
+        _: tonic::Request<proto::NegotiatePullRequest>,
+    ) -> Result<tonic::Response<proto::NegotiatePullResponse>, tonic::Status> {
+        Err(tonic::Status::not_found("no ledger is held here"))
+    }
+
+    async fn fetch_objects(
+        &self,
+        _: tonic::Request<proto::FetchObjectsRequest>,
+    ) -> Result<tonic::Response<proto::FetchObjectsResponse>, tonic::Status> {
+        Err(tonic::Status::not_found("no ledger is held here"))
+    }
+
+    async fn get_key_ring(
+        &self,
+        _: tonic::Request<proto::GetKeyRingRequest>,
+    ) -> Result<tonic::Response<proto::GetKeyRingResponse>, tonic::Status> {
+        Err(tonic::Status::not_found("no key ring is served here"))
+    }
+
+    async fn get_ring_statement(
+        &self,
+        request: tonic::Request<proto::GetRingStatementRequest>,
+    ) -> Result<tonic::Response<proto::GetRingStatementResponse>, tonic::Status> {
+        Ok(tonic::Response::new(proto::GetRingStatementResponse {
+            presentation: self.0.presentation.clone(),
+            statement: self.0.statement.clone(),
+            proof: self.0.proof(request.into_inner().challenge),
+        }))
+    }
+}
+
+/// A Control Plane answering the first contact over REST and gRPC on one port, proving `proves`
+/// under the lab's CA, every request it receives recorded in the lab's log; any other route is
+/// refused `not_found`. Its port, and the fingerprint of the Host identity it presents.
+fn recorded_control_plane(lab: &Lab, proves: &str) -> (u16, String) {
+    let prover = Prover::new(&lab.ca, &lab.dir, proves);
+    let fingerprint = prover.fingerprint.clone();
+    let mut routes = tonic::service::RoutesBuilder::default();
+    routes.add_service(GitLikeStoreServer::new(GrpcProver(prover.clone())));
+    let router = prover
+        .router()
+        .merge(routes.routes().into_axum_router())
+        .fallback(|uri: axum::http::Uri| async move {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                [("content-type", "application/json")],
+                serde_json::json!({
+                    "class": "not_found",
+                    "code": "not_found",
+                    "message": format!("nothing at {uri}"),
+                })
+                .to_string(),
+            )
+        });
+    let (certificate, key) = attestation(&lab.ca, &lab.dir, "control-plane", proves);
+    let router = recorded(router, "control-plane", Arc::clone(&lab.log));
+    (serve(router, &certificate, &key).port(), fingerprint)
+}
+
+/// SEC-021, `req1-iam-community.md` CL CLI ("checks the Plane's proof before sending anything
+/// else") and Workspace remotes (Where, never who): the first contact carries no credential, no
+/// `Authorization` header and no DPoP proof, and no token is asked before the proof is checked, on
+/// both transports. A remote that proves another identifier never sees the access key's token,
+/// nor is one asked for it; one that proves the identifier named gets its token asked only after.
+#[test]
+fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_before_its_proof() {
+    for scheme in ["https", "grpcs"] {
+        let lab = Lab::new(&format!("unproved-{scheme}"));
+        let secret = lab.dir.join("billing.key");
+        std::fs::write(&secret, "pgsk_not-a-real-secret\n").expect("the secret");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600))
+                .expect("0600");
+        }
+        let with_key = |args: &[&str]| {
+            let mut full = vec![
+                "--access-key",
+                "pgak_not-a-real-key",
+                "--secret-key-file",
+                secret.to_str().unwrap(),
+            ];
+            full.extend_from_slice(args);
+            lab.proving(&full)
+        };
+        let first_contacts = |log: &[Received]| -> Vec<Received> {
+            log.iter()
+                .filter(|received| {
+                    received.path.contains("ring-statement")
+                        || received.path.ends_with("/GetRingStatement")
+                })
+                .cloned()
+                .collect()
+        };
+
+        // Another identifier answers: refused `identity_mismatch`, and it saw no credential. A
+        // token asked before the proof would have stopped the command at the stub Authority
+        // Plane's refusal instead.
+        let (port, fingerprint) = recorded_control_plane(&lab, PAYMENTS);
+        let url = format!("{scheme}://localhost:{port}");
+        let refused = with_key(&[
+            "remote",
+            "add",
+            "origin",
+            BILLING,
+            "--url",
+            &url,
+            "--identity",
+            &fingerprint,
+        ]);
+        assert_eq!(
+            refused.status.code(),
+            Some(64),
+            "{scheme}: {}",
+            stderr(&refused)
+        );
+        assert!(
+            stderr(&refused).contains("identity_mismatch"),
+            "{scheme}: {}",
+            stderr(&refused)
+        );
+        let log = lab.log.lock().unwrap().clone();
+        let contacts = first_contacts(&log);
+        assert_eq!(contacts.len(), 1, "{scheme}: {log:?}");
+        assert!(
+            contacts
+                .iter()
+                .all(|received| received.authorization.is_none() && received.dpop.is_none()),
+            "{scheme}: the first contact carries no credential: {contacts:?}"
+        );
+        assert!(
+            log.iter().all(|received| received.by != "control-plane"
+                || received.authorization.is_none() && received.dpop.is_none()),
+            "{scheme}: the unproved remote received no credential at all: {log:?}"
+        );
+        lab.log.lock().unwrap().clear();
+
+        // The identifier named answers: proved first, on a request with no credential; the token
+        // for it is asked only after (the stub Authority Plane issues none, so the checkout stops
+        // there).
+        let (port, fingerprint) = recorded_control_plane(&lab, BILLING);
+        let url = format!("{scheme}://localhost:{port}");
+        let added = with_key(&[
+            "remote",
+            "add",
+            "origin",
+            BILLING,
+            "--url",
+            &url,
+            "--identity",
+            &fingerprint,
+        ]);
+        assert!(added.status.success(), "{scheme}: {}", stderr(&added));
+        let checkout = with_key(&[
+            "checkout",
+            "origin/tenants/application/profile/native/zones/delivery/ledgers/release",
+        ]);
+        // The stub Authority Plane refuses the token request (its listener authenticates no
+        // caller), so the checkout stops when it asks the token, after the proof.
+        assert!(
+            stderr(&checkout).contains("the Authority Plane issued no token"),
+            "{scheme}: the token is asked once proved: {}",
+            stderr(&checkout)
+        );
+        let log = lab.log.lock().unwrap().clone();
+        let contacts = first_contacts(&log);
+        assert_eq!(
+            contacts.len(),
+            2,
+            "{scheme}: `remote add`, then `checkout`: {log:?}"
+        );
+        assert!(
+            log.iter().all(|received| received.by != "control-plane"
+                || received.authorization.is_none() && received.dpop.is_none()),
+            "{scheme}: no credential reached the Control Plane: {log:?}"
+        );
+        // The checkout's proof was checked whole, its authorities read, before the token.
+        let last_contact = log
+            .iter()
+            .rposition(|received| received.by == "control-plane")
+            .expect("a first contact");
+        assert!(
+            log[last_contact..]
+                .iter()
+                .any(|received| received.path == "/authority/v1/authorities"),
+            "{scheme}: the proof is checked before the token is asked: {log:?}"
+        );
+    }
+}
+
+/// `req1-iam-community.md` CLI (`inspect` "probes each configured Plane by identifier and
+/// resolved address, and reports the identifier each proves"): a Control Plane whose proof names
+/// the identifier configured is reported proving it; one whose proof names another is reported
+/// unproved, `identity_mismatch`, and the command exits `64`, the operator's to fix.
+#[test]
+fn inspect_reports_the_identifier_each_control_plane_proves() {
+    let lab = Lab::new("inspect");
+    let inspected = |url: &str| {
+        let output = lab.proving(&[
+            "--control-plane",
+            BILLING,
+            "--control-endpoint",
+            url,
+            "inspect",
+        ]);
+        let report: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("a JSON report: {output:?}"));
+        (output, report)
+    };
+
+    let (url, _) = control_plane(&lab.ca, &lab.ca, &lab.dir, BILLING);
+    let (_, report) = inspected(&url);
+    let plane = &report["planes"][0];
+    assert_eq!(plane["identifier"], BILLING, "{report}");
+    assert_eq!(plane["proves"], BILLING, "{report}");
+    assert!(plane["unproved"].is_null(), "{report}");
+
+    let (url, _) = control_plane(&lab.ca, &lab.ca, &lab.dir, PAYMENTS);
+    let (output, report) = inspected(&url);
+    let plane = &report["planes"][0];
+    assert_eq!(plane["identifier"], BILLING, "{report}");
+    assert!(plane["proves"].is_null(), "{report}");
+    assert!(
+        plane["unproved"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(PAYMENTS),
+        "the identifier whatever answered proved: {report}"
+    );
+    assert_eq!(output.status.code(), Some(64), "{output:?}");
 }

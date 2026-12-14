@@ -592,6 +592,8 @@ impl HostApi {
             Some(format!("{name}:epoch:{}", expected.saturating_add(1))),
             check,
             |applying| {
+                // A security mutation of the Host's space (Restore and clone).
+                self.numbered_in_host(applying)?;
                 let rotated = ring.rotate(applying, expected).map_err(failure_of)?;
                 Ok(Applied {
                     revision: rotated.epoch,
@@ -765,6 +767,8 @@ impl HostApi {
             || presented().map(|_| ()),
             |applying| {
                 let (plan, revocation) = presented().map_err(Failure::Refused)?;
+                // A security mutation of the Host's space (Restore and clone).
+                self.numbered_in_host(applying)?;
                 // The epoch is compared under the ring's lock: a ring changed since the plan is
                 // refused with its current epoch.
                 let revoked = ring

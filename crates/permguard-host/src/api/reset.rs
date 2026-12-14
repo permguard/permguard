@@ -468,6 +468,8 @@ impl HostApi {
             Some(format!("reset:{old}")),
             || Ok(()),
             |applying| {
+                // A security mutation of the Host's space (Restore and clone).
+                self.numbered_in_host(applying)?;
                 let reset = identity
                     .reset(
                         applying,

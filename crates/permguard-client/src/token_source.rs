@@ -212,17 +212,6 @@ fn usage(detail: impl Into<String>) -> Failure {
     }
 }
 
-/// An attestation past its `notAfter`: no new token is asked with it, and renewing it is its
-/// holder's to do, a usage error on every transport.
-fn expired(attested: &Attested) -> Failure {
-    usage(format!(
-        "the attestation of {} expired at {}: no new token is asked with it; renew the \
-         certificate",
-        attested.identifier,
-        permguard_core::time::to_rfc3339(i64::try_from(attested.not_after).unwrap_or(0))
-    ))
-}
-
 fn refused(detail: impl Into<String>) -> Failure {
     Failure {
         class: "unauthenticated".to_owned(),
@@ -387,7 +376,9 @@ impl TokenSource {
             return Ok(issued.clone());
         }
         let obtained = match attested {
-            Some(attested) if attested.not_after <= now => Err(expired(attested)),
+            Some(attested) if attested.not_after <= now => {
+                Err(crate::credentials::expired(attested))
+            }
             _ => self.obtain(resource, profile, attested, now, None),
         };
         // The Authority Plane binds every token, as under `regulated`: a bearer ask is refused for
@@ -441,7 +432,7 @@ impl TokenSource {
         if let Some(attested) = &attested
             && attested.not_after <= now
         {
-            return Err(expired(attested));
+            return Err(crate::credentials::expired(attested));
         }
         self.obtain(resource, profile, attested.as_ref(), now, lifetime)
     }

@@ -272,6 +272,8 @@ impl HostApi {
             Some(format!("epoch:{}", expected.saturating_add(1))),
             current,
             |applying| {
+                // A security mutation of the Host's space (Restore and clone).
+                self.numbered_in_host(applying)?;
                 let rotated = identity
                     .rotate(applying, Some(expected), now)
                     .map_err(|error| match error {
@@ -682,8 +684,15 @@ mod tests {
                 .join(crate::operations::mutation::DIRECTORY);
             let armed = std::sync::Arc::new(std::sync::Mutex::new(None));
             let holder = armed.clone();
+            // The operation's `security_seq` entry, a few bytes, is written; the commit, which
+            // carries the answer, is not.
             *trail.on_intent.lock().expect("lock") = Some(Box::new(move || {
-                *holder.lock().expect("lock") = Some(inject(&journal, Fault::WriteFails));
+                *holder.lock().expect("lock") = Some(inject(
+                    &journal,
+                    Fault::DiskFull {
+                        remaining_bytes: 200,
+                    },
+                ));
             }));
             let refused = api
                 .rotate_identity(&admin(), rotate("r1", 1))

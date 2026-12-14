@@ -143,11 +143,29 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
             None => return Err(no_client()),
         };
     let claims = claims_of(&token)?;
-    // The scopes that give the elements, from the caller's own entry.
-    let own_entry = match (claims["sub"].as_str(), claims["aud"].as_str()) {
-        (Some(subject), Some(audience)) => explaining.explain_right(subject, audience).ok(),
-        _ => None,
+    // The scopes that give the elements, from the caller's own entry: an entry that cannot be
+    // read fails the command, never an answer without the roles shown as complete.
+    let (Some(subject), Some(audience)) = (claims["sub"].as_str(), claims["aud"].as_str()) else {
+        return Err(Failure::usage(
+            "the token names no `sub` or no `aud`: no entry can be read for it",
+        )
+        .named(
+            "validation",
+            permguard_core::codes::common::INVALID_ARGUMENT,
+        ));
     };
+    let own_entry = explaining
+        .explain_right(subject, audience)
+        .map_err(|failure| {
+            let read = Failure::from_client(&failure);
+            Failure {
+                message: format!(
+                    "the roles of {subject} toward {audience} could not be read from its own                      entry: {}",
+                    read.message
+                ),
+                ..read
+            }
+        })?;
     let details = &claims[permguard_core::authz::AUTHORIZATION_DETAILS];
     let mut operations: Vec<String> = details
         .as_array()
@@ -169,8 +187,8 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
             resource: claims["aud"].clone(),
             authorization_details: details.clone(),
             operations,
-            entry: own_entry.as_ref().map(|explained| explained.entry.clone()),
-            scopes: own_entry.as_ref().map(|explained| explained.scopes.clone()),
+            entry: own_entry.entry,
+            scopes: own_entry.scopes,
             jti: claims["jti"].clone(),
             issuer: claims["iss"].clone(),
             issued_at: time_of(&claims, "iat"),
@@ -203,8 +221,8 @@ struct WhoamiReport {
     resource: serde_json::Value,
     authorization_details: serde_json::Value,
     operations: Vec<String>,
-    entry: Option<String>,
-    scopes: Option<Vec<String>>,
+    entry: String,
+    scopes: Vec<String>,
     jti: serde_json::Value,
     issuer: serde_json::Value,
     issued_at: Option<String>,
@@ -232,13 +250,7 @@ impl crate::output::Report for WhoamiReport {
         };
         writeln!(out, "attested:   {attested}")?;
         writeln!(out, "resource:   {}", text(&self.resource))?;
-        writeln!(
-            out,
-            "scopes:     {}",
-            self.scopes
-                .as_ref()
-                .map_or_else(|| "unread".to_owned(), |scopes| scopes.join(", "))
-        )?;
+        writeln!(out, "scopes:     {}", self.scopes.join(", "))?;
         writeln!(out, "operations: {}", self.operations.join(", "))
     }
 }

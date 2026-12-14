@@ -378,3 +378,187 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
             .is_err()
     );
 }
+
+/// One record's action and its facts, each rendered as text.
+type Facts = (String, Vec<(String, String)>);
+
+/// The facts of every record that carries any, by action, rendered as text.
+#[derive(Default)]
+struct Numbers(std::sync::Mutex<Vec<Facts>>);
+
+impl permguard_host::operations::mutation::Projection for Numbers {
+    fn project(&self, event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
+        if !event.facts().is_empty() {
+            let facts = event
+                .facts()
+                .iter()
+                .map(|(name, fact)| {
+                    let value = match fact {
+                        permguard_core::Fact::Text(text) => (*text).to_owned(),
+                        permguard_core::Fact::Uint(value) => value.to_string(),
+                        permguard_core::Fact::Bool(value) => value.to_string(),
+                    };
+                    ((*name).to_owned(), value)
+                })
+                .collect();
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((event.action().to_owned(), facts));
+        }
+        Ok(())
+    }
+}
+
+/// SEC-027 (`req1-iam-community.md` Restore and clone): a change under `zones.write` and a fence
+/// set are security mutations of the Control Plane's space, each taking the next number of its
+/// `security_seq` in its own transaction, its outcome record carrying the space, the epoch and
+/// the number, in the order they commit; a write the fence refused takes none.
+#[tokio::test]
+async fn sec_027_zone_changes_and_fence_sets_carry_the_spaces_security_seq_in_order() {
+    let root = std::env::temp_dir().join(format!(
+        "permguard-catalog-numbered-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("created");
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &root.join("volume"),
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("a volume");
+    let numbers = Arc::new(Numbers::default());
+    let engine = Arc::new(
+        permguard_host::operations::mutation::Mutations::open(
+            &volume,
+            Arc::clone(&numbers) as Arc<_>,
+            Arc::new(permguard_host::time::TimeGuard::system(
+                std::time::Duration::from_secs(30),
+            )),
+        )
+        .expect("a transaction"),
+    );
+    let space = permguard_host::spaces::PlaneId::from_bytes([7; 16]);
+    let handle = |domain| {
+        permguard_host::composition::MutationHandle::new(Arc::clone(&engine), domain).numbered_by(
+            permguard_host::spaces::SecurityCounter::new(Arc::clone(&engine) as Arc<_>, space),
+        )
+    };
+    let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
+    let authorization = Arc::new(Authorization::closed());
+    let facade = CatalogFacade {
+        fences: crate::fences::Fences::testing(
+            root.join("fences"),
+            Arc::clone(&authorization),
+            Some(handle(crate::fences::DOMAIN)),
+        ),
+        mutations: super::recovered(handle(super::CATALOG_DOMAIN), &catalog),
+        catalog,
+        recorder: None,
+        disclosure: permguard_core::Disclosure::Full,
+        audit_refusals: false,
+        metrics: permguard_core::metrics::Metrics::none(),
+        authorization,
+        host: None,
+        exports: None,
+        ledgers: None,
+    };
+    let admin = administrator();
+    let tenant = other();
+
+    let zone = zones::create(&facade, &admin, "payroll", tenant, &Idempotency::keyed("1"))
+        .await
+        .expect("created")
+        .zone;
+    facade
+        .fences
+        .set(
+            &admin,
+            tenant,
+            FenceState::Suspended,
+            None,
+            &Idempotency::keyed("f1"),
+        )
+        .expect("suspended");
+    zones::rename(
+        &facade,
+        &admin,
+        ZoneRef::new(tenant, &zone.id),
+        "payroll-eu",
+        zone.revision,
+        &Idempotency::keyed("2"),
+    )
+    .await
+    .expect_err("fenced: no number");
+    facade
+        .fences
+        .set(
+            &admin,
+            tenant,
+            FenceState::Open,
+            None,
+            &Idempotency::keyed("f2"),
+        )
+        .expect("open again");
+    let renamed = zones::rename(
+        &facade,
+        &admin,
+        ZoneRef::new(tenant, &zone.id),
+        "payroll-eu",
+        zone.revision,
+        &Idempotency::keyed("3"),
+    )
+    .await
+    .expect("renamed")
+    .zone;
+    zones::delete(
+        &facade,
+        &admin,
+        ZoneRef::new(tenant, &renamed.id),
+        renamed.revision,
+        &Idempotency::keyed("4"),
+    )
+    .await
+    .expect("deleted");
+
+    let numbered: Vec<(String, String, String, String)> = numbers
+        .0
+        .lock()
+        .expect("the records")
+        .iter()
+        .filter_map(|(action, facts)| {
+            let fact = |name: &str| {
+                facts
+                    .iter()
+                    .find(|(held, _)| held == name)
+                    .map(|(_, value)| value.clone())
+            };
+            Some((
+                action.clone(),
+                fact("plane_id")?,
+                fact("security_epoch")?,
+                fact("security_number")?,
+            ))
+        })
+        .collect();
+    let space = space.to_string();
+    let expected: Vec<(String, String, String, String)> = [
+        ("catalog.zone.created", "1"),
+        ("tenants.fence.set", "2"),
+        ("tenants.fence.set", "3"),
+        ("catalog.zone.renamed", "4"),
+        ("catalog.zone.deleted", "5"),
+    ]
+    .into_iter()
+    .map(|(action, number)| {
+        (
+            action.to_owned(),
+            space.clone(),
+            "0".to_owned(),
+            number.to_owned(),
+        )
+    })
+    .collect();
+    assert_eq!(numbered, expected);
+}

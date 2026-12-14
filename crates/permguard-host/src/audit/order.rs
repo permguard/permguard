@@ -5,10 +5,14 @@
 //! clone): across its trails, in `security_seq` order, so the Audit Plane never holds a number
 //! without the numbers before it.
 //!
-//! A batch may carry the security record numbered k only when every number of k's epoch below k
-//! is acknowledged by the Audit Plane, or earlier in the same batch. The batch is cut before the
-//! first security record that fails this, and the ordinary records after the cut wait with it.
-//! The lowest number not yet acknowledged can always be sent, so no trail waits forever.
+//! A batch may carry the security record numbered k only when every number below k is
+//! acknowledged by the Audit Plane, or earlier in the same batch. Numbers are ordered by epoch,
+//! then by number, so a record of a new epoch waits for every number of the epochs before it that
+//! is still to be acknowledged: `restore reconcile` crosses from one epoch to the next at the
+//! number the new epoch's first record names, and a number missing before it is a gap. The batch
+//! is cut before the first security record that fails this, and the ordinary records after the
+//! cut wait with it. The lowest number not yet acknowledged can always be sent, so no trail waits
+//! forever.
 //!
 //! ```text
 //! not acknowledged: 4, 5, 6         trail A batch: r, s4, r, s6, r       trail B batch: s5, r
@@ -29,9 +33,8 @@ pub fn shippable(batch: &[Option<SecuritySeq>], pending: &BTreeSet<SecuritySeq>)
         let Some(number) = record else {
             continue;
         };
-        let first_of_its_epoch = SecuritySeq::new(number.epoch(), 1).unwrap_or(SecuritySeq::FIRST);
         let waiting = pending
-            .range(first_of_its_epoch..*number)
+            .range(..*number)
             .any(|below| !earlier.contains(below));
         if waiting {
             return at;
@@ -87,13 +90,24 @@ mod tests {
     }
 
     #[test]
-    fn a_new_epoch_starts_from_its_own_first_number() {
+    fn sec_027_a_record_of_a_new_epoch_waits_for_the_numbers_of_the_epoch_before_it() {
         let next_epoch = SecuritySeq::new(1, 1);
         let waiting: BTreeSet<SecuritySeq> = [seq(7), next_epoch].into_iter().flatten().collect();
         assert_eq!(
-            shippable(&[next_epoch], &waiting),
+            shippable(&[next_epoch, None], &waiting),
+            0,
+            "7 of the epoch before is below the new epoch's first number and not acknowledged"
+        );
+        assert_eq!(
+            shippable(&[seq(7), next_epoch, None], &waiting),
+            3,
+            "7 earlier in the same batch lets the new epoch follow it"
+        );
+        let acknowledged: BTreeSet<SecuritySeq> = next_epoch.into_iter().collect();
+        assert_eq!(
+            shippable(&[next_epoch], &acknowledged),
             1,
-            "a number of the epoch before is no lower number of this one"
+            "once 7 is acknowledged the new epoch leaves"
         );
     }
 }

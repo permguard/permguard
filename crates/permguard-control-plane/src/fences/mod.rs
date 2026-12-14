@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_core::authz::{Actor, Resource, operations};
+use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::fence::{Barrier, FenceState, Fenced, FencedCall};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Tenant;
@@ -353,8 +354,38 @@ pub struct Updated {
     pub changed: bool,
 }
 
+/// A tenant's fence held for one write of its data, until the hold is dropped: no change of the
+/// fence commits while it is held (`req1-iam-community.md`, Tenants).
+#[must_use = "the fence is held only while the hold lives"]
+pub struct FenceHold<'a> {
+    _shared: Option<std::sync::RwLockReadGuard<'a, ()>>,
+}
+
+impl<'a> FenceHold<'a> {
+    /// The hold of a store whose fences share the write's own transaction: the write reads the
+    /// fence there and holds it until it commits, so nothing is held here.
+    pub fn in_the_writes_transaction() -> Self {
+        Self { _shared: None }
+    }
+
+    /// The hold of a store whose fences are this process's: `shared`, its lock taken shared.
+    pub(crate) fn shared(shared: std::sync::RwLockReadGuard<'a, ()>) -> Self {
+        Self {
+            _shared: Some(shared),
+        }
+    }
+}
+
 /// Where a Control Plane keeps its fences: on its volume, or in its shared state.
 pub trait FenceStore: Send + Sync {
+    /// Holds the fence of `fence.tenant` for a write of the tenant's data, `fence.call`, until the
+    /// hold is dropped, refused [`CatalogError::Fenced`] when the fence read now does not serve
+    /// it: a change of the fence waits for the hold, so a write the fence served commits before
+    /// any change of it, and one it no longer serves commits nothing. A store whose fences share
+    /// the write's transaction, `postgresql-s3`'s, reads and holds the fence in that transaction
+    /// instead, and answers [`FenceHold::in_the_writes_transaction`].
+    fn hold_for_write(&self, fence: WriteFence) -> Result<FenceHold<'_>, CatalogError>;
+
     /// The fence of `tenant`, `None` for a tenant never fenced nor reached by a round.
     fn get(&self, tenant: Tenant) -> Result<Option<FenceRecord>, String>;
 
@@ -504,6 +535,13 @@ impl Fences {
             .get(tenant)
             .map_err(unavailable)?
             .unwrap_or_else(|| FenceRecord::open(tenant)))
+    }
+
+    /// The fence of `tenant` held for a write of its data serving `call`, until the hold is
+    /// dropped ([`FenceStore::hold_for_write`]): what a write holds from its check to its
+    /// commit.
+    pub fn hold(&self, tenant: Tenant, call: FencedCall) -> Result<FenceHold<'_>, CatalogError> {
+        self.store.hold_for_write(WriteFence { tenant, call })
     }
 
     /// Whether the fence of `tenant` serves `call`, read from the store at this call: refused

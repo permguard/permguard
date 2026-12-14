@@ -147,6 +147,9 @@ pub enum StoreError {
     Unavailable { detail: String },
     /// The filesystem failed.
     Backend { detail: String },
+    /// The tenant's fence, read where the ref update commits, does not serve it: nothing was
+    /// written (`req1-iam-community.md`, Tenants).
+    Fenced(permguard_core::fence::Fenced),
 }
 
 impl std::fmt::Display for StoreError {
@@ -162,6 +165,11 @@ impl std::fmt::Display for StoreError {
             ),
             StoreError::Unavailable { detail } => write!(f, "the store does not answer: {detail}"),
             StoreError::Backend { detail } => write!(f, "the object store failed: {detail}"),
+            StoreError::Fenced(fenced) => write!(
+                f,
+                "the tenant `{}` is fenced `{}`: the ref update is not served",
+                fenced.tenant, fenced.state
+            ),
         }
     }
 }

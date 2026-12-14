@@ -16,6 +16,7 @@ use permguard_core::keys::PublicSet as _;
 use std::sync::Arc;
 
 use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::fence::FencedCall;
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics, SECONDS};
 use permguard_core::{ApiError, Disclosure, ErrorClass, Subject};
@@ -170,18 +171,20 @@ impl NotpFacade {
             zone,
             ledger,
         )
+        .map(drop)
     }
 
     /// Whether `actor` may push to the ledger `zone`/`ledger` names, by id or by name: a caller
     /// with nothing for `policy.push` under this plane is refused before any lookup, the exact
     /// ledger is authorized once resolved, and a name that resolves to nothing is out of scope
     /// unless the caller's grants cover the whole plane or zone (owner decision, 2026-10-06).
+    /// Answers the zone's tenant.
     fn authorize_push(
         &self,
         actor: &permguard_core::authz::Actor,
         zone: &str,
         ledger: &str,
-    ) -> Result<(), crate::refusal::Refusal> {
+    ) -> Result<permguard_core::identifier::Tenant, crate::refusal::Refusal> {
         self.authorize_as(
             actor,
             permguard_core::authz::operations::POLICY_PUSH,
@@ -191,14 +194,14 @@ impl NotpFacade {
     }
 
     /// The two stages under `operation`, through the catalog's gate: the call's ledger resource
-    /// checked before the zone is read ([`crate::catalog::gate`]).
+    /// checked before the zone is read ([`crate::catalog::gate`]). Answers the zone's tenant.
     fn authorize_as(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: &str,
         ledger: &str,
-    ) -> Result<(), crate::refusal::Refusal> {
+    ) -> Result<permguard_core::identifier::Tenant, crate::refusal::Refusal> {
         crate::catalog::gate::Gate {
             authorization: &self.authorization,
             catalog: self.catalog.as_ref(),
@@ -206,7 +209,7 @@ impl NotpFacade {
             step: crate::catalog::gate::Step::Ordinary,
         }
         .ledger_in_its_tenant(actor, operation, zone, ledger)
-        .map(|_| ())
+        .map(|(zone, _)| zone.tenant)
     }
 
     /// Counts one finished operation and observes how long it took. The
@@ -478,21 +481,37 @@ impl NotpFacade {
         ledger: &str,
         request: &CommitPushRequest,
     ) -> Result<CommitPushResponse, crate::refusal::Refusal> {
-        self.authorize_push(actor, zone, ledger)?;
+        let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
         let result = match self.resolve(zone, ledger, Access::Push) {
             Ok((identity, store)) => {
                 // The ref update is recorded by the mutation transaction it runs in (WP-3.6).
                 let signer = self.signer();
                 let (zone_id, ledger_id) = (identity.zone_id.clone(), identity.ledger_id.clone());
-                match self
-                    .engine(&Self::caller_of(actor), identity, store.as_ref())
-                    .commit_push(request, &signer)
-                {
+                // The tenant's fence, held from its read to the ref update's commit: no change of
+                // it commits in between (Tenants). On `postgresql-s3` the ref update reads it in
+                // its own transaction.
+                let pushed = {
+                    let _fence = self
+                        .fences
+                        .hold(
+                            tenant,
+                            FencedCall::of(
+                                permguard_core::authz::operations::POLICY_PUSH,
+                                actor.tenant_type(),
+                            ),
+                        )
+                        .map_err(crate::catalog::catalog_refusal)?;
+                    self.engine(&Self::caller_of(actor), identity, store.as_ref())
+                        .commit_push(request, &signer)
+                };
+                match pushed {
                     Ok(response) => {
                         self.hint(&zone_id, &ledger_id, &request.r#ref, &response);
                         Ok(response)
                     }
+                    // The fence read where the ref update commits no longer serves the push.
+                    Err(EngineError::Fenced(fenced)) => return Err(fenced.refusal().into()),
                     Err(error) => Err(self.refused("notp.push.commit.refused", error).await),
                 }
             }
@@ -914,6 +933,15 @@ pub(crate) fn api_error(error: EngineError) -> ApiError {
             "the ledger store failed",
         )
         .with_internal(detail),
+        // A fence's refusal is a denial, which `commit_push`, the one verb whose ref update reads
+        // the fence, answers as `tenant_fenced`; anywhere else it is a failure of the store, as
+        // the catalog's `api_error` says of one (Tenants).
+        fenced @ EngineError::Fenced(_) => ApiError::new(
+            ErrorClass::Internal,
+            permguard_core::codes::notp::NOTP_FAILED,
+            "the ledger store failed",
+        )
+        .with_internal(fenced.to_string()),
     }
 }
 

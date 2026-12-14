@@ -363,7 +363,9 @@ fn checkpoints(engine: &crate::audit::Engine) -> usize {
 #[tokio::test]
 async fn a_reset_checkpoints_the_audit_trails_before_its_rings_retire() {
     let root = scratch("reset-sealed");
-    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let trail = Arc::new(crate::api::testing::Recording::default());
+    let (mut api, _, volume) =
+        crate::api::testing::reopen_with(&root, vec![HOST_OPERATIONS], Arc::clone(&trail));
     let engine = sealing(&mut api, &volume);
     assert_eq!(checkpoints(&engine), 0);
     let planned = api
@@ -378,6 +380,31 @@ async fn a_reset_checkpoints_the_audit_trails_before_its_rings_retire() {
         checkpoints(&engine),
         1,
         "sealed while the operations ring was active"
+    );
+    // SEC-027: the reset is a security mutation of the Host's space, its outcome record
+    // carrying the first number of its `security_seq`; its plan takes none.
+    let numbered: Vec<Vec<(String, String)>> = trail
+        .facts
+        .lock()
+        .expect("the trail")
+        .iter()
+        .filter(|(action, facts)| {
+            facts.iter().any(|(name, _)| name == "security_number")
+                && [AUDIT_RESET, AUDIT_RESET_PLANNED].contains(&action.as_str())
+        })
+        .map(|(action, facts)| {
+            assert_eq!(action, AUDIT_RESET, "a plan takes no number");
+            facts.clone()
+        })
+        .collect();
+    let host = crate::spaces::PlaneId::HOST.to_string();
+    assert_eq!(
+        numbered,
+        [vec![
+            ("plane_id".to_owned(), host),
+            ("security_epoch".to_owned(), "0".to_owned()),
+            ("security_number".to_owned(), "1".to_owned()),
+        ]]
     );
 }
 

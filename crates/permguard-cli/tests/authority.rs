@@ -37,6 +37,10 @@ const AUTHORITY_PLANE_ROOT: &str = "permguard://localhost/global/local";
 /// The Data Plane the accounts' tokens are asked for.
 const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
 
+/// An operator attested by a certificate `acme-ca` issued (`req1-iam-community.md` Example 3).
+const MARIO: &str =
+    "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario";
+
 /// The identifier of the account `name` of `administration`.
 fn account_identifier(name: &str) -> String {
     format!("{AUTHORITY_PLANE}/tenants/administration/service-account/{name}")
@@ -109,6 +113,16 @@ fn seed_rights(volume: &Volume, root: &Path) {
             .seed(entry, "test", permguard_core::time::unix_now())
             .expect("seeded");
     }
+    // The operator attested by a certificate (Example 3): the audit trail of the Authority
+    // Plane.
+    let entry: Entry = serde_json::from_value(serde_json::json!({
+        "identifier": MARIO,
+        "grants": [{ "resource": AUTHORITY_PLANE, "scopes": ["auditor@plane/authority"] }],
+    }))
+    .expect("an entry");
+    rights
+        .seed(entry, "test", permguard_core::time::unix_now())
+        .expect("seeded");
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -1436,4 +1450,176 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
         String::from_utf8_lossy(&retired.stderr).contains("retired"),
         "{retired:?}"
     );
+}
+
+/// `acme-ca`, an authority of the operators' certificates, and the certificate it issued to
+/// [`MARIO`], its one URI SAN his identifier: the CA's path, the certificate's, its key's and its
+/// DER.
+fn acme_ca(dir: &Path) -> (PathBuf, PathBuf, PathBuf, Vec<u8>) {
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "acme-ca");
+    let ca_key = rcgen::KeyPair::generate().expect("a key");
+    let ca = params.self_signed(&ca_key).expect("self-signed");
+    let issuer = rcgen::Issuer::from_params(&params, &ca_key);
+    let mut operator = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    operator.subject_alt_names = vec![rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(MARIO).expect("a URI"),
+    )];
+    operator.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+    let key = rcgen::KeyPair::generate().expect("a key");
+    let certificate = operator.signed_by(&key, &issuer).expect("signed");
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).expect("written");
+        path
+    };
+    let key_file = write("mario.key", &key.serialize_pem());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).expect("0600");
+    }
+    (
+        write("acme-ca.pem", &ca.pem()),
+        write("mario.pem", &certificate.pem()),
+        key_file,
+        certificate.der().to_vec(),
+    )
+}
+
+/// `req1-iam-community.md` Example 3 and CL CLI ("Use `tls.cert_file`, `tls.key_file` and
+/// `tls.key_ref` as the credential at the token endpoint"): with `--tls-cert-file` and
+/// `--tls-key-file` alone, the CLI obtains its token from the Authority Plane with the certificate,
+/// bound to it by `cnf.x5t#S256` on a listener that asks for a certificate, and the call made with
+/// it succeeds: `authority whoami` prints the operator, attested by `acme-ca` with
+/// `tls_client_auth`, and his roles, over REST and over gRPC.
+#[test]
+fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds_on_both_transports() {
+    use base64::Engine as _;
+    let dir = scratch("certificate");
+    let (ca, certificate, key) = pki(&dir);
+    let (address, _) = serve(&dir, &certificate, &key, true);
+    let (admin_access_key, admin_key) = admin_of(&dir);
+    let (acme, mario, mario_key, mario_der) = acme_ca(&dir);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+
+    // Once, as the administrator: the Authority Plane trusts acme-ca for its operators. The
+    // listener asks for a certificate, which the CLI does not send an access key to (Example 4):
+    // the administrator's token is asked and sent by the client library, as a Host's would be.
+    {
+        use permguard_client::authority::{Anchor, AuthorityTerms, TokenAsk, TrustedAuthority};
+        use permguard_client::narrate::Silent;
+        use permguard_client::tls::{Credential, TlsOptions};
+        let endpoint = format!("https://localhost:{}", address.port());
+        let none = TlsOptions {
+            ca_file: Some(PathBuf::from(&ca)),
+            ..TlsOptions::default()
+        };
+        let secret = std::fs::read_to_string(&admin_key)
+            .expect("the administrator's key")
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("secret_key:")
+                    .map(str::trim)
+                    .map(str::to_owned)
+            })
+            .expect("its secret");
+        let token = permguard_client::authority::client(&endpoint, &none, Box::new(Silent))
+            .expect("the Authority Plane's client")
+            .issue_token(&TokenAsk {
+                client_id: admin_access_key,
+                secret_key: zeroize::Zeroizing::new(secret),
+                ..TokenAsk::default()
+            })
+            .unwrap_or_else(|failure| panic!("the administrator's token: {}", failure.detail))
+            .access_token;
+        permguard_client::authority::client(
+            &endpoint,
+            &TlsOptions {
+                token: Some(Credential::new(token.into_bytes())),
+                ..none
+            },
+            Box::new(Silent),
+        )
+        .expect("the Authority Plane's client")
+        .set_authority(
+            "",
+            &TrustedAuthority {
+                id: "acme-ca".to_owned(),
+                owner: None,
+                state: None,
+                format: "x509".to_owned(),
+                anchor: Anchor {
+                    pem: std::fs::read_to_string(&acme).expect("the CA reads"),
+                },
+                crl: None,
+                prefixes: vec![format!(
+                    "{AUTHORITY_PLANE}/tenants/administration/identity/"
+                )],
+            },
+            &AuthorityTerms::default(),
+        )
+        .unwrap_or_else(|failure| panic!("acme-ca is trusted: {}", failure.detail));
+    }
+
+    let thumbprint = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(ring::digest::digest(&ring::digest::SHA256, &mario_der));
+    for scheme in ["https", "grpcs"] {
+        let endpoint = format!("{scheme}://localhost:{}", address.port());
+        let as_mario = |args: &[&str]| {
+            let mut full = vec![
+                "-o",
+                "json",
+                "--authority-endpoint",
+                &endpoint,
+                "--tls-ca-file",
+                &ca,
+                "--tls-cert-file",
+                mario.to_str().expect("a UTF-8 path"),
+                "--tls-key-file",
+                mario_key.to_str().expect("a UTF-8 path"),
+            ];
+            full.extend_from_slice(args);
+            let output = cli(&dir, &full);
+            assert!(output.status.success(), "{scheme} {args:?}: {output:?}");
+            assert!(!printed_a_secret(&output), "{scheme}: {output:?}");
+            output
+        };
+        let file = dir.join(format!("mario-{scheme}.jwt"));
+        as_mario(&[
+            "authority",
+            "token",
+            "--out",
+            file.to_str().expect("a UTF-8 path"),
+        ]);
+        let token = std::fs::read_to_string(&file).expect("the token is written");
+        let claims =
+            permguard_host::authz::access_tokens::claims_of(token.trim()).expect("the claims read");
+        assert_eq!(claims["sub"], MARIO, "{scheme}: {claims}");
+        assert_eq!(claims["aud"], AUTHORITY_PLANE, "{scheme}: {claims}");
+        assert_eq!(
+            claims["cnf"],
+            serde_json::json!({ "x5t#S256": thumbprint }),
+            "{scheme}: bound to the certificate it was asked with: {claims}"
+        );
+
+        let whoami = as_mario(&["authority", "whoami"]);
+        let whoami: Value = serde_json::from_slice(&whoami.stdout).expect("JSON");
+        assert_eq!(whoami["subject"], MARIO, "{scheme}: {whoami}");
+        assert_eq!(whoami["attestation"]["authority"], "acme-ca", "{whoami}");
+        assert_eq!(
+            whoami["attestation"]["method"], "tls_client_auth",
+            "{whoami}"
+        );
+        assert_eq!(whoami["resource"], AUTHORITY_PLANE, "{whoami}");
+        assert_eq!(
+            whoami["scopes"],
+            serde_json::json!(["auditor@plane/authority"]),
+            "{scheme}: his roles, read from his own entry with the bound token: {whoami}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

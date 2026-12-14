@@ -22,6 +22,12 @@
 //! An object is the canonical bytes its digest names, as they are: the bucket holds what a
 //! digest can be checked against with no tool of this product. Nothing of a ledger is kept in
 //! the process: every instance reads the same rows and the same bucket.
+//!
+//! A ref update reads its tenant's fence in its own transaction, never from a cache, and holds it
+//! there until it commits, through the [`FenceGuard`] the Control Plane composes over the same
+//! database (`req1-iam-community.md`, Tenants): a push the fence no longer serves moves no ref,
+//! and none moves after a change of the fence it was served under, on any instance. The tenant is
+//! the zone's, read in the same transaction from the catalog's row, where it is written once.
 
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -31,12 +37,16 @@ use permguard_control_plane::store::{
     TransferSessions, ref_digest,
 };
 use permguard_control_plane::transfer::Transfers;
+use permguard_core::catalog::{CatalogError, WriteFence};
+use permguard_core::fence::FencedCall;
+use permguard_core::identifier::Tenant;
 use permguard_host::operations::mutation::Applying;
 use permguard_notp::ExpectedRef;
 use permguard_objects::digest::Digest;
 use permguard_objects::grammar;
 use permguard_objects::limits;
 use permguard_objects::object::{self, Object, ObjectError};
+use permguard_postgres::catalog::FenceGuard;
 use permguard_postgres::{Database, DbError, Failure, Hold, SqlError, Unit};
 
 use crate::{Bucket, Put, S3Error};
@@ -80,12 +90,25 @@ fn bucket(error: S3Error) -> StoreError {
 pub struct PostgresLedgers {
     database: Database,
     bucket: Bucket,
+    /// The tenants' fences in the same database, when a Control Plane composed them.
+    fences: Option<Arc<dyn FenceGuard>>,
 }
 
 impl PostgresLedgers {
     /// The ledgers kept in `database`, whose schema is this build's, and in `bucket`.
     pub fn new(database: Database, bucket: Bucket) -> Self {
-        Self { database, bucket }
+        Self {
+            database,
+            bucket,
+            fences: None,
+        }
+    }
+
+    /// These ledgers, every ref update held to its tenant's fence in its own transaction.
+    #[must_use]
+    pub fn with_fences(mut self, fences: Arc<dyn FenceGuard>) -> Self {
+        self.fences = Some(fences);
+        self
     }
 }
 
@@ -148,6 +171,7 @@ impl Ledgers for PostgresLedgers {
         Arc::new(PostgresLedger {
             database: self.database.clone(),
             bucket: self.bucket.clone(),
+            fences: self.fences.clone(),
             zone: zone.to_owned(),
             ledger: ledger.to_owned(),
         })
@@ -160,6 +184,7 @@ impl Ledgers for PostgresLedgers {
 struct PostgresLedger {
     database: Database,
     bucket: Bucket,
+    fences: Option<Arc<dyn FenceGuard>>,
     zone: String,
     ledger: String,
 }
@@ -205,6 +230,49 @@ impl PostgresLedger {
         work: impl Fn(&Unit) -> std::result::Result<T, Failure<StoreError>>,
     ) -> Result<T> {
         self.database.transaction(work).map_err(database)?
+    }
+
+    /// Reads the fence of the zone's tenant in `unit` and holds it until `unit` ends: refused
+    /// [`StoreError::Fenced`] when it does not serve a write, which a ref update is.
+    fn fenced(&self, unit: &Unit) -> std::result::Result<(), Failure<StoreError>> {
+        let Some(fences) = &self.fences else {
+            return Ok(());
+        };
+        let row = unit
+            .query_opt(
+                "SELECT tenant FROM permguard_zones WHERE id = $1",
+                &[&self.zone],
+            )?
+            .ok_or_else(|| {
+                Failure::Refused(backend(
+                    "the ledger's zone",
+                    format!(
+                        "`{}` is not held, so its tenant's fence cannot be read",
+                        self.zone
+                    ),
+                ))
+            })?;
+        let tenant = Tenant::parse(row.get::<_, &str>(0)).ok_or_else(|| {
+            Failure::Refused(backend(
+                "the ledger's zone",
+                "its tenant does not read as one",
+            ))
+        })?;
+        fences
+            .hold(
+                unit,
+                WriteFence {
+                    tenant,
+                    call: FencedCall::Other,
+                },
+            )
+            .map_err(|failure| match failure {
+                Failure::Db(error) => Failure::Db(error),
+                Failure::Refused(CatalogError::Fenced(fenced)) => {
+                    Failure::Refused(StoreError::Fenced(fenced))
+                }
+                Failure::Refused(error) => Failure::Refused(backend("the tenant's fence", error)),
+            })
     }
 
     fn current(
@@ -370,6 +438,8 @@ impl LedgerStore for PostgresLedger {
         grammar::validate_ref_name(name)?;
         let operation = applying.operation_id().to_string();
         self.unit(|unit| {
+            // The fence first, held until the update commits (Tenants).
+            self.fenced(unit)?;
             let current = self.current(unit, name)?;
             if let Some(state) = &current
                 && state.head == *new

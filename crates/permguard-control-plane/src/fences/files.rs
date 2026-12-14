@@ -4,25 +4,33 @@
 //! The fences of a Control Plane on its volume: one file a tenant under `tenants/`, one a replica
 //! under `rounds/`, each replaced whole and flushed, under one lock of this process, which is the
 //! volume's one writer.
+//!
+//! A write of a tenant's data, a catalog write or a push's ref update, holds that lock shared
+//! from the read of its fence to its commit ([`FenceStore::hold_for_write`]), and a change of a
+//! fence takes it exclusive: on a volume as on `postgresql-s3`, a write the fence served commits
+//! before any change of it, and one it no longer serves commits nothing (`req1-iam-community.md`,
+//! Tenants).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::RwLock;
 
+use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::identifier::Tenant;
 
-use super::{FenceRecord, FenceStore, Round, Updated};
+use super::{FenceHold, FenceRecord, FenceStore, Round, Updated};
 
 /// The fences under one directory, `data/fences` beside the zones.
 pub struct FileFences {
     directory: PathBuf,
-    lock: Mutex<()>,
+    /// Exclusive for a change of a fence or a round, shared for a write held to its fence.
+    lock: RwLock<()>,
 }
 
 impl FileFences {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
-            lock: Mutex::new(()),
+            lock: RwLock::new(()),
         }
     }
 
@@ -34,9 +42,9 @@ impl FileFences {
         self.directory.join("rounds")
     }
 
-    fn held(&self) -> std::sync::MutexGuard<'_, ()> {
+    fn held(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
         self.lock
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
@@ -68,6 +76,22 @@ fn round_name(host_id: &str, plane_id: &str) -> String {
 }
 
 impl FenceStore for FileFences {
+    fn hold_for_write(&self, fence: WriteFence) -> Result<FenceHold<'_>, CatalogError> {
+        let shared = self
+            .lock
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = self
+            .get(fence.tenant)
+            .map_err(|detail| CatalogError::Unavailable { detail })?
+            .unwrap_or_else(|| FenceRecord::open(fence.tenant));
+        if record.state.serves(fence.call) {
+            Ok(FenceHold::shared(shared))
+        } else {
+            Err(CatalogError::Fenced(record.fenced()))
+        }
+    }
+
     fn get(&self, tenant: Tenant) -> Result<Option<FenceRecord>, String> {
         read(&self.tenants().join(format!("{tenant}.json")))
     }
@@ -130,6 +154,100 @@ impl FenceStore for FileFences {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
+
+    use permguard_core::catalog::{CatalogError, WriteFence};
+    use permguard_core::fence::{FenceState, Fenced, FencedCall};
+    use permguard_core::identifier::Tenant;
+
+    use super::super::FenceStore as _;
+
+    /// SEC-038, Tenants, on a volume as on `postgresql-s3`: a write of a tenant's data, a catalog
+    /// write or a push's ref update, reads the fence where it commits, so a fence that commits
+    /// between a call's check and its write refuses the write `tenant_fenced`; `deleting` still
+    /// serves the deletion sequence; and a change of the fence waits for a write that holds it,
+    /// so no write served under one state commits after a change of it.
+    #[test]
+    fn sec_038_a_write_holds_its_fence_on_a_volume_from_its_read_to_its_commit() {
+        let root = std::env::temp_dir().join(format!(
+            "permguard-fences-held-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let fences = std::sync::Arc::new(super::FileFences::new(&root));
+        let write = |tenant, call| WriteFence { tenant, call };
+        let fence = |tenant, state| {
+            fences
+                .update(tenant, &mut |record| {
+                    record.state = state;
+                    record.generation += 1;
+                    Ok(true)
+                })
+                .map(|updated| updated.record.generation)
+                .map_err(|failed| format!("{failed:?}"))
+                .expect("the fence changed")
+        };
+
+        drop(
+            fences
+                .hold_for_write(write(Tenant::Application, FencedCall::Other))
+                .expect("open: served"),
+        );
+        // The call's check read `open`; the fence commits `suspended` before its write.
+        let generation = fence(Tenant::Application, FenceState::Suspended);
+        let refused = fences
+            .hold_for_write(write(Tenant::Application, FencedCall::Other))
+            .err()
+            .expect("the fence read where the write commits refuses it");
+        assert!(
+            matches!(
+                refused,
+                CatalogError::Fenced(Fenced {
+                    tenant: Tenant::Application,
+                    state: FenceState::Suspended,
+                    generation: held_at,
+                }) if held_at == generation
+            ),
+            "{refused:?}"
+        );
+        fence(Tenant::Application, FenceState::Deleting);
+        assert!(
+            fences
+                .hold_for_write(write(Tenant::Application, FencedCall::Other))
+                .is_err()
+        );
+        drop(
+            fences
+                .hold_for_write(write(Tenant::Application, FencedCall::Deletion))
+                .expect("a deletion is served under `deleting`"),
+        );
+
+        // A write holding the fence keeps a change of it waiting until the write ends.
+        let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let (holding, held_now) = std::sync::mpsc::channel();
+        let writer = {
+            let fences = std::sync::Arc::clone(&fences);
+            std::thread::spawn(move || {
+                let held = fences
+                    .hold_for_write(write(other, FencedCall::Other))
+                    .expect("open: served");
+                let _ = holding.send(());
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                let committed = std::time::Instant::now();
+                drop(held);
+                committed
+            })
+        };
+        held_now.recv().expect("the writer holds the fence");
+        fence(other, FenceState::Suspended);
+        let updated = std::time::Instant::now();
+        let committed = writer.join().expect("the writer ended");
+        assert!(
+            updated >= committed,
+            "the fence's change committed only after the write that held it"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_file_store_keeps_what_the_contract_asks() {

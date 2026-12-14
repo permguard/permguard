@@ -526,6 +526,24 @@ impl HostApi {
         })
     }
 
+    /// Takes, for the operation `applying` names, the next number of the Host's own space's
+    /// `security_seq` (`req1-iam-community.md` Restore and clone): a security mutation of the
+    /// Host, its outcome record carrying the number. The Host's key rings and its identity are
+    /// files of the Host (`host/`), so their mutations are numbered in its space.
+    fn numbered_in_host(&self, applying: &Applying<'_>) -> Result<(), Failure<Refusal>> {
+        self.mutations()
+            .map_err(Failure::Refused)?
+            .security_seq(applying, &crate::spaces::PlaneId::HOST)
+            .map(|_| ())
+            .map_err(|why| {
+                Failure::Refused(Refusal::new(
+                    ErrorClass::Unavailable,
+                    codes::common::UNAVAILABLE,
+                    why,
+                ))
+            })
+    }
+
     /// Runs one grant mutation of `principal` through the transaction (WP-3.6): once per
     /// `(principal, request id)` inside the window, the same request answered with what the
     /// first attempt committed, across a restart; the same request id under another request

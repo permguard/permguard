@@ -454,6 +454,58 @@ pub trait Authorizer: Send + Sync + std::fmt::Debug {
     fn refused(&self) {}
 }
 
+/// An attestation past its `notAfter`: no new token is asked with it and no connection shows it,
+/// and renewing it is its holder's to do, a usage error on every transport.
+pub(crate) fn expired(attested: &Attested) -> Failure {
+    Failure {
+        class: "validation".to_owned(),
+        reason: permguard_core::codes::client::USAGE.to_owned(),
+        detail: format!(
+            "the attestation of {} expired at {}: no new token is asked with it; renew the \
+             certificate",
+            attested.identifier,
+            permguard_core::time::to_rfc3339(i64::try_from(attested.not_after).unwrap_or(0))
+        ),
+        usage: true,
+    }
+}
+
+/// What a request to a server not proved yet sends of `inner`, the client's credential: the
+/// attestation on the handshake of a listener that asks for a certificate, its public half, and
+/// nothing else, no token obtained, no `Authorization` header and no DPoP proof
+/// (`req1-iam-community.md` CL CLI: a command checks the Plane's proof before sending anything
+/// else).
+#[derive(Debug)]
+pub(crate) struct ShowingOnly(pub(crate) Arc<dyn Authorizer>);
+
+impl Authorizer for ShowingOnly {
+    /// An attestation past its `notAfter` is refused as the token source refuses it.
+    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
+        let attested = self.0.attested()?;
+        match &attested {
+            Some(shown) if shown.not_after <= permguard_core::time::unix_now() => {
+                Err(expired(shown))
+            }
+            _ => Ok(attested),
+        }
+    }
+
+    fn prepare(&self, _: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn headers(
+        &self,
+        _: Listener,
+        _: Option<&Arc<Attested>>,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<Vec<(&'static str, String)>, Failure> {
+        Ok(Vec::new())
+    }
+}
+
 /// The client certificate a connection shows, its attestation's or none, and whether its server
 /// asked for one: one per connection, so the handshake tells that connection's listener profile.
 /// A client with its own credential shows that credential alone, never another configured beside

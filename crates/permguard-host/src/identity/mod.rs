@@ -1182,6 +1182,21 @@ impl Identity {
 /// instance within this bound.
 pub const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Takes, for the operation `applying` names, the next number of the Host's own space's
+/// `security_seq` (`req1-iam-community.md` Restore and clone): a rotation and a reset of the
+/// identity are security mutations of the Host, their outcome records carrying the number.
+pub(crate) fn numbered(
+    mutations: &dyn crate::operations::mutation::Engine,
+    applying: &crate::operations::mutation::Applying<'_>,
+) -> Result<(), crate::operations::mutation::Failure<IdentityError>> {
+    mutations
+        .security_seq(applying, &crate::spaces::PlaneId::HOST)
+        .map(|_| ())
+        .map_err(|why| {
+            crate::operations::mutation::Failure::Refused(IdentityError::Unavailable(why.into()))
+        })
+}
+
 /// Rotates `identity` as `initiator`, with no request id: the offline CLI. `expected_epoch` is
 /// the epoch the operator read.
 pub fn rotate(
@@ -1203,6 +1218,7 @@ pub fn rotate(
             target: Some(format!("epoch:{}", expected_epoch.saturating_add(1))),
         },
         |applying| {
+            numbered(mutations, applying)?;
             let rotated = identity
                 .rotate(applying, Some(expected_epoch), now)
                 .map_err(|error| match error {

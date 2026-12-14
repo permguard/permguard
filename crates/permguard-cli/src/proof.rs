@@ -7,7 +7,7 @@
 //!
 //! | Step | Checked                                                                                  |
 //! | ---: | ---------------------------------------------------------------------------------------- |
-//! | 1    | a challenge of this run's, sent to whatever address the identifier resolved to          |
+//! | 1    | a challenge of this run's, sent to whatever address the identifier resolved to, with no credential |
 //! | 2    | the proof's signature, under the end entity of the attestation it carries                |
 //! | 3    | the challenge it names is this run's, the identifier it names is the one named, the key ring's digest is the statement's, the Host identity's fingerprint is the presentation's |
 //! | 4    | the attestation chains to the authority the Authority Plane publishes for that identifier, the longest prefix, `active`, under a document in force, signed with its `trust` set |
@@ -20,6 +20,7 @@
 use std::sync::Arc;
 
 use permguard_client::AnyRemote;
+use permguard_client::tls::TlsOptions;
 use permguard_core::identifier::{Identifier, Kind, Org, Partition};
 use permguard_host::first_contact;
 
@@ -37,9 +38,15 @@ pub struct Proved {
     pub statement: Vec<u8>,
 }
 
-/// The remote reached at `remote` proved to be `expected`, the Control Plane a reference names.
+/// The remote reached at `address` proved to be `expected`, the Control Plane a reference names.
+///
+/// The first contact is sent on a connection of its own that carries no credential: `tls`'s
+/// certificate, or its attestation, is shown to a listener that asks for one, and no token is
+/// obtained or sent, no `Authorization` header and no DPoP proof, before the proof is checked
+/// (`req1-iam-community.md` CL CLI: "checks the Plane's proof before sending anything else").
 pub fn prove(
-    remote: &AnyRemote,
+    address: &str,
+    tls: &TlsOptions,
     expected: &Identifier,
     globals: &Globals,
     store: &Store,
@@ -59,15 +66,37 @@ pub fn prove(
              auth.client.authority_endpoint"
         ))
     })?;
+    let remote = AnyRemote::connect(
+        address,
+        &tls.showing_only(),
+        crate::narrator::for_run(globals.verbose),
+    )
+    .map_err(Failure::usage)?;
     let challenge = first_contact::challenge().map_err(Failure::internal)?;
     let answered =
         remote
             .first_contact(&challenge)
             .map_err(|error| match remote.take_failure() {
-                Some(failure) => Failure {
+                // The operator's to fix, a certificate the listener asks for, or the world's, a
+                // Plane that does not answer: said as they are.
+                Some(failure) if failure.usage || failure.class == "unavailable" => Failure {
                     message: format!("{expected} gave no first-contact proof: {error}"),
                     ..Failure::from_client(&failure)
                 },
+                // Whatever answered and gave no proof, a refusal or a route it does not serve
+                // among them, is not proved: the same on both transports.
+                Some(failure) => refused(
+                    expected,
+                    &format!(
+                        "it gave no first-contact proof: {} ({})",
+                        if error.is_empty() {
+                            &failure.detail
+                        } else {
+                            &error
+                        },
+                        failure.reason
+                    ),
+                ),
                 None => refused(
                     expected,
                     &format!("it gave no first-contact proof: {error}"),

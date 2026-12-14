@@ -745,6 +745,12 @@ impl CatalogFacade {
                         .security_seq(applying)
                         .map_err(|detail| Failure::Refused(CatalogError::Unavailable { detail }))?;
                 }
+                // Held from its read to the write's commit: no change of the fence commits in
+                // between (Tenants). Refused, nothing is written.
+                let _fence = self
+                    .fences
+                    .hold(change.tenant, mutation.fenced)
+                    .map_err(Failure::Refused)?;
                 let operation_id = applying.operation_id().to_string();
                 match apply(&permguard_core::catalog::Write {
                     expected_revision: None,

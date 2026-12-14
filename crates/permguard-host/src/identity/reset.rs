@@ -199,6 +199,7 @@ pub fn run(
             target: Some(format!("reset:{}", identity.host_id_text())),
         },
         |applying| {
+            super::numbered(mutations, applying)?;
             let reset = identity
                 .reset(applying, rings, suite, now, now.saturating_mul(1000))
                 .map_err(|error| match error {
@@ -274,6 +275,7 @@ pub fn resume_run_in(
             target: Some(target),
         },
         |applying| {
+            super::numbered(mutations, applying)?;
             let reset = resume_in(
                 applying,
                 store,

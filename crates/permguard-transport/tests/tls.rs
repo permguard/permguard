@@ -847,3 +847,51 @@ async fn test_a_tls_listener_with_a_token_authenticator_can_authenticate_a_calle
             .expect("the listener stops");
     }
 }
+
+/// D-316: a client that sends plaintext to a TLS listener reads the listener's refusal, its TLS
+/// alert, then the end of the connection, never a reset: the listener reads and drops what the
+/// client sent before it closes, so no unread byte turns the close into a reset that could reach
+/// the client before the alert. Each round sends far more than the first read takes.
+#[tokio::test]
+async fn test_a_failed_handshake_sends_its_alert_and_closes_without_a_reset() {
+    let pki = Pki::new("lingering");
+    let (certificate, key) = self_signed(&pki, "server");
+    let settings = TlsSettings::new(&certificate, &key);
+    let surface = Surface::listener("test", "127.0.0.1:0", router())
+        .tls(Some(&settings))
+        .start()
+        .await
+        .expect("the listener binds");
+    let address = surface.address();
+
+    let body = "x".repeat(32 * 1024);
+    let request = format!(
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    for round in 0..20 {
+        let mut stream = TcpStream::connect(address).await.expect("connects");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("the request is sent");
+        let mut answered = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answered))
+            .await
+            .expect("the listener closes the connection");
+        assert!(
+            read.is_ok(),
+            "round {round}: the connection ended in {read:?}, after {answered:?}"
+        );
+        assert_eq!(
+            answered.first(),
+            Some(&0x15),
+            "round {round}: a TLS alert record, {answered:?}"
+        );
+    }
+
+    surface
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("the listener stops");
+}

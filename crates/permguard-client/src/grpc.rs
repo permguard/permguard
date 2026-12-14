@@ -125,8 +125,8 @@ fn from_the_connection(status: &tonic::Status) -> bool {
 }
 
 /// A connection that failed for a reason that is the world's, `unavailable` under `code`, as the
-/// HTTP client reports it (BUG-0449, BUG-0493).
-#[cfg(feature = "http")]
+/// HTTP client reports it (BUG-0449, BUG-0493): the listener's handshake and, with `http`, the
+/// diagnosis of a failed call.
 fn connection_failed(code: &str, message: String) -> tonic::Status {
     let mut metadata = tonic::metadata::MetadataMap::new();
     if let (Ok(class), Ok(code)) = (

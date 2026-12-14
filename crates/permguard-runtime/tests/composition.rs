@@ -445,3 +445,83 @@ fn the_yaml_key_of_a_list_setting_is_found_by_its_entries() {
         None
     );
 }
+
+/// `req1-iam-community.md` Run a Plane with its attestation (Start): every space starts with its
+/// attestation, the Host's included; a configuration that gives the Host none stops the start,
+/// naming the settings to give, and the server host never runs.
+#[tokio::test]
+async fn a_start_whose_host_has_no_attestation_stops_naming_the_setting() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let composition = composition(&runs).with_shutdown_signal(|| Box::pin(std::future::ready(())));
+    let (file, volume) = fixture("unattested");
+    std::fs::write(
+        &file,
+        format!(
+            "assurance:\n  profile: development\nworking_dir: {}\npublic:\n  http: 127.0.0.1:0\n",
+            volume.to_str().expect("a UTF-8 path")
+        ),
+    )
+    .expect("the configuration file");
+
+    let refused = start(&composition, &file, &[])
+        .await
+        .expect_err("a Host without its attestation");
+
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains("the Host has no attestation")
+            && said.contains("`attestation.cert` and `attestation.key`"),
+        "{said}"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "the server host never ran");
+}
+
+/// `req1-iam-community.md` Host, Configuration and runtime state (CL-HOST-05): a start whose
+/// configuration no longer names a space the Host's registry holds is refused `spaces_mismatch`,
+/// naming the space: a space keeps its identifier for life, and removing one needs every
+/// instance stopped. The server host never runs.
+#[tokio::test]
+async fn a_start_whose_configuration_drops_a_space_of_the_registry_stops_spaces_mismatch() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let composition = composition(&runs).with_shutdown_signal(|| Box::pin(std::future::ready(())));
+    let (file, volume) = fixture("mismatch");
+    start(&composition, &file, &[])
+        .await
+        .expect("the first start");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // An earlier start of this Host ran a Control Plane: its space is in the registry.
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://localhost/global/local/control-plane/billing",
+    )
+    .expect("an identifier");
+    {
+        let claimed = permguard_host::storage::volume::Volume::claim(
+            &volume,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("the volume is released once the start returns");
+        permguard_host::spaces::open(
+            &permguard_host::spaces::VolumeSpaces::new(&claimed),
+            std::slice::from_ref(&control),
+            permguard_core::time::unix_now() * 1000,
+        )
+        .expect("the space is recorded");
+    }
+
+    let refused = start(&composition, &file, &[])
+        .await
+        .expect_err("a configuration that no longer names the space");
+
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains(permguard_core::codes::iam::SPACES_MISMATCH)
+            && said.contains(&control.to_string()),
+        "{said}"
+    );
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "the server host did not run again"
+    );
+}

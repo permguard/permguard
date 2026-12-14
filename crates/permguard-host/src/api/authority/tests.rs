@@ -9,7 +9,7 @@ use super::*;
 use crate::api::plans::ApprovePlan;
 use crate::api::testing::{Recording, actor, admin, grant_to, reopen_with, scratch};
 use crate::authz::authority::DEFAULT_AUDIENCE;
-use crate::keys::ring::HOST_OPERATIONS;
+use crate::keys::ring::{CONTROL_ATTEST, HOST_OPERATIONS};
 
 const SECOND: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/second";
 const FIRST: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -22,7 +22,11 @@ fn code(refusal: &Refusal) -> &str {
 /// A facade holding a trust of the Authority Plane, its audit trail recorded in the answer.
 fn facade(tag: &str, regulated: bool) -> (HostApi, Arc<AuthorityTrust>, Arc<Recording>) {
     let trail = Arc::new(Recording::default());
-    let (api, _, volume) = reopen_with(&scratch(tag), vec![HOST_OPERATIONS], Arc::clone(&trail));
+    let (api, _, volume) = reopen_with(
+        &scratch(tag),
+        vec![HOST_OPERATIONS, CONTROL_ATTEST],
+        Arc::clone(&trail),
+    );
     std::mem::forget(volume);
     let trust = Arc::new(AuthorityTrust::in_memory(
         Some("https://ap.acme.com:8443"),
@@ -171,4 +175,130 @@ fn host_authority_trust_is_a_registered_security_mutation() {
     );
     assert!(registry.decode(TRUSTED, 1, b"sha256:nothex").is_err());
     assert!(registry.decode(TRUSTED, 2, FIRST.as_bytes()).is_err());
+}
+
+/// The `security_seq` numbers one record of a numbered action carries: its space, epoch and
+/// number, in the order the trail received them.
+fn numbers(trail: &Recording, action: &str) -> Vec<(String, u64, u64)> {
+    trail
+        .facts
+        .lock()
+        .expect("the trail")
+        .iter()
+        .filter(|(recorded, _)| recorded == action)
+        .map(|(_, facts)| {
+            let fact = |name: &str| {
+                facts
+                    .iter()
+                    .find(|(held, _)| held == name)
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_else(|| panic!("{action} carries no {name}"))
+            };
+            let uint = |name: &str| fact(name).parse::<u64>().expect("a number");
+            (
+                fact("plane_id"),
+                uint("security_epoch"),
+                uint("security_number"),
+            )
+        })
+        .collect()
+}
+
+/// SEC-027 (`req1-iam-community.md` Restore and clone): `host authority trust`, a ring's rotation
+/// and revocation under `keys.admin` and the identity's rotation under `identity.admin` are
+/// registered security mutations of the Host's own space, each taking the next number of its
+/// `security_seq` in its transaction, its outcome record carrying it; a plan takes none, and a
+/// refused mutation none either.
+#[tokio::test]
+async fn sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_seq_in_order() {
+    use crate::api::identity::RotateIdentity;
+    use crate::api::keys::{PlanKeyRevoke, RotateRing, RunKeyRevoke};
+    use crate::audit::{AUDIT_AUTHORITY_TRUST_PLANNED, AUDIT_AUTHORITY_TRUSTED};
+    use crate::identity::AUDIT_ROTATED as IDENTITY_ROTATED;
+    use crate::keys::ring::{AUDIT_REVOKE_PLANNED, AUDIT_REVOKED, AUDIT_ROTATED};
+
+    let (api, _, trail) = facade("security-seq-host", false);
+    let host = crate::spaces::PlaneId::HOST.to_string();
+
+    let planned = api
+        .plan_authority_trust(&admin(), plan(FIRST, "p1"))
+        .await
+        .expect("planned");
+    api.run_authority_trust(&admin(), run(&planned.receipt, "r1"))
+        .await
+        .expect("trusted");
+
+    // A rotation refused for its stale epoch takes no number.
+    let stale = api
+        .rotate_ring(
+            &admin(),
+            CONTROL_ATTEST,
+            RotateRing {
+                idempotency: Idempotency::keyed("k0".to_owned()),
+                expected_epoch: 7,
+            },
+        )
+        .await
+        .expect_err("a stale epoch");
+    assert!(matches!(stale, Refusal::Conflict { .. }));
+    api.rotate_ring(
+        &admin(),
+        CONTROL_ATTEST,
+        RotateRing {
+            idempotency: Idempotency::keyed("k1".to_owned()),
+            expected_epoch: 1,
+        },
+    )
+    .await
+    .expect("rotated");
+
+    let kid = api.ring(HOST_OPERATIONS).expect("public").keys[0]
+        .kid
+        .clone();
+    let revoking = api
+        .plan_key_revoke(
+            &admin(),
+            HOST_OPERATIONS,
+            PlanKeyRevoke {
+                idempotency: Idempotency::keyed("k2".to_owned()),
+                kid,
+                reason: "key-compromise".to_owned(),
+                compromised_at: None,
+                expected_epoch: None,
+            },
+        )
+        .await
+        .expect("planned");
+    api.run_key_revoke(
+        &admin(),
+        HOST_OPERATIONS,
+        RunKeyRevoke {
+            idempotency: Idempotency::keyed("k3".to_owned()),
+            receipt: revoking.receipt,
+        },
+    )
+    .await
+    .expect("revoked");
+
+    let epoch = api.identity.as_deref().expect("an identity").epoch();
+    api.rotate_identity(
+        &admin(),
+        RotateIdentity {
+            idempotency: Idempotency::keyed("i1".to_owned()),
+            expected_epoch: epoch,
+        },
+    )
+    .await
+    .expect("the identity rotated");
+
+    let numbered = |action: &str| numbers(&trail, action);
+    assert_eq!(numbered(AUDIT_AUTHORITY_TRUSTED), [(host.clone(), 0, 1)]);
+    assert_eq!(numbered(AUDIT_ROTATED), [(host.clone(), 0, 2)]);
+    assert_eq!(numbered(AUDIT_REVOKED), [(host.clone(), 0, 3)]);
+    assert_eq!(numbered(IDENTITY_ROTATED), [(host, 0, 4)]);
+    assert!(
+        numbered(AUDIT_AUTHORITY_TRUST_PLANNED).is_empty()
+            && numbered(AUDIT_REVOKE_PLANNED).is_empty(),
+        "a plan changes nothing and takes no number"
+    );
 }

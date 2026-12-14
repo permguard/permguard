@@ -34,6 +34,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use axum_server::accept::Accept;
@@ -130,7 +131,7 @@ where
     I: AsyncRead + AsyncWrite + crate::guard::PeerIp + Unpin + Send + 'static,
     S: Send + 'static,
 {
-    type Stream = TlsStream<I>;
+    type Stream = TlsStream<Lingering<I>>;
     // The handshake's own acceptor wraps the service to hand every request what the TLS layer
     // knows of the connection (`axum-server` 0.9): the peer's identity is added around that.
     type Service = WithPeer<axum_server::tls::TlsService<S>>;
@@ -140,11 +141,19 @@ where
         let address = stream
             .peer_ip()
             .map(|ip| Arc::new(PeerAddress(ip.to_canonical())));
-        let handshake = self.inner.accept(stream, service);
+        let established = Arc::new(AtomicBool::new(false));
+        let handshake = self.inner.accept(
+            Lingering {
+                inner: Some(stream),
+                established: Arc::clone(&established),
+            },
+            service,
+        );
         let attestations = self.attestations.clone();
 
         Box::pin(async move {
             let (stream, service) = handshake.await?;
+            established.store(true, Ordering::SeqCst);
             // The space whose attestation the handshake showed, picked by the name the caller
             // asked: the one audience its tokens may name.
             let shown = attestations
@@ -189,6 +198,126 @@ where
             ))
         })
     }
+}
+
+/// How long a connection whose handshake failed is kept open for its client to read the refusal.
+const LINGER: std::time::Duration = std::time::Duration::from_secs(1);
+/// How much of what such a client sent is read and dropped before the connection is closed.
+const LINGER_BYTES: usize = 64 * 1024;
+
+/// A connection a TLS handshake is made on. When the handshake fails, the connection is closed so
+/// that its client reads the refusal: the alert the handshake wrote last is followed by the end
+/// of the connection's write side, and what the client sent is read and dropped, at most
+/// [`LINGER_BYTES`] within [`LINGER`], before it is closed. A socket closed with bytes it never
+/// read is reset, and the reset can reach the client before the alert: the client then reads a
+/// reset where the server refused it, plaintext sent to a TLS listener or a certificate the
+/// listener does not accept (D-316).
+pub struct Lingering<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> {
+    inner: Option<I>,
+    /// Set once the handshake completed: the connection then closes as any other.
+    established: Arc<AtomicBool>,
+}
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> Lingering<I> {
+    fn io(&mut self) -> io::Result<&mut I> {
+        self.inner
+            .as_mut()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+    }
+}
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncRead for Lingering<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_read(context, buffer),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+}
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncWrite for Lingering<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_write(context, bytes),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_flush(context),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_shutdown(context),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffers: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_write_vectored(context, buffers),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.as_ref().is_some_and(I::is_write_vectored)
+    }
+}
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> Drop for Lingering<I> {
+    fn drop(&mut self) {
+        if self.established.load(Ordering::SeqCst) {
+            return;
+        }
+        // Outside a runtime there is nothing to linger on: the connection closes as it is.
+        let (Some(io), Ok(runtime)) = (self.inner.take(), tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        runtime.spawn(linger(io));
+    }
+}
+
+/// Ends the write side of `io`, after the alert its failed handshake wrote, and reads what its
+/// client sent until the client closes, at most [`LINGER_BYTES`] within [`LINGER`].
+async fn linger<I: AsyncRead + AsyncWrite + Unpin>(mut io: I) {
+    let drained = async {
+        if std::future::poll_fn(|context| Pin::new(&mut io).poll_shutdown(context))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let mut sink = [0u8; 4096];
+        let mut read = 0;
+        while read < LINGER_BYTES {
+            let mut buffer = tokio::io::ReadBuf::new(&mut sink);
+            match std::future::poll_fn(|context| Pin::new(&mut io).poll_read(context, &mut buffer))
+                .await
+            {
+                Ok(()) if !buffer.filled().is_empty() => read += buffer.filled().len(),
+                _ => return,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LINGER, drained).await;
 }
 
 /// A service that hands every request the identity of the connection it arrived on.
