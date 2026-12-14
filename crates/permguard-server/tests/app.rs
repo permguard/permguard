@@ -126,6 +126,12 @@ fn app_waiting() -> App {
         Box::new(MemoryStorage::new()),
         Box::new(RecordingAuditSink::new()),
     )
+    // Every space starts with its attestation, the Host's included: written once its identity
+    // is open, where the test's configuration names it.
+    .with_host_attestation_provisioner(|config, host_id| {
+        permguard_host::attestation::testing::provision_host(config, host_id)
+            .map_err(anyhow::Error::msg)
+    })
 }
 
 /// Writes a configuration file under the test's own directory and returns its path.
@@ -155,6 +161,17 @@ fn config_file(name: &str, contents: &str) -> std::path::PathBuf {
         format!(
             "working_dir: {}\n{contents}",
             volume.to_str().expect("a UTF-8 path")
+        )
+    };
+    // The Host's attestation, which every start needs, beside the file.
+    let contents = if contents.contains("\nattestation:") || contents.starts_with("attestation:") {
+        contents
+    } else {
+        let at = |what: &str| dir.join(format!("{name}-host.{what}"));
+        format!(
+            "attestation:\n  cert: {}\n  key: {}\n{contents}",
+            at("pem").to_str().expect("a UTF-8 path"),
+            at("key").to_str().expect("a UTF-8 path")
         )
     };
     fs::write(&path, contents).expect("writing the fixture configuration file");
@@ -674,9 +691,9 @@ async fn test_two_planes_declaring_one_artifact_do_not_start() {
     let app = app()
         .with_plane_declaration(|_| {
             Some((
-                "data",
+                "edge",
                 true,
-                Declaration::new("data").signs::<DecisionBatchV1>(),
+                Declaration::new("edge").signs::<DecisionBatchV1>(),
             ))
         })
         .with_plane_declaration(|_| {
@@ -694,7 +711,7 @@ async fn test_two_planes_declaring_one_artifact_do_not_start() {
     let message = format!("{refused:#}");
     assert!(message.contains("registering the other plane"), "{message}");
     assert!(
-        message.contains("declared by both `data` and `other`"),
+        message.contains("declared by both `edge` and `other`"),
         "{message}"
     );
 }
@@ -1302,6 +1319,10 @@ async fn test_a_clock_set_back_across_a_restart_degrades_time_and_is_recorded() 
         Box::new(MemoryStorage::new()),
         Box::new(SharedActions(Arc::clone(&actions))),
     )
+    .with_host_attestation_provisioner(|config, host_id| {
+        permguard_host::attestation::testing::provision_host(config, host_id)
+            .map_err(anyhow::Error::msg)
+    })
     .with_shutdown_signal(|| Box::pin(std::future::ready(())))
     .with_service(Box::new(DegradedAtStart(journal.clone())));
 
@@ -1485,6 +1506,10 @@ async fn test_a_run_leaves_its_records_in_verified_trails_on_the_volume() {
         Box::new(MemoryStorage::new()),
         Box::new(SharedActions(Arc::clone(&actions))),
     )
+    .with_host_attestation_provisioner(|config, host_id| {
+        permguard_host::attestation::testing::provision_host(config, host_id)
+            .map_err(anyhow::Error::msg)
+    })
     .with_shutdown_signal(|| Box::pin(std::future::ready(())));
     app.dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
@@ -1679,6 +1704,9 @@ async fn test_after_an_identity_reset_the_server_starts_with_the_configuration_u
     let retired = identity.join("retired").join(&old_text);
     fs::create_dir_all(&retired).expect("created");
     fs::copy(aside.join("INIT"), retired.join("INIT")).expect("kept");
+    // A new Host is attested anew: the old Host's attestation names its `host_id`.
+    let attested = path.with_file_name("identity-reset-start-host.pem");
+    fs::remove_file(&attested).expect("the old Host's attestation");
 
     serve()
         .await
@@ -2325,4 +2353,25 @@ fn witnesses(
     volume: &permguard_host::storage::volume::Volume,
 ) -> permguard_host::secrets::Witnesses {
     permguard_host::secrets::Witnesses::open(volume).expect("the witnesses open")
+}
+
+/// Every space starts with its own attestation, the Host's included (`req1-iam-community.md` Run a
+/// Plane with its attestation): a Host without one does not start, and says which setting.
+#[tokio::test]
+async fn test_a_host_without_its_attestation_does_not_start() {
+    let path = config_file("unattested", SERVABLE);
+    let text = fs::read_to_string(&path).expect("written");
+    let unattested: Vec<&str> = text.lines().skip(3).collect();
+    assert!(text.starts_with("attestation:"), "{text}");
+    fs::write(&path, unattested.join("\n") + "\n").expect("rewritten");
+
+    let refused = app()
+        .dispatch_to(&serve_action(&path), &mut Vec::new())
+        .await
+        .expect_err("no attestation, no start");
+    let message = format!("{refused:#}");
+    assert!(
+        message.contains("the Host has no attestation") && message.contains("attestation.cert"),
+        "{message}"
+    );
 }

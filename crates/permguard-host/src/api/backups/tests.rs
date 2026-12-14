@@ -186,7 +186,7 @@ async fn a_prepared_backup_holds_mutations_until_it_is_finalized() {
             .iter()
             .map(|root| root.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["host", "data", "operations", "planes"]
+        vec!["host", "data", "operations", "spaces"]
     );
     assert!(manifest.roots[0].files > 0, "the Host's files are bound");
     assert!(manifest.revisions.contains_key("mutations"));
@@ -525,7 +525,7 @@ fn bundle(api: &HostApi) -> (Vec<u8>, Vec<Vec<u8>>, String) {
 /// clock's high-water mark may be refreshed; the Authority Plane's accounts, tokens and first
 /// administrator's key are inventoried and verified.
 #[tokio::test]
-async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
+async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     let (api, root, _) = backed("backup-held", None);
     let segment = |bytes: &[u8]| {
         let mut held = permguard_core::domains::magic::JOURNAL_SEGMENT
@@ -542,16 +542,22 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
             "host/authority/lists/0a1b.jwt",
             b"list-signed-at-1".to_vec(),
         ),
-        ("planes/authority/lists-signed.json", b"{\"at\":1}".to_vec()),
         (
-            "planes/authority/accounts/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/lists-signed.json",
+            b"{\"at\":1}".to_vec(),
+        ),
+        (
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/accounts/journal/seg-0.pgj",
             segment(b"account-1"),
         ),
         (
-            "planes/authority/tokens/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tokens/journal/seg-0.pgj",
             segment(b"token-1"),
         ),
-        ("planes/authority/admin.key", b"secret".to_vec()),
+        (
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/admin.key",
+            b"secret".to_vec(),
+        ),
     ] {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("dirs");
@@ -574,8 +580,8 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     let planes = decoded
         .roots
         .iter()
-        .find(|root| root.name == "planes")
-        .expect("the planes are a root");
+        .find(|root| root.name == "spaces")
+        .expect("the spaces are a root");
     assert_eq!(
         planes.files, 4,
         "the accounts, the tokens, the key and the lists' signing marks"
@@ -596,7 +602,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     append(&fine, "operations/streams/seg-x.pgj", b"record-2");
     append(
         &fine,
-        "planes/authority/tokens/journal/seg-0.pgj",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tokens/journal/seg-0.pgj",
         b"token-2",
     );
     std::fs::write(fine.join("host/state/CLOCK"), b"1800000060").expect("refreshed");
@@ -608,7 +614,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     )
     .expect("re-signed");
     std::fs::write(
-        fine.join("planes/authority/lists-signed.json"),
+        fine.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/lists-signed.json"),
         b"{\"at\":31}",
     )
     .expect("re-marked");
@@ -626,7 +632,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
         vec![
             "host/authority/lists/0a1b.jwt".to_owned(),
             "host/state/CLOCK".to_owned(),
-            "planes/authority/lists-signed.json".to_owned(),
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/lists-signed.json".to_owned(),
         ]
     );
 
@@ -657,7 +663,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     // differences, each named.
     for path in [
         "host/authz/journal/seg-y.pgj",
-        "planes/authority/accounts/journal/seg-1.pgj",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/data/accounts/journal/seg-1.pgj",
         "host/state/OTHER",
     ] {
         let added = scratch("backup-held-added");
@@ -694,9 +700,11 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     // The Authority Plane's state, changed, removed or missing (BUG-0335).
     for (what, change) in [
         (
-            "planes/authority/accounts/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/accounts/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
-                let path = at.join("planes/authority/accounts/journal/seg-0.pgj");
+                let path = at.join(
+                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/accounts/journal/seg-0.pgj",
+                );
                 let mut bytes = std::fs::read(&path).expect("reads");
                 let last = bytes.len() - 1;
                 bytes[last] ^= 1;
@@ -704,15 +712,21 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
             }) as Box<dyn Fn(&std::path::Path)>,
         ),
         (
-            "planes/authority/tokens/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tokens/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
-                std::fs::remove_dir_all(at.join("planes/authority/tokens")).expect("removed");
+                std::fs::remove_dir_all(
+                    at.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/tokens"),
+                )
+                .expect("removed");
             }),
         ),
         (
-            "planes/authority/admin.key",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/admin.key",
             Box::new(|at: &std::path::Path| {
-                std::fs::remove_file(at.join("planes/authority/admin.key")).expect("removed");
+                std::fs::remove_file(
+                    at.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/admin.key"),
+                )
+                .expect("removed");
             }),
         ),
     ] {

@@ -68,25 +68,25 @@ Forward compatibility is carried by versions, never by silently ignored fields.
 
 ## Frozen registries
 
-| File                  | Artifact                                                         | Roots                                                                                               |
-| --------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `objects.json`        | blob, tree and commit                                            | `blob`, `tree`, `commit`                                                                            |
-| `manifest.json`       | ledger manifest blob payload                                     | `manifest`                                                                                          |
-| `head-statement.json` | the target signed head statement (WP-7.1)                        | `cose_sign1`                                                                                        |
-| `notp.json`           | NOTP bodies, the `GET ref` answer, the ref state, a mirror round | `ref_state`, one per message, `get_ref_request`, `mirror_request`, `mirror_round`, `mirrored_fence` |
-| `sealed-key.json`     | sealed private key and its two sealing contexts                  | `sealed_key`, `content_context`, `wrap_context`                                                     |
-| `key-set.json`        | key-set digest input                                             | `key_set`                                                                                           |
-| `kdf.json`            | HKDF `info` tuples                                               | `host_local_info`, `zone_root_info`, `zone_use_info`                                                |
-| `grant.json`          | Host API grant record and its transitions                        | `grant_record`, `transition`                                                                        |
-| `layout.json`         | layout manifest, migration intent and commit                     | `layout_manifest`, `migration_intent`, `migration_commit`                                           |
-| `journal.json`        | a journal's `BASE`, once a prefix was deleted                    | `base`                                                                                              |
-| `audit.json`          | audit record, trail metadata, checkpoint, anchor                 | `audit_record`, `trail_meta`, `checkpoint`, `anchor`                                                |
-| `mutation.json`       | security mutation journal entries and snapshot                   | `mutation_intent`, `mutation_commit`, `mutation_failed`, `mutation_projected`, `mutation_snapshot`  |
-| `identity.json`       | Host identity document, succession, `INIT`, `BOOT`               | `identity_document`, `succession_record`, `init`, `boot`                                            |
-| `keys.json`           | key ring journal entry, view and binding payload                 | `journal_entry`, `ring_view`, `ring_binding`                                                        |
-| `operation-plan.json` | plan receipt, approval and the plan body                         | `plan_receipt`, `plan_approval`, `plan_body`                                                        |
-| `ledger-export.json`  | a ledger or zone export's archive, bundle entries and manifest   | `export_archive`, `bundle_entry`, `export_manifest`                                                 |
-| `restore.json`        | the restore marker `host/RESTORE`                                | `restore_marker`                                                                                    |
+| File                  | Artifact                                                         | Roots                                                                                                                                       |
+| --------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `objects.json`        | blob, tree and commit                                            | `blob`, `tree`, `commit`                                                                                                                    |
+| `manifest.json`       | ledger manifest blob payload                                     | `manifest`                                                                                                                                  |
+| `head-statement.json` | the target signed head statement (WP-7.1)                        | `cose_sign1`                                                                                                                                |
+| `notp.json`           | NOTP bodies, the `GET ref` answer, the ref state, a mirror round | `ref_state`, one per message, `get_ref_request`, `mirror_request`, `mirror_round`, `mirrored_fence`                                         |
+| `sealed-key.json`     | sealed private key and its two sealing contexts                  | `sealed_key`, `content_context`, `wrap_context`                                                                                             |
+| `key-set.json`        | key-set digest input                                             | `key_set`                                                                                                                                   |
+| `kdf.json`            | HKDF `info` tuples                                               | `host_local_info`, `zone_root_info`, `zone_use_info`                                                                                        |
+| `grant.json`          | Host API grant record and its transitions                        | `grant_record`, `transition`                                                                                                                |
+| `layout.json`         | layout manifest, migration intent and commit                     | `layout_manifest`, `migration_intent`, `migration_commit`                                                                                   |
+| `journal.json`        | a journal's `BASE`, once a prefix was deleted                    | `base`                                                                                                                                      |
+| `audit.json`          | audit record, trail metadata, checkpoint, anchor                 | `audit_record`, `trail_meta`, `checkpoint`, `anchor`                                                                                        |
+| `mutation.json`       | security mutation journal entries and snapshot                   | `mutation_intent`, `mutation_commit`, `mutation_failed`, `mutation_projected`, `mutation_numbered`, `mutation_counter`, `mutation_snapshot` |
+| `identity.json`       | Host identity document, succession, `INIT`, `BOOT`               | `identity_document`, `succession_record`, `init`, `boot`                                                                                    |
+| `keys.json`           | key ring journal entry, view and binding payload                 | `journal_entry`, `ring_view`, `ring_binding`                                                                                                |
+| `operation-plan.json` | plan receipt, approval and the plan body                         | `plan_receipt`, `plan_approval`, `plan_body`                                                                                                |
+| `ledger-export.json`  | a ledger or zone export's archive, bundle entries and manifest   | `export_archive`, `bundle_entry`, `export_manifest`                                                                                         |
+| `restore.json`        | the restore marker `host/RESTORE`                                | `restore_marker`                                                                                                                            |
 
 `notp.json` also registers `ref_answer`, the `GET …/refs/{name}` body, and `ref_state`, the bytes a `ref_digest` is taken over, which never travel.
 It registers `get_ref_request` and `mirror_request` too, the messages of the `policy.mirror` task that carry a pull over the Host task transport.
@@ -120,7 +120,6 @@ What they carry is already read back by the REST and gRPC contracts: an Audit Pl
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------- |
 | Host enrollment              | `host_id` and its identity key, a challenge signed by it, with the Host's own token                                    | WP-21            |
 | Space key registration       | the body of Key registration, one COSE message signed by `host/identity`, the attestation key and every key registered | WP-21            |
-| `security_seq`               | a security record's place in its space's order: `epoch` and `number`                                                   | WP-15            |
 | `audit.ship` batch           | one trail's records and seals in order, each record naming its tenant, a zone only when it has one                     | WP-26            |
 | Handover record              | the old Audit Plane's identifier and the digest of the last checkpoint it acknowledged                                 | WP-26            |
 | `audit.ship` heartbeat       | `host_id`, `boot_id`, the generation, each trail's last sequence and checkpoint                                        | WP-26            |

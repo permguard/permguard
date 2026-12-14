@@ -280,6 +280,8 @@ pub struct HostApi {
     /// The Authority Plane's trust, whose Host identity an operator confirms
     /// (`permguard host authority trust`).
     authority: Option<Arc<crate::authz::AuthorityTrust>>,
+    /// Each space's attestation, the Host's first (`permguard host attestation show`).
+    attestations: Vec<crate::attestation::SpaceAttestation>,
 }
 
 /// A wait of the given length, which the runtime's timer completes (iteration 05, decision C10).
@@ -333,7 +335,18 @@ impl HostApi {
             token_standing: None,
             imports: None,
             authority: None,
+            attestations: Vec::new(),
         }
+    }
+
+    /// This facade listing `attestations`, each space's, the Host's first
+    /// (`permguard host attestation show`).
+    pub fn with_attestations(
+        mut self,
+        attestations: Vec<crate::attestation::SpaceAttestation>,
+    ) -> Self {
+        self.attestations = attestations;
+        self
     }
 
     /// This facade accepting the gaps of the history `imports` holds (BUG-0128).
@@ -557,7 +570,7 @@ impl HostApi {
                 domain,
                 operation,
                 action,
-                initiator: Initiator::Principal(principal.to_string()),
+                initiator: Initiator::of(principal),
                 request,
                 target,
             },
@@ -619,7 +632,7 @@ impl HostApi {
             domain,
             operation,
             action,
-            initiator: Initiator::Principal(principal.to_string()),
+            initiator: Initiator::of(principal),
             request: Some(request),
             target,
         };
@@ -1218,8 +1231,11 @@ pub(crate) mod testing {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use super::testing::{actor, admin, facade_with};
+    use super::testing::{actor, admin, facade, facade_with};
     use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use permguard_core::identifier::Identifier;
 
     /// An idempotency key is optional, and bounded and printable when given.
     #[test]
@@ -1240,6 +1256,92 @@ mod tests {
             assert_eq!(error.code(), codes::common::INVALID_ARGUMENT);
             assert_eq!(error.http_status(), 400);
         }
+    }
+
+    /// `permguard host attestation show` (`req1-iam-community.md` Run a Plane with its
+    /// attestation): each space's attestation, the Host's first, under `identity.read`, with its
+    /// identifier, its source, its authority, its expiry and its `x5t#S256`.
+    #[test]
+    fn the_attestations_are_listed_under_identity_read() {
+        use crate::attestation::{KeyAt, Source, SpaceAttestation};
+
+        let dir = std::env::temp_dir().join(format!(
+            "permguard-host-api-attestations-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let identifier = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "dp-01");
+        params.subject_alt_names.push(rcgen::SanType::URI(
+            rcgen::string::Ia5String::try_from(identifier).expect("a URI"),
+        ));
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let certificate = params.self_signed(&key).expect("signed");
+        let path = dir.join("data-plane.pem");
+        std::fs::write(&path, certificate.pem()).expect("written");
+        let plane_id = crate::spaces::PlaneId::from_bytes([7; 16]);
+        let api = facade("attestations").with_attestations(vec![
+            SpaceAttestation {
+                space: None,
+                identifier: Identifier::parse(
+                    "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+                )
+                .expect("the Host"),
+                source: Source::Svid {
+                    socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
+                    id: "spiffe://acme.com/eu-west-1/host/h".to_owned(),
+                },
+            },
+            SpaceAttestation {
+                space: Some(plane_id),
+                identifier: Identifier::parse(identifier).expect("the Data Plane"),
+                source: Source::Files {
+                    certificate: path.clone(),
+                    key: KeyAt::File(dir.join("data-plane.key")),
+                },
+            },
+        ]);
+        let refused = api
+            .attestations(&actor("spiffe://acme/nobody"))
+            .expect_err("no grant");
+        assert!(matches!(refused, Refusal::Denied(denial) if denial.http_status() == 403));
+        let listed = api.attestations(&admin()).expect("served").attestations;
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            (listed[0].space.as_str(), listed[0].source.as_str()),
+            ("host", "svid")
+        );
+        assert_eq!(
+            listed[0].spiffe_id.as_deref(),
+            Some("spiffe://acme.com/eu-west-1/host/h")
+        );
+        assert_eq!((&listed[0].expires, &listed[0].x5t_s256), (&None, &None));
+        let data = &listed[1];
+        assert_eq!(data.space, plane_id.to_string());
+        assert_eq!(data.identifier, identifier);
+        assert_eq!(
+            (data.source.as_str(), data.key.as_deref()),
+            ("files", Some("file"))
+        );
+        assert_eq!(
+            data.authority.as_deref(),
+            Some("dp-01"),
+            "self-signed: itself"
+        );
+        let der = certificate.der().to_vec();
+        assert_eq!(
+            data.x5t_s256.as_deref(),
+            Some(
+                URL_SAFE_NO_PAD
+                    .encode(ring::digest::digest(&ring::digest::SHA256, &der))
+                    .as_str()
+            )
+        );
+        assert!(data.expires.as_deref().is_some_and(|at| at.ends_with('Z')));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

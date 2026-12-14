@@ -1345,6 +1345,70 @@
         }
       }
     },
+    "/host/v1/attestations": {
+      "get": {
+        "operationId": "listAttestations",
+        "summary": "Each space's attestation",
+        "description": "Under `identity.read` on the Host (`permguard host attestation show`): each space's attestation, the Host's first, its identifier, its source, files or SVID, and what its certificate says now.",
+        "responses": {
+          "200": {
+            "description": "Every space's attestation, the Host's first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Attestations"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "An attestation certificate could not be read (`unavailable`), or the principal is over its bound (`principal_bound_exceeded`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.IdentityService/ListAttestations",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "identity",
+          "credential": "access token",
+          "operation": "identity.read",
+          "target": "host"
+        }
+      }
+    },
     "/host/v1/sessions/hello": {
       "post": {
         "operationId": "sessionHello",
@@ -8056,6 +8120,103 @@
         "description": "What `GET /host/v1/ring-bindings` answers.",
         "x-grpc-message": "permguard.host.v1.ListRingBindingsResponse"
       },
+      "Attestation": {
+        "type": "object",
+        "properties": {
+          "space": {
+            "type": "string",
+            "description": "`host` for the Host's own space, else the space's plane id.",
+            "x-grpc-field": "space"
+          },
+          "identifier": {
+            "type": "string",
+            "description": "The identifier its one URI SAN names.",
+            "x-grpc-field": "identifier"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "files",
+              "svid"
+            ],
+            "description": "`files`, a certificate and its key, or `svid`, from the SPIFFE Workload API.",
+            "x-grpc-field": "source"
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `files`, where its key is: `file`, or the custody that holds it, `pkcs11` or `kms`; `null` for `svid`.",
+            "x-grpc-field": "key"
+          },
+          "authority": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The authority that issued its certificate, its issuer's common name; `null` for `svid`.",
+            "x-grpc-field": "authority"
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When its certificate stops being valid; `null` for `svid`.",
+            "x-grpc-field": "expires"
+          },
+          "x5t_s256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The SHA-256 of its certificate in DER, base64url without padding: what a token bound to it names as `cnf.x5t#S256`; `null` for `svid`.",
+            "x-grpc-field": "x5t_s256"
+          },
+          "spiffe_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `svid`, the SPIFFE ID the space takes its SVID by; `null` for `files`.",
+            "x-grpc-field": "spiffe_id"
+          }
+        },
+        "required": [
+          "space",
+          "identifier",
+          "source",
+          "key",
+          "authority",
+          "expires",
+          "x5t_s256",
+          "spiffe_id"
+        ],
+        "additionalProperties": false,
+        "description": "One space's attestation.",
+        "x-grpc-message": "permguard.host.v1.SpaceAttestation"
+      },
+      "Attestations": {
+        "type": "object",
+        "properties": {
+          "attestations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attestation"
+            },
+            "description": "Each space's attestation, the Host's first.",
+            "x-grpc-field": "attestations"
+          }
+        },
+        "required": [
+          "attestations"
+        ],
+        "additionalProperties": false,
+        "description": "What `GET /host/v1/attestations` answers.",
+        "x-grpc-message": "permguard.host.v1.ListAttestationsResponse"
+      },
       "RotateRingBody": {
         "type": "object",
         "properties": {
@@ -12980,6 +13141,11 @@
     {
       "message": "permguard.host.v1.ListRingBindingsRequest",
       "note": "an empty request: every binding held is listed",
+      "fields": []
+    },
+    {
+      "message": "permguard.host.v1.ListAttestationsRequest",
+      "note": "an empty request: every space is listed",
       "fields": []
     },
     {

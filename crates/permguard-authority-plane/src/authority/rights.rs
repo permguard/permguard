@@ -1436,7 +1436,7 @@ impl Authority {
                 revoked: RevokedTokens::default(),
             });
         }
-        let taken = self.counter.next().map_err(state_failure)?;
+        let taken = self.counter.next(applying).map_err(state_failure)?;
         let parts = written.len().max(1) as u64;
         for (part, change) in written.iter().enumerate() {
             let before_text = was.get(&change.key).map(serde_json::to_string).transpose();

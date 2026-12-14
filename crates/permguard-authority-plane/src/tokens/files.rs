@@ -5,7 +5,7 @@
 //! status is read from, and every status change is a transition of the same journal.
 //!
 //! ```text
-//! planes/authority/tokens/journal/     one frame per transition, a TokenTransition
+//! spaces/<plane_id>/data/tokens/journal/     one frame per transition, a TokenTransition
 //! ```
 //!
 //! A transition is a closed CBOR map with integer labels (`contracts/cbor/authority.json`):
@@ -59,7 +59,7 @@ use ring::rand::SecureRandom as _;
 use super::{BITS, IssuedToken, ListView, OPEN_LISTS, TokenDraft, TokenError, TokenStore, status};
 use crate::cbor::{self, RecordError};
 
-/// The store's folder below `planes/authority/`.
+/// The store's folder below `spaces/<plane_id>/data/`.
 pub const DIRECTORY: &str = "tokens";
 const JOURNAL: &str = "journal";
 const FRAME_TRANSITION: u16 = 1;

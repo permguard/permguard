@@ -123,8 +123,16 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
         if !seen.contains("server.started") {
             return Err(format!("the binary did not start: {seen}"));
         }
-        let text = std::fs::read_to_string(dir.join("planes/authority/admin.key"))
-            .map_err(|error| format!("admin.key: {error}"))?;
+        let text = std::fs::read_to_string(
+            permguard_host::spaces::state_at(
+                &dir,
+                permguard_core::identifier::Kind::AuthorityPlane,
+            )
+            .expect("the space registry")
+            .expect("the Authority Plane's space")
+            .join("admin.key"),
+        )
+        .map_err(|error| format!("admin.key: {error}"))?;
         let field = |name: &str| {
             text.lines()
                 .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))

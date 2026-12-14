@@ -16,7 +16,8 @@
         { "label": 8, "name": "initiator", "type": "text", "occurs": "required", "note": "the authorization principal, or the Host process: `expiry`, `bootstrap`, `cli`" },
         { "label": 9, "name": "request_id", "type": "text", "occurs": "optional", "note": "the caller's idempotency key; present with label 10" },
         { "label": 10, "name": "request_digest", "type": "text", "occurs": "optional", "note": "SHA-256 of the request, hex; present with label 9" },
-        { "label": 11, "name": "target", "type": "text", "occurs": "optional", "note": "what it is done to, when known before it is applied" }
+        { "label": 11, "name": "target", "type": "text", "occurs": "optional", "note": "what it is done to, when known before it is applied" },
+        { "label": 12, "name": "initiator_issuer", "type": "text", "occurs": "optional", "note": "the Authority Plane that vouched for a principal, by its identifier `…/authority-plane`, when a token did" }
       ]
     },
     "mutation_commit": {
@@ -48,6 +49,27 @@
         { "label": 3, "name": "at", "type": "uint", "occurs": "required", "note": "seconds since the epoch, UTC" }
       ]
     },
+    "mutation_numbered": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "kind", "type": "text", "occurs": "required", "note": "`numbered`" },
+        { "label": 2, "name": "operation_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes" },
+        { "label": 3, "name": "at", "type": "uint", "occurs": "required", "note": "seconds since the epoch, UTC" },
+        { "label": 4, "name": "space", "type": "bytes", "occurs": "required", "note": "the space's plane id, exactly 16 bytes; the nil UUID for the Host's own space" },
+        { "label": 5, "name": "epoch", "type": "uint", "occurs": "required", "note": "the epoch of the space's `security_seq` the operation took" },
+        { "label": 6, "name": "number", "type": "uint", "occurs": "required", "note": "its number in that epoch, from 1" }
+      ]
+    },
+    "mutation_counter": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "kind", "type": "text", "occurs": "required", "note": "`counter`" },
+        { "label": 3, "name": "at", "type": "uint", "occurs": "required", "note": "seconds since the epoch, UTC: when the snapshot was folded" },
+        { "label": 4, "name": "space", "type": "bytes", "occurs": "required", "note": "the space's plane id, exactly 16 bytes; the nil UUID for the Host's own space" },
+        { "label": 5, "name": "epoch", "type": "uint", "occurs": "required", "note": "the epoch of the last number a committed operation of the space took" },
+        { "label": 6, "name": "number", "type": "uint", "occurs": "required", "note": "that number" }
+      ]
+    },
     "mutation_snapshot": {
       "keys": "int",
       "fields": [
@@ -63,6 +85,8 @@
     "mutation_commit",
     "mutation_failed",
     "mutation_projected",
+    "mutation_numbered",
+    "mutation_counter",
     "mutation_snapshot"
   ]
 }

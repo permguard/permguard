@@ -120,7 +120,7 @@ inventory:
         config.attestation(),
         Some(&Attestation::Files {
             cert: "attestation/host.pem".into(),
-            key: "attestation/host.key".into(),
+            key: permguard_core::attestation::AttestationKey::File("attestation/host.key".into()),
             chain: Some("attestation/chain.pem".into()),
         })
     );

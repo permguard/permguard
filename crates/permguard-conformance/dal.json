@@ -137,6 +137,10 @@
       "reason": "the file backend's check that the process and the volume are private"
     },
     {
+      "path": "crates/permguard-host/src/spaces.rs",
+      "reason": "the volume's implementation of `spaces::SpaceStore`, `host/spaces.cbor`, and the space directories below the volume a Plane's state opens in"
+    },
+    {
       "path": "crates/permguard-host/src/holds/files.rs",
       "reason": "the file implementations of `holds::HoldStore` and `holds::trail::SecurityTrail`"
     },
@@ -292,7 +296,7 @@
   "configured": [
     {
       "source": "crates/permguard-authority-plane/src/admin.rs",
-      "reason": "writes the administrator's first key, once, to `planes/authority/admin.key` below the working directory the configuration names, on any backend: the key is handed over as a file (`2-security/8`, decision X159); `authority admin-key` writes where `--secret-out` names"
+      "reason": "writes the administrator's first key, once, to `spaces/<plane_id>/data/admin.key` below the working directory the configuration names, on any backend: the key is handed over as a file (`2-security/8`, decision X159); `authority admin-key` writes where `--secret-out` names"
     },
     {
       "source": "crates/permguard-host/src/attestation.rs",

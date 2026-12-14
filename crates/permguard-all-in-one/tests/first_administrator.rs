@@ -137,7 +137,11 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
         let (child, seen) = start(&dir);
         ((port, host_port), child, seen)
     });
-    let key_file = dir.join("planes/authority/admin.key");
+    let key_file =
+        permguard_host::spaces::state_at(&dir, permguard_core::identifier::Kind::AuthorityPlane)
+            .expect("the space registry")
+            .expect("the Authority Plane's space")
+            .join("admin.key");
     let base = format!("http://127.0.0.1:{port}");
     let outcome = (|| {
         let text = std::fs::read_to_string(&key_file).map_err(|error| error.to_string())?;

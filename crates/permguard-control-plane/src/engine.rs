@@ -748,7 +748,7 @@ impl Engine<'_> {
             domain: crate::store::REFS_DOMAIN,
             operation: crate::store::REF_UPDATE,
             action: LEDGER_PUSHED,
-            initiator: Initiator::Principal(self.caller.clone()),
+            initiator: Initiator::named(self.caller.clone()),
             request: Some(RequestKey {
                 request_id: request.request_id.clone(),
                 digest: digest.to_string(),

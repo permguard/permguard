@@ -212,7 +212,16 @@ where
             method: request.method().as_str().to_owned(),
             path: request.uri().path().to_owned(),
             profile,
-            serving: Arc::clone(&self.serving),
+            // On a listener that serves several spaces, a token's `aud` must be the space whose
+            // attestation the connection showed, and nothing else: refused here, before any
+            // space reads the request (`req1-iam-community.md` APIs).
+            serving: match request
+                .extensions()
+                .get::<Arc<crate::attestations::ShownSpace>>()
+            {
+                Some(shown) => Arc::from([shown.0.clone()]),
+                None => Arc::clone(&self.serving),
+            },
             public_url: self.public_url.clone(),
         };
         match self.authenticator.authenticate(&presenting.presented()) {

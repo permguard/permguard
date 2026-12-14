@@ -44,11 +44,25 @@ fn fixture() -> (PathBuf, PathBuf) {
         format!(
             "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
              authz:\n    public:\n      - operations: [decision.evaluate]\n        selector: \
-             \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n",
-            volume.to_str().expect("a UTF-8 path")
+             \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
+             attestation:\n  cert: {}\n  key: {}\n\
+             dataPlane:\n  attestation:\n    cert: {}\n    key: {}\n",
+            volume.to_str().expect("a UTF-8 path"),
+            dir.join("host.pem").to_str().expect("a UTF-8 path"),
+            dir.join("host.key").to_str().expect("a UTF-8 path"),
+            dir.join("data-plane.pem").to_str().expect("a UTF-8 path"),
+            dir.join("data-plane.key").to_str().expect("a UTF-8 path"),
         ),
     )
     .expect("the configuration file");
+    // Every space starts with its attestation: the Data Plane's here, the Host's once its
+    // identity is open.
+    permguard_host::attestation::testing::write_attestation(
+        &dir.join("data-plane.pem"),
+        &dir.join("data-plane.key"),
+        "permguard://localhost/global/local/data-plane/local",
+    )
+    .expect("the Data Plane's attestation");
     (file, volume)
 }
 
@@ -61,6 +75,13 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
     )
     .build()
     .expect("the build's languages are registered once");
+    // The Host's attestation, written once its identity is open.
+    let embedded = embedded.compose(|composition| {
+        composition.with_host_attestation_provisioner(|config, host_id| {
+            permguard_host::attestation::testing::provision_host(config, host_id)
+                .map_err(anyhow::Error::msg)
+        })
+    });
     let config = embedded.config(&file).expect("the server's configuration");
     examples::provision_as(&config.mirrors_directory(), "basics", ZONE_ID, LEDGER_ID);
     // The same example again, as a ledger the configuration grants nobody.

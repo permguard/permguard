@@ -191,7 +191,10 @@ fn golden_appraisal() -> Appraisal {
 
 #[derive(Clone)]
 struct Endpoint {
+    /// The Operations API.
     address: SocketAddr,
+    /// The Peer API: the PeerChannel the members reach.
+    peer: SocketAddr,
     host_id: String,
     fingerprint: String,
 }
@@ -371,6 +374,19 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                     })),
                 })
                 .with_streams(Arc::new(FixedStreams))
+                // The Host's own attestation (`host attestation show`): its listener's certificate.
+                .with_attestations(vec![permguard_host::attestation::SpaceAttestation {
+                    space: None,
+                    identifier: permguard_core::identifier::Identifier::parse(&format!(
+                        "permguard://localhost/global/local/host/{}",
+                        identity.host_id_text()
+                    ))
+                    .expect("the Host's identifier"),
+                    source: permguard_host::attestation::Source::Files {
+                        certificate: certificate.clone(),
+                        key: permguard_host::attestation::KeyAt::File(key.clone()),
+                    },
+                }])
                 // The application-consistent backups (TC-3).
                 .with_backups(
                     Arc::new(
@@ -393,22 +409,35 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
             let surface = Surface::listener(
                 "host-api",
                 "127.0.0.1:0",
-                permguard_server::host_api::routes(api, Disclosure::Full),
+                permguard_server::host_api::routes(Arc::clone(&api), Disclosure::Full),
+            )
+            .tls(Some(&settings))
+            .authenticator(Some(Arc::new(MutualTlsAdmin)))
+            .start()
+            .await
+            .expect("the Host listener binds");
+            // The Peer API, apart from the Operations API (`req1-iam-community.md` APIs).
+            let peer = Surface::listener(
+                "peer-api",
+                "127.0.0.1:0",
+                permguard_server::host_api::peer_routes(api, Disclosure::Full),
             )
             .tls(Some(&settings))
             .authenticator(Some(Arc::new(MutualTlsAdmin)))
             .streaming([permguard_server::host_api::peer::channel_path()])
             .start()
             .await
-            .expect("the Host listener binds");
+            .expect("the Peer API binds");
             ready
                 .send(Endpoint {
                     address: surface.address(),
+                    peer: peer.address(),
                     host_id: identity.host_id_text(),
                     fingerprint: identity.first_fingerprint().to_owned(),
                 })
                 .expect("the test waits");
             std::future::pending::<()>().await;
+            drop(peer);
             drop(surface);
             drop(volume);
         });
@@ -523,7 +552,7 @@ fn lifecycle(scheme: &str) {
     );
     let coordinator_endpoint = format!("{scheme}://127.0.0.1:{}", coordinator.address.port());
     let member_endpoint = format!("{scheme}://127.0.0.1:{}", member.address.port());
-    let coordinator_peer = format!("https://127.0.0.1:{}", coordinator.address.port());
+    let coordinator_peer = format!("https://127.0.0.1:{}", coordinator.peer.port());
 
     // The public document alone is not the answer: the member Host initiates a fresh
     // connection-bound proof. Its administrative request rides each scheme in this fixture,
@@ -601,16 +630,38 @@ fn lifecycle(scheme: &str) {
             &member.fingerprint,
             "--min-assurance",
             "production",
+            "--coordinator-address",
+            &coordinator_peer,
         ]),
     );
     assert_eq!(invited["version"], 1);
     assert_eq!(invited["coordinator"]["host_id"], coordinator.host_id);
     assert_eq!(
         invited["coordinator"]["address"],
-        coordinator_endpoint
-            .replace("grpcs://", "https://")
-            .as_str(),
-        "without a stated address, where this command reached the Host"
+        coordinator_peer.as_str(),
+        "the Peer API, where the members reach the Host"
+    );
+    // The command reaches the Operations API, which serves no member: without the Peer API's
+    // address, no invitation is made.
+    let unaddressed = cli(
+        &root,
+        &coordinator_endpoint,
+        &tls,
+        &words(&[
+            "host",
+            "members",
+            "invite",
+            "create",
+            "--selector",
+            "plane/data/*",
+            "--tasks",
+            "tasks.json",
+        ]),
+    );
+    assert_eq!(unaddressed.status.code(), Some(64), "{unaddressed:?}");
+    assert!(
+        String::from_utf8_lossy(&unaddressed.stderr).contains("--coordinator-address"),
+        "{unaddressed:?}"
     );
     // TD-5: where the members reach the Host, stated when the operator came through another way.
     let elsewhere = call(
@@ -2131,6 +2182,28 @@ fn the_identity_and_bootstrap_commands_answer_over_both_transports() {
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
         let call = |args: &[&str]| call(&root, &endpoint, &tls, &words(args));
+        // Each space's attestation, the Host's first (`req1-iam-community.md` Run a Plane with its
+        // attestation): its identifier, its source, its authority, its expiry and `x5t#S256`.
+        let attested = call(&["host", "attestation", "show"]);
+        let host_attestation = &attested["attestations"][0];
+        assert_eq!(host_attestation["space"], "host", "{scheme}: {attested}");
+        assert_eq!(
+            host_attestation["identifier"],
+            format!("permguard://localhost/global/local/host/{}", host.host_id),
+            "{scheme}"
+        );
+        assert_eq!(
+            (&host_attestation["source"], &host_attestation["key"]),
+            (&serde_json::json!("files"), &serde_json::json!("file")),
+            "{scheme}"
+        );
+        assert!(
+            host_attestation["x5t_s256"]
+                .as_str()
+                .is_some_and(|x5t| x5t.len() == 43),
+            "{scheme}: {attested}"
+        );
+        assert!(host_attestation["expires"].is_string(), "{scheme}");
         // The identity rotates to its next epoch online; a rotation from a stale epoch is refused.
         let shown = call(&["host", "identity", "show"]);
         let epoch = shown["epoch"].as_u64().expect("an epoch");

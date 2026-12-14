@@ -49,7 +49,7 @@ authority:
   url: "https://127.0.0.1:8443"
 
 # The Authority Plane: service accounts, their access keys and scopes, and the token endpoint.
-# Its first start makes `admin`, its access key and secret key in planes/authority/admin.key on
+# Its first start makes `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on
 # the volume, readable by the volume's owner alone: move them somewhere safe and delete the file.
 authorityPlane:
   public:

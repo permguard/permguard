@@ -4,7 +4,7 @@
 //! The accounts on the file backend: one journal on the volume.
 //!
 //! ```text
-//! planes/authority/accounts/journal/     one frame per change: the account as it stands after it
+//! spaces/<plane_id>/data/accounts/journal/     one frame per change: the account as it stands after it
 //! ```
 //!
 //! A frame is a closed CBOR map with integer labels (`contracts/cbor/authority.json`):
@@ -41,7 +41,7 @@ use permguard_objects::cbor::Value;
 use super::{AccessKey, Account, AccountStore, AccountsError, MAX_ACCOUNTS, Status, validate};
 use crate::cbor::{self, RecordError};
 
-/// The directory below `planes/authority/`.
+/// The directory below `spaces/<plane_id>/data/`.
 pub const DIRECTORY: &str = "accounts";
 const JOURNAL: &str = "journal";
 const FRAME_ACCOUNT: u16 = 1;

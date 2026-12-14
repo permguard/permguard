@@ -52,11 +52,12 @@ host:
       - operations: [decision.evaluate, event.submit]
         selector: "plane/data/*"
 
-# The Host listener (WP-2.5): `/host/v1` and `permguard.host.v1` on one port, over TLS, where the
-# key rings, the memberships and the lifecycle are administered. Every route decides by the
-# caller's access token; peer Hosts and the recovery principal prove a certificate's key on a
-# listener with `client_auth: attestation`, which checks no authority. A loopback bind in
-# development may serve plain TLS; anywhere else `client_auth: attestation` is required.
+# The Host's Operations API (WP-2.5): `/host/v1` and `permguard.host.v1` on one port, over TLS,
+# where operators administer the key rings, the memberships and the lifecycle. Every route decides
+# by the caller's access token; the recovery principal proves a certificate's key on a listener
+# with `client_auth: attestation`, which checks no authority. A loopback bind in development may
+# serve plain TLS; anywhere else `client_auth: attestation` is required. Peer Hosts reach the Peer
+# API, `peer`, never this listener.
 admin:
   addr: 127.0.0.1:5444
   tls:
@@ -80,7 +81,7 @@ authority:
   url: "http://127.0.0.1:8443"
 
 # The Authority Plane: service accounts, their access keys and scopes, and the token endpoint.
-# Its first start makes `admin`, its access key and secret key in planes/authority/admin.key on
+# Its first start makes `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on
 # the volume, readable by the volume's owner alone: move them somewhere safe and delete the file.
 authorityPlane:
   public:

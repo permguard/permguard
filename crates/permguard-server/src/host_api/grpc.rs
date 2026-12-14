@@ -28,12 +28,25 @@ type Answer<T> = Result<Response<T>, Status>;
 pub struct Served {
     api: Arc<HostApi>,
     disclosure: Disclosure,
+    /// Whether these services are the Peer API's, the one listener that serves the PeerChannel
+    /// (`req1-iam-community.md` APIs): the Operations API refuses it.
+    peer_api: bool,
 }
 
 impl Served {
     /// The services over `api`, refusing as `disclosure` allows. For the composition and tests.
     pub fn new(api: Arc<HostApi>, disclosure: Disclosure) -> Self {
-        Self { api, disclosure }
+        Self {
+            api,
+            disclosure,
+            peer_api: false,
+        }
+    }
+
+    /// The same services as the Peer API serves them: the PeerChannel answers.
+    pub fn on_the_peer_api(mut self) -> Self {
+        self.peer_api = true;
+        self
     }
 
     fn refuse(&self, refusal: Refusal) -> Status {
@@ -205,6 +218,14 @@ impl IdentityService for Served {
         &self,
         request: Request<tonic::Streaming<v1::PeerFrame>>,
     ) -> Answer<Self::PeerChannelStream> {
+        // Membership requests, joins, key registration and task sessions are the Peer API's,
+        // `peer` on its own listener; the Operations API is for operators only.
+        if !self.peer_api {
+            return Err(Status::unimplemented(
+                "the PeerChannel is served by the Peer API listener, `peer.addr`, not by the \
+                 Operations API",
+            ));
+        }
         let peer = request
             .extensions()
             .get::<Arc<permguard_core::PeerIdentity>>()
@@ -457,6 +478,33 @@ impl IdentityService for Served {
             receipt: Some(receipt(trusted.receipt)),
             identity: trusted.identity,
             previous: trusted.previous,
+        }))
+    }
+
+    async fn list_attestations(
+        &self,
+        request: Request<v1::ListAttestationsRequest>,
+    ) -> Answer<v1::ListAttestationsResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let listed = self
+            .api
+            .attestations(&actor)
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::ListAttestationsResponse {
+            attestations: listed
+                .attestations
+                .into_iter()
+                .map(|held| v1::SpaceAttestation {
+                    space: held.space,
+                    identifier: held.identifier,
+                    source: held.source,
+                    key: held.key,
+                    authority: held.authority,
+                    expires: held.expires,
+                    x5t_s256: held.x5t_s256,
+                    spiffe_id: held.spiffe_id,
+                })
+                .collect(),
         }))
     }
 

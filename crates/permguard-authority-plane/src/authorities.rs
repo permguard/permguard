@@ -29,7 +29,7 @@ use permguard_host::x509;
 pub const STORE: &str = "authorities";
 /// The domain the authorities' changes run in.
 pub const DOMAIN: &str = "authority.authorities";
-/// The directory of the table on a volume, below `planes/authority/`.
+/// The directory of the table on a volume, below `spaces/<plane_id>/data/`.
 pub const DIRECTORY: &str = "authorities";
 /// The most prefixes one authority names.
 pub const MAX_PREFIXES: usize = 256;

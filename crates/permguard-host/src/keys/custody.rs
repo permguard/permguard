@@ -595,6 +595,37 @@ impl Custodian {
         Ok((custodied.provider, custodied.plan))
     }
 
+    /// The provider of a key `custody` holds that no ring of this Host made, named by the one
+    /// reference `slots` keeps, as `ring`'s: an attestation's key, made by its workload and kept in
+    /// the token or the KMS the Host's rings use (`req1-iam-community.md` The key is the identity).
+    /// Only `pkcs11` and `kms` hold such a key.
+    pub fn held(
+        &self,
+        custody: KeyCustody,
+        ring: &'static str,
+        slots: Arc<dyn SlotStore>,
+    ) -> Result<Arc<dyn KeyProvider>, KeyError> {
+        let remote = match custody {
+            KeyCustody::Pkcs11 => self.hsm.as_ref(),
+            KeyCustody::Kms => self.kms.as_ref(),
+            KeyCustody::Development | KeyCustody::File => {
+                return Err(KeyError::Malformed(format!(
+                    "the `{}` custody holds no key this Host did not make: an attestation's key is \
+                     a file, or held by `pkcs11` or `kms`",
+                    custody.as_str()
+                )));
+            }
+        };
+        remote
+            .ok_or_else(|| {
+                KeyError::Malformed(format!(
+                    "the `{}` custody of `{ring}` has no provider in this process",
+                    custody.as_str()
+                ))
+            })?
+            .provider(ring, slots)
+    }
+
     /// `ring`'s provider and what its custody will do to the keys found, not done yet:
     /// [`Custodied::apply`] does it, after the ring journaled it.
     pub fn plan(

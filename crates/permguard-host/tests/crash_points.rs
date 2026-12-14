@@ -931,7 +931,7 @@ mod mutating {
             operation: "notes.write",
             // A registered security action: the engine records every phase under it.
             action: permguard_host::operations::grants::AUDIT_COMMITTED,
-            initiator: Initiator::Principal("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin".to_owned()),
+            initiator: Initiator::named("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin".to_owned()),
             request: Some(RequestKey {
                 request_id: "r-1".to_owned(),
                 digest: "d".to_owned(),

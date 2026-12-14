@@ -23,6 +23,7 @@ use std::fmt;
 
 use permguard_core::api::{ApiError, ErrorClass};
 use permguard_core::idempotency::Idempotency;
+use permguard_core::security::SecuritySeq;
 use permguard_objects::cbor::{self, Value};
 
 /// The most bytes one entry takes: the largest stored answer a Host mutation returns is a grant
@@ -71,16 +72,37 @@ impl fmt::Debug for OperationId {
 /// Who began an operation: an authenticated principal, or the Host itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Initiator {
-    /// The authorization principal of the request.
-    Principal(String),
+    /// The authorization principal of the request, and the Authority Plane that vouched for it,
+    /// by its identifier, when a token did: a principal is the pair (`iss`, `sub`), so the issuer
+    /// is kept beside the identifier (`req1-iam-community.md` Every caller has an identifier).
+    Principal {
+        name: String,
+        issuer: Option<String>,
+    },
     /// A Host process: `expiry`, `bootstrap`.
     System(String),
 }
 
 impl Initiator {
+    /// The initiator `principal` is: its identifier and its issuer.
+    pub fn of(principal: &permguard_core::authz::Principal) -> Self {
+        Self::Principal {
+            name: principal.to_string(),
+            issuer: principal.issuer().map(str::to_owned),
+        }
+    }
+
+    /// A principal known by its name alone, vouched for by no token: a Host by its subject.
+    pub fn named(name: impl Into<String>) -> Self {
+        Self::Principal {
+            name: name.into(),
+            issuer: None,
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
-            Self::Principal(_) => "principal",
+            Self::Principal { .. } => "principal",
             Self::System(_) => "system",
         }
     }
@@ -88,7 +110,15 @@ impl Initiator {
     /// The name it carries.
     pub fn name(&self) -> &str {
         match self {
-            Self::Principal(name) | Self::System(name) => name,
+            Self::Principal { name, .. } | Self::System(name) => name,
+        }
+    }
+
+    /// The Authority Plane that vouched for a principal, by its identifier.
+    pub fn issuer(&self) -> Option<&str> {
+        match self {
+            Self::Principal { issuer, .. } => issuer.as_deref(),
+            Self::System(_) => None,
         }
     }
 }
@@ -182,17 +212,34 @@ pub enum Entry {
         operation_id: OperationId,
         at: u64,
     },
+    /// The operation took the next number of the space's `security_seq` (`req1-iam-community.md`
+    /// Restore and clone), durable before any record carries it: the number is the space's once
+    /// the operation commits, and taken by no one if it fails.
+    Numbered {
+        operation_id: OperationId,
+        at: u64,
+        space: [u8; 16],
+        number: SecuritySeq,
+    },
+    /// The last number of the space's `security_seq` a committed operation took: what a snapshot
+    /// keeps of the operations it folds away.
+    Counter {
+        at: u64,
+        space: [u8; 16],
+        number: SecuritySeq,
+    },
 }
 
 impl Entry {
-    /// The operation the entry belongs to.
-    pub fn operation_id(&self) -> OperationId {
+    /// The operation the entry belongs to; `None` for a space's counter, which belongs to none.
+    pub fn operation_id(&self) -> Option<OperationId> {
         match self {
-            Self::Intent(intent) => intent.operation_id,
-            Self::Commit(commit) => commit.operation_id,
-            Self::Failed { operation_id, .. } | Self::Projected { operation_id, .. } => {
-                *operation_id
-            }
+            Self::Intent(intent) => Some(intent.operation_id),
+            Self::Commit(commit) => Some(commit.operation_id),
+            Self::Failed { operation_id, .. }
+            | Self::Projected { operation_id, .. }
+            | Self::Numbered { operation_id, .. } => Some(*operation_id),
+            Self::Counter { .. } => None,
         }
     }
 
@@ -216,6 +263,9 @@ impl Entry {
                 }
                 if let Some(target) = &intent.target {
                     put(11, text(target));
+                }
+                if let Some(issuer) = intent.initiator.issuer() {
+                    put(12, text(issuer));
                 }
             }
             Self::Commit(commit) => {
@@ -246,6 +296,26 @@ impl Entry {
                 put(2, Value::Bytes(operation_id.0.to_vec()));
                 put(3, uint(*at)?);
             }
+            Self::Numbered {
+                operation_id,
+                at,
+                space,
+                number,
+            } => {
+                put(1, text("numbered"));
+                put(2, Value::Bytes(operation_id.0.to_vec()));
+                put(3, uint(*at)?);
+                put(4, Value::Bytes(space.to_vec()));
+                put(5, uint(number.epoch())?);
+                put(6, uint(number.number())?);
+            }
+            Self::Counter { at, space, number } => {
+                put(1, text("counter"));
+                put(3, uint(*at)?);
+                put(4, Value::Bytes(space.to_vec()));
+                put(5, uint(number.epoch())?);
+                put(6, uint(number.number())?);
+            }
         }
         let bytes = cbor::encode(&Value::Map(pairs))
             .map_err(|error| JournalError(format!("an entry does not encode: {error}")))?;
@@ -275,6 +345,15 @@ impl Entry {
     pub fn from_value(value: Value) -> Result<Self, JournalError> {
         let mut map = Labelled::new(value)?;
         let kind = map.text(1)?;
+        if kind == "counter" {
+            let entry = Self::Counter {
+                at: map.uint(3)?,
+                space: map.space(4)?,
+                number: map.security_seq(5, 6)?,
+            };
+            map.finish()?;
+            return Ok(entry);
+        }
         let operation_id = map.operation_id(2)?;
         let at = map.uint(3)?;
         let entry = match kind.as_str() {
@@ -283,7 +362,10 @@ impl Entry {
                 let operation = map.text(5)?;
                 let action = map.text(6)?;
                 let initiator = match (map.text(7)?.as_str(), map.text(8)?) {
-                    ("principal", name) => Initiator::Principal(name),
+                    ("principal", name) => Initiator::Principal {
+                        name,
+                        issuer: map.optional_text(12)?,
+                    },
                     ("system", name) => Initiator::System(name),
                     (other, _) => {
                         return Err(JournalError(format!("`{other}` is not an initiator kind")));
@@ -323,6 +405,12 @@ impl Entry {
                 reason: map.text(4)?,
             },
             "projected" => Self::Projected { operation_id, at },
+            "numbered" => Self::Numbered {
+                operation_id,
+                at,
+                space: map.space(4)?,
+                number: map.security_seq(5, 6)?,
+            },
             other => return Err(JournalError(format!("`{other}` is not an entry kind"))),
         };
         map.finish()?;
@@ -464,6 +552,16 @@ impl Labelled {
         }
     }
 
+    fn space(&mut self, label: i64) -> Result<[u8; 16], JournalError> {
+        self.operation_id(label).map(|id| id.0)
+    }
+
+    fn security_seq(&mut self, epoch: i64, number: i64) -> Result<SecuritySeq, JournalError> {
+        let (epoch, number) = (self.uint(epoch)?, self.uint(number)?);
+        SecuritySeq::new(epoch, number)
+            .ok_or_else(|| JournalError(format!("({epoch}, {number}) is no security_seq")))
+    }
+
     fn finish(self) -> Result<(), JournalError> {
         match self.pairs.keys().next() {
             None => Ok(()),
@@ -491,7 +589,7 @@ mod tests {
                 domain: "grants".to_owned(),
                 operation: "grants.create".to_owned(),
                 action: "host.grant.issued".to_owned(),
-                initiator: Initiator::Principal("alice".to_owned()),
+                initiator: Initiator::named("alice".to_owned()),
                 request: Some(RequestKey {
                     request_id: "r1".to_owned(),
                     digest: "d1".to_owned(),

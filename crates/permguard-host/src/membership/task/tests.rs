@@ -20,7 +20,7 @@ use crate::time::{ManualClock, ManualMonotonic, TimeGuard};
 const RESOURCE: &str = "plane/data/tenant/application/profile/native/zone/z1";
 
 fn who() -> Who {
-    Who::Principal("spiffe://acme/operators/member".to_owned())
+    Who::named("spiffe://acme/operators/member".to_owned())
 }
 
 fn loopback<'a>(m: &'a Side, c: &'a Side) -> Loopback<'a> {

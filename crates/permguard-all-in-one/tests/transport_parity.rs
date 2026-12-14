@@ -328,8 +328,16 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     // A token issued over gRPC, with the administrator's key and for the Control Plane, admits an
     // operation over gRPC: the whole chain with HTTP off, from the Authority Plane to a Plane that
     // verifies its tokens.
-    let text = std::fs::read_to_string(running.dir.join("planes/authority/admin.key"))
-        .expect("the administrator's key is written");
+    let text = std::fs::read_to_string(
+        permguard_host::spaces::state_at(
+            &running.dir,
+            permguard_core::identifier::Kind::AuthorityPlane,
+        )
+        .expect("the space registry")
+        .expect("the Authority Plane's space")
+        .join("admin.key"),
+    )
+    .expect("the administrator's key is written");
     let field = |name: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))

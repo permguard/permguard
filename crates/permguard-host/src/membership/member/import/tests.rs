@@ -26,7 +26,7 @@ const LEDGER: &str = "plane/data/tenant/application/profile/native/zone/z1/ledge
 const RUN: [u8; 16] = [7; 16];
 
 fn who() -> Initiator {
-    Initiator::Principal("spiffe://acme/operators/member".to_owned())
+    Initiator::named("spiffe://acme/operators/member".to_owned())
 }
 
 fn task(task_type: TaskType, task_id: &str) -> Task {

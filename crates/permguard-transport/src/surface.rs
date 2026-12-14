@@ -91,6 +91,8 @@ pub struct Listener<'a> {
     client_trust: Option<Arc<dyn permguard_core::tls::ClientTrust>>,
     /// Where callers reach this listener (`public_url`), when the configuration says.
     public_url: Option<String>,
+    /// The spaces' attestations it serves, picked by server name, in place of one certificate.
+    attestations: Option<Arc<crate::attestations::Attestations>>,
 }
 
 impl<'a> Listener<'a> {
@@ -99,6 +101,16 @@ impl<'a> Listener<'a> {
     /// them is refused (`req1-iam-community.md` One audience a Plane); none, every token.
     pub fn serving(mut self, identifiers: Vec<permguard_core::identifier::Identifier>) -> Self {
         self.serving = identifiers;
+
+        self
+    }
+
+    /// Serves `attestations`, each space's picked by the server name its caller asks, in place
+    /// of one certificate (`req1-iam-community.md` APIs, the Peer API): mutual TLS 1.3, a client
+    /// certificate's key proved on every connection with no authority, as an `attestation`
+    /// listener; a token's `aud` must name the space the connection was shown, and nothing else.
+    pub fn attestations(mut self, attestations: Arc<crate::attestations::Attestations>) -> Self {
+        self.attestations = Some(attestations);
 
         self
     }
@@ -221,6 +233,7 @@ impl<'a> Listener<'a> {
             serving: audiences,
             client_trust,
             public_url,
+            attestations,
         } = self;
 
         let parsed: SocketAddr = address
@@ -248,10 +261,19 @@ impl<'a> Listener<'a> {
             )),
             None => None,
         };
+        // The spaces' attestations, each picked by its server name: the listener's own TLS.
+        let picked = attestations
+            .as_ref()
+            .map(|attestations| {
+                crate::material::attestations_config(Arc::clone(attestations))
+                    .map(RustlsConfig::from_config)
+            })
+            .transpose()?;
+        let encrypted = tls.is_some() || picked.is_some();
 
         // Where callers reach it: what the configuration says, else the bound address.
         let public_url = public_url.unwrap_or_else(|| {
-            let scheme = if tls.is_some() || upstream_tls {
+            let scheme = if encrypted || upstream_tls {
                 "https"
             } else {
                 "http"
@@ -261,9 +283,10 @@ impl<'a> Listener<'a> {
 
         // A bearer token travels only over TLS (WP-8.1): on a cleartext listener that is neither
         // on a loopback address nor behind a declared TLS terminator, one is refused unread.
-        let clear_bearer_refused = tls.is_none() && !parsed.ip().is_loopback() && !upstream_tls;
+        let clear_bearer_refused = !encrypted && !parsed.ip().is_loopback() && !upstream_tls;
         // A client certificate proves its caller's key on every connection.
-        let listener_authenticates = tls.is_some_and(permguard_core::TlsSettings::is_mutual);
+        let listener_authenticates =
+            picked.is_some() || tls.is_some_and(permguard_core::TlsSettings::is_mutual);
         // A listener that asks for a certificate and admits a connection without one does so for
         // a bearer token to authenticate it: nobody is served there as anonymous (BUG-0263).
         let anonymous_refused = client_trust.is_some();
@@ -271,7 +294,10 @@ impl<'a> Listener<'a> {
         let handle = Handle::new();
         let serving = handle.clone();
         let (draining, drained) = tokio::sync::watch::channel(false);
-        let accepting = secured.as_ref().map(|(_, config)| config.clone());
+        let accepting = secured
+            .as_ref()
+            .map(|(_, config)| config.clone())
+            .or(picked);
 
         let measuring = metrics.clone();
         let task = tokio::spawn(async move {
@@ -441,7 +467,8 @@ impl<'a> Listener<'a> {
                                     PeerAcceptor::new(
                                         RustlsAcceptor::new(config)
                                             .handshake_timeout(limits.handshake_timeout()),
-                                    ),
+                                    )
+                                    .showing(attestations),
                                     limits.clone(),
                                 )
                                 .measured(surface, measuring.clone()),
@@ -535,6 +562,7 @@ impl Surface {
             serving: Vec::new(),
             client_trust: None,
             public_url: None,
+            attestations: None,
         }
     }
 

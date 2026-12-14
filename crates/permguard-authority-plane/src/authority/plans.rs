@@ -33,7 +33,7 @@ use crate::state::{self, Item, Written};
 
 /// The table of the plans among the Authority Plane's state.
 pub const STORE: &str = "plans";
-/// The directory of the table on a volume, below `planes/authority/`.
+/// The directory of the table on a volume, below `spaces/<plane_id>/data/`.
 pub const DIRECTORY: &str = "plans";
 /// The domain a plan's making and its approvals run in.
 pub const DOMAIN: &str = "authority.plans";

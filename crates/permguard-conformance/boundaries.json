@@ -1728,6 +1728,21 @@
       "reason": "the security-mutation journal on the Host's own volume (WP-3.6): `snapshot.cbor` and `journal.cborseq`, written by this process or an earlier one; a torn final entry is cut, anything else that does not read is corruption and the journal refuses to open"
     },
     {
+      "source": "crates/permguard-host/src/spaces.rs",
+      "item": "Spaces::decode",
+      "reason": "`host/spaces.cbor` on the Host's own volume: the space registry this process or an earlier one wrote, a view of the storage library; a form it does not write refuses the start"
+    },
+    {
+      "source": "crates/permguard-host/src/spaces.rs",
+      "item": "open",
+      "reason": "reads the space registry through a `SpaceStore` at start: on a volume `Spaces::decode` of `host/spaces.cbor`, which is the boundary"
+    },
+    {
+      "source": "crates/permguard-host/src/spaces.rs",
+      "item": "PlaneId::from_bytes",
+      "reason": "sixteen bytes already in memory, minted by this process or decoded by `Spaces::decode` or a journal entry, which are the boundary"
+    },
+    {
       "source": "crates/permguard-host/src/identity/record.rs",
       "item": "Init::decode",
       "reason": "`host/identity/INIT` on the Host's own volume (WP-2.2): four labels this process published once"

@@ -4,7 +4,7 @@
 //! The administrator (`req1-iam-community.md` Configure): `administration`'s service account
 //! `admin`, made at the Authority Plane's first start with a first access key, its rights the
 //! built-in `admin` entry of the rights table; its secret is written once to
-//! `planes/authority/admin.key`, owner-only, and never to the log. When every key is lost,
+//! `spaces/<plane_id>/data/admin.key`, owner-only, and never to the log. When every key is lost,
 //! [`offline_key`], the server stopped, makes a new one and writes it there; the next start
 //! records it in the audit trail.
 
@@ -23,7 +23,7 @@ pub fn admin_key() -> String {
     accounts::key_of(Tenant::Administration, accounts::ADMIN)
 }
 
-/// The file the administrator's key is written to, below `planes/authority/`.
+/// The file the administrator's key is written to, below `spaces/<plane_id>/data/`.
 pub const KEY_FILE: &str = "admin.key";
 /// The mark an offline key leaves for the next start to record.
 pub const OFFLINE_MARK: &str = "admin-key.offline";
@@ -35,8 +35,9 @@ pub fn key_file_text(access_key: &str, secret_key: &str) -> Zeroizing<String> {
     ))
 }
 
-/// A new file at `path`, readable and writable by its owner alone; refused when the file exists,
-/// so no key is ever overwritten.
+/// A new file at `path`, readable and writable by its owner alone, by its mode on Unix and by a
+/// protected access list on Windows, before anything is written to it (SEC-015); refused when the
+/// file exists, so no key is ever overwritten.
 fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -45,7 +46,9 @@ fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    permguard_owner_only::restrict_to_owner(path)?;
+    Ok(file)
 }
 
 /// Writes `text` into `file` and makes it durable.

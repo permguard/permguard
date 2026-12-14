@@ -63,14 +63,26 @@ fn attestation(dir: &Path) -> (PathBuf, PathBuf) {
 /// The entries of the accounts the tests make, written offline as `authority rights bootstrap`
 /// writes one: the audit trail of the Authority Plane toward it, which is not its administration,
 /// and evaluation toward the Data Planes.
+/// The Authority Plane's space on `volume`, recorded in the Host's registry as a start records it.
+fn authority_space(volume: &Volume) -> permguard_host::spaces::Space {
+    let identifier =
+        permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE).expect("an identifier");
+    permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(volume),
+        std::slice::from_ref(&identifier),
+        permguard_core::time::unix_now() * 1000,
+    )
+    .expect("the spaces open")
+    .spaces
+    .of(&identifier)
+    .cloned()
+    .expect("its space")
+}
+
 fn seed_rights(volume: &Volume, root: &Path) {
     use permguard_authority_plane::rights::{self, Entry, Rights};
-    let plane = permguard_host::storage::Dir::create_root(
-        &root
-            .join(permguard_host::composition::PLANES)
-            .join(permguard_authority_plane::PLANE),
-    )
-    .expect("the Authority Plane's directory");
+    let plane = permguard_host::spaces::state_dir(root, &authority_space(volume))
+        .expect("the Authority Plane's directory");
     let (table, _) = permguard_authority_plane::state::files::FileTable::<Entry>::open(
         &plane,
         rights::DIRECTORY,
@@ -255,6 +267,7 @@ fn serve(
         .authorization(Arc::new(Authorization::closed()))
         .authority_trust(Arc::clone(&trust))
         .volume(&volume)
+        .space(permguard_authority_plane::PLANE, authority_space(&volume))
         .time(Arc::clone(&time))
         .build()
         .register(module.declaration(config))
@@ -445,7 +458,13 @@ fn the_authority_plane_is_checked_against_its_own_server_name() {
     let dir = scratch("server-name");
     let (ca, certificate, key) = pki(&dir);
     let (address, _trust) = serve(&dir, &certificate, &key, false);
-    let admin_key = dir.join("volume/planes/authority/admin.key");
+    let admin_key = permguard_host::spaces::state_at(
+        &dir.join("volume"),
+        permguard_core::identifier::Kind::AuthorityPlane,
+    )
+    .expect("the space registry")
+    .expect("the Authority Plane's space")
+    .join("admin.key");
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     let admin_key = admin_key.to_str().expect("a UTF-8 path").to_owned();
     for scheme in ["https", "grpcs"] {
@@ -490,7 +509,13 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
     let dir = scratch("commands");
     let (ca, certificate, key) = pki(&dir);
     let (address, trust) = serve(&dir, &certificate, &key, false);
-    let admin_key = dir.join("volume/planes/authority/admin.key");
+    let admin_key = permguard_host::spaces::state_at(
+        &dir.join("volume"),
+        permguard_core::identifier::Kind::AuthorityPlane,
+    )
+    .expect("the space registry")
+    .expect("the Authority Plane's space")
+    .join("admin.key");
     let admin_access_key = std::fs::read_to_string(&admin_key)
         .expect("the administrator's key file is written at the first start")
         .lines()
@@ -982,7 +1007,13 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
 
 /// The administrator's access key and the file of its secret, as the first start wrote them.
 fn admin_of(dir: &Path) -> (String, PathBuf) {
-    let admin_key = dir.join("volume/planes/authority/admin.key");
+    let admin_key = permguard_host::spaces::state_at(
+        &dir.join("volume"),
+        permguard_core::identifier::Kind::AuthorityPlane,
+    )
+    .expect("the space registry")
+    .expect("the Authority Plane's space")
+    .join("admin.key");
     let access_key = std::fs::read_to_string(&admin_key)
         .expect("the administrator's key file is written at the first start")
         .lines()
@@ -1234,12 +1265,8 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
     let root = dir.join("volume");
     let open_state = || {
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        let plane = permguard_host::storage::Dir::create_root(
-            &root
-                .join(permguard_host::composition::PLANES)
-                .join(permguard_authority_plane::PLANE),
-        )
-        .expect("the Authority Plane's directory");
+        let plane = permguard_host::spaces::state_dir(&root, &authority_space(&volume))
+            .expect("the Authority Plane's directory");
         let options = volume.journal_options(permguard_host::storage::journal::Options::default());
         (volume, plane, options)
     };

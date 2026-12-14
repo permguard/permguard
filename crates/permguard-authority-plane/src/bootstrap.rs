@@ -22,7 +22,7 @@ use crate::authority::{Authority, Bootstrapped, Parts, Refusal};
 use crate::issuing::Issuing;
 use crate::revocations::Revoked;
 use crate::rights::{Entry, Move};
-use crate::security::Taken;
+use crate::security::Counter;
 use crate::state::Table;
 use crate::tokens::TokenStore;
 
@@ -33,7 +33,7 @@ pub struct Stores {
     pub rights: Arc<dyn Table<Entry>>,
     pub moves: Arc<dyn Table<Move>>,
     pub authorities: Arc<dyn Table<Trusted>>,
-    pub security: Arc<dyn Table<Taken>>,
+    pub security: Counter,
     pub plans: Arc<dyn Table<crate::authority::HeldPlan>>,
     pub revocations: Arc<dyn Table<Revoked>>,
     pub issuing: Issuing,

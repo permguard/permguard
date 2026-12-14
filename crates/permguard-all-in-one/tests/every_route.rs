@@ -311,8 +311,16 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
         if !seen.contains("server.started") {
             return Err(format!("the runtime did not start: {seen}"));
         }
-        let text = std::fs::read_to_string(dir.join("planes/authority/admin.key"))
-            .map_err(|error| error.to_string())?;
+        let text = std::fs::read_to_string(
+            permguard_host::spaces::state_at(
+                &dir,
+                permguard_core::identifier::Kind::AuthorityPlane,
+            )
+            .expect("the space registry")
+            .expect("the Authority Plane's space")
+            .join("admin.key"),
+        )
+        .map_err(|error| error.to_string())?;
         let field = |name: &str| {
             text.lines()
                 .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))

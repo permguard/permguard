@@ -78,7 +78,7 @@ fn phase_event<'a>(
     target: Option<&'a str>,
 ) -> AuditEvent<'a> {
     let subject = match initiator {
-        Initiator::Principal(name) => Subject::Principal(name),
+        Initiator::Principal { name, .. } => Subject::Principal(name),
         Initiator::System(name) => Subject::System(name),
     };
     let event = AuditEvent::new(action, subject)
@@ -121,7 +121,7 @@ fn unavailable(error: impl std::fmt::Display) -> Stopped {
 
 fn kind(initiator: &Initiator) -> (&'static str, &str) {
     match initiator {
-        Initiator::Principal(name) => ("principal", name),
+        Initiator::Principal { name, .. } => ("principal", name),
         Initiator::System(name) => ("system", name),
     }
 }
@@ -129,9 +129,12 @@ fn kind(initiator: &Initiator) -> (&'static str, &str) {
 /// The key a retry is recognized by: only a principal's request is one a caller may retry.
 fn key(begin: &Begin) -> Option<(&str, &str, &str)> {
     match (&begin.initiator, &begin.request) {
-        (Initiator::Principal(principal), Some(request)) => {
-            Some((principal, &request.request_id, &request.digest))
-        }
+        (
+            Initiator::Principal {
+                name: principal, ..
+            },
+            Some(request),
+        ) => Some((principal, &request.request_id, &request.digest)),
         _ => None,
     }
 }

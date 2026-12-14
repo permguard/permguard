@@ -38,6 +38,7 @@
 
 mod actor;
 mod admission;
+mod attestations;
 mod client;
 mod digest;
 mod drain;
@@ -54,6 +55,7 @@ mod surface;
 
 pub use actor::{ActorLayer, ActorOf, actor_of};
 pub use admission::{AdmissionLayer, AdmittedRoute, Requirement};
+pub use attestations::{Attestations, ServedAttestation, ServedKey, ShownSpace};
 pub use digest::digest;
 pub use guard::LimitedAcceptor;
 pub use idempotency::{Idempotent, idempotency_in, idempotency_of};

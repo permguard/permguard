@@ -436,10 +436,12 @@ fn authority_plane(
 ) -> Result<()> {
     use permguard_authority_plane::marks::MarkStore as _;
 
-    let directory = volume
-        .root()
-        .join(permguard_host::composition::PLANES)
-        .join(permguard_authority_plane::PLANE);
+    let directory = permguard_host::spaces::state_at(
+        volume.root(),
+        permguard_core::identifier::Kind::AuthorityPlane,
+    )
+    .map_err(anyhow::Error::msg)?
+    .unwrap_or_default();
     if !directory.is_dir() {
         imported.carried("service accounts", 0);
         imported.carried("tokens", 0);
@@ -506,22 +508,34 @@ fn authority_plane(
         .map_err(said)
         .context("importing the moves")?;
     imported.carried("moves", moves.items.len());
-    let (taken, _) = FileTable::<permguard_authority_plane::security::Taken>::open(
-        &dir,
-        permguard_authority_plane::security::DIRECTORY,
-        options,
+    // The space's `security_seq` is the Host's row on a volume: the shared backend's counter
+    // continues from the last number a committed mutation took.
+    let space = permguard_host::spaces::space_at(
+        volume.root(),
+        permguard_core::identifier::Kind::AuthorityPlane,
     )
-    .map_err(said)
-    .context("opening the security_seq")?;
-    let taken = taken.export();
-    PostgresTable::<permguard_authority_plane::security::Taken>::new(
-        database.clone(),
-        permguard_authority_plane::security::STORE,
+    .map_err(anyhow::Error::msg)?
+    .context("the Authority Plane's space")?;
+    let engine = permguard_host::operations::mutation::Mutations::open_offline(
+        volume,
+        permguard_core::build::VERSION,
     )
-    .import(&taken)
-    .map_err(said)
-    .context("importing the security_seq")?;
-    imported.carried("security_seq", taken.items.len());
+    .map_err(anyhow::Error::msg)
+    .context("opening the mutation journal")?;
+    let last = engine.last_security_seq(&space.plane_id());
+    drop(engine);
+    if let Some(last) = last {
+        let table = PostgresTable::<permguard_authority_plane::security::Taken>::new(
+            database.clone(),
+            permguard_authority_plane::security::STORE,
+        );
+        let taken = permguard_authority_plane::security::Counter::Table(std::sync::Arc::new(table));
+        taken
+            .keep(None, last, "import", 0)
+            .map_err(said)
+            .context("importing the security_seq")?;
+    }
+    imported.carried("security_seq", usize::from(last.is_some()));
     let (revoked, _) = FileTable::<permguard_authority_plane::revocations::Revoked>::open(
         &dir,
         permguard_authority_plane::revocations::DIRECTORY,

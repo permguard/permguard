@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! prepare   authorize ─▶ barrier: new mutations refused, those in flight end
-//!           ─▶ intent (`host.backup.prepared`) ─▶ inventory of host/, data/, operations/, planes/
+//!           ─▶ intent (`host.backup.prepared`) ─▶ inventory of host/, data/, operations/, spaces/
 //!           ─▶ MANIFEST.cose signed under `host.operations` ─▶ roots flushed ─▶ token, once
 //! (the storage driver snapshots the volume, bound to the token)
 //! finalize  token + snapshot id ─▶ `host.backup.finalized` ─▶ barrier lowered
@@ -45,7 +45,7 @@
 //! | 3     | `volume_id`          | 16 bytes, `host/VOLUME_ID`                                     |
 //! | 4     | `host_id`            | 16 bytes, the Host                                             |
 //! | 5     | `revisions`          | `{text: uint}`: `mutations`, the transaction's next intent     |
-//! | 6     | `roots`              | `[{1 name, 2 files, 3 bytes, 4 digest}]`, `host`, `data`, `operations`, `planes` |
+//! | 6     | `roots`              | `[{1 name, 2 files, 3 bytes, 4 digest}]`, `host`, `data`, `operations`, `spaces` |
 //! | 7     | `at`                 | seconds                                                        |
 //! | 8     | `inventory_digest`   | 32 bytes, the whole inventory                                  |
 //! | 9     | `recovery_key_id`    | optional, the recovery key's fingerprint or provider key id    |
@@ -90,21 +90,33 @@ pub const INVENTORY: &str = "INVENTORY.cborseq";
 pub const MANIFEST: &str = "MANIFEST.cose";
 /// The backup's state view.
 pub const STATE: &str = "STATE";
-/// The roots the inventory covers, below the volume: `planes` holds the Authority Plane's accounts,
-/// keys and tokens (BUG-0335). A manifest names the roots it bound, and is verified on those.
-pub const ROOTS: [&str; 4] = ["host", "data", "operations", "planes"];
+/// The roots the inventory covers, below the volume: `spaces` holds each Plane's own state, the
+/// Authority Plane's accounts, keys and tokens among it (BUG-0335; `req1-iam-community.md` Files on
+/// the volume). A manifest names the roots it bound, and is verified on those.
+pub const ROOTS: [&str; 4] = ["host", "data", "operations", "spaces"];
 
 /// The stores the barrier holds: their journals never grow outside the mutation transaction, so a
 /// snapshot must hold them exactly as inventoried, never a prefix with frames past it (BUG-0184).
-const HELD_BY_THE_BARRIER: [&str; 7] = [
+const HELD_BY_THE_BARRIER: [&str; 6] = [
     "host/authz/",
     "host/keys/",
     "host/identity/",
     "host/holds/",
     "host/members/journal.cborseq",
     "data/zones/",
-    "planes/authority/accounts/",
 ];
+
+/// The stores of a space the barrier holds, below `spaces/<plane_id>/`: the Authority Plane's
+/// accounts, whose journal grows only inside the mutation transaction.
+const HELD_IN_A_SPACE: [&str; 1] = ["data/accounts/"];
+
+/// The path below its space of a file at `path` below the volume, `spaces/<plane_id>/<rest>`.
+fn in_a_space(path: &str) -> Option<&str> {
+    path.strip_prefix(crate::spaces::DIRECTORY)?
+        .strip_prefix('/')?
+        .split_once('/')
+        .map(|(_, rest)| rest)
+}
 
 /// Views a writer outside the barrier replaces with a later value, never another state: the
 /// clock's high-water mark, and the Authority Plane's status lists and their signing marks, which
@@ -112,7 +124,7 @@ const HELD_BY_THE_BARRIER: [&str; 7] = [
 /// information, never a difference.
 fn refreshes(path: &str) -> bool {
     path == "host/state/CLOCK"
-        || path == "planes/authority/lists-signed.json"
+        || in_a_space(path) == Some("data/lists-signed.json")
         || (path.starts_with("host/authority/lists/") && path.ends_with(".jwt"))
 }
 
@@ -123,9 +135,12 @@ const STARTED_OUTSIDE_THE_BARRIER: [&str; 1] = ["host/audit/"];
 /// Whether the file at `path` below the volume may grow past its inventory in a snapshot: an
 /// append-only file of a writer the barrier does not pause.
 fn grows_outside_the_barrier(path: &str) -> bool {
-    !HELD_BY_THE_BARRIER
-        .iter()
-        .any(|held| path == *held || (held.ends_with('/') && path.starts_with(held)))
+    let held_in = |path: &str, held: &[&str]| {
+        held.iter()
+            .any(|held| path == *held || (held.ends_with('/') && path.starts_with(held)))
+    };
+    !held_in(path, &HELD_BY_THE_BARRIER)
+        && !in_a_space(path).is_some_and(|rest| held_in(rest, &HELD_IN_A_SPACE))
 }
 /// How long a barrier holds at most before it aborts and mutations resume.
 pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -1933,7 +1948,7 @@ mod tests {
                 ("host", 1, 2),
                 ("data", 1, 1),
                 ("operations", 2, 26),
-                ("planes", 0, 0)
+                ("spaces", 0, 0)
             ]
         );
         let mut expected = Sha256::new();

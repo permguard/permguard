@@ -252,6 +252,18 @@ impl HostApi {
             |applying| {
                 current().map_err(Failure::Refused)?;
                 let (plan, wanted) = presented().map_err(Failure::Refused)?;
+                // A security mutation of the Host's own space: it takes the next number of its
+                // `security_seq` (Restore and clone).
+                self.mutations()
+                    .map_err(Failure::Refused)?
+                    .security_seq(applying, &crate::spaces::PlaneId::HOST)
+                    .map_err(|why| {
+                        Failure::Refused(Refusal::new(
+                            ErrorClass::Unavailable,
+                            codes::common::UNAVAILABLE,
+                            why,
+                        ))
+                    })?;
                 trust.trust_identity(&wanted.identity).map_err(|why| {
                     Failure::Refused(Refusal::new(
                         ErrorClass::Unavailable,

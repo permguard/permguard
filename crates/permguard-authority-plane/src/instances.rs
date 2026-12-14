@@ -113,7 +113,10 @@ fn instance_feeding(
         registry: Arc::new(PostgresTokens::new(database.clone())),
         rights: Arc::new(PostgresTable::new(database.clone(), crate::rights::STORE)),
         moves: Arc::new(PostgresTable::new(database.clone(), crate::rights::MOVES)),
-        security: Arc::new(PostgresTable::new(database.clone(), crate::security::STORE)),
+        security: crate::security::Counter::Table(Arc::new(PostgresTable::new(
+            database.clone(),
+            crate::security::STORE,
+        ))),
         plans: Arc::new(PostgresTable::new(
             database.clone(),
             crate::authority::PLANS_STORE,

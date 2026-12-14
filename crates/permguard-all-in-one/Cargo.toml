@@ -55,3 +55,6 @@ permguard-host = { workspace = true, features = ["test-support"] }
 permguard-authority-plane.workspace = true
 rcgen.workspace = true
 ring.workspace = true
+# A handshake with the Peer API, and the attestation it shows (`tests/peer_api.rs`).
+rustls.workspace = true
+x509-parser.workspace = true

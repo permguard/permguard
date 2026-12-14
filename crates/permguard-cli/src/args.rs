@@ -2184,6 +2184,22 @@ Examples:\n  permguard host status\n  permguard --host-endpoint grpcs://host.exa
         #[command(subcommand)]
         action: HostAuthorityAction,
     },
+    /// Each space's attestation: the credential the Host and each Plane it runs prove who they
+    /// are with.
+    Attestation {
+        #[command(subcommand)]
+        action: HostAttestationAction,
+    },
+}
+
+/// `permguard host attestation …`.
+#[derive(Debug, Subcommand)]
+pub enum HostAttestationAction {
+    /// Each space's attestation: its identifier, source, authority, expiry and `x5t#S256`.
+    #[command(
+        after_help = "The Host's first, then each space by its plane id; the source is `files`, with the custody that holds the key when it is no file, or `svid`. Under `identity.read` on the Host, through its Operations API.\n\nExamples:\n  permguard host attestation show\n  permguard --host-endpoint https://localhost:5444 host attestation show -o json"
+    )]
+    Show,
 }
 
 /// `permguard host authority …`.
@@ -2874,7 +2890,7 @@ pub struct MemberChangeArgs {
 pub enum InviteAction {
     /// Create a one-time invitation and print its private versioned handoff once.
     #[command(
-        after_help = "A membership covers one plane: its selector is `host`, `plane/<p>`, `plane/<p>/tenant/<tenant>`, `plane/<p>/tenant/<tenant>/profile/native/zone/<zone id>` or `…/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`, or `plane/<p>/tenant/<tenant>/profile/native/*`, zones and ledgers by id (`permguard zones list`, `permguard ledgers list`).\nEvery task must fall inside it, so a member that both mirrors policies (`policy.mirror`, under `plane/control/...`) and ships decisions or events (`decisions.ship`, `events.ship`, under `plane/data/...`) holds two memberships: one invitation, join and approval each.\n\nExamples:\n  permguard host members invite create --selector \"plane/control/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks mirror.json --name dp-1\n  permguard host members invite create --selector \"plane/data/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks ship.json --name dp-1\n  permguard --host-endpoint https://localhost:15444 host members invite create --selector \"plane/data/*\" --tasks ship.json --coordinator-address https://iam.internal:5444"
+        after_help = "A membership covers one plane: its selector is `host`, `plane/<p>`, `plane/<p>/tenant/<tenant>`, `plane/<p>/tenant/<tenant>/profile/native/zone/<zone id>` or `…/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`, or `plane/<p>/tenant/<tenant>/profile/native/*`, zones and ledgers by id (`permguard zones list`, `permguard ledgers list`).\nEvery task must fall inside it, so a member that both mirrors policies (`policy.mirror`, under `plane/control/...`) and ships decisions or events (`decisions.ship`, `events.ship`, under `plane/data/...`) holds two memberships: one invitation, join and approval each.\n\nExamples:\n  permguard host members invite create --selector \"plane/control/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks mirror.json --name dp-1 --coordinator-address https://cp.billing.acme.internal:5445\n  permguard host members invite create --selector \"plane/data/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks ship.json --name dp-1 --coordinator-address https://cp.billing.acme.internal:5445\n  permguard --host-endpoint https://localhost:15444 host members invite create --selector \"plane/data/*\" --tasks ship.json --coordinator-address https://iam.internal:5445"
     )]
     Create {
         /// The widest resource the member may receive, in one plane: `host`, `plane/<p>`,
@@ -2901,10 +2917,11 @@ pub enum InviteAction {
         /// A group of the member; repeat for several.
         #[arg(long = "group", value_name = "GROUP")]
         groups: Vec<String>,
-        /// Where the members reach this Host, `https://host:port`, when not where this command
-        /// reached it (a port-forward, a bastion): the address the handoff names.
+        /// Where the members reach this Host's Peer API (`peer.addr`), `https://host:port`: the
+        /// address the handoff names. This command reaches the Operations API, which serves no
+        /// member.
         #[arg(long, value_name = "URL")]
-        coordinator_address: Option<String>,
+        coordinator_address: String,
     },
     /// List invitations without revealing their tokens.
     #[command(

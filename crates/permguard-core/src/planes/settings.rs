@@ -1502,7 +1502,7 @@ mod tests {
             .expect("read"),
             Some(Attestation::Files {
                 cert: "data-plane.pem".into(),
-                key: "data-plane.key".into(),
+                key: crate::attestation::AttestationKey::File("data-plane.key".into()),
                 chain: Some("chain.pem".into()),
             })
         );

@@ -26,7 +26,7 @@ fn begin(principal: &str, request_id: &str, digest: &str) -> Begin {
         domain: "grants",
         operation: "grants.create",
         action: "host.grant.created",
-        initiator: Initiator::Principal(principal.to_owned()),
+        initiator: Initiator::named(principal.to_owned()),
         request: Some(RequestKey {
             request_id: request_id.to_owned(),
             digest: digest.to_owned(),

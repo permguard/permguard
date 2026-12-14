@@ -209,11 +209,22 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
             .roots()
             .expect("minted");
 
-    let authority = root
-        .join(permguard_host::composition::PLANES)
-        .join(permguard_authority_plane::PLANE);
+    // The Authority Plane's state, in its space of the Host's registry.
+    let identifier = permguard_core::identifier::Identifier::parse(
+        "permguard://acme.com/global/eu-west-1/authority-plane",
+    )
+    .expect("an identifier");
+    let opened = permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&volume),
+        std::slice::from_ref(&identifier),
+        1_797_096_425_000,
+    )
+    .expect("the spaces open");
+    let authority =
+        permguard_host::spaces::state_dir(&root, opened.spaces.of(&identifier).expect("its space"))
+            .expect("a directory");
     let (tokens, _) = FileTokens::open(
-        &Dir::create_root(&authority).expect("a directory"),
+        &authority,
         permguard_host::storage::journal::Options::default(),
     )
     .expect("opens");

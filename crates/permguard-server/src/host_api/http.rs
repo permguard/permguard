@@ -52,6 +52,14 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     host_routes().with_state(Served { api, disclosure })
 }
 
+/// The Peer API's REST route: the Host identity's document, which a peer reads to know whom the
+/// PeerChannel at the same address proves.
+pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
+    Router::new()
+        .route("/host/v1/identity", get(identity))
+        .with_state(Served { api, disclosure })
+}
+
 /// What every Host serves about itself.
 fn host_routes() -> Router<Served> {
     Router::new()
@@ -63,6 +71,7 @@ fn host_routes() -> Router<Served> {
         .route("/host/v1/authority/trust/plan", post(plan_authority_trust))
         .route("/host/v1/authority/trust/run", post(run_authority_trust))
         .route("/host/v1/ring-bindings", get(ring_bindings))
+        .route("/host/v1/attestations", get(attestations))
         .route("/host/v1/sessions/hello", post(session_over_rest))
         .route("/host/v1/sessions/prove", post(session_over_rest))
         .route("/host/v1/keys", get(list_rings))
@@ -294,6 +303,10 @@ async fn run_authority_trust(
         StatusCode::OK,
         served.api.run_authority_trust(&actor, run).await,
     )
+}
+
+async fn attestations(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
+    answer(&served, StatusCode::OK, served.api.attestations(&actor))
 }
 
 async fn ring_bindings(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {

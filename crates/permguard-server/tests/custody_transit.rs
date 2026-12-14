@@ -550,3 +550,183 @@ fn a_decision_never_reaches_the_kms() {
     keys.sign(&slot, Suite::Ed25519Sha256V1, b"m")
         .expect("outside a decision the same key signs");
 }
+
+/// The public half of a key the KMS holds, its P-256 point, as a certificate is issued to it.
+struct HeldPublic(Vec<u8>);
+
+impl rcgen::PublicKeyData for HeldPublic {
+    fn der_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ECDSA_P256_SHA256
+    }
+}
+
+/// Signs the leaf of an attestation for `public`, a P-256 point the KMS holds the key of, under a
+/// test authority whose certificate is answered with it: the workload's certificate, issued to its
+/// public key alone, with its DNS name beside its URI SAN.
+fn attestation_for(public: &[u8], identifier: &str, name: &str) -> (String, String) {
+    let mut authority_params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+    authority_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let authority_key = rcgen::KeyPair::generate().expect("the authority's key");
+    let authority = authority_params
+        .self_signed(&authority_key)
+        .expect("the authority signs itself");
+    let issuer = rcgen::Issuer::from_params(&authority_params, &authority_key);
+    let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("params");
+    params.subject_alt_names.push(rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(identifier).expect("a URI"),
+    ));
+    params.extended_key_usages = vec![
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+    ];
+    let leaf = params
+        .signed_by(&HeldPublic(public.to_vec()), &issuer)
+        .expect("issued");
+    (leaf.pem(), authority.pem())
+}
+
+/// An attestation key the `kms` custody holds (`req1-iam-community.md` The key is the identity, CL
+/// Host: "keep that key in the Host's custody when it is `pkcs11` or `kms`"): opened only as its
+/// certificate's key, it signs the Peer API's TLS handshake and a DPoP proof in Transit, and no
+/// key file exists anywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn sec_015_an_attestation_key_the_kms_holds_signs_the_handshake_and_the_proofs() {
+    use permguard_core::attestation::KeyCustodian;
+    use permguard_host::attestation::{
+        HELD, HeldKey, KeyAt, PeerApiSpaces, Source, SpaceAttestation,
+    };
+
+    let identifier = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let name = "cp.billing.acme.internal";
+    let dir = scratch("attestation");
+    let mount = transit(TOKEN);
+    // The workload's key, made in the KMS as a ring's key is: `pg-attestation-<random>`.
+    let keys = mount
+        .provider(HELD, slots(Dir::open(dir.path()).expect("opens")))
+        .expect("a provider");
+    let (slot, public) = keys
+        .generate_addressed(Suite::P256Sha256V1)
+        .expect("created in the KMS");
+    let reference = std::fs::read_to_string(dir.path().join(format!("{slot}.ref")))
+        .expect("the KMS key's name");
+    assert!(reference.starts_with("pg-attestation-"), "{reference}");
+    let (leaf, authority) = attestation_for(&public.bytes, identifier, name);
+    let certificate = dir.path().join("control-plane.pem");
+    std::fs::write(&certificate, leaf).expect("written");
+
+    let custodian = permguard_host::keys::custody::Custodian::development()
+        .with_kms(Arc::clone(&mount) as Arc<dyn permguard_host::keys::custody::Remote>);
+    let held = Arc::new(
+        HeldKey::in_custody(&custodian, KeyCustodian::Kms, &reference, &certificate)
+            .expect("the KMS holds the certificate's key"),
+    );
+    assert_eq!(held.custody(), "kms");
+
+    // The Peer API shows the attestation, its handshake signed in Transit: a client that trusts
+    // the authority completes it, so the signature verified under the certificate's key.
+    let served =
+        permguard_server::host_api::peer_service::served(&PeerApiSpaces(vec![SpaceAttestation {
+            space: Some(permguard_host::spaces::PlaneId::from_bytes([1; 16])),
+            identifier: permguard_core::identifier::Identifier::parse(identifier)
+                .expect("an identifier"),
+            source: Source::Files {
+                certificate: certificate.clone(),
+                key: KeyAt::Held(Arc::clone(&held)),
+            },
+        }]))
+        .expect("served from the KMS");
+    let surface = permguard_transport::Surface::listener(
+        "peer-api",
+        "127.0.0.1:0",
+        axum::Router::new().route("/", axum::routing::get(|| async { "ok" })),
+    )
+    .attestations(Arc::new(served))
+    .start()
+    .await
+    .expect("the listener binds");
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(
+            permguard_transport::load_certificates(&{
+                let path = dir.path().join("authority.pem");
+                std::fs::write(&path, &authority).expect("written");
+                path
+            })
+            .expect("the authority")
+            .remove(0),
+        )
+        .expect("trusted");
+    let member = rcgen::generate_simple_self_signed(vec!["member".to_owned()]).expect("a member");
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let client = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3")
+        .with_root_certificates(roots)
+        .with_client_auth_cert(
+            vec![member.cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::try_from(member.signing_key.serialize_der())
+                .expect("the member's key"),
+        )
+        .expect("a client identity");
+    let tcp = tokio::net::TcpStream::connect(surface.address())
+        .await
+        .expect("connects");
+    let stream = tokio_rustls::TlsConnector::from(Arc::new(client))
+        .connect(
+            rustls::pki_types::ServerName::try_from(name).expect("a name"),
+            tcp,
+        )
+        .await
+        .expect("the handshake, signed in the KMS, verifies");
+    drop(stream);
+    let _ = surface.stop(std::time::Duration::from_secs(5)).await;
+
+    // A DPoP proof of the attestation signed in Transit: its key is the certificate's, and its
+    // signature verifies under it.
+    let proof_key = permguard_client::dpop::ProofKey::held(Arc::clone(&held)).expect("a proof key");
+    let proof = proof_key
+        .proof(
+            "POST",
+            "https://cp.billing.acme.internal:5445/x",
+            Some("token"),
+            None,
+            1,
+        )
+        .expect("signed in the KMS");
+    let mut parts = proof.split('.');
+    let (header, claims, signature) = (
+        parts.next().expect("a header"),
+        parts.next().expect("claims"),
+        parts.next().expect("a signature"),
+    );
+    let signature = URL_SAFE_NO_PAD.decode(signature).expect("base64url");
+    ring::signature::UnparsedPublicKey::new(
+        &ring::signature::ECDSA_P256_SHA256_FIXED,
+        &public.bytes,
+    )
+    .verify(format!("{header}.{claims}").as_bytes(), &signature)
+    .expect("the proof verifies under the certificate's key");
+    let header: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).expect("base64url")).expect("JSON");
+    assert_eq!(header["alg"], "ES256");
+    assert_eq!(
+        Some(proof_key.jkt()),
+        permguard_host::authz::dpop::thumbprint(&header["jwk"]).as_deref(),
+        "cnf.jkt names the certificate's key"
+    );
+    assert!(
+        std::fs::read_dir(dir.path())
+            .expect("listed")
+            .all(|entry| !entry
+                .expect("an entry")
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "key")),
+        "no key file: the KMS holds it"
+    );
+}

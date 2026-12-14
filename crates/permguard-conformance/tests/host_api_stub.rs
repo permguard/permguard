@@ -74,6 +74,8 @@ const SHAPED: &[&str] = &[
     "HostListener",
     "ListRingBindingsResponse",
     "RingBinding",
+    "ListAttestationsResponse",
+    "SpaceAttestation",
     "RotateKeyRingRequest",
     "RotateKeyRingResponse",
     "PlanKeyRevokeRequest",

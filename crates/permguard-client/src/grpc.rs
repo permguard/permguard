@@ -366,6 +366,8 @@ pub struct GrpcChannel {
 /// What every connection of an endpoint is made with.
 struct Dial {
     endpoint: tonic::transport::Endpoint,
+    /// `host:port`, what a connection whose TLS this client makes itself is opened to.
+    authority: String,
     secure: bool,
     /// The authority the server's certificate is checked against; the platform store when none.
     ca: Option<Vec<u8>>,
@@ -403,14 +405,66 @@ impl Dial {
         // handshake included: `connect_lazy` bounds the TCP connect alone, and a listener that
         // accepted the connection and never answered its handshake, a frozen plane, held the call
         // for good (BUG-0444).
+        let _entered = runtime.enter();
+        Ok(endpoint.connect_with_connector_lazy(self.tcp()))
+    }
+
+    /// A connection showing an attestation, its TLS made here with `config`, which shows it and
+    /// verifies the server as `name`: the attestation's key signs the handshake wherever it is
+    /// held, a file or the Host's custody (`req1-iam-community.md` The key is the identity). Lazy,
+    /// as [`Self::channel`], every new connection through the same handshake.
+    fn attested_channel(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        config: std::sync::Arc<rustls::ClientConfig>,
+        name: rustls::pki_types::ServerName<'static>,
+    ) -> Result<Channel, String> {
+        let mut config = (*config).clone();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let tls = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+        let endpoint = limited(
+            Channel::from_shared(format!("http://{}", self.authority))
+                .map_err(|error| error.to_string())?,
+            self.limits,
+        );
+        let tcp = self.tcp();
+        let connector = tower::service_fn(move |uri: tonic::codegen::http::Uri| {
+            let (tls, name, mut tcp) = (tls.clone(), name.clone(), tcp.clone());
+            async move {
+                use tower::Service as _;
+                let stream = tcp
+                    .call(uri)
+                    .await
+                    .map_err(|error| std::io::Error::other(error.to_string()))?
+                    .into_inner();
+                let stream = tls.connect(name, stream).await?;
+                Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(stream))
+            }
+        });
+        let _entered = runtime.enter();
+        Ok(endpoint.connect_with_connector_lazy(connector))
+    }
+
+    /// The TCP connector every connection is made through, bounded by `connect`.
+    fn tcp(&self) -> hyper_util::client::legacy::connect::HttpConnector {
         let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
         connector.enforce_http(false);
         connector.set_nodelay(true);
         connector.set_keepalive(Some(self.limits.ping_every));
         connector.set_connect_timeout(Some(self.limits.connect));
-        let _entered = runtime.enter();
-        Ok(endpoint.connect_with_connector_lazy(connector))
+        connector
     }
+}
+
+/// `endpoint` with the bounds of `limits`: a call, its connection and its pings.
+fn limited(endpoint: tonic::transport::Endpoint, limits: Limits) -> tonic::transport::Endpoint {
+    endpoint
+        .connect_timeout(limits.connect)
+        .timeout(limits.call)
+        .tcp_keepalive(Some(limits.ping_every))
+        .http2_keep_alive_interval(limits.ping_every)
+        .keep_alive_timeout(limits.ping_within)
+        .keep_alive_while_idle(true)
 }
 
 impl GrpcChannel {
@@ -460,14 +514,10 @@ impl GrpcChannel {
         }
 
         let uri = format!("{}://{rest}", if secure { "https" } else { "http" });
-        let endpoint = Channel::from_shared(uri)
-            .map_err(|error| error.to_string())?
-            .connect_timeout(limits.connect)
-            .timeout(limits.call)
-            .tcp_keepalive(Some(limits.ping_every))
-            .http2_keep_alive_interval(limits.ping_every)
-            .keep_alive_timeout(limits.ping_within)
-            .keep_alive_while_idle(true);
+        let endpoint = limited(
+            Channel::from_shared(uri).map_err(|error| error.to_string())?,
+            limits,
+        );
         let ca = tls
             .ca_file
             .as_ref()
@@ -477,6 +527,7 @@ impl GrpcChannel {
             .transpose()?;
         let dial = Box::new(Dial {
             endpoint,
+            authority: rest,
             secure,
             ca,
             server_name: tls.server_name.clone(),
@@ -578,14 +629,23 @@ impl GrpcChannel {
                 });
         if !current {
             let unavailable = |detail: String| tonic::Status::unavailable(detail);
-            let identity = attested.as_ref().map(|attested| {
-                let (cert, key) = attested.pem();
-                (cert.to_vec(), key.to_vec())
-            });
-            let channel = self
-                .dial
-                .channel(&self.runtime, identity)
-                .map_err(unavailable)?;
+            let channel = match &attested {
+                // Over TLS this client makes itself, so the attestation's key signs the handshake
+                // wherever it is held.
+                Some(shown) if self.dial.secure => {
+                    let base = self
+                        .tls
+                        .client_config()
+                        .map_err(|error| unavailable(error.to_string()))?;
+                    let (config, _) =
+                        crate::credentials::showing(&base, Some(shown)).map_err(unavailable)?;
+                    let name = crate::tls::server_name(self.tls.name_for(self.endpoint.host()))
+                        .map_err(|error| unavailable(error.to_string()))?;
+                    self.dial.attested_channel(&self.runtime, config, name)
+                }
+                _ => self.dial.channel(&self.runtime, None),
+            }
+            .map_err(unavailable)?;
             let listener = self.listener(attested.as_ref())?;
             *session = Some(Session {
                 channel,

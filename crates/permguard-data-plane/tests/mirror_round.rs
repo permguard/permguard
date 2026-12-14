@@ -74,6 +74,7 @@ fn over_tasks_with(
     Arc::new(round::Context {
         expire_after: None,
         data_plane: String::new(),
+        plane_id: String::new(),
         tasks: Some(Arc::new(held)),
         selections: Default::default(),
         decider: None,
@@ -392,6 +393,7 @@ async fn the_file_narrows_the_tasks_followed_by_membership_task_and_pattern() {
     let outcome = round::run(Arc::new(round::Context {
         expire_after: None,
         data_plane: String::new(),
+        plane_id: String::new(),
         tasks: Some(Arc::new(tasks::Held {
             tasks: vec![
                 tasks::task([0x11; 16], 1, "mirror", true),
@@ -1030,6 +1032,7 @@ fn ending_round(
     Arc::new(round::Context {
         expire_after: None,
         data_plane: String::new(),
+        plane_id: String::new(),
         tasks: Some(tasks),
         selections,
         decider: None,

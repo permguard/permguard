@@ -29,7 +29,7 @@ const PSEUDONYM: &str = permguard_core::domains::kdf::AUDIT_PSEUDONYM;
 const TAGS: &str = permguard_core::domains::kdf::DECISION_COMMITMENT;
 
 fn who() -> Initiator {
-    Initiator::Principal("spiffe://acme/operators/member".to_owned())
+    Initiator::named("spiffe://acme/operators/member".to_owned())
 }
 
 fn loopback<'a>(m: &'a Side, c: &'a Side) -> Loopback<'a> {

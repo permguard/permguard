@@ -1574,18 +1574,17 @@ impl Composition {
         })
     }
 
-    /// Records on `context` the identifier of the Host, `…/host/<host_id>`, and of each Plane this
-    /// Host serves, each the one URI SAN of its attestation; in development, under `autogenerate`,
-    /// the one provisioning wrote when none is configured. Refused when one says something else: a
-    /// Host whose attestation names another `host_id` is not this Host. A space without an
-    /// attestation answers as no identifier, so its listener admits no token for it.
-    fn identified<'c>(
+    /// The identifier of the Host, `…/host/<host_id>`, and of each Plane this Host serves, each the
+    /// one URI SAN of its attestation; in development, under `autogenerate`, the one provisioning
+    /// wrote when none is configured. Every space needs one at start (`req1-iam-community.md` Run a
+    /// Plane with its attestation): a space without an attestation, or a Host whose attestation names
+    /// another `host_id`, stops the start.
+    fn attested(
         &self,
-        mut context: ServerContext<'c>,
         config: &Config,
         host_id: &str,
-    ) -> Result<ServerContext<'c>> {
-        use permguard_host::attestation::{HOST, Space, attested_identifier};
+    ) -> Result<Vec<(&'static str, permguard_core::identifier::Identifier)>> {
+        use permguard_host::attestation::{HOST, Space, attested_identifier, check_key};
 
         if let Some(provisioner) = &self.host_attestation {
             provisioner(config, host_id).context("preparing the Host's development attestation")?;
@@ -1599,43 +1598,54 @@ impl Composition {
                 spaces.push((plane, space));
             }
         }
+        let mut attested = Vec::new();
         for (key, space) in spaces {
-            match attested_identifier(config, &space).map_err(anyhow::Error::msg)? {
-                Some(identifier) => {
-                    if space.kind == permguard_core::identifier::Kind::Host
-                        && identifier.name().map(|name| name.as_str()) != Some(host_id)
-                    {
-                        bail!(
-                            "the Host's attestation names `{identifier}`, not this Host, whose \
-                             `host_id` is {host_id}: give it an attestation of its own \
-                             (attestation.cert and .key)"
-                        );
-                    }
-                    // The Platform Plane of the Host's own org and partition, and the authority
-                    // that attests it and the Authority Plane, read now so a wrong one stops the
-                    // start (`req1-iam-community.md` Run a Plane with its attestation, Who the
-                    // server is).
-                    if space.kind == permguard_core::identifier::Kind::Host
-                        && let Some(platform) = config.platform()
-                    {
-                        platform.check_host(&identifier)?;
-                        permguard_host::authz::server::PlatformAnchor::read(
-                            &config.resolve(platform.anchor()),
-                        )
-                        .map_err(anyhow::Error::msg)?;
-                    }
-                    context = context.with_identifier(key, identifier);
-                }
-                None => tracing::warn!(
-                    event.name = "host.unattested",
-                    component = "server",
-                    space = space.what,
-                    setting = space.section,
-                    "no attestation: its listeners admit no token for it"
-                ),
+            let Some(identifier) =
+                attested_identifier(config, &space).map_err(anyhow::Error::msg)?
+            else {
+                bail!(
+                    "{} has no attestation: every space starts with its own, its certificate and \
+                     key in `{}.cert` and `{}.key` (or the development one `autogenerate` writes)",
+                    space.what,
+                    space.section,
+                    space.section
+                );
+            };
+            if space.kind == permguard_core::identifier::Kind::Host
+                && identifier.name().map(|name| name.as_str()) != Some(host_id)
+            {
+                bail!(
+                    "the Host's attestation names `{identifier}`, not this Host, whose \
+                     `host_id` is {host_id}: give it an attestation of its own \
+                     (attestation.cert and .key)"
+                );
             }
+            // The Platform Plane of the Host's own org and partition, and the authority that
+            // attests it and the Authority Plane, read now so a wrong one stops the start
+            // (`req1-iam-community.md` Run a Plane with its attestation, Who the server is).
+            if space.kind == permguard_core::identifier::Kind::Host
+                && let Some(platform) = config.platform()
+            {
+                platform.check_host(&identifier)?;
+                permguard_host::authz::server::PlatformAnchor::read(
+                    &config.resolve(platform.anchor()),
+                )
+                .map_err(anyhow::Error::msg)?;
+            }
+            // No private key is readable by anyone but its owner, on every platform (SEC-015).
+            if let Some(report) = check_key(config, &space, config.assurance().profile())
+                .map_err(anyhow::Error::msg)?
+            {
+                tracing::warn!(
+                    event.name = "host.attestation_key_mode",
+                    component = "server",
+                    code = permguard_core::codes::storage::MODE,
+                    "{report}"
+                );
+            }
+            attested.push((key, identifier));
         }
-        Ok(context)
+        Ok(attested)
     }
 
     /// The attestation certificates of this Host and of each Plane it runs, configured or
@@ -1986,6 +1996,25 @@ impl Composition {
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
         let config = &config;
+
+        // Who this Host and each Plane it runs are, from their attestations, before any Plane's
+        // state opens: every space starts with its own (`req1-iam-community.md` Run a Plane with
+        // its attestation).
+        let attested = self.attested(config, &host_identity.host_id_text())?;
+        // The Host's spaces (`req1-iam-community.md` Host, Configuration and runtime state): the
+        // registry on the volume, reconciled with the Planes this configuration runs, the one
+        // record every component reads them from; a start whose configuration names other spaces
+        // is refused `spaces_mismatch`. On `postgresql-s3` the registry is a table of the Host's
+        // shared state, written under the lease (WP-17).
+        let spaces = match &volume {
+            Some(volume) => Some(opened_spaces(volume, &attested, &time)?),
+            None => None,
+        };
+        // Each space's attestation as the Host serves and shows it, a key the custody holds opened
+        // and matched to its certificate now, so one the custody does not hold stops the start
+        // (`req1-iam-community.md` The key is the identity).
+        let space_attestations =
+            space_attestations(config, &attested, spaces.as_ref(), &custodian)?;
 
         tracing::info!(
             event.name = "host.identity_opened",
@@ -2630,7 +2659,13 @@ impl Composition {
         context = context.with_authenticator(authenticator);
         // Who this Host and each Plane it runs are, from their attestations: what a token's `aud`
         // must name for their listeners to admit it (One audience a Plane).
-        context = self.identified(context, config, &host_identity.host_id_text())?;
+        for (key, identifier) in &attested {
+            context = context.with_identifier(key, identifier.clone());
+        }
+        // The spaces the Peer API serves, each by its attestation.
+        context = context.with_extension(Arc::new(permguard_host::attestation::PeerApiSpaces::of(
+            &space_attestations,
+        )));
         let bootstrap_principal = bootstrap
             .bootstrap()
             .context("reading the bootstrap commitment")?
@@ -2701,7 +2736,7 @@ impl Composition {
         // dials out with. A served Host composes it beside its listener, as before.
         let dials_out =
             config.is_embedded() && config.admin_tls().is_some_and(|tls| tls.is_mutual());
-        if config.admin_addr().is_some() || dials_out {
+        if config.admin_addr().is_some() || config.peer_addr().is_some() || dials_out {
             use permguard_host::api::{Assurance, Composition, Effective, HostApi};
 
             let (replay, truncated): (Arc<dyn permguard_host::api::replay::ReplayStore>, u64) =
@@ -3030,6 +3065,8 @@ impl Composition {
             );
             // The Authority Plane's Host identity an operator confirms (`host authority trust`).
             let api = api.with_authority(Arc::clone(&trust));
+            // Each space's attestation (`permguard host attestation show`).
+            let api = api.with_attestations(space_attestations.clone());
             // The application-consistent snapshot's barrier (WP-7.8).
             let api = api.with_backend(config.storage_backend());
             let api = match (&backups, &file_mutations) {
@@ -3443,6 +3480,10 @@ impl Composition {
         if let Some(volume) = &volume {
             host = host.volume(volume);
         }
+        // Each Plane's space, from the Host's registry: every handle a Plane is given acts in it.
+        for (plane, space) in spaces.iter().flatten() {
+            host = host.space(*plane, space.clone());
+        }
         if let Some(keys) = control_signing_keys {
             let keys: Arc<dyn KeyManager> = keys;
             context = context.with_maintained_ring("control-signing", Arc::clone(&keys));
@@ -3654,6 +3695,75 @@ fn objectives_checked(
     } else {
         "incomplete"
     })
+}
+
+/// Each space's attestation, the Host's first: `attested` read again with its source and key, in
+/// the space the registry `spaces` holds for it (none on a Host whose shared state keeps the
+/// registry, WP-17), a key `custodian` holds opened and matched to its certificate.
+fn space_attestations(
+    config: &Config,
+    attested: &[(&'static str, permguard_core::identifier::Identifier)],
+    spaces: Option<&std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>>,
+    custodian: &permguard_host::keys::custody::Custodian,
+) -> Result<Vec<permguard_host::attestation::SpaceAttestation>> {
+    use permguard_host::attestation::{HOST, Space, SpaceAttestation};
+
+    attested
+        .iter()
+        .map(|(key, identifier)| {
+            let space = if *key == permguard_core::server::HOST_IDENTIFIER {
+                HOST
+            } else {
+                Space::of_plane(key).context("a Plane this release gives no space")?
+            };
+            let plane_id = spaces
+                .and_then(|spaces| spaces.get(key))
+                .map(permguard_host::spaces::Space::plane_id);
+            SpaceAttestation::read(config, &space, plane_id, identifier.clone(), custodian)
+                .map_err(anyhow::Error::msg)
+        })
+        .collect()
+}
+
+/// The Host's spaces on `volume`: its registry reconciled with the Planes `attested` names, each
+/// added space recorded in the log, and every Plane's space by the name it registers under.
+fn opened_spaces(
+    volume: &permguard_host::storage::volume::Volume,
+    attested: &[(&'static str, permguard_core::identifier::Identifier)],
+    time: &permguard_host::time::TimeGuard,
+) -> Result<std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>> {
+    let planes: Vec<_> = attested
+        .iter()
+        .filter(|(key, _)| *key != permguard_core::server::HOST_IDENTIFIER)
+        .collect();
+    let configured: Vec<_> = planes
+        .iter()
+        .map(|(_, identifier)| identifier.clone())
+        .collect();
+    let reconciled = permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(volume),
+        &configured,
+        time.now_secs().saturating_mul(1000),
+    )
+    .map_err(|error| anyhow::anyhow!("{error}"))?;
+    for space in &reconciled.added {
+        tracing::info!(
+            event.name = "host.space_added",
+            component = "host",
+            plane_id = %space.plane_id(),
+            identifier = %space.identifier(),
+            "a new space, recorded in the Host's registry"
+        );
+    }
+    Ok(planes
+        .into_iter()
+        .filter_map(|(key, identifier)| {
+            reconciled
+                .spaces
+                .of(identifier)
+                .map(|space| (*key, space.clone()))
+        })
+        .collect())
 }
 
 /// When the volume was created, in seconds: its `VOLUME_ID`, written once, at creation. Read from

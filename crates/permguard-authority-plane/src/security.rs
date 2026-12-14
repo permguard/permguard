@@ -2,28 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Authority Plane's `security_seq` (`req1-iam-community.md` Restore and clone): each change of
-//! the rights or of the authorities, and each revocation, a security mutation, takes the next number
-//! of the space's counter in the operation that makes it, and the record of the change in the trail
-//! carries it.
+//! the rights or of the authorities, each change under `accounts.write` and each revocation, a
+//! security mutation, takes the next number of the space's counter in the operation that makes it,
+//! and the record of the change in the trail carries it.
 //!
-//! The counter is one item of a table of the Authority Plane's state, [`STORE`], raised inside the
-//! mutation's own operation: on PostgreSQL in its transaction, so a change rolled back takes no
-//! number; on a volume a frame of its own journal written after the change's. The Host's own row
-//! of each space's counter is WP-15's on a volume and WP-17's on PostgreSQL; the counter moves
-//! there with it.
+//! | Backend         | The counter                                                                   |
+//! | --------------- | ----------------------------------------------------------------------------- |
+//! | A volume        | The Host's row of the space, raised by its mutation engine in the operation   |
+//! | `postgresql-s3` | An item of a table of the Authority Plane's state, [`STORE`], raised in the   |
+//! |                 | mutation's transaction, until the Host's shared state keeps the row (WP-17)   |
 
 use std::sync::Arc;
 
 use permguard_core::security::SecuritySeq;
 use permguard_host::operations::mutation::Applying;
+use permguard_host::spaces::SecurityCounter;
 use serde::{Deserialize, Serialize};
 
 use crate::state::{self, Item, StateError, Table};
 
-/// The table's name among the Authority Plane's state.
+/// The table's name among the Authority Plane's state on `postgresql-s3`.
 pub const STORE: &str = "security";
-/// The directory of the table on a volume, below `planes/authority/`.
-pub const DIRECTORY: &str = "security";
 /// The key of the one item it holds.
 const KEY: &str = "security_seq";
 /// The owner the counter is kept under: the space's own state, no entry's or authority's, so no
@@ -54,33 +53,37 @@ impl Item for Taken {
 
 /// The counter of the Authority Plane's space.
 #[derive(Debug, Clone)]
-pub struct Counter {
-    table: Arc<dyn Table<Taken>>,
+pub enum Counter {
+    /// The Host's row of the space: the number is the space's once the operation commits.
+    Space(SecurityCounter),
+    /// A table of the Authority Plane's state on `postgresql-s3`, raised in the transaction.
+    Table(Arc<dyn Table<Taken>>),
 }
 
 impl Counter {
-    pub fn new(table: Arc<dyn Table<Taken>>) -> Self {
-        Self { table }
-    }
-
-    /// The table it is kept in.
-    pub fn table(&self) -> &Arc<dyn Table<Taken>> {
-        &self.table
-    }
-
-    /// The place the next mutation takes: the first of the space, or the next of the last taken.
-    pub fn next(&self) -> Result<SecuritySeq, StateError> {
-        match self.table.get(KEY)? {
-            None => Ok(SecuritySeq::FIRST),
-            Some(taken) => SecuritySeq::new(taken.epoch, taken.number)
-                .and_then(SecuritySeq::next)
+    /// The place the mutation `applying` names takes: the first of the space, or the next of the
+    /// last taken.
+    pub fn next(&self, applying: &Applying<'_>) -> Result<SecuritySeq, StateError> {
+        match self {
+            Self::Space(counter) => counter
+                .next(applying)
+                .map_err(StateError::Unavailable)?
                 .ok_or_else(|| {
-                    StateError::Unavailable("the space's security_seq is spent".to_owned())
+                    StateError::Unavailable("the Host keeps no security_seq here".to_owned())
                 }),
+            Self::Table(table) => match table.get(KEY)? {
+                None => Ok(SecuritySeq::FIRST),
+                Some(taken) => SecuritySeq::new(taken.epoch, taken.number)
+                    .and_then(SecuritySeq::next)
+                    .ok_or_else(|| {
+                        StateError::Unavailable("the space's security_seq is spent".to_owned())
+                    }),
+            },
         }
     }
 
-    /// Keeps `taken` as the last number taken, inside the operation `applying` names.
+    /// Keeps `taken` as the last number taken, inside the operation `applying` names: the Host's
+    /// row is raised by the operation's commit itself.
     pub fn keep(
         &self,
         applying: Option<&Applying<'_>>,
@@ -88,7 +91,10 @@ impl Counter {
         by: &str,
         now: u64,
     ) -> Result<(), StateError> {
-        self.table
+        let Self::Table(table) = self else {
+            return Ok(());
+        };
+        table
             .change(
                 applying,
                 vec![state::Written::put(Taken {
@@ -274,24 +280,70 @@ mod tests {
     use crate::state::files::FileTable;
 
     #[test]
-    fn each_mutation_takes_the_next_number_of_the_space() {
+    fn each_mutation_takes_the_next_number_of_the_space_on_either_counter() {
+        use permguard_host::operations::journal::Initiator;
+        use permguard_host::operations::mutation::{Applied, Begin, Engine, Failure, Mutations};
+
         let root = std::env::temp_dir().join(format!("pg-authority-seq-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("scratch");
-        let dir = Dir::open(&root).expect("a directory");
-        let (table, _) =
-            FileTable::<Taken>::open(&dir, DIRECTORY, Options::default()).expect("opens");
-        let counter = Counter::new(table);
-        let first = counter.next().expect("read");
-        assert_eq!(first, SecuritySeq::FIRST);
-        counter.keep(None, first, "test", 1).expect("kept");
-        let second = counter.next().expect("read");
-        assert_eq!((second.epoch(), second.number()), (0, 2));
+        let volume = permguard_host::storage::volume::Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let engine: Arc<dyn Engine> =
+            Arc::new(Mutations::open_offline(&volume, "test").expect("the engine opens"));
+        let dir = Dir::create_root(&root.join("table")).expect("a directory");
+        let (table, _) = FileTable::<Taken>::open(&dir, STORE, Options::default()).expect("opens");
+        let space = permguard_host::spaces::PlaneId::from_bytes([4; 16]);
+        for counter in [
+            Counter::Space(SecurityCounter::new(Arc::clone(&engine), space)),
+            Counter::Table(table.clone()),
+        ] {
+            let mut taken = Vec::new();
+            for _ in 0..2 {
+                engine
+                    .run(
+                        Begin {
+                            domain: "rights",
+                            operation: "rights.write",
+                            action: crate::authority::rights_actions::RECORDED,
+                            initiator: Initiator::System("test".to_owned()),
+                            request: None,
+                            target: None,
+                        },
+                        |applying| {
+                            let number = counter
+                                .next(applying)
+                                .map_err(|error| Failure::Refused(error.to_string()))?;
+                            counter
+                                .keep(Some(applying), number, "test", 1)
+                                .map_err(|error| Failure::Refused(error.to_string()))?;
+                            taken.push(number);
+                            Ok::<_, Failure<String>>(Applied {
+                                revision: 1,
+                                target: None,
+                                value: (),
+                            })
+                        },
+                    )
+                    .expect("applied");
+            }
+            assert_eq!(
+                taken,
+                [
+                    SecuritySeq::FIRST,
+                    SecuritySeq::new(0, 2).expect("a number")
+                ],
+                "{counter:?}"
+            );
+        }
         assert_eq!(
-            counter.table().owner_revision("platform").expect("read"),
+            table.owner_revision("platform").expect("read"),
             0,
             "no owner a caller reads moves with the counter"
         );
+        drop(volume);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

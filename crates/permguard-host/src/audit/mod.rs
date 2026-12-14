@@ -36,6 +36,7 @@
 pub mod checkpoint;
 pub mod index;
 pub mod jsonl;
+pub mod order;
 pub mod pseudonym;
 pub mod query;
 pub mod record;
@@ -162,6 +163,19 @@ const fn mutation(action: &'static str, root: &'static str) -> ActionSchema {
     ActionSchema {
         phases: true,
         ..self::action(action, Class::Security, root)
+    }
+}
+
+/// A security mutation a space numbers (`req1-iam-community.md` Restore and clone): its outcome
+/// record carries the space and the number its `security_seq` gave it, the engine's to write.
+const fn numbered(action: &'static str, root: &'static str) -> ActionSchema {
+    ActionSchema {
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        ..mutation(action, root)
     }
 }
 
@@ -414,7 +428,7 @@ pub const REGISTRY: &[ActionSchema] = &[
         phases: false,
     },
     mutation_with_reason(AUDIT_AUTHORITY_TRUST_PLANNED, HOST),
-    mutation(AUDIT_AUTHORITY_TRUSTED, HOST),
+    numbered(AUDIT_AUTHORITY_TRUSTED, HOST),
     // A Host API call an access token allowed: its `jti` and operation.
     ActionSchema {
         action: AUTHZ_TOKEN,
@@ -707,9 +721,9 @@ pub const REGISTRY: &[ActionSchema] = &[
     action("ledger.restore.refused", Class::Security, CONTROL),
     // A catalog mutation (WP-7.3a, owner decision of 2026-10-20): the phases of one mutation
     // transaction (WP-3.6). The plain actions above stay registered for the trails they wrote.
-    mutation("catalog.zone.created", CONTROL),
-    mutation("catalog.zone.renamed", CONTROL),
-    mutation("catalog.zone.deleted", CONTROL),
+    numbered("catalog.zone.created", CONTROL),
+    numbered("catalog.zone.renamed", CONTROL),
+    numbered("catalog.zone.deleted", CONTROL),
     mutation("catalog.ledger.created", CONTROL),
     mutation("catalog.ledger.renamed", CONTROL),
     mutation("catalog.ledger.deleted", CONTROL),
@@ -717,8 +731,8 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("catalog.ledger.restored", CONTROL),
     // A tenant's fence set, a replica excluded from a deletion (`req1-iam-community.md`, Tenants),
     // and a participant replica listed past `tenants.fence.ack_timeout`.
-    mutation("tenants.fence.set", CONTROL),
-    mutation("tenants.fence.excluded", CONTROL),
+    numbered("tenants.fence.set", CONTROL),
+    numbered("tenants.fence.excluded", CONTROL),
     // A `stopped` exclusion planned under `operations.dual_control`, and a second principal's
     // approval of it.
     mutation("tenants.fence.planned", CONTROL),

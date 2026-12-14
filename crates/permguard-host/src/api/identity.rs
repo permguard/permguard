@@ -43,6 +43,33 @@ pub struct IdentityView {
     pub protocol_versions: Vec<String>,
 }
 
+/// One space's attestation, as `GET /host/v1/attestations` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttestationView {
+    /// `host` for the Host's own space, else the space's plane id.
+    pub space: String,
+    /// The identifier its one URI SAN names.
+    pub identifier: String,
+    /// `files`, a certificate and its key, or `svid`, from the SPIFFE Workload API.
+    pub source: String,
+    /// Where its key is, for `files`: `file`, or the custody that holds it, `pkcs11` or `kms`.
+    pub key: Option<String>,
+    /// The authority that issued its certificate, its issuer's common name.
+    pub authority: Option<String>,
+    /// When its certificate stops being valid, RFC 3339.
+    pub expires: Option<String>,
+    /// The SHA-256 of its certificate, base64url: what a token bound to it names, `x5t#S256`.
+    pub x5t_s256: Option<String>,
+    /// The SPIFFE ID the space takes its SVID by, for `svid`.
+    pub spiffe_id: Option<String>,
+}
+
+/// `GET /host/v1/attestations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttestationsView {
+    pub attestations: Vec<AttestationView>,
+}
+
 /// `POST /host/v1/identity/verify`: the pinned peer to prove on a live PeerChannel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +114,61 @@ pub struct IdentityRotated {
 
 impl HostApi {
     /// `GET /host/v1/identity`.
+    /// `GET /host/v1/attestations`, under `identity.read` on the Host (`req1-iam-community.md` Run a
+    /// Plane with its attestation): each space's attestation, the Host's first, its identifier,
+    /// its source, files or SVID, and what its certificate says now.
+    pub fn attestations(&self, actor: &Actor) -> Result<AttestationsView, Refusal> {
+        use crate::attestation::{KeyAt, Source};
+
+        let _admitted = self.admit(actor, operations::IDENTITY_READ)?;
+        let mut attestations = Vec::with_capacity(self.attestations.len());
+        for held in &self.attestations {
+            let certificate = held.certificate().map_err(|error| {
+                tracing::warn!(
+                    event.name = "host.attestation_unreadable",
+                    component = super::COMPONENT,
+                    identifier = %held.identifier,
+                    error = %error,
+                    "an attestation certificate could not be read"
+                );
+                Refusal::Api(
+                    permguard_core::ApiError::new(
+                        ErrorClass::Unavailable,
+                        codes::common::UNAVAILABLE,
+                        format!("the attestation of `{}` could not be read", held.identifier),
+                    )
+                    .with_internal(error),
+                )
+            })?;
+            let (source, key, spiffe_id) = match &held.source {
+                Source::Files { key, .. } => (
+                    "files",
+                    Some(match key {
+                        KeyAt::File(_) => "file".to_owned(),
+                        KeyAt::Held(held) => held.custody().to_owned(),
+                    }),
+                    None,
+                ),
+                Source::Svid { id, .. } => ("svid", None, Some(id.clone())),
+            };
+            attestations.push(AttestationView {
+                space: held
+                    .space
+                    .map_or_else(|| "host".to_owned(), |plane_id| plane_id.to_string()),
+                identifier: held.identifier.to_string(),
+                source: source.to_owned(),
+                key,
+                authority: certificate.as_ref().map(|read| read.issuer.clone()),
+                expires: certificate
+                    .as_ref()
+                    .map(|read| super::rfc3339(read.not_after)),
+                x5t_s256: certificate.map(|read| read.x5t),
+                spiffe_id,
+            });
+        }
+        Ok(AttestationsView { attestations })
+    }
+
     pub fn identity(&self, actor: &Actor) -> Result<IdentityView, Refusal> {
         let _admitted = self.admit(actor, operations::IDENTITY_READ)?;
         let identity = self.host_identity()?;

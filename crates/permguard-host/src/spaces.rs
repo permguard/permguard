@@ -1,0 +1,514 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Host's spaces and their registry (`req1-iam-community.md` Host, Configuration and runtime
+//! state, Files on the volume).
+//!
+//! A Host runs every Plane in a space of its own, named by a plane id the Host assigns at the
+//! Plane's first start and keeps for life. Which spaces a Host runs is infrastructure configuration
+//! in this release: the Host reads it at start into its space registry, the one record of its
+//! spaces, and every component reads its spaces from that record, never from the configuration.
+//!
+//! | Backend         | The registry                                                     |
+//! | --------------- | ---------------------------------------------------------------- |
+//! | A volume        | `host/spaces.cbor`, written at start by the one instance          |
+//! | `postgresql-s3` | A table of the Host's shared state, written under the Host's lease |
+//!
+//! A start whose configuration names other spaces than the registry holds is refused,
+//! `spaces_mismatch`, unless the instance holds the lease and only adds spaces: removing a space,
+//! or changing its kind or identifier, needs every instance of the Host stopped, so two instances
+//! never run different spaces. A space keeps its identifier for life: a new identifier is a new
+//! space, and two spaces of one Host never hold the same identifier.
+//!
+//! ```text
+//! <volume>/host/spaces.cbor     plane_id → kind and identifier
+//! <volume>/spaces/<plane_id>/   everything of that space, named by its plane id alone
+//! ```
+
+use std::fmt;
+
+use permguard_core::codes::iam::SPACES_MISMATCH;
+use permguard_core::identifier::{Identifier, Kind};
+use permguard_objects::cbor::Value;
+
+use crate::identity::record::{Labelled, encode, uint, uuid_text, uuid_v7};
+use crate::storage::volume::Volume;
+use crate::storage::{format, write};
+
+/// The registry's file below `host/`.
+pub const FILE: &str = "spaces.cbor";
+/// The directory below the volume root every space keeps its files under, `spaces/<plane_id>/`.
+pub const DIRECTORY: &str = "spaces";
+/// The directory below a space every Plane keeps its own state in, `spaces/<plane_id>/data/`.
+pub const DATA: &str = "data";
+/// The version of the registry's form this build writes and reads.
+const VERSION: u64 = 1;
+
+/// A space's plane id: a UUIDv7 the Host assigns at the Plane's first start.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PlaneId([u8; 16]);
+
+impl PlaneId {
+    /// The Host's own space, `host`, which runs no Plane: the nil UUID, which no plane id is, so
+    /// its `security_seq` is apart from every Plane's.
+    pub const HOST: Self = Self([0; 16]);
+
+    /// From its bytes.
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// Its bytes.
+    pub fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+
+    /// A new plane id, minted at `unix_millis`; `None` when the OS random source refuses.
+    pub fn mint(unix_millis: u64) -> Option<Self> {
+        use ring::rand::SecureRandom as _;
+        let mut random = [0u8; 10];
+        ring::rand::SystemRandom::new().fill(&mut random).ok()?;
+        Some(Self(uuid_v7(unix_millis, random)))
+    }
+}
+
+impl fmt::Display for PlaneId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&uuid_text(&self.0))
+    }
+}
+
+impl fmt::Debug for PlaneId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PlaneId({self})")
+    }
+}
+
+/// One space of the Host: its plane id and the identifier its Plane is attested as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Space {
+    plane_id: PlaneId,
+    identifier: Identifier,
+}
+
+impl Space {
+    /// The space `plane_id`, running the Plane `identifier`; `None` when `identifier` names no
+    /// Plane a space runs (Kinds): a Host, an application, a principal or Enterprise's Tenant Plane.
+    pub fn new(plane_id: PlaneId, identifier: Identifier) -> Option<Self> {
+        runs_in_a_space(&identifier).then_some(Self {
+            plane_id,
+            identifier,
+        })
+    }
+
+    /// Its plane id.
+    pub fn plane_id(&self) -> PlaneId {
+        self.plane_id
+    }
+
+    /// The identifier of the Plane it runs, for life.
+    pub fn identifier(&self) -> &Identifier {
+        &self.identifier
+    }
+
+    /// The kind of the Plane it runs.
+    pub fn kind(&self) -> Kind {
+        self.identifier.kind()
+    }
+
+    /// Its directory, relative to the volume root: `spaces/<plane_id>`.
+    pub fn directory(&self) -> String {
+        format!("{DIRECTORY}/{}", self.plane_id)
+    }
+}
+
+/// Whether `identifier` names a Plane Community runs in a space: a workload of a Plane kind, never
+/// a principal, a Host, an application or the Tenant Plane, which Community parses and runs none of.
+fn runs_in_a_space(identifier: &Identifier) -> bool {
+    identifier.tenant().is_none()
+        && identifier.principal().is_none()
+        && matches!(
+            identifier.kind(),
+            Kind::PlatformPlane
+                | Kind::AuthorityPlane
+                | Kind::AuditPlane
+                | Kind::InventoryPlane
+                | Kind::ControlPlane
+                | Kind::DataPlane
+        )
+}
+
+/// The space registry: every space of the Host, by plane id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spaces {
+    spaces: Vec<Space>,
+}
+
+impl Spaces {
+    /// Every space, in plane id order.
+    pub fn iter(&self) -> impl Iterator<Item = &Space> {
+        self.spaces.iter()
+    }
+
+    /// Whether the registry holds no space.
+    pub fn is_empty(&self) -> bool {
+        self.spaces.is_empty()
+    }
+
+    /// The space running `identifier`.
+    pub fn of(&self, identifier: &Identifier) -> Option<&Space> {
+        self.spaces
+            .iter()
+            .find(|space| space.identifier == *identifier)
+    }
+
+    /// The space `plane_id`.
+    pub fn get(&self, plane_id: PlaneId) -> Option<&Space> {
+        self.spaces.iter().find(|space| space.plane_id == plane_id)
+    }
+
+    /// The registry the configuration's spaces make of this one.
+    ///
+    /// A configured identifier the registry holds keeps its space and plane id; one it does not
+    /// hold is a new space, with a plane id from `mint`. Refused, `spaces_mismatch`: two configured
+    /// spaces with one identifier; a space the registry holds that the configuration no longer
+    /// names, removed, or whose identifier changed, which is the same; and a new space when the
+    /// instance does not hold the lease.
+    pub fn reconcile(
+        &self,
+        configured: &[Identifier],
+        lease: Lease,
+        mut mint: impl FnMut() -> Option<PlaneId>,
+    ) -> Result<Reconciled, Mismatch> {
+        for (at, identifier) in configured.iter().enumerate() {
+            if !runs_in_a_space(identifier) {
+                return Err(Mismatch::NotAPlane(identifier.to_string()));
+            }
+            if configured[..at].contains(identifier) {
+                return Err(Mismatch::Twice(identifier.to_string()));
+            }
+        }
+        let removed: Vec<String> = self
+            .spaces
+            .iter()
+            .filter(|space| !configured.contains(&space.identifier))
+            .map(|space| format!("{} ({})", space.identifier, space.plane_id))
+            .collect();
+        if !removed.is_empty() {
+            return Err(Mismatch::Removed(removed));
+        }
+        let mut spaces = self.spaces.clone();
+        let mut added = Vec::new();
+        for identifier in configured {
+            if self.of(identifier).is_some() {
+                continue;
+            }
+            if lease == Lease::NotHeld {
+                return Err(Mismatch::AddedWithoutLease(identifier.to_string()));
+            }
+            let plane_id = loop {
+                let minted = mint().ok_or(Mismatch::NoRandom)?;
+                if spaces.iter().all(|space| space.plane_id != minted) {
+                    break minted;
+                }
+            };
+            let space = Space {
+                plane_id,
+                identifier: identifier.clone(),
+            };
+            added.push(space.clone());
+            spaces.push(space);
+        }
+        spaces.sort_by_key(Space::plane_id);
+        Ok(Reconciled {
+            spaces: Self { spaces },
+            added,
+        })
+    }
+
+    /// The registry as `host/spaces.cbor` holds it: deterministic CBOR.
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let spaces = self
+            .spaces
+            .iter()
+            .map(|space| {
+                Value::Map(vec![
+                    (Value::Int(1), Value::Bytes(space.plane_id.0.to_vec())),
+                    (Value::Int(2), Value::Text(space.kind().as_str().to_owned())),
+                    (Value::Int(3), Value::Text(space.identifier.to_string())),
+                ])
+            })
+            .collect();
+        let version = uint(VERSION).map_err(|error| error.to_string())?;
+        encode(vec![
+            (Value::Int(1), version),
+            (Value::Int(2), Value::Array(spaces)),
+        ])
+        .map_err(|error| error.to_string())
+    }
+
+    /// Reads a registry `encode` wrote, refusing any other form: another version, a label it does
+    /// not know, a kind its identifier does not name, a plane id or an identifier held twice.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let corrupt = |error: crate::identity::record::RecordError| error.to_string();
+        let mut map = Labelled::read(bytes, "the space registry").map_err(corrupt)?;
+        let version = map.uint(1).map_err(corrupt)?;
+        if version != VERSION {
+            return Err(format!(
+                "the space registry is of version {version}; this build reads version {VERSION}"
+            ));
+        }
+        let mut spaces: Vec<Space> = Vec::new();
+        for item in map.array(2).map_err(corrupt)? {
+            let mut entry = Labelled::from_value(item, "a space").map_err(corrupt)?;
+            let plane_id = PlaneId(entry.id(1).map_err(corrupt)?);
+            let kind = entry.text(2).map_err(corrupt)?;
+            let text = entry.text(3).map_err(corrupt)?;
+            entry.finish().map_err(corrupt)?;
+            let identifier = Identifier::parse(&text)
+                .map_err(|error| format!("the space {plane_id} names `{text}`: {error}"))?;
+            if identifier.kind().as_str() != kind {
+                return Err(format!(
+                    "the space {plane_id} is recorded as `{kind}` and names `{identifier}`"
+                ));
+            }
+            let space = Space::new(plane_id, identifier)
+                .ok_or_else(|| format!("the space {plane_id} names `{text}`, no Plane"))?;
+            if spaces
+                .iter()
+                .any(|held| held.plane_id == plane_id || held.identifier == space.identifier)
+            {
+                return Err(format!(
+                    "the space registry holds {plane_id} or `{text}` twice"
+                ));
+            }
+            spaces.push(space);
+        }
+        map.finish().map_err(corrupt)?;
+        spaces.sort_by_key(Space::plane_id);
+        Ok(Self { spaces })
+    }
+}
+
+/// Whether the starting instance holds the Host's lease: on a volume the one instance under its
+/// `LOCK` always does; on a shared Host, the lease holder of the moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lease {
+    Held,
+    NotHeld,
+}
+
+/// A registry reconciled with the configuration, and the spaces that start this time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reconciled {
+    pub spaces: Spaces,
+    pub added: Vec<Space>,
+}
+
+/// Why an instance's configuration and the Host's registry disagree: `spaces_mismatch`, a refusal
+/// at start that names what differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mismatch {
+    /// The configuration names a space the registry does not hold, and this instance does not hold
+    /// the lease.
+    AddedWithoutLease(String),
+    /// The registry holds spaces the configuration no longer names, by identifier: removed, or
+    /// their identifier changed.
+    Removed(Vec<String>),
+    /// Two spaces of the configuration name one identifier.
+    Twice(String),
+    /// A space's attestation names no Plane.
+    NotAPlane(String),
+    /// The OS random source refused a plane id.
+    NoRandom,
+}
+
+impl fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{SPACES_MISMATCH}: ")?;
+        match self {
+            Self::AddedWithoutLease(identifier) => write!(
+                f,
+                "this instance names the space `{identifier}`, which the Host's registry does not \
+                 hold, and does not hold the Host's lease: only the lease holder adds a space"
+            ),
+            Self::Removed(spaces) => write!(
+                f,
+                "the Host's registry holds {}, which this instance's configuration does not name: \
+                 a space keeps its identifier for life, and removing a space or changing its \
+                 identifier needs every instance of the Host stopped",
+                spaces.join(", ")
+            ),
+            Self::Twice(identifier) => write!(
+                f,
+                "two spaces name `{identifier}`: one identifier is one space of a Host"
+            ),
+            Self::NotAPlane(identifier) => write!(
+                f,
+                "`{identifier}` is no Plane a space runs: a space's attestation names a Plane"
+            ),
+            Self::NoRandom => f.write_str("the OS random source refused a plane id"),
+        }
+    }
+}
+
+impl std::error::Error for Mismatch {}
+
+/// Where the space registry is kept: what both backends implement, the volume's here and
+/// `postgresql-s3`'s with the Host's shared state.
+pub trait SpaceStore: Send + Sync {
+    /// The registry, or `None` before the Host's first start.
+    fn load(&self) -> Result<Option<Spaces>, String>;
+    /// Replaces the registry with `spaces`, durably, before the call returns.
+    fn store(&self, spaces: &Spaces) -> Result<(), String>;
+    /// Whether this instance holds the Host's lease, the one under which the registry is written.
+    fn lease(&self) -> Lease;
+}
+
+/// The registry of a Host on a volume: `host/spaces.cbor`, written by the one instance that holds
+/// the volume's `LOCK`.
+pub struct VolumeSpaces<'a> {
+    volume: &'a Volume,
+}
+
+impl<'a> VolumeSpaces<'a> {
+    pub fn new(volume: &'a Volume) -> Self {
+        Self { volume }
+    }
+}
+
+impl SpaceStore for VolumeSpaces<'_> {
+    fn load(&self) -> Result<Option<Spaces>, String> {
+        let body = write::read_view(self.volume.host(), FILE, format::VIEW)
+            .map_err(|error| format!("reading host/{FILE}: {error}"))?;
+        body.map(|body| Spaces::decode(&body).map_err(|error| format!("host/{FILE}: {error}")))
+            .transpose()
+    }
+
+    fn store(&self, spaces: &Spaces) -> Result<(), String> {
+        let body = spaces.encode()?;
+        write::replace_view(self.volume.host(), FILE, format::VIEW, &body)
+            .map_err(|error| format!("writing host/{FILE}: {error}"))
+    }
+
+    fn lease(&self) -> Lease {
+        // The volume's `LOCK` is held for as long as the volume is: no other instance runs.
+        Lease::Held
+    }
+}
+
+/// Why the spaces could not be opened at start.
+#[derive(Debug)]
+pub enum OpenError {
+    /// The configuration and the registry disagree.
+    Mismatch(Mismatch),
+    /// The registry could not be read or written.
+    Store(String),
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mismatch(mismatch) => mismatch.fmt(f),
+            Self::Store(error) => write!(f, "the space registry: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// The state of the Plane `space` runs, `spaces/<plane_id>/data/` below the volume `root`, created
+/// on first use, owner-only as every directory of the volume.
+pub fn state_dir(
+    root: &std::path::Path,
+    space: &Space,
+) -> Result<crate::storage::Dir, crate::storage::StorageError> {
+    crate::storage::Dir::open(root)?
+        .subdir(DIRECTORY, true)?
+        .subdir(&space.plane_id.to_string(), true)?
+        .subdir(DATA, true)
+}
+
+/// The space of the Plane of `kind` on the volume at `root`, as the Host's registry holds it:
+/// `None` when the Host never ran such a Plane. What an offline command, run with every instance
+/// stopped, finds a Plane's state through; the registry is one view, replaced whole, so reading it
+/// takes no lock.
+pub fn space_at(root: &std::path::Path, kind: Kind) -> Result<Option<Space>, String> {
+    let host = root.join(crate::storage::volume::HOST);
+    if !host.is_dir() {
+        return Ok(None);
+    }
+    let dir = crate::storage::Dir::open(&host).map_err(|error| error.to_string())?;
+    let Some(body) = write::read_view(&dir, FILE, format::VIEW)
+        .map_err(|error| format!("reading host/{FILE}: {error}"))?
+    else {
+        return Ok(None);
+    };
+    let spaces = Spaces::decode(&body).map_err(|error| format!("host/{FILE}: {error}"))?;
+    Ok(spaces.iter().find(|space| space.kind() == kind).cloned())
+}
+
+/// Where the state of the Plane of `kind` is on the volume at `root`, `spaces/<plane_id>/data/`:
+/// [`space_at`]'s directory.
+pub fn state_at(root: &std::path::Path, kind: Kind) -> Result<Option<std::path::PathBuf>, String> {
+    Ok(space_at(root, kind)?.map(|space| root.join(space.directory()).join(DATA)))
+}
+
+/// A space's `security_seq` (`req1-iam-community.md` Restore and clone): each security mutation of
+/// the space takes the next number in its own operation, raised by the Host's mutation engine in
+/// that operation, never a database sequence, and its records carry it.
+#[derive(Clone)]
+pub struct SecurityCounter {
+    engine: std::sync::Arc<dyn crate::operations::mutation::Engine>,
+    space: PlaneId,
+}
+
+impl SecurityCounter {
+    pub fn new(
+        engine: std::sync::Arc<dyn crate::operations::mutation::Engine>,
+        space: PlaneId,
+    ) -> Self {
+        Self { engine, space }
+    }
+
+    /// The space it numbers.
+    pub fn space(&self) -> PlaneId {
+        self.space
+    }
+
+    /// The number the operation `applying` names takes, the same each time it asks: `None` on an
+    /// engine that keeps no counter, the shared backend's (WP-17).
+    pub fn next(
+        &self,
+        applying: &crate::operations::mutation::Applying<'_>,
+    ) -> Result<Option<permguard_core::security::SecuritySeq>, String> {
+        self.engine.security_seq(applying, &self.space)
+    }
+}
+
+impl fmt::Debug for SecurityCounter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SecurityCounter({})", self.space)
+    }
+}
+
+/// Opens the Host's spaces at start: reads the registry from `store`, reconciles it with the
+/// identifiers of the Planes the configuration runs, and writes it back when spaces were added,
+/// before any Plane opens its state.
+pub fn open(
+    store: &dyn SpaceStore,
+    configured: &[Identifier],
+    unix_millis: u64,
+) -> Result<Reconciled, OpenError> {
+    let held = store.load().map_err(OpenError::Store)?.unwrap_or_default();
+    let reconciled = held
+        .reconcile(configured, store.lease(), || PlaneId::mint(unix_millis))
+        .map_err(OpenError::Mismatch)?;
+    if !reconciled.added.is_empty() {
+        store.store(&reconciled.spaces).map_err(OpenError::Store)?;
+    }
+    Ok(reconciled)
+}
+
+#[cfg(test)]
+mod tests;

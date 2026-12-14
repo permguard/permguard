@@ -46,8 +46,7 @@ pub(crate) fn report(context: &super::round::Context, authority: &str) -> permgu
     fences.dedup_by_key(|fence| fence.tenant);
     permguard_notp::Round {
         data_plane: context.data_plane.clone(),
-        // A Host runs one Data Plane until each space has a plane id of its own (WP-15).
-        plane_id: String::new(),
+        plane_id: context.plane_id.clone(),
         expire_after: context.expire_after.map(|bound| bound.as_secs()),
         fences,
     }

@@ -22,6 +22,20 @@
 //!
 //! A relative path resolves against `working_dir`, as every file the configuration names
 //! ([`Config::resolve`](crate::Config::resolve)).
+//!
+//! The private key is a file mounted `0600`, or a key the Host's key custody holds, so it is never
+//! a file (`req1-iam-community.md` The key is the identity): `key` then names it as the custody's
+//! reference, the one its key rings keep, behind the custody's name.
+//!
+//! ```yaml
+//! attestation:
+//!   cert: /etc/permguard/attestation/host.pem
+//!   key: pkcs11:attestation:9h6Z6GSYVx2LF6L1AsnH9iHhVVLIvFIuxof-18TMA4I   # the token's label
+//! dataPlane:
+//!   attestation:
+//!     cert: /etc/permguard/attestation/data-plane.pem
+//!     key: kms:pg-attestation-4f1c…                                         # the KMS key's name
+//! ```
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -58,6 +72,78 @@ impl AttestationKeys {
     }
 }
 
+/// The custody a held attestation key is named in: the PKCS#11 token or the KMS the Host's key
+/// rings use (`keys.pkcs11`, `keys.kms`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCustodian {
+    Pkcs11,
+    Kms,
+}
+
+impl KeyCustodian {
+    /// The custody's name, as `key` writes it before the reference.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pkcs11 => "pkcs11",
+            Self::Kms => "kms",
+        }
+    }
+}
+
+/// Where an attestation's private key is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttestationKey {
+    /// A PEM file, mounted owner-only.
+    File(PathBuf),
+    /// A key the Host's custody holds, named by the reference that custody keeps for a ring's key:
+    /// the token's label `attestation:<thumbprint>`, the KMS key's name `pg-attestation-<random>`.
+    Held {
+        custody: KeyCustodian,
+        reference: String,
+    },
+}
+
+impl AttestationKey {
+    /// The key `value` names: `pkcs11:<label>` or `kms:<name>` for a held key, a path otherwise.
+    fn parse(value: &str) -> Result<Self, String> {
+        for custody in [KeyCustodian::Pkcs11, KeyCustodian::Kms] {
+            if let Some(reference) = value
+                .strip_prefix(custody.as_str())
+                .and_then(|rest| rest.strip_prefix(':'))
+            {
+                if reference.trim().is_empty() {
+                    return Err(format!(
+                        "`{value}` names the `{}` custody and no key in it",
+                        custody.as_str()
+                    ));
+                }
+                return Ok(Self::Held {
+                    custody,
+                    reference: reference.trim().to_owned(),
+                });
+            }
+        }
+        Ok(Self::File(PathBuf::from(value)))
+    }
+
+    /// The key file, when the key is one.
+    pub fn file(&self) -> Option<&PathBuf> {
+        match self {
+            Self::File(path) => Some(path),
+            Self::Held { .. } => None,
+        }
+    }
+}
+
+impl std::fmt::Display for AttestationKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(path) => write!(f, "{}", path.display()),
+            Self::Held { custody, reference } => write!(f, "{}:{reference}", custody.as_str()),
+        }
+    }
+}
+
 /// Where a workload's attestation comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attestation {
@@ -65,7 +151,7 @@ pub enum Attestation {
     /// chain sent with it, read at start and again when they change.
     Files {
         cert: PathBuf,
-        key: PathBuf,
+        key: AttestationKey,
         chain: Option<PathBuf>,
     },
     /// The one X.509-SVID whose SPIFFE ID is `id`, from the Workload API at `socket`.
@@ -130,7 +216,7 @@ impl Attestation {
         };
         Ok(Some(Self::Files {
             cert: PathBuf::from(cert),
-            key: PathBuf::from(key),
+            key: AttestationKey::parse(key).map_err(|why| anyhow::anyhow!("{key_name}: {why}"))?,
             chain: chain.map(PathBuf::from),
         }))
     }
@@ -314,7 +400,7 @@ mod tests {
             stated(&[("CERT", "host.pem"), ("KEY", "host.key")]).expect("read"),
             Some(Attestation::Files {
                 cert: PathBuf::from("host.pem"),
-                key: PathBuf::from("host.key"),
+                key: AttestationKey::File(PathBuf::from("host.key")),
                 chain: None,
             })
         );
@@ -322,9 +408,34 @@ mod tests {
             stated(&[("CERT", "a.pem"), ("KEY", "a.key"), ("CHAIN", "chain.pem")]).expect("read"),
             Some(Attestation::Files {
                 cert: PathBuf::from("a.pem"),
-                key: PathBuf::from("a.key"),
+                key: AttestationKey::File(PathBuf::from("a.key")),
                 chain: Some(PathBuf::from("chain.pem")),
             })
+        );
+    }
+
+    /// A key the Host's custody holds is named by its custody and the reference the custody keeps,
+    /// never read as a file (`req1-iam-community.md` The key is the identity).
+    #[test]
+    fn a_held_key_is_named_by_its_custody_and_its_reference() {
+        assert_eq!(
+            stated(&[("CERT", "a.pem"), ("KEY", "pkcs11:attestation:9h6Z")]).expect("read"),
+            Some(Attestation::Files {
+                cert: PathBuf::from("a.pem"),
+                key: AttestationKey::Held {
+                    custody: KeyCustodian::Pkcs11,
+                    reference: "attestation:9h6Z".to_owned(),
+                },
+                chain: None,
+            })
+        );
+        let held = AttestationKey::parse("kms:pg-attestation-4f1c").expect("a held key");
+        assert_eq!(held.to_string(), "kms:pg-attestation-4f1c");
+        assert_eq!(held.file(), None);
+        assert!(refusal(&[("CERT", "a.pem"), ("KEY", "pkcs11: ")]).starts_with("KEY: "));
+        assert_eq!(
+            AttestationKey::parse("/etc/permguard/a.key").expect("a file"),
+            AttestationKey::File(PathBuf::from("/etc/permguard/a.key"))
         );
     }
 

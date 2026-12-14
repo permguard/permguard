@@ -957,7 +957,7 @@ impl Fences {
             domain: DOMAIN,
             operation,
             action,
-            initiator: Initiator::Principal(actor.principal()?.to_string()),
+            initiator: Initiator::of(&actor.principal()?),
             request: RequestKey::of(idempotency, operation, &request)?,
             target: Some(target(tenant)),
         };
@@ -965,6 +965,14 @@ impl Fences {
             begin,
             || Ok::<(), Refused>(()),
             |applying| {
+                // A fence set or an exclusion is a security mutation: it takes the next number of
+                // the space's `security_seq` (Restore and clone). A plan and its approval change no
+                // fence until the change they hold runs.
+                if action == SET.1 || action == EXCLUDE.1 {
+                    mutations
+                        .security_seq(applying)
+                        .map_err(|detail| Failure::Refused(Refused::Store(detail)))?;
+                }
                 let operation_id = applying.operation_id().to_string();
                 let mut tagged = |record: &mut FenceRecord| {
                     let changed = change(record, &operation_id)?;

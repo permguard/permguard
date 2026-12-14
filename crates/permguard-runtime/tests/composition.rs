@@ -55,6 +55,12 @@ fn composition(runs: &Arc<AtomicUsize>) -> Composition {
         Box::new(MemoryStorage::new()),
         Box::new(RecordingAuditSink::new()),
     )
+    // Every space starts with its attestation, the Host's included: written once its identity
+    // is open, where the fixture's configuration names it.
+    .with_host_attestation_provisioner(|config, host_id| {
+        permguard_host::attestation::testing::provision_host(config, host_id)
+            .map_err(anyhow::Error::msg)
+    })
 }
 
 /// A configuration file and the volume it names, each the test's own.
@@ -70,8 +76,11 @@ fn fixture(name: &str) -> (PathBuf, PathBuf) {
     std::fs::write(
         &file,
         format!(
-            "assurance:\n  profile: development\nworking_dir: {}\npublic:\n  http: 127.0.0.1:0\n",
-            volume.to_str().expect("a UTF-8 path")
+            "assurance:\n  profile: development\nworking_dir: {}\npublic:\n  http: 127.0.0.1:0\n\
+             attestation:\n  cert: {}\n  key: {}\n",
+            volume.to_str().expect("a UTF-8 path"),
+            dir.join("host.pem").to_str().expect("a UTF-8 path"),
+            dir.join("host.key").to_str().expect("a UTF-8 path")
         ),
     )
     .expect("the configuration file");

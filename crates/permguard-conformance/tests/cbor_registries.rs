@@ -2808,7 +2808,10 @@ fn mutation_samples() -> Vec<Sample> {
         domain: "grants".to_owned(),
         operation: "grants.revoke.run".to_owned(),
         action: "host.grant.revoked".to_owned(),
-        initiator: Initiator::Principal("spiffe://acme/operators/root".to_owned()),
+        initiator: Initiator::Principal {
+            name: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario".to_owned(),
+            issuer: Some("permguard://acme.com/global/eu-west-1/authority-plane".to_owned()),
+        },
         request: Some(RequestKey {
             request_id: "r-1".to_owned(),
             digest: "ab".repeat(32),
@@ -2850,6 +2853,18 @@ fn mutation_samples() -> Vec<Sample> {
         operation_id: id,
         at: 1_800_000_004,
     };
+    let number = permguard_core::security::SecuritySeq::new(2, 42).expect("a number");
+    let numbered = Entry::Numbered {
+        operation_id: id,
+        at: 1_800_000_001,
+        space: ZONE_ID,
+        number,
+    };
+    let counter = Entry::Counter {
+        at: 1_800_000_005,
+        space: ZONE_ID,
+        number,
+    };
     let entries =
         || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Entry::decode(bytes)))) };
     vec![
@@ -2860,6 +2875,7 @@ fn mutation_samples() -> Vec<Sample> {
                 "mutation_intent.request_id",
                 "mutation_intent.request_digest",
                 "mutation_intent.target",
+                "mutation_intent.initiator_issuer",
             ],
             entries(),
         ),
@@ -2894,8 +2910,24 @@ fn mutation_samples() -> Vec<Sample> {
             entries(),
         ),
         sample(
+            "mutation_numbered",
+            numbered.encode().expect("encodes"),
+            &[],
+            entries(),
+        ),
+        sample(
+            "mutation_counter",
+            counter.encode().expect("encodes"),
+            &[],
+            entries(),
+        ),
+        sample(
             "mutation_snapshot",
-            encode_snapshot(1_800_000_005, &[intent, commit, projected]).expect("encodes"),
+            encode_snapshot(
+                1_800_000_005,
+                &[counter, intent, numbered, commit, projected],
+            )
+            .expect("encodes"),
             &[],
             Some(Box::new(|bytes: &[u8]| verdict(decode_snapshot(bytes)))),
         ),

@@ -74,6 +74,9 @@ pub fn host_command(
         HostAction::Backup { action } => super::host_ops::backup(globals, action, trace),
         HostAction::Imports { action } => super::host_ops::imports(globals, action, trace),
         HostAction::Authority { action } => super::host_ops::authority(globals, action, trace),
+        HostAction::Attestation {
+            action: crate::args::HostAttestationAction::Show,
+        } => super::host_ops::attestations(globals, trace),
     }
 }
 
@@ -1086,16 +1089,12 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                     read_json(&rooted_file(globals, &tasks), "membership tasks")?;
                 // Checked before anything is created: an invitation whose handoff cannot name
                 // where its member goes would be issued and never shown.
-                let coordinator_address = coordinator_address
-                    .map(|stated| {
-                        peer_address(&stated).map_err(|_| {
-                            Failure::usage(format!(
-                                "--coordinator-address `{stated}` is not where a member reaches \
-                                 this Host: https://<host>:<port>"
-                            ))
-                        })
-                    })
-                    .transpose()?;
+                let coordinator_address = peer_address(&coordinator_address).map_err(|_| {
+                    Failure::usage(format!(
+                        "--coordinator-address `{coordinator_address}` is not where a member \
+                         reaches this Host's Peer API: https://<host>:<port>"
+                    ))
+                })?;
                 let backend = online_host(globals, trace, false)?;
                 let identity = backend
                     .identity()
@@ -1114,25 +1113,11 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                         groups: (!groups.is_empty()).then_some(groups),
                     })
                     .map_err(|failure| Failure::from_client(&failure))?;
-                // Where the members reach this Host: stated, or where this command reached it.
-                let address = match coordinator_address {
-                    Some(stated) => stated,
-                    None => {
-                        let store = crate::session::open_store(globals, trace)?;
-                        crate::session::resolve_endpoint_url(
-                            "host.endpoint",
-                            globals.host_endpoint.as_deref(),
-                            &store,
-                            trace,
-                        )?
-                    }
-                };
-                let address = peer_address(&address)?;
                 render_json(
                     &InvitationHandoff {
                         version: 1,
                         coordinator: permguard_host::api::members::CoordinatorView {
-                            address,
+                            address: coordinator_address,
                             host_id: permguard_host::identity::record::uuid_text(&verified.host_id),
                             fingerprint: verified.first_fingerprint().to_owned(),
                             authority: created.authority.clone(),

@@ -184,6 +184,7 @@ impl PlaneTask for MirrorService {
                     .identifier()
                     .map(ToString::to_string)
                     .unwrap_or_default(),
+                plane_id: crate::handles::plane_id(context),
                 reap_grace: config.mirrors_reap_grace(),
                 holds: crate::handles::holds(context),
                 // One pool for the life of the plane, not one per round: work

@@ -199,7 +199,7 @@ impl HostApi {
         let prepared = backups
             .prepare(
                 mutations,
-                Initiator::Principal(admitted.principal.to_string()),
+                Initiator::of(&admitted.principal),
                 &Signing {
                     ring,
                     host_id: identity.host_id(),
@@ -244,7 +244,7 @@ impl HostApi {
         let backup = backups
             .finalize(
                 mutations,
-                Initiator::Principal(admitted.principal.to_string()),
+                Initiator::of(&admitted.principal),
                 &request.token,
                 &request.snapshot_id,
                 now,
@@ -272,7 +272,7 @@ impl HostApi {
         let backup = backups
             .abort(
                 mutations,
-                Initiator::Principal(admitted.principal.to_string()),
+                Initiator::of(&admitted.principal),
                 &request.token,
                 now,
             )

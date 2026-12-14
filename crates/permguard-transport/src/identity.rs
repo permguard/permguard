@@ -85,6 +85,7 @@ where
                 identity: None,
                 binding: None,
                 profile: ListenerProfile::Tls,
+                shown: None,
             },
         )))
     }
@@ -94,12 +95,27 @@ where
 #[derive(Clone)]
 pub struct PeerAcceptor {
     inner: RustlsAcceptor,
+    /// The spaces' attestations the handshake picked from, by server name: each request is told
+    /// which space the connection was shown.
+    attestations: Option<Arc<crate::attestations::Attestations>>,
 }
 
 impl PeerAcceptor {
     /// Wraps the acceptor that does the handshake.
     pub(crate) fn new(inner: RustlsAcceptor) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            attestations: None,
+        }
+    }
+
+    /// Tells every request which of `attestations` its connection was shown.
+    pub(crate) fn showing(
+        mut self,
+        attestations: Option<Arc<crate::attestations::Attestations>>,
+    ) -> Self {
+        self.attestations = attestations;
+        self
     }
 }
 
@@ -125,9 +141,15 @@ where
             .peer_ip()
             .map(|ip| Arc::new(PeerAddress(ip.to_canonical())));
         let handshake = self.inner.accept(stream, service);
+        let attestations = self.attestations.clone();
 
         Box::pin(async move {
             let (stream, service) = handshake.await?;
+            // The space whose attestation the handshake showed, picked by the name the caller
+            // asked: the one audience its tokens may name.
+            let shown = attestations
+                .and_then(|attestations| attestations.shown(stream.get_ref().1.server_name()))
+                .map(Arc::new);
 
             // `peer_certificates` is populated only when the verifier asked for one and one was
             // presented, so a surface that asks none produces no identity and pays for no parsing.
@@ -162,6 +184,7 @@ where
                     identity,
                     binding,
                     profile,
+                    shown,
                 },
             ))
         })
@@ -176,6 +199,7 @@ pub struct WithPeer<S> {
     identity: Option<Arc<PeerIdentity>>,
     binding: Option<Arc<ChannelBinding>>,
     profile: ListenerProfile,
+    shown: Option<Arc<crate::attestations::ShownSpace>>,
 }
 
 impl<S, B> tower_service::Service<http::Request<B>> for WithPeer<S>
@@ -201,6 +225,9 @@ where
             request.extensions_mut().insert(Arc::clone(binding));
         }
         request.extensions_mut().insert(self.profile);
+        if let Some(shown) = &self.shown {
+            request.extensions_mut().insert(Arc::clone(shown));
+        }
 
         self.inner.call(request)
     }

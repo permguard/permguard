@@ -663,7 +663,7 @@ impl CatalogFacade {
                 domain: CATALOG_DOMAIN,
                 operation: mutation.operation,
                 action: mutation.action,
-                initiator: Initiator::Principal(principal.to_string()),
+                initiator: Initiator::of(&principal),
                 request,
                 target,
             },
@@ -738,6 +738,13 @@ impl CatalogFacade {
                     .map_or(Ok(()), permguard_core::catalog::validate_name)
             },
             |applying| {
+                // Every change under `zones.write` is a security mutation: it takes the next
+                // number of the space's `security_seq` (Restore and clone).
+                if mutation.authorized == permguard_core::authz::operations::ZONES_WRITE {
+                    mutations
+                        .security_seq(applying)
+                        .map_err(|detail| Failure::Refused(CatalogError::Unavailable { detail }))?;
+                }
                 let operation_id = applying.operation_id().to_string();
                 match apply(&permguard_core::catalog::Write {
                     expected_revision: None,

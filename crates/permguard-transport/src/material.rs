@@ -39,6 +39,28 @@ pub fn server_config(
     Ok(build(settings, trust)?.config)
 }
 
+/// The configuration of a listener that serves `attestations`, each picked by its server name: TLS
+/// 1.3 only, a client certificate required and its key proved in a full handshake, its dates
+/// checked and no authority, as an `attestation` listener (`req1-iam-community.md` Configure a
+/// listener), no session resumed and no early data.
+pub(crate) fn attestations_config(
+    attestations: Arc<crate::attestations::Attestations>,
+) -> Result<Arc<ServerConfig>> {
+    // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut config = ServerConfig::builder_with_provider(permguard_tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("the pinned algorithm policy refuses TLS 1.3")?
+        .with_client_cert_verifier(permguard_tls::AttestationClients::new())
+        .with_cert_resolver(attestations);
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
+    config.max_early_data_size = 0;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
 /// A listener's configuration, and the certificate it serves.
 pub(crate) struct Built {
     pub(crate) config: Arc<ServerConfig>,

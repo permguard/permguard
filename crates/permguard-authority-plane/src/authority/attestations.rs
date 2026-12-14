@@ -1157,7 +1157,7 @@ impl Authority {
         approval: Option<&plans::Approval>,
         denied: &[Revoked],
     ) -> Result<SecuritySeq, Failure<AccountsError>> {
-        let taken = self.counter.next().map_err(state_failure)?;
+        let taken = self.counter.next(applying).map_err(state_failure)?;
         let parts = (changes.len() + denied.len()) as u64;
         for (part, (before, after)) in changes.iter().enumerate() {
             let encode = |authority: &Trusted| {

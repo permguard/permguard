@@ -72,6 +72,7 @@ pub const POINTS: &[&str] = &[
     "migrate.abandon_intent_removed",
     "mutation.intent_written",
     "mutation.intent_audited",
+    "mutation.numbered",
     "mutation.applied",
     "mutation.committed",
     "mutation.applied_audited",

@@ -4,8 +4,8 @@
 //! A table on the file backend: one journal on the volume, one frame a change.
 //!
 //! ```text
-//! planes/authority/rights/journal/          the rights table
-//! planes/authority/authorities/journal/     the trusted authorities
+//! spaces/<plane_id>/data/rights/journal/          the rights table
+//! spaces/<plane_id>/data/authorities/journal/     the trusted authorities
 //! ```
 //!
 //! A frame is a closed CBOR map with integer labels (`contracts/cbor/authority.json`):

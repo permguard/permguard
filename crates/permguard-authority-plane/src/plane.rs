@@ -212,7 +212,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         Arc<dyn Table<Entry>>,
         Arc<dyn Table<Trusted>>,
         Arc<dyn Table<crate::rights::Move>>,
-        Arc<dyn Table<crate::security::Taken>>,
+        crate::security::Counter,
         Arc<dyn Table<crate::authority::Published>>,
         Arc<dyn Table<crate::authority::HeldPlan>>,
         Arc<dyn Table<crate::revocations::Revoked>>,
@@ -225,7 +225,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                 Arc::clone(&stores.rights),
                 Arc::clone(&stores.authorities),
                 Arc::clone(&stores.moves),
-                Arc::clone(&stores.security),
+                crate::security::Counter::Table(Arc::clone(&stores.security)),
                 Arc::clone(&stores.published),
                 Arc::clone(&stores.plans),
                 Arc::clone(&stores.revocations),
@@ -256,13 +256,11 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                     )
                     .map_err(|error| format!("its moves do not open: {error}"))?
                     .0;
-                    let security = state::files::FileTable::<crate::security::Taken>::open(
-                        &dir,
-                        crate::security::DIRECTORY,
-                        options,
-                    )
-                    .map_err(|error| format!("its security_seq does not open: {error}"))?
-                    .0;
+                    // The space's `security_seq` is the Host's row on a volume.
+                    let security = registration
+                        .security_seq()
+                        .map(crate::security::Counter::Space)
+                        .ok_or("its space keeps no security_seq")?;
                     let published = state::files::FileTable::<crate::authority::Published>::open(
                         &dir,
                         crate::authority::PUBLISHED_DIRECTORY,
@@ -290,7 +288,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                         rights as _,
                         trusted as _,
                         moves as _,
-                        security as _,
+                        security,
                         published as _,
                         plans as _,
                         revocations as _,

@@ -899,10 +899,7 @@
     "iam.SPACES_MISMATCH": {
       "code": "spaces_mismatch",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "log"
-      }
+      "kind": "log"
     },
     "iam.TENANT_DELETED": {
       "code": "tenant_deleted",

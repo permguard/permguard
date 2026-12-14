@@ -4,7 +4,7 @@
 //! The signed marks on the file backend: one JSON file, replaced whole.
 //!
 //! ```text
-//! planes/authority/lists-signed.json     {"lists": {"<list id>": <highest iat signed>}}
+//! spaces/<plane_id>/data/lists-signed.json     {"lists": {"<list id>": <highest iat signed>}}
 //! ```
 
 use std::collections::BTreeMap;

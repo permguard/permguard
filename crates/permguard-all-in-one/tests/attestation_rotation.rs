@@ -97,6 +97,9 @@ fn pki(dir: &Path) -> Pki {
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
     let ca = write("ca.pem", &authority.pem());
+    // Its key too: provisioning signs the Host's own attestation with it once the Host's
+    // identity is open, every space starting with its attestation.
+    write("ca.key", &authority_key.serialize_pem());
     let issue = |stem: &str, names: Vec<String>, uri: Option<String>| {
         let mut asked = rcgen::CertificateParams::new(names).expect("parameters");
         asked
@@ -256,8 +259,9 @@ fn start(dir: &Path) -> Running {
 fn seed_rights(dir: &Path) {
     let volume = permguard_host::storage::volume::hold(dir).expect("the volume is held");
     let plane = permguard_host::storage::Dir::open(
-        &dir.join(permguard_host::composition::PLANES)
-            .join(permguard_authority_plane::PLANE),
+        &permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
+            .expect("the space registry")
+            .expect("the Authority Plane's space"),
     )
     .expect("the Authority Plane's directory");
     let options = volume.journal_options(permguard_host::storage::journal::Options::default());
@@ -276,8 +280,13 @@ fn seed_rights(dir: &Path) {
 
 /// The administrator's key the Authority Plane wrote on its first start.
 fn admin_key(dir: &Path) -> (String, String) {
-    let text = std::fs::read_to_string(dir.join("planes/authority/admin.key"))
-        .expect("the administrator's key is written");
+    let text = std::fs::read_to_string(
+        permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
+            .expect("the space registry")
+            .expect("the Authority Plane's space")
+            .join("admin.key"),
+    )
+    .expect("the administrator's key is written");
     let field = |name: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))

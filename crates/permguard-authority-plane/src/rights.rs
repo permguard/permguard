@@ -38,7 +38,7 @@ pub fn applying_among<'a>(entries: &'a [Entry], identifier: &Identifier) -> Opti
 pub const STORE: &str = "rights";
 /// The domain the table's changes run in.
 pub const DOMAIN: &str = "authority.rights";
-/// The directory of the table on a volume, below `planes/authority/`.
+/// The directory of the table on a volume, below `spaces/<plane_id>/data/`.
 pub const DIRECTORY: &str = "rights";
 
 /// A scope, kept as it is written: `<roles>@<selector>`.
@@ -153,7 +153,7 @@ pub(crate) mod identifier_text {
 
 /// The table of the moves among the Authority Plane's state.
 pub const MOVES: &str = "moves";
-/// The directory of the moves on a volume, below `planes/authority/`.
+/// The directory of the moves on a volume, below `spaces/<plane_id>/data/`.
 pub const MOVES_DIRECTORY: &str = "moves";
 
 /// The owner as the state names it: the tenant, or the platform.

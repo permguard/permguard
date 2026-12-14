@@ -46,6 +46,8 @@ enum Signer {
     Ecdsa(EcdsaKeyPair),
     Ed25519(Ed25519KeyPair),
     Rsa(RsaKeyPair),
+    /// A key the Host's custody holds: the proof is signed there, never in this process.
+    Held(std::sync::Arc<permguard_host::attestation::HeldKey>),
 }
 
 impl std::fmt::Debug for ProofKey {
@@ -137,6 +139,32 @@ impl ProofKey {
         })
     }
 
+    /// The key the Host's custody holds for an attestation, already matched to its certificate
+    /// ([`HeldKey::in_custody`](permguard_host::attestation::HeldKey::in_custody)): `ES256` or `EdDSA`, each
+    /// proof signed in the custody (`req1-iam-community.md` CL Host: sign DPoP proofs with the
+    /// space's attestation key, kept in the Host's custody).
+    pub fn held(key: std::sync::Arc<permguard_host::attestation::HeldKey>) -> Result<Self, String> {
+        use permguard_host::identity::Suite;
+        let (alg, jwk) = match key.suite() {
+            Suite::P256Sha256V1 => ("ES256", point_jwk(key.public(), "P-256", 32)),
+            Suite::Ed25519Sha256V1 => (
+                "EdDSA",
+                serde_json::json!({
+                    "kty": "OKP", "crv": "Ed25519",
+                    "x": URL_SAFE_NO_PAD.encode(key.public()),
+                }),
+            ),
+        };
+        let jkt = permguard_host::authz::dpop::thumbprint(&jwk)
+            .ok_or_else(|| "the key has no thumbprint".to_owned())?;
+        Ok(Self {
+            alg,
+            signer: Signer::Held(key),
+            jwk,
+            jkt,
+        })
+    }
+
     /// A new EC P-256 key the client generates for itself, kept in memory only: what binds an
     /// access key's token when its client sends a DPoP proof to `/token` (`req1-iam-community.md`
     /// Who can use mTLS), an `ES256` signer.
@@ -214,6 +242,13 @@ impl ProofKey {
                     &mut signature,
                 )
                 .map(|()| signature)
+            }
+            Signer::Held(key) => {
+                // Both suites a custody holds sign `r ‖ s` or `R ‖ S`: what JWS carries.
+                return key
+                    .sign(signing.as_bytes())
+                    .map(|signature| format!("{signing}.{}", URL_SAFE_NO_PAD.encode(signature)))
+                    .map_err(|why| format!("the proof could not be signed in the custody: {why}"));
             }
         }
         .map_err(|_| "the proof could not be signed".to_owned())?;

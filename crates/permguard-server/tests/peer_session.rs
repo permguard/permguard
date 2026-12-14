@@ -241,7 +241,7 @@ impl Host {
         Surface::listener(
             "host-api",
             "127.0.0.1:0",
-            permguard_server::host_api::routes(api, Disclosure::Full),
+            permguard_server::host_api::peer_routes(api, Disclosure::Full),
         )
         .tls(Some(&settings))
         .streaming([permguard_server::host_api::peer::channel_path()])
@@ -898,7 +898,7 @@ async fn side_with(
     let listener = Surface::listener(
         "host-api",
         address,
-        permguard_server::host_api::routes(Arc::clone(&api), Disclosure::Full),
+        permguard_server::host_api::peer_routes(Arc::clone(&api), Disclosure::Full),
     )
     .tls(Some(&settings))
     .streaming([permguard_server::host_api::peer::channel_path()])
@@ -4487,21 +4487,46 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
 
     // The embedded Host: a volume of its own, a client identity, and no listener anywhere.
     let (certificate, key) = pki.issue("embedded", "embedded.example");
-    let configuration = |tls: &str| {
-        let file = root.join(format!("embedded-{}.yml", tls.len()));
-        std::fs::write(
+    let configuration =
+        |tls: &str| {
+            let file = root.join(format!("embedded-{}.yml", tls.len()));
+            std::fs::write(
             &file,
             format!(
                 "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
-                 join:\n    invitation_file: {}\n    pin_fingerprint: {}\n{tls}",
+                 join:\n    invitation_file: {}\n    pin_fingerprint: {}\n\
+                 attestation:\n  cert: {}\n  key: {}\n{tls}",
                 root.join(format!("embedded-volume-{}", tls.len()))
                     .display(),
                 invitation.display(),
                 coordinator.host.identity.first_fingerprint(),
+                root.join(format!("embedded-host-{}.pem", tls.len())).display(),
+                root.join(format!("embedded-host-{}.key", tls.len())).display(),
             ),
         )
         .expect("the configuration file");
-        file
+            file
+        };
+    // Every space starts with its attestation: the Data Plane's, stated as the Data Plane's
+    // settings, and the Host's, written once its identity is open.
+    permguard_host::attestation::testing::write_attestation(
+        &root.join("embedded-data-plane.pem"),
+        &root.join("embedded-data-plane.key"),
+        "permguard://localhost/global/local/data-plane/local",
+    )
+    .expect("the Data Plane's attestation");
+    let attested = || {
+        let keys = permguard_core::planes::settings::DATA_ATTESTATION;
+        vec![
+            (
+                keys.cert.to_owned(),
+                root.join("embedded-data-plane.pem").display().to_string(),
+            ),
+            (
+                keys.key.to_owned(),
+                root.join("embedded-data-plane.key").display().to_string(),
+            ),
+        ]
     };
     let composed = |probe, stop: Option<tokio::sync::oneshot::Receiver<()>>| {
         let stop = std::sync::Mutex::new(stop);
@@ -4513,6 +4538,11 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
             Box::new(permguard_std::storage::MemoryStorage::new()),
             Box::new(permguard_std::audit::RecordingAuditSink::new()),
         )
+        .with_host_attestation_provisioner(|config, host_id| {
+            permguard_host::attestation::testing::provision_host(config, host_id)
+                .map_err(anyhow::Error::msg)
+        })
+        .with_declared_settings(permguard_core::planes::settings::DATA_ATTESTATION.settings())
         .with_secrets_factory(secret_store_for)
         .with_keys_factory(key_manager_for)
         .with_data_signing_keys_factory(data_signing_keys_for)
@@ -4548,7 +4578,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     let file = configuration("");
     let alone = composed(None, None);
     let config = alone
-        .config_from(Some(&file), Vec::<(String, String)>::new())
+        .config_from(Some(&file), attested())
         .expect("the configuration")
         .embedded();
     let refused = alone
@@ -4572,7 +4602,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let member = composed(Some(probe), Some(stopped));
     let config = member
-        .config_from(Some(&file), Vec::<(String, String)>::new())
+        .config_from(Some(&file), attested())
         .expect("the configuration")
         .embedded();
     assert!(config.admin_addr().is_none(), "no listener is configured");
@@ -4724,8 +4754,13 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
              publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n  secrets:\n    \
              provider: directory\n    coordinator_root_ref: coordinator-root\n  audit:\n    \
              pseudonym:\n      enabled: true\n      key_ref: audit-pseudonym\n      \
-             key_version: \"v1\"\ndataPlane:\n  \
+             key_version: \"v1\"\nattestation:\n  cert: {host_cert}\n  key: {host_key}\n\
+             dataPlane:\n  attestation:\n    cert: {plane_cert}\n    key: {plane_key}\n  \
              decisions:\n    log:\n      enabled: \"true\"\n",
+            host_cert = root.join("embedded-host.pem").display(),
+            host_key = root.join("embedded-host.key").display(),
+            plane_cert = root.join("embedded-data-plane.pem").display(),
+            plane_key = root.join("embedded-data-plane.key").display(),
             volume = volume.display(),
             invitation = invitation.display(),
             pin = coordinator.host.identity.first_fingerprint(),
@@ -4742,8 +4777,21 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     )
     .build()
     .expect("the build's languages are registered once");
+    // Every space starts with its attestation: the Data Plane's here, the Host's once its
+    // identity is open.
+    permguard_host::attestation::testing::write_attestation(
+        &root.join("embedded-data-plane.pem"),
+        &root.join("embedded-data-plane.key"),
+        "permguard://localhost/global/local/data-plane/local",
+    )
+    .expect("the Data Plane's attestation");
     let embedded = embedded.with_membership().compose(|composition| {
-        composition.with_service(Box::new(Probe(std::sync::Mutex::new(Some(probe)))))
+        composition
+            .with_service(Box::new(Probe(std::sync::Mutex::new(Some(probe)))))
+            .with_host_attestation_provisioner(|config, host_id| {
+                permguard_host::attestation::testing::provision_host(config, host_id)
+                    .map_err(anyhow::Error::msg)
+            })
     });
     let config = embedded.config(&file).expect("the server's configuration");
     assert!(config.admin_addr().is_none(), "no listener is configured");

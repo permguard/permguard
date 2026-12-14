@@ -22,7 +22,7 @@ const DORMANT_AFTER: u64 = 100;
 const REVOKE_AFTER: u64 = 300;
 
 fn who() -> Who {
-    Who::Principal("spiffe://acme/operators/member".to_owned())
+    Who::named("spiffe://acme/operators/member".to_owned())
 }
 
 fn loopback<'a>(m: &'a Side, c: &'a Side) -> Loopback<'a> {

@@ -231,11 +231,14 @@ pub fn custodian_for(
     .chain([(AUTHORITY_TRUST, config.keys_custody_of(AUTHORITY_TOKENS))])
     .collect();
     let host_custody = config.keys_custody();
+    // A space's attestation key the custody holds needs the token or the KMS as a ring does.
+    let held = held_attestation_keys(config);
     let uses = |wanted: KeyCustody| {
-        config
-            .keys_custodies()
-            .iter()
-            .any(|(_, custody)| *custody == wanted)
+        held.contains(&wanted)
+            || config
+                .keys_custodies()
+                .iter()
+                .any(|(_, custody)| *custody == wanted)
     };
     // The KMS, when a ring or the KEK lives there: one client for both.
     let kms = if uses(KeyCustody::Kms)
@@ -279,6 +282,41 @@ pub fn custodian_for(
         custodian = custodian.with_hsm(hsm.remote());
     }
     Ok(Arc::new(custodian))
+}
+
+/// The custodies the attestation keys of the Host and of its spaces are held by
+/// (`req1-iam-community.md` The key is the identity): `pkcs11` or `kms`, for each attestation whose
+/// `key` names one. An attestation that does not read is the start's to refuse, by its setting.
+fn held_attestation_keys(config: &Config) -> Vec<permguard_core::config::KeyCustody> {
+    use permguard_core::attestation::{Attestation, AttestationKey, KeyCustodian};
+    use permguard_core::config::KeyCustody;
+    use permguard_core::planes::settings::{
+        AUTHORITY_ATTESTATION, CONTROL_ATTESTATION, DATA_ATTESTATION,
+    };
+
+    let planes = [AUTHORITY_ATTESTATION, CONTROL_ATTESTATION, DATA_ATTESTATION]
+        .into_iter()
+        .filter_map(|keys| {
+            Attestation::stated(keys, |key| config.setting(key))
+                .ok()
+                .flatten()
+        });
+    config
+        .attestation()
+        .cloned()
+        .into_iter()
+        .chain(planes)
+        .filter_map(|attestation| match attestation {
+            Attestation::Files {
+                key: AttestationKey::Held { custody, .. },
+                ..
+            } => Some(match custody {
+                KeyCustodian::Pkcs11 => KeyCustody::Pkcs11,
+                KeyCustodian::Kms => KeyCustody::Kms,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The key-encryption key of the `file` custody, and the previous one.

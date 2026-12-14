@@ -2941,10 +2941,7 @@ impl HostApi {
             .map_err(|refusal| format!("{refusal:?}"))?;
         self.acting_member(memberships, connector)
             .map_err(|refusal| format!("{refusal:?}"))?
-            .revoke(
-                crate::operations::journal::Initiator::Principal(principal.to_string()),
-                id,
-            )
+            .revoke(crate::operations::journal::Initiator::of(principal), id)
             .await
             .map_err(|error| error.to_string())
     }
@@ -3917,7 +3914,7 @@ impl HostApi {
         let held = self
             .acting_member(memberships, connector)?
             .join(
-                Initiator::Principal(admitted.principal.to_string()),
+                Initiator::of(&admitted.principal),
                 Join {
                     coordinator: Target {
                         address: join.coordinator.address.clone(),
@@ -4095,10 +4092,7 @@ impl HostApi {
         .validated()?;
         let held = self
             .acting_member(memberships, connector)?
-            .sync(
-                Initiator::Principal(admitted.principal.to_string()),
-                &id_of(id)?,
-            )
+            .sync(Initiator::of(&admitted.principal), &id_of(id)?)
             .await
             .map_err(refusal_of)?;
         Ok(MemberView::of(&held, &self.viewing(memberships)))
@@ -4153,10 +4147,7 @@ impl HostApi {
             })?;
             let held = self
                 .acting_member(memberships, connector)?
-                .sync(
-                    Initiator::Principal(admitted.principal.to_string()),
-                    &membership_id,
-                )
+                .sync(Initiator::of(&admitted.principal), &membership_id)
                 .await
                 .map_err(refusal_of)?;
             return self.transact(

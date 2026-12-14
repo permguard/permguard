@@ -2517,9 +2517,11 @@ dependencies = [
  "permguard-server",
  "rcgen",
  "ring",
+ "rustls",
  "serde_json",
  "tikv-jemallocator",
  "tokio",
+ "x509-parser",
  "zeroize",
 ]
 
@@ -2533,6 +2535,7 @@ dependencies = [
  "permguard-core",
  "permguard-host",
  "permguard-objects",
+ "permguard-owner-only",
  "permguard-postgres",
  "permguard-std",
  "rcgen",
@@ -3347,6 +3350,7 @@ dependencies = [
  "anyhow",
  "permguard-core",
  "rcgen",
+ "ring",
  "rustls",
  "x509-parser",
 ]

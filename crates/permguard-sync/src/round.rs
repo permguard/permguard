@@ -177,6 +177,10 @@ pub struct Context {
     /// The Data Plane's identifier, which every round reports; empty when no attestation names
     /// it.
     pub data_plane: String,
+    /// The replica's space on its Host, the plane id of the Host's registry, which every round
+    /// reports beside its Host: a fence is acknowledged by replica (`req1-iam-community.md`
+    /// Tenants); empty for a Data Plane of a Host with no registry.
+    pub plane_id: String,
     /// How long a task mirror its task no longer lists is kept before it is reaped (WP-7.2d).
     pub reap_grace: Duration,
     /// The Host's holds: a mirror whose ledger or zone a hold in force names is never reaped.

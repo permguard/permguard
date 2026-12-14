@@ -214,6 +214,7 @@ pub fn prepare(config: &Config) -> Result<()> {
                     .unwrap_or(person.identifier),
                 person.identifier,
                 &[rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+                &[],
             )?;
         }
     }
@@ -252,12 +253,7 @@ fn attestations_wanted(config: &Config) -> Result<Vec<attestation::Space>> {
 /// is made beside certificates the volume holds and provisioning did not make: it never signs
 /// with an authority whose key it does not hold.
 pub fn prepare_host_attestation(config: &Config, host_id: &str) -> Result<()> {
-    if !config.autogenerate()
-        || permguard_core::attestation::Attestation::stated(attestation::HOST.keys, |key| {
-            config.setting(key)
-        })?
-        .is_some()
-    {
+    if !config.autogenerate() || config.attestation().is_some() {
         return Ok(());
     }
     let volume = Volume::of(config);
@@ -446,7 +442,9 @@ fn signs_its_own(volume: &Volume) -> bool {
 }
 
 /// Writes `space`'s attestation for `identifier`, for client and server use: a space serves with
-/// it as well as it calls with it.
+/// it as well as it calls with it, under its DNS name beside its URI SAN, `localhost` in
+/// development, which a caller of the Peer API picks it by (`req1-iam-community.md` Who the server
+/// is, APIs).
 fn prepare_attestation(
     volume: &Volume,
     space: &attestation::Space,
@@ -461,17 +459,20 @@ fn prepare_attestation(
             rcgen::ExtendedKeyUsagePurpose::ClientAuth,
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ],
+        &["localhost"],
     )
 }
 
-/// Writes an attestation of `identifier`, its one URI SAN, signed by the local authority, to
-/// `files` below the volume, for the extended key `usages`, unless both files are there.
+/// Writes an attestation of `identifier`, its one URI SAN, beside the DNS names `names`, signed by
+/// the local authority, to `files` below the volume, for the extended key `usages`, unless both
+/// files are there.
 fn attest(
     volume: &Volume,
     files: (&str, &str),
     common_name: &str,
     identifier: &str,
     usages: &[rcgen::ExtendedKeyUsagePurpose],
+    names: &[&str],
 ) -> Result<()> {
     let (certificate_path, key_path) = attestation::development_files(volume.root(), files);
     if certificate_path.exists() && key_path.exists() {
@@ -493,6 +494,11 @@ fn attest(
     params.subject_alt_names = vec![rcgen::SanType::URI(
         rcgen::string::Ia5String::try_from(identifier).context("the development identifier")?,
     )];
+    for name in names {
+        params.subject_alt_names.push(rcgen::SanType::DnsName(
+            rcgen::string::Ia5String::try_from(*name).context("a development DNS name")?,
+        ));
+    }
     params.extended_key_usages = usages.to_vec();
     let key = rcgen::KeyPair::generate().context("generating the attestation key")?;
     let certificate = params

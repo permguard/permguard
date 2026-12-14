@@ -76,7 +76,7 @@ use crate::issuing::Issuing;
 use crate::marks::MarkStore;
 use crate::revocations::{Revocation, Revoked};
 use crate::rights::{Move, Rights};
-use crate::security::{self, Counter};
+use crate::security::Counter;
 use crate::state::Table;
 use crate::tokens::{self, IssuedToken, TokenError, TokenStore, status};
 use permguard_core::security::SecuritySeq;
@@ -785,8 +785,8 @@ pub struct Parts {
     /// The moves of Data Planes to another cluster, beside the rights.
     pub moves: Arc<dyn Table<Move>>,
     pub authorities: Arc<dyn Table<Trusted>>,
-    /// The space's `security_seq`, until the Host keeps its row (WP-15, WP-17).
-    pub security: Arc<dyn Table<security::Taken>>,
+    /// The space's `security_seq`.
+    pub security: Counter,
     /// The plans of the changes `operations.dual_control` holds until a second principal approves.
     pub plans: Arc<dyn Table<plans::HeldPlan>>,
     /// The Hosts revoked and the keys denied: what bars a token beside the authorities.
@@ -915,7 +915,7 @@ impl Authority {
             mark_store: parts.marks,
             rights: Rights::new(parts.rights, parts.own.clone()),
             moves: parts.moves,
-            counter: Counter::new(parts.security),
+            counter: parts.security,
             own: parts.own,
             accounts: parts.accounts,
             registry: parts.registry,
@@ -1081,7 +1081,10 @@ impl Authority {
         tenant: Tenant,
         change: &AccountMutation,
     ) -> Result<SecuritySeq, Failure<AccountsError>> {
-        let taken = self.counter.next().map_err(attestations::state_failure)?;
+        let taken = self
+            .counter
+            .next(applying)
+            .map_err(attestations::state_failure)?;
         let after = serde_json::to_string(change).map_err(|error| {
             Failure::Refused(AccountsError::Invalid(format!(
                 "the account's change did not encode: {error}"
@@ -1759,7 +1762,14 @@ impl Authority {
                     domain,
                     operation,
                     action,
-                    initiator: Initiator::Principal(principal.to_owned()),
+                    // Every principal this Plane admits with a token was vouched for by this
+                    // Plane: its identifier is kept beside the principal's.
+                    initiator: Initiator::Principal {
+                        name: principal.to_owned(),
+                        issuer: Identifier::parse(principal)
+                            .ok()
+                            .map(|_| self.own.to_string()),
+                    },
                     request,
                     target: Some(target.to_owned()),
                 },

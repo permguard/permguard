@@ -23,3 +23,5 @@ x509-parser.workspace = true
 [dev-dependencies]
 # Certificates made for the tests.
 rcgen.workspace = true
+# The keys a stand-in custody holds in the tests.
+ring.workspace = true

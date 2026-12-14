@@ -467,7 +467,7 @@ pub fn add(
                     &AuditEvent::new(
                         AUDIT_ADDED,
                         match &subject {
-                            Initiator::Principal(name) => Subject::Principal(name),
+                            Initiator::Principal { name, .. } => Subject::Principal(name),
                             Initiator::System(name) => Subject::System(name),
                         },
                     )

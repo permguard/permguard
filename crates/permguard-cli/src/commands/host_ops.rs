@@ -453,6 +453,95 @@ pub(super) fn status(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failu
     Ok(ExitCode::SUCCESS)
 }
 
+/// `permguard host attestation show` (`req1-iam-community.md` Run a Plane with its attestation):
+/// each space's attestation, the Host's first, as a table, or whole as JSON or YAML.
+pub(super) fn attestations(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
+    let host = online_host(globals, trace, false)?;
+    let listed = host.attestations().map_err(failed)?;
+    crate::session::render(&AttestationsReport(listed), globals.output, trace)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What `host attestation show` prints.
+#[derive(Debug, serde::Serialize)]
+#[serde(transparent)]
+struct AttestationsReport(permguard_host::api::identity::AttestationsView);
+
+impl crate::output::Report for AttestationsReport {
+    fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        let rows: Vec<[String; 6]> = self
+            .0
+            .attestations
+            .iter()
+            .map(|held| {
+                let or_dash = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".into());
+                let source = match (&held.key, &held.spiffe_id) {
+                    (Some(key), _) if key != "file" => format!("{} ({key})", held.source),
+                    (_, Some(id)) => format!("{} ({id})", held.source),
+                    _ => held.source.clone(),
+                };
+                [
+                    held.space.clone(),
+                    held.identifier.clone(),
+                    source,
+                    or_dash(&held.authority),
+                    or_dash(&held.expires),
+                    or_dash(&held.x5t_s256),
+                ]
+            })
+            .collect();
+        let header = [
+            "SPACE",
+            "IDENTIFIER",
+            "SOURCE",
+            "AUTHORITY",
+            "EXPIRES",
+            "X5T#S256",
+        ];
+        let widths: Vec<usize> = (0..header.len())
+            .map(|column| {
+                rows.iter()
+                    .map(|row| row[column].chars().count())
+                    .chain([header[column].len()])
+                    .max()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let line = |cells: Vec<String>| {
+            let last = cells.len() - 1;
+            cells
+                .into_iter()
+                .enumerate()
+                .map(|(column, cell)| {
+                    if column == last {
+                        cell
+                    } else {
+                        format!("{cell:<width$}", width = widths[column])
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        writeln!(
+            out,
+            "{}",
+            line(header.iter().map(|title| (*title).to_owned()).collect())
+        )?;
+        for row in rows {
+            writeln!(
+                out,
+                "{}",
+                line(
+                    row.iter()
+                        .map(|cell| crate::output::printable(cell).into_owned())
+                        .collect()
+                )
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// `permguard host plans …`.
 pub(super) fn plans(
     globals: &Globals,

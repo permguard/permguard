@@ -125,15 +125,20 @@ working_dir: /var/lib/permguard/control-plane
 # attestation:
 #   cert: /etc/permguard/attestation/host.pem
 #   key: /etc/permguard/attestation/host.key
+#   # or a key the Host's custody holds, never a file: `pkcs11:<label>` (`attestation:<thumbprint>`)
+#   # or `kms:<name>` (`pg-attestation-<random>`), the reference a ring's key is kept under there
 #   chain: /etc/permguard/attestation/chain.pem
 #   # or, in place of the files:
 #   # spiffe:
 #   #   socket: unix:///run/spire/sockets/agent.sock
 #   #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
-# The Host's Peer API (target): other Hosts and their Planes reach every space of this Host on one
-# listener, `5445` by convention, beside the Operations API on `5444`. None unless stated: a Host
-# whose spaces open every connection themselves needs none.
+# The Host's Peer API: other Hosts and their Planes reach every space of this Host that coordinates
+# memberships, each Control Plane, on one listener, `5445` by convention, beside the Operations API
+# on `5444`: the PeerChannel of membership requests, joins, key registration and task sessions.
+# The TLS handshake shows the attestation of the space whose DNS name the caller asks, so each such
+# space's certificate names its DNS name beside its URI SAN; a token's `aud` must be that space.
+# None unless stated: a Host whose spaces open every connection themselves needs none.
 # peer:
 #   addr: 0.0.0.0:5445
 #   public_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
@@ -178,7 +183,7 @@ log:
 
 # The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts and
 # the token endpoint, uncommented to issue the tokens every Plane verifies. Its first start makes
-# `admin`, its access key and secret key in planes/authority/admin.key on the volume.
+# `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on the volume.
 # runtime:
 #   planes: [authority, control]
 # authority:

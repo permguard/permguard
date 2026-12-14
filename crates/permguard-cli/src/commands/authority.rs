@@ -468,6 +468,33 @@ fn token(
     Ok(ExitCode::from(EXIT_READY))
 }
 
+/// The Authority Plane's space on a claimed volume and its state there, `spaces/<plane_id>/data/`,
+/// as the Host's registry names it.
+fn authority_space(
+    held: &permguard_host::storage::volume::Volume,
+    volume: &Path,
+) -> Result<(permguard_host::spaces::Space, std::path::PathBuf), Failure> {
+    permguard_host::spaces::space_at(
+        held.root(),
+        permguard_core::identifier::Kind::AuthorityPlane,
+    )
+    .map_err(|error| Failure::unavailable(format!("{}: {error}", volume.display())))?
+    .map(|space| {
+        let state = held
+            .root()
+            .join(space.directory())
+            .join(permguard_host::spaces::DATA);
+        (space, state)
+    })
+    .filter(|(_, state)| state.is_dir())
+    .ok_or_else(|| {
+        Failure::usage(format!(
+            "{} holds no Authority Plane: start the server with the Authority Plane once",
+            volume.display()
+        ))
+    })
+}
+
 /// `authority admin-key --volume <dir>`: a new key for `admin`, the server stopped.
 fn admin_key(globals: &Globals, secret_out: &Path, trace: &Trace) -> Result<ExitCode, Failure> {
     use permguard_authority_plane::{accounts::files::FileAccounts, admin};
@@ -475,15 +502,7 @@ fn admin_key(globals: &Globals, secret_out: &Path, trace: &Trace) -> Result<Exit
 
     let volume = volume_of(globals)?;
     let held = super::host::claim(&volume, trace)?;
-    let plane_dir = volume
-        .join(permguard_host::composition::PLANES)
-        .join("authority");
-    if !plane_dir.is_dir() {
-        return Err(Failure::usage(format!(
-            "{} holds no Authority Plane: start the server with the Authority Plane once",
-            volume.display()
-        )));
-    }
+    let (_, plane_dir) = authority_space(&held, &volume)?;
     let dir = Dir::open(&plane_dir)
         .map_err(|error| Failure::unavailable(format!("{}: {error}", plane_dir.display())))?;
     let options = held.journal_options(permguard_host::storage::journal::Options::default());
@@ -974,7 +993,9 @@ fn bootstrap(
                 rights: std::sync::Arc::clone(&stores.rights),
                 moves: std::sync::Arc::clone(&stores.moves),
                 authorities: std::sync::Arc::clone(&stores.authorities),
-                security: std::sync::Arc::clone(&stores.security),
+                security: permguard_authority_plane::security::Counter::Table(
+                    std::sync::Arc::clone(&stores.security),
+                ),
                 plans: std::sync::Arc::clone(&stores.plans),
                 revocations: std::sync::Arc::clone(&stores.revocations),
                 issuing: permguard_authority_plane::issuing::Issuing::Database(
@@ -1014,15 +1035,7 @@ fn bootstrap(
             )));
         }
         let held = super::host::claim(&volume, trace)?;
-        let plane_dir = volume
-            .join(permguard_host::composition::PLANES)
-            .join(permguard_authority_plane::PLANE);
-        if !plane_dir.is_dir() {
-            return Err(Failure::usage(format!(
-                "{} holds no Authority Plane: start the server with the Authority Plane once",
-                volume.display()
-            )));
-        }
+        let (space, plane_dir) = authority_space(&held, &volume)?;
         let dir = Dir::open(&plane_dir)
             .map_err(|error| Failure::unavailable(format!("{}: {error}", plane_dir.display())))?;
         let options = held.journal_options(permguard_host::storage::journal::Options::default());
@@ -1049,13 +1062,6 @@ fn bootstrap(
         let authorities = FileTable::open(&dir, authorities::DIRECTORY, options)
             .map_err(|error| opened("authorities", &error))?
             .0;
-        let security = FileTable::open(
-            &dir,
-            permguard_authority_plane::security::DIRECTORY,
-            options,
-        )
-        .map_err(|error| opened("security_seq", &error))?
-        .0;
         let plans = FileTable::open(
             &dir,
             permguard_authority_plane::authority::PLANS_DIRECTORY,
@@ -1076,6 +1082,13 @@ fn bootstrap(
                 permguard_core::build::VERSION,
             )
             .map_err(Failure::unavailable)?,
+        );
+        // The space's `security_seq`: the Host's row, raised by the engine in the operation.
+        let security = permguard_authority_plane::security::Counter::Space(
+            permguard_host::spaces::SecurityCounter::new(
+                std::sync::Arc::clone(&engine) as _,
+                space.plane_id(),
+            ),
         );
         let mutations = permguard_host::composition::MutationHandle::new(
             engine,

@@ -140,7 +140,7 @@ permguard --authority-endpoint https://localhost:8443 \
 
 </div>
     </div>
-    <p class="pgx-anatomy__note">On its first start the Authority Plane creates the identity <code>admin</code> and writes its access key and secret key, readable by their owner alone, to <code>planes/authority/admin.key</code> on the volume: move it somewhere safe.</p>
+    <p class="pgx-anatomy__note">On its first start the Authority Plane creates the identity <code>admin</code> and writes its access key and secret key, readable by their owner alone, to <code>spaces/<plane_id>/data/admin.key</code> on the volume: move it somewhere safe.</p>
   </section>
 
   <section class="pgx-section">

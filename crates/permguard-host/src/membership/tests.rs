@@ -567,7 +567,7 @@ fn verification_recovery_keeps_the_exact_result_after_consumption_and_a_later_sc
         domain: DOMAIN,
         operation: VERIFY,
         action: AUDIT_VERIFIED,
-        initiator: crate::operations::journal::Initiator::Principal(
+        initiator: crate::operations::journal::Initiator::named(
             "spiffe://acme/operators/root".to_owned(),
         ),
         request: Some(crate::operations::journal::RequestKey {
@@ -1827,7 +1827,7 @@ pub(crate) mod protocol {
             tamper: false,
         };
         let member = member(m, &loopback);
-        let who = || Who::Principal("spiffe://acme/operators/member".to_owned());
+        let who = || Who::named("spiffe://acme/operators/member".to_owned());
         let id = member
             .join(who(), join_of(c, &invitation, &token))
             .await
@@ -1907,7 +1907,7 @@ pub(crate) mod protocol {
             tamper: false,
         };
         let member = member(m, &loopback);
-        let who = || Who::Principal("spiffe://acme/operators/member".to_owned());
+        let who = || Who::named("spiffe://acme/operators/member".to_owned());
         let id = member
             .join(
                 who(),
@@ -2037,7 +2037,7 @@ pub(crate) mod protocol {
         };
         let refused = member(&m, &loopback)
             .join(
-                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                Who::named("spiffe://acme/operators/member".to_owned()),
                 join_of(&c, &invitation, &token),
             )
             .await
@@ -2061,7 +2061,7 @@ pub(crate) mod protocol {
         trusting(&m, Some("https://authority.acme"), "other");
         let refused = member(&m, &loopback)
             .join(
-                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                Who::named("spiffe://acme/operators/member".to_owned()),
                 join_of(&c, &invitation, &token),
             )
             .await
@@ -2094,7 +2094,7 @@ pub(crate) mod protocol {
         };
         let refused = member(&m, &loopback)
             .join(
-                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                Who::named("spiffe://acme/operators/member".to_owned()),
                 Join {
                     // A handoff written before the coordinator's configuration changed.
                     authority: m.host.store.authority(),
@@ -2118,7 +2118,7 @@ pub(crate) mod protocol {
         );
         member(&m, &loopback)
             .join(
-                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                Who::named("spiffe://acme/operators/member".to_owned()),
                 Join {
                     authority: None,
                     ..join_of(&c, &invitation, &token)
@@ -2150,7 +2150,7 @@ pub(crate) mod protocol {
         };
         let id = member(&m, &loopback)
             .join(
-                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                Who::named("spiffe://acme/operators/member".to_owned()),
                 join_of(&c, &invitation, &token),
             )
             .await
@@ -2222,7 +2222,7 @@ pub(crate) mod protocol {
             coordinator: &c,
             tamper: false,
         };
-        let who = || Who::Principal("spiffe://acme/operators/member".to_owned());
+        let who = || Who::named("spiffe://acme/operators/member".to_owned());
         trusting(&m, Some("https://authority.other"), "permguard");
         let held = member(&m, &loopback)
             .sync(who(), &id)
@@ -2287,7 +2287,7 @@ pub(crate) mod protocol {
             ..member(&m, &loopback)
         }
         .join(
-            Who::Principal("spiffe://acme/operators/member".to_owned()),
+            Who::named("spiffe://acme/operators/member".to_owned()),
             Join {
                 tasks: vec![audit],
                 ..join_of(&c, &invitation, &token)
@@ -2326,7 +2326,7 @@ pub(crate) mod protocol {
             coordinator: &c,
             tamper: false,
         };
-        let who = || Who::Principal("spiffe://acme/operators/member".to_owned());
+        let who = || Who::named("spiffe://acme/operators/member".to_owned());
         let id = member(&m, &loopback)
             .join(who(), join_of(&c, &invitation, &token))
             .await
@@ -2408,7 +2408,7 @@ pub(crate) mod protocol {
         };
         let refused = member(&m, &loopback)
             .join(
-                Who::Principal("spiffe://acme/operators/member".to_owned()),
+                Who::named("spiffe://acme/operators/member".to_owned()),
                 join_of(&other, &invitation, &token),
             )
             .await
@@ -2447,7 +2447,7 @@ pub(crate) mod protocol {
             ..member(&m, &loopback)
         }
         .join(
-            Who::Principal("spiffe://acme/operators/member".to_owned()),
+            Who::named("spiffe://acme/operators/member".to_owned()),
             join_of(&c, &invitation, &token),
         )
         .await
@@ -2473,7 +2473,7 @@ pub(crate) mod protocol {
             tamper: false,
         };
         let member = member(&m, &loopback);
-        let who = || Who::Principal("spiffe://acme/operators/member".to_owned());
+        let who = || Who::named("spiffe://acme/operators/member".to_owned());
         let held = member
             .join(who(), join_of(&c, &invitation, &token))
             .await
@@ -2625,7 +2625,7 @@ pub(crate) mod protocol {
         };
         let refused = member(&m, &loopback)
             .join(
-                Who::Principal("operator".to_owned()),
+                Who::named("operator".to_owned()),
                 join_of(&c, &invitation, &token),
             )
             .await
@@ -2651,7 +2651,7 @@ pub(crate) mod protocol {
             tamper: false,
         };
         let member = member(&m, &loopback);
-        let who = || Who::Principal("spiffe://acme/operators/member".to_owned());
+        let who = || Who::named("spiffe://acme/operators/member".to_owned());
         let held = member
             .join(who(), join_of(&c, &invitation, &token))
             .await

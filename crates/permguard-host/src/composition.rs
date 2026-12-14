@@ -99,9 +99,6 @@ const FIRST_PARTY_RINGS: [RingId; 6] = [
     AUTHORITY_TRUST,
 ];
 
-/// The directory under the volume root each Plane keeps its own state in.
-pub const PLANES: &str = "planes";
-
 /// The Plane that issues the access tokens, and alone signs under [`AUTHORITY_TOKENS`] and
 /// [`AUTHORITY_TRUST`].
 pub const AUTHORITY_PLANE: &str = "authority";
@@ -434,6 +431,8 @@ pub enum CompositionError {
     },
     /// A Plane registered twice.
     AlreadyRegistered(String),
+    /// A Plane registered in a space another Plane already runs in.
+    SpaceTaken { plane: String, identifier: String },
     /// A handle asked for something its Plane did not declare.
     Undeclared { plane: String, what: String },
     /// A Plane declared, as its own artifact, a content type only the Host identity signs: the
@@ -474,6 +473,11 @@ impl std::fmt::Display for CompositionError {
                  declared once"
             ),
             Self::AlreadyRegistered(plane) => write!(f, "the plane `{plane}` registered twice"),
+            Self::SpaceTaken { plane, identifier } => write!(
+                f,
+                "the plane `{plane}` registered in the space of `{identifier}`, which another \
+                 Plane runs in: one identifier is one space of a Host"
+            ),
             Self::ForeignRing { plane, ring } => write!(
                 f,
                 "the plane `{plane}` declared the ring `{ring}`: a Plane's own ring is named \
@@ -536,12 +540,15 @@ pub struct Host {
     layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
+    spaces: BTreeMap<String, crate::spaces::Space>,
     claimed: std::sync::Mutex<Claims>,
 }
 
 #[derive(Default)]
 struct Claims {
     planes: Vec<String>,
+    /// The identifiers of the spaces whose Plane registered: one identifier, one space.
+    spaces: Vec<permguard_core::identifier::Identifier>,
     by_kind: BTreeMap<(&'static str, String), String>,
 }
 
@@ -569,11 +576,19 @@ pub struct HostBuilder {
     layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
+    spaces: BTreeMap<String, crate::spaces::Space>,
 }
 
 impl HostBuilder {
-    /// The volume this process claimed: each Plane keeps its own state under `planes/<plane>/`,
-    /// its journals stamped with the claim, as the Host's are.
+    /// The space the Plane `plane` runs in, from the Host's registry (`req1-iam-community.md`
+    /// Host): set by the Host, never by the Plane, so every handle the Plane is given acts in it.
+    pub fn space(mut self, plane: impl Into<String>, space: crate::spaces::Space) -> Self {
+        self.spaces.insert(plane.into(), space);
+        self
+    }
+
+    /// The volume this process claimed: each Plane keeps its own state in its space,
+    /// `spaces/<plane_id>/data/`, its journals stamped with the claim, as the Host's are.
     pub fn volume(mut self, volume: &crate::storage::volume::Volume) -> Self {
         self.volume = Some((
             volume.root().to_path_buf(),
@@ -735,6 +750,7 @@ impl HostBuilder {
             layouts: self.layouts,
             authority_trust: self.authority_trust,
             volume: self.volume,
+            spaces: self.spaces,
             claimed: std::sync::Mutex::new(Claims::default()),
         }
     }
@@ -912,6 +928,15 @@ impl Host {
             if claims.planes.contains(&plane) {
                 return Err(CompositionError::AlreadyRegistered(plane));
             }
+            // One space runs one Plane: two spaces of one Host never hold the same identifier.
+            if let Some(space) = self.spaces.get(&plane)
+                && claims.spaces.contains(space.identifier())
+            {
+                return Err(CompositionError::SpaceTaken {
+                    plane,
+                    identifier: space.identifier().to_string(),
+                });
+            }
             // The Host serves the sides of its own contracts: no Plane claims one (WP-4.7,
             // WP-6.2c1).
             if let Some(contract) = declaration.tasks.iter().find(|contract| {
@@ -997,6 +1022,9 @@ impl Host {
                 claims.by_kind.insert((what, name), plane.clone());
             }
             claims.planes.push(plane.clone());
+            if let Some(space) = self.spaces.get(&plane) {
+                claims.spaces.push(space.identifier().clone());
+            }
         }
 
         let owned = |stream: &&String| {
@@ -1032,6 +1060,7 @@ impl Host {
             .filter(|contract| contract.role == crate::membership::record::ContractRole::Provider)
             .map(|contract| (contract.task_type, contract.version))
             .collect();
+        let space = self.spaces.get(&plane).cloned();
         Ok(Registration {
             task_slots: provided
                 .iter()
@@ -1131,6 +1160,7 @@ impl Host {
                 .then(|| self.authority_trust.clone())
                 .flatten(),
             volume: self.volume.clone(),
+            space,
         })
     }
 }
@@ -1173,6 +1203,7 @@ pub struct Registration {
     declared_gc_jobs: Vec<&'static str>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
+    space: Option<crate::spaces::Space>,
 }
 
 /// A member as the reads of the Planes that coordinate it name it (owner decision of 2026-11-15):
@@ -1572,19 +1603,39 @@ impl Registration {
         }))
     }
 
-    /// This Plane's own directory on the volume, `planes/<plane>/`, created on first use, and the
-    /// options its journals open with: `None` when the Host composes no volume.
+    /// The space this Plane runs in, its plane id and identifier, as the Host's registry holds it:
+    /// `None` on a Host with no volume until its shared state keeps the registry (WP-17).
+    pub fn space(&self) -> Option<&crate::spaces::Space> {
+        self.space.as_ref()
+    }
+
+    /// The `security_seq` of this Plane's space, which every security mutation it makes takes the
+    /// next number of in its own operation: `None` without a space, or on a Host whose engine keeps
+    /// none, the shared backend's being the Host's shared state's (WP-17).
+    pub fn security_seq(&self) -> Option<crate::spaces::SecurityCounter> {
+        let (Some(space), Some(engine), Some(_)) = (&self.space, &self.mutations, &self.volume)
+        else {
+            return None;
+        };
+        Some(crate::spaces::SecurityCounter::new(
+            Arc::clone(engine),
+            space.plane_id(),
+        ))
+    }
+
+    /// This Plane's own state in its space, `spaces/<plane_id>/data/`, created on first use, and
+    /// the options its journals open with: `None` when the Host composes no volume.
     pub fn state_dir(
         &self,
     ) -> Result<
         Option<(crate::storage::Dir, crate::storage::journal::Options)>,
         crate::storage::StorageError,
     > {
-        let Some((root, options)) = &self.volume else {
+        let (Some((root, options)), Some(space)) = (&self.volume, &self.space) else {
             return Ok(None);
         };
-        let planes = crate::storage::Dir::open(root)?.subdir(PLANES, true)?;
-        Ok(Some((planes.subdir(&self.plane, true)?, *options)))
+        let data = crate::spaces::state_dir(root, space)?;
+        Ok(Some((data, *options)))
     }
 
     /// The key set and status lists every token verifies under, for the Authority Plane to feed:
@@ -1661,6 +1712,7 @@ impl Registration {
             engine: Arc::clone(engine),
             domain,
             subsystem: None,
+            security: self.security_seq(),
         }))
     }
 
@@ -2304,6 +2356,8 @@ pub struct MutationHandle {
     domain: &'static str,
     /// The subsystem whose gate every operation of this handle holds while it applies.
     subsystem: Option<crate::operations::mutation::Subsystem>,
+    /// The `security_seq` of the Plane's space, when its Host keeps one.
+    security: Option<crate::spaces::SecurityCounter>,
 }
 
 impl std::fmt::Debug for MutationHandle {
@@ -2329,6 +2383,28 @@ impl MutationHandle {
             engine,
             domain,
             subsystem: None,
+            security: None,
+        }
+    }
+
+    /// This handle, the security mutations of its domain numbered by `counter`, the space's.
+    #[must_use]
+    pub fn numbered_by(mut self, counter: crate::spaces::SecurityCounter) -> Self {
+        self.security = Some(counter);
+        self
+    }
+
+    /// The number of the space's `security_seq` the operation `applying` names takes, a security
+    /// mutation of a registered type (`req1-iam-community.md` Restore and clone): its outcome
+    /// record carries it. `None` on a Host that keeps no counter for the space, the shared
+    /// backend's row being the Host's shared state's (WP-17).
+    pub fn security_seq(
+        &self,
+        applying: &crate::operations::mutation::Applying<'_>,
+    ) -> Result<Option<permguard_core::security::SecuritySeq>, String> {
+        match &self.security {
+            Some(counter) => counter.next(applying),
+            None => Ok(None),
         }
     }
 
@@ -2350,6 +2426,7 @@ impl MutationHandle {
             engine: Arc::clone(&self.engine),
             domain,
             subsystem: self.subsystem.clone(),
+            security: self.security.clone(),
         }
     }
 

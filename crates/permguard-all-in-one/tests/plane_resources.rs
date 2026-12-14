@@ -165,8 +165,9 @@ fn deployed(dir: &Path) -> (Ports, Running) {
     drop(start(dir));
     let volume = permguard_host::storage::volume::hold(dir).expect("the volume is held");
     let plane = permguard_host::storage::Dir::open(
-        &dir.join(permguard_host::composition::PLANES)
-            .join(permguard_authority_plane::PLANE),
+        &permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
+            .expect("the space registry")
+            .expect("the Authority Plane's space"),
     )
     .expect("the Authority Plane's directory");
     let options = volume.journal_options(permguard_host::storage::journal::Options::default());

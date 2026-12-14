@@ -43,6 +43,8 @@ service IdentityService {
   rpc RunAuthorityTrust(RunAuthorityTrustRequest) returns (RunAuthorityTrustResponse);
   // `GET /host/v1/ring-bindings`.
   rpc ListRingBindings(ListRingBindingsRequest) returns (ListRingBindingsResponse);
+  // `GET /host/v1/attestations`.
+  rpc ListAttestations(ListAttestationsRequest) returns (ListAttestationsResponse);
 }
 
 // REST group: memberships and tasks.
@@ -368,6 +370,32 @@ message RingBinding {
   uint64 epoch = 2;
   // COSE_Sign1 `permguard.host.ring-binding.v1`.
   bytes binding = 3;
+}
+// `GET /host/v1/attestations` (`permguard host attestation show`), under `identity.read`.
+message ListAttestationsRequest {}
+message ListAttestationsResponse {
+  // Each space's attestation, the Host's first.
+  repeated SpaceAttestation attestations = 1;
+}
+
+// One space's attestation.
+message SpaceAttestation {
+  // `host`, or the space's plane id.
+  string space = 1;
+  // The identifier its one URI SAN names.
+  string identifier = 2;
+  // `files` or `svid`.
+  string source = 3;
+  // For `files`: `file`, `pkcs11` or `kms`, where its key is.
+  optional string key = 4;
+  // Its certificate's issuer, by common name.
+  optional string authority = 5;
+  // When its certificate stops being valid, RFC 3339.
+  optional string expires = 6;
+  // The SHA-256 of its certificate, base64url: `cnf.x5t#S256`.
+  optional string x5t_s256 = 7;
+  // For `svid`: the SPIFFE ID the space takes its SVID by.
+  optional string spiffe_id = 8;
 }
 // `POST /host/v1/members/invites` (WP-4.1), under `membership.admin`.
 message CreateInviteRequest {

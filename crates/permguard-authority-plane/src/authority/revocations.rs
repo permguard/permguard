@@ -156,7 +156,7 @@ impl Authority {
         tenant: Tenant,
         revocation: &Revocation,
     ) -> Result<SecuritySeq, Failure<AccountsError>> {
-        let taken = self.counter.next().map_err(state_failure)?;
+        let taken = self.counter.next(applying).map_err(state_failure)?;
         self.record_revocation(applying, principal, tenant, revocation, taken, 1, 1)?;
         Ok(taken)
     }

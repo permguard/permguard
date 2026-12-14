@@ -762,7 +762,7 @@ fn split_p256_point(public_key: &str) -> (String, String) {
     )
 }
 
-/// Narrows permissions where the platform has them.
+/// Narrows a key file or directory to its owner: by its mode on Unix.
 #[cfg(unix)]
 fn restrict(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -771,9 +771,12 @@ fn restrict(path: &Path, mode: u32) -> Result<()> {
         .map_err(|error| KeyError::backend(format!("restricting {}: {error}", path.display())))
 }
 
+/// Elsewhere a file has no mode: it is made its owner's alone by a protected access list, which a
+/// directory hands down to what it holds (`req1-iam-community.md` The key is the identity, SEC-015).
 #[cfg(not(unix))]
-fn restrict(_path: &Path, _mode: u32) -> Result<()> {
-    Ok(())
+fn restrict(path: &Path, _mode: u32) -> Result<()> {
+    permguard_owner_only::restrict_to_owner(path)
+        .map_err(|error| KeyError::backend(format!("restricting {}: {error}", path.display())))
 }
 
 #[cfg(test)]

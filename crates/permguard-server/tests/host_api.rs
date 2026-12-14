@@ -3854,3 +3854,167 @@ async fn a_malformed_query_is_invalid_to_the_admitted_and_denied_to_everyone_els
     }
     assert!(offences.is_empty(), "{}", offences.join("\n"));
 }
+
+/// One gRPC call of `method` on the Host's identity service, through `router`, with an empty
+/// message: the `grpc-status` it answers.
+async fn grpc_status(router: axum::Router, method: &str) -> Option<String> {
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/{}/{method}",
+            permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
+        ))
+        .header("content-type", "application/grpc")
+        .header("te", "trailers")
+        .body(axum::body::Body::from(vec![0u8, 0, 0, 0, 0]))
+        .expect("a request");
+    let response = router.oneshot(request).await.expect("answered");
+    if let Some(status) = response.headers().get("grpc-status") {
+        return status.to_str().ok().map(str::to_owned);
+    }
+    let collected = response.into_body().collect().await.expect("the body");
+    collected
+        .trailers()
+        .and_then(|trailers| trailers.get("grpc-status"))
+        .and_then(|status| status.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// The Host's two APIs (`req1-iam-community.md` APIs): the PeerChannel, on which membership
+/// requests, joins, key registration, task sessions and audit shipping run, is the Peer API's and
+/// `UNIMPLEMENTED` on the Operations API; the Peer API serves nothing an operator asks.
+#[tokio::test]
+async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
+    let unimplemented = Some("12".to_owned());
+    let api = facade("two-apis");
+    let operations = || {
+        host_api::routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    let peer = || {
+        host_api::peer_routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    assert_eq!(
+        grpc_status(operations(), "PeerChannel").await,
+        unimplemented
+    );
+    for method in ["RotateIdentity", "ListRingBindings", "ListAttestations"] {
+        assert_eq!(grpc_status(peer(), method).await, unimplemented, "{method}");
+        assert_ne!(
+            grpc_status(operations(), method).await,
+            unimplemented,
+            "{method} is the Operations API's"
+        );
+    }
+    // The Host identity's document is read on both: a peer reads whom the channel proves.
+    assert_ne!(grpc_status(peer(), "GetIdentity").await, unimplemented);
+    // The PeerChannel answers on the Peer API: its handshake asks a peer session of it.
+    assert_ne!(grpc_status(peer(), "PeerChannel").await, unimplemented);
+    let rest = peer()
+        .oneshot(
+            Request::builder()
+                .uri("/host/v1/status")
+                .body(axum::body::Body::empty())
+                .expect("a request"),
+        )
+        .await
+        .expect("answered");
+    assert_eq!(rest.status(), StatusCode::NOT_FOUND, "no operator route");
+}
+
+/// The Peer API listener: none without `peer.addr`; with it, refused at start when no space of
+/// the Host coordinates memberships, or when a space's certificate names no DNS name, since a
+/// caller picks a space's attestation by its server name.
+#[tokio::test]
+async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
+    use permguard_host::attestation::{KeyAt, PeerApiSpaces, Source, SpaceAttestation};
+
+    let storage = MemoryStorage::new();
+    let audit = RecordingAuditSink::new();
+    let identity = ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>");
+    let idle = Config::default();
+    let context = ServerContext::new(identity, &idle, &storage, &audit);
+    host_api::PeerApiService::new()
+        .start(&context)
+        .await
+        .expect("no address, no Peer API");
+
+    let root = scratch("peer-api");
+    let config = Config::from_layers(
+        BuildSettings::new("9.9.9", "2026", "Test Holder"),
+        Vec::<String>::new(),
+        Layers::new().with_file(vec![
+            (
+                SETTING_WORKING_DIR.to_owned(),
+                root.to_string_lossy().into_owned(),
+            ),
+            (
+                permguard_core::config::SETTING_PEER_ADDR.to_owned(),
+                // `peer.addr` names a port: one the system had free a moment ago.
+                std::net::TcpListener::bind("127.0.0.1:0")
+                    .and_then(|free| free.local_addr())
+                    .expect("a free port")
+                    .to_string(),
+            ),
+        ]),
+    )
+    .expect("the config builds");
+    let context = ServerContext::new(identity, &config, &storage, &audit)
+        .with_host_handles(facade("peer-api-facade"));
+    let refused = host_api::PeerApiService::new()
+        .start(&context)
+        .await
+        .expect_err("no space to serve");
+    assert!(
+        format!("{refused:#}").contains("no space serves"),
+        "{refused:#}"
+    );
+
+    let billing = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let space = |names: Vec<String>, stem: &str| {
+        let mut params = rcgen::CertificateParams::new(names).expect("params");
+        params.subject_alt_names.push(rcgen::SanType::URI(
+            rcgen::string::Ia5String::try_from(billing).expect("a URI"),
+        ));
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let certificate = root.join(format!("{stem}.pem"));
+        let key_path = root.join(format!("{stem}.key"));
+        std::fs::write(
+            &certificate,
+            params.self_signed(&key).expect("signed").pem(),
+        )
+        .expect("written");
+        std::fs::write(&key_path, key.serialize_pem()).expect("written");
+        PeerApiSpaces(vec![SpaceAttestation {
+            space: Some(permguard_host::spaces::PlaneId::from_bytes([3; 16])),
+            identifier: permguard_core::identifier::Identifier::parse(billing).expect("parsed"),
+            source: Source::Files {
+                certificate,
+                key: KeyAt::File(key_path),
+            },
+        }])
+    };
+    let context = ServerContext::new(identity, &config, &storage, &audit)
+        .with_host_handles(facade("peer-api-nameless"))
+        .with_extension(Arc::new(space(Vec::new(), "nameless")));
+    let refused = host_api::PeerApiService::new()
+        .start(&context)
+        .await
+        .expect_err("no DNS name");
+    assert!(
+        format!("{refused:#}").contains("names no DNS name"),
+        "{refused:#}"
+    );
+
+    let context = ServerContext::new(identity, &config, &storage, &audit)
+        .with_host_handles(facade("peer-api-served"))
+        .with_extension(Arc::new(space(
+            vec!["cp.billing.acme.internal".to_owned()],
+            "billing",
+        )));
+    let service = host_api::PeerApiService::new();
+    service.start(&context).await.expect("the Peer API binds");
+    assert!(service.bound().is_some(), "listening");
+    service.stop(&context).await.expect("stops");
+}

@@ -5413,7 +5413,7 @@ produce: use `EdDSA` or `ES256`"
         let path = |path: &Path| Some(path.display().to_string());
         match (self.attestation.as_ref()?, key) {
             (Attestation::Files { cert, .. }, SETTING_ATTESTATION_CERT) => path(cert),
-            (Attestation::Files { key: file, .. }, SETTING_ATTESTATION_KEY) => path(file),
+            (Attestation::Files { key, .. }, SETTING_ATTESTATION_KEY) => Some(key.to_string()),
             (Attestation::Files { chain, .. }, SETTING_ATTESTATION_CHAIN) => {
                 chain.as_deref().and_then(path)
             }
