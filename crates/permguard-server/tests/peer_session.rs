@@ -949,7 +949,7 @@ fn join_of(
     request_id: &str,
 ) -> permguard_host::api::members::JoinMembership {
     permguard_host::api::members::JoinMembership {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         coordinator: permguard_host::api::members::CoordinatorView {
             address: format!(
                 "https://127.0.0.1:{}",
@@ -1140,7 +1140,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -1199,7 +1199,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
             &admin(),
             &id,
             SyncMembership {
-                request_id: "s0".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("s0".to_owned()),
             },
         )
         .await
@@ -1212,7 +1212,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
             &admin(),
             &id,
             ApproveMember {
-                request_id: "approve".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("approve".to_owned()),
                 expected_revision: pending.revision,
                 narrow: None,
                 lease_policy: None,
@@ -1229,7 +1229,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
             &admin(),
             &id,
             SyncMembership {
-                request_id: "s1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("s1".to_owned()),
             },
         )
         .await
@@ -1243,7 +1243,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
             &admin(),
             &id,
             ChangeMember {
-                request_id: "suspend".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("suspend".to_owned()),
                 expected_revision: approved.receipt.revision,
                 reason: Some("maintenance".to_owned()),
             },
@@ -1256,7 +1256,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
             &admin(),
             &id,
             PlanMemberRevoke {
-                request_id: "plan".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("plan".to_owned()),
                 reason: "decommissioned".to_owned(),
                 expected_revision: Some(suspended.receipt.revision),
             },
@@ -1269,7 +1269,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
             &admin(),
             &id,
             RunMemberRevoke {
-                request_id: "run".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("run".to_owned()),
                 receipt: planned.receipt,
             },
         )
@@ -1282,7 +1282,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
             &admin(),
             &id,
             SyncMembership {
-                request_id: "s2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("s2".to_owned()),
             },
         )
         .await
@@ -1329,7 +1329,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -1359,7 +1359,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
             &admin(),
             &id,
             ApproveMember {
-                request_id: "approve".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("approve".to_owned()),
                 expected_revision: revision,
                 narrow: None,
                 lease_policy: None,
@@ -1377,7 +1377,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
             &admin(),
             &id,
             permguard_host::api::members::SyncMembership {
-                request_id: "sync".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("sync".to_owned()),
             },
         )
         .await
@@ -1399,7 +1399,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         .plan_identity_reset(
             &admin(),
             PlanIdentityReset {
-                request_id: "plan".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("plan".to_owned()),
                 mode: "normal".to_owned(),
                 reason: "a drill".to_owned(),
             },
@@ -1413,7 +1413,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
-                request_id: "run".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("run".to_owned()),
                 receipt: planned.receipt,
             },
         )
@@ -1528,7 +1528,9 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite-again".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "invite-again".to_owned(),
+                ),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -1669,7 +1671,7 @@ async fn approved_pair(coordinator: &Side, member: &Side) -> String {
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -1695,7 +1697,7 @@ async fn approved_pair(coordinator: &Side, member: &Side) -> String {
             &admin(),
             &id,
             ApproveMember {
-                request_id: "approve".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("approve".to_owned()),
                 expected_revision: pending.revision,
                 narrow: None,
                 lease_policy: None,
@@ -1712,7 +1714,7 @@ async fn approved_pair(coordinator: &Side, member: &Side) -> String {
             &admin(),
             &id,
             SyncMembership {
-                request_id: "sync".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("sync".to_owned()),
             },
         )
         .await
@@ -1758,7 +1760,7 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -1897,7 +1899,7 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
             &admin(),
             &joined.membership_id,
             permguard_host::api::members::ApproveMember {
-                request_id: "approve".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("approve".to_owned()),
                 expected_revision: pending.revision,
                 narrow: None,
                 lease_policy: None,
@@ -2052,7 +2054,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
         .expect("stops");
 
     let plan = |request_id: &str, mode: &str| PlanIdentityReset {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         mode: mode.to_owned(),
         reason: "a drill".to_owned(),
     };
@@ -2066,7 +2068,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
-                request_id: "run-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("run-1".to_owned()),
                 receipt: planned.receipt,
             },
         )
@@ -2090,7 +2092,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
-                request_id: "run-2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("run-2".to_owned()),
                 receipt: planned.receipt,
             },
         )
@@ -2153,7 +2155,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -2179,7 +2181,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
             &admin(),
             &id,
             ApproveMember {
-                request_id: "approve".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("approve".to_owned()),
                 expected_revision: pending.revision,
                 narrow: None,
                 lease_policy: None,
@@ -2196,7 +2198,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
             &admin(),
             &id,
             SyncMembership {
-                request_id: "sync".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("sync".to_owned()),
             },
         )
         .await
@@ -2409,7 +2411,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -2435,7 +2437,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
             &admin(),
             &id,
             ApproveMember {
-                request_id: "approve".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("approve".to_owned()),
                 expected_revision: pending.revision,
                 narrow: None,
                 lease_policy: None,
@@ -2452,7 +2454,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
             &admin(),
             &id,
             SyncMembership {
-                request_id: "sync".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("sync".to_owned()),
             },
         )
         .await
@@ -2760,7 +2762,7 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
             api.rotate_identity(
                 &admin(),
                 RotateIdentity {
-                    request_id,
+                    idempotency: permguard_core::idempotency::Idempotency::keyed(request_id),
                     expected_epoch: 1,
                 },
             )
@@ -3199,7 +3201,7 @@ fn replace_of(
 ) -> permguard_host::api::members::ReplaceControl {
     let join = join_of(coordinator, invited, request_id);
     permguard_host::api::members::ReplaceControl {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         reason: "moved to another Control Plane".to_owned(),
         coordinator: join.coordinator,
         invite_id: join.invite_id,
@@ -3222,7 +3224,7 @@ async fn decisions_invited(
         .create_invite(
             &admin(),
             permguard_host::api::members::CreateInvite {
-                request_id: request_id.to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -3528,7 +3530,7 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
             &admin(),
             &joined,
             ApproveMember {
-                request_id: "approve".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("approve".to_owned()),
                 expected_revision: pending.revision,
                 narrow: None,
                 lease_policy: None,
@@ -3545,13 +3547,13 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
             &admin(),
             &joined,
             SyncMembership {
-                request_id: "sync".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("sync".to_owned()),
             },
         )
         .await
         .expect("synced");
     let release = ReleaseControl {
-        request_id: "release".to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed("release".to_owned()),
         reason: "decommissioned".to_owned(),
     };
     let released = member
@@ -3584,7 +3586,9 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
         .release_control(
             &admin(),
             ReleaseControl {
-                request_id: "release-again".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "release-again".to_owned(),
+                ),
                 ..release
             },
         )
@@ -3624,7 +3628,9 @@ async fn exporting_pair_as(coordinator: &Side, member: &Side, tag: &str) -> Stri
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: format!("invite-{tag}"),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(format!(
+                    "invite-{tag}"
+                )),
                 selector: "host/*".to_owned(),
                 tasks: vec![audit_task()],
                 expires: None,
@@ -3657,7 +3663,9 @@ async fn exporting_pair_as(coordinator: &Side, member: &Side, tag: &str) -> Stri
             &admin(),
             &id,
             ApproveMember {
-                request_id: format!("approve-{tag}"),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(format!(
+                    "approve-{tag}"
+                )),
                 expected_revision: pending.revision,
                 narrow: None,
                 lease_policy: None,
@@ -3674,7 +3682,7 @@ async fn exporting_pair_as(coordinator: &Side, member: &Side, tag: &str) -> Stri
             &admin(),
             &id,
             SyncMembership {
-                request_id: format!("sync-{tag}"),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(format!("sync-{tag}")),
             },
         )
         .await
@@ -3825,7 +3833,9 @@ async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
         .create_invite(
             &admin(),
             permguard_host::api::members::CreateInvite {
-                request_id: "invite-after".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "invite-after".to_owned(),
+                ),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -4211,7 +4221,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/control/*".to_owned(),
                 // A task of another type beside it: the member side of `policy.mirror` lists
                 // only its own.
@@ -4245,7 +4255,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
             &admin(),
             &id,
             ApproveMember {
-                request_id: "approve".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("approve".to_owned()),
                 expected_revision: pending.revision,
                 narrow: None,
                 lease_policy: None,
@@ -4262,7 +4272,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
             &admin(),
             &id,
             SyncMembership {
-                request_id: "sync".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("sync".to_owned()),
             },
         )
         .await
@@ -4444,7 +4454,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -4663,7 +4673,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         .create_invite(
             &admin(),
             CreateInvite {
-                request_id: "invite".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/data/*".to_owned(),
                 tasks: vec![decisions()],
                 expires: None,
@@ -4768,7 +4778,9 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
                 &admin(),
                 &joined.membership_id,
                 ApproveMember {
-                    request_id: "approve".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed(
+                        "approve".to_owned(),
+                    ),
                     expected_revision: joined.revision,
                     narrow: None,
                     lease_policy: None,

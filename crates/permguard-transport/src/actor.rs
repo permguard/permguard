@@ -4,8 +4,12 @@
 //! Who a request acts as, decided once at the boundary and carried as an extension.
 //!
 //! The acceptor attached the peer's certificate identity to the connection; this layer asks the
-//! Host's [`Authenticator`] what that identity, or the bearer token the request carries, maps to,
-//! and attaches the [`Actor`] to the request. Nothing after it can change the answer: a handler
+//! Host's [`Authenticator`] what that identity, or the access token the request carries, maps to,
+//! and attaches the [`Actor`] to the request. A token comes as `Bearer` or as `DPoP` (RFC 9449)
+//! with its proof, the `DPoP` header on HTTP and the `dpop` metadata on gRPC, the same field of an
+//! HTTP/2 request: the layer hands the authenticator the scheme, the proof, the request's method
+//! and path and the listener's public URL, which the proof's `htu` names; every answer to a `DPoP`
+//! request carries the replica's `DPoP-Nonce` (`dpop-nonce` metadata on gRPC). Nothing after it can change the answer: a handler
 //! reads the actor, it does not build one. A credential that fails verification is answered here,
 //! before any handler runs, in the caller's own protocol.
 //!
@@ -22,8 +26,13 @@ use http::{Request, Response};
 use tower_service::Service;
 
 use permguard_core::PeerIdentity;
-use permguard_core::authz::{Actor, Authenticator, ListenerProfile, Presented};
+use permguard_core::authz::{
+    Actor, Authenticator, ListenerProfile, Presented, RequestLine, TokenScheme,
+};
 use permguard_core::identifier::Identifier;
+
+/// The request header of a DPoP proof (RFC 9449, section 4.1); the `dpop` metadata on gRPC.
+const DPOP: &str = "dpop";
 
 /// Attaches the actor to every request, or refuses the request when its credential fails.
 #[derive(Clone)]
@@ -33,6 +42,7 @@ pub struct ActorLayer {
     client_authentication: Arc<[String]>,
     anonymous_refused: Option<Arc<[String]>>,
     serving: Arc<[Identifier]>,
+    public_url: Option<Arc<str>>,
 }
 
 impl ActorLayer {
@@ -44,7 +54,16 @@ impl ActorLayer {
             client_authentication: Arc::from(Vec::new()),
             anonymous_refused: None,
             serving: Arc::from(Vec::new()),
+            public_url: None,
         }
+    }
+
+    /// The URL callers reach this listener at, its `public_url`: what a DPoP proof's `htu` names,
+    /// joined to the request's path, never what the request says its host was. A listener
+    /// without one checks no DPoP proof, and admits no `DPoP` token.
+    pub fn public_url(mut self, public_url: Option<String>) -> Self {
+        self.public_url = public_url.map(Arc::from);
+        self
     }
 
     /// The identifiers the listener answers as: a token's `aud` must be one of them.
@@ -94,6 +113,7 @@ impl<S> tower_layer::Layer<S> for ActorLayer {
             client_authentication: Arc::clone(&self.client_authentication),
             anonymous_refused: self.anonymous_refused.clone(),
             serving: Arc::clone(&self.serving),
+            public_url: self.public_url.clone(),
         }
     }
 }
@@ -107,6 +127,7 @@ pub struct Actored<S> {
     client_authentication: Arc<[String]>,
     anonymous_refused: Option<Arc<[String]>>,
     serving: Arc<[Identifier]>,
+    public_url: Option<Arc<str>>,
 }
 
 /// How long a request whose credential names something being fetched waits for it, at most, and
@@ -142,16 +163,32 @@ where
             .client_authentication
             .iter()
             .any(|path| path == request.uri().path());
-        let bearer = match bearer_of(&request, client_authenticates, self.clear_bearer_refused) {
-            Ok(bearer) => bearer,
-            Err((denial, challenged)) => {
+        let (scheme, bearer) =
+            match token_of(&request, client_authenticates, self.clear_bearer_refused) {
+                Ok(Some((scheme, token))) => (scheme, Some(token)),
+                Ok(None) => (TokenScheme::Bearer, None),
+                Err((denial, challenged)) => {
+                    let body = request.into_body();
+                    return Box::pin(async move {
+                        let refusal = if challenged {
+                            token_refused(denial, grpc, TokenScheme::Bearer)
+                        } else {
+                            crate::gate::refused(denial, grpc)
+                        };
+                        Ok(crate::gate::drained(body, refusal).await)
+                    });
+                }
+            };
+        // The proof that goes with a token, read only beside one: on the token endpoint's own
+        // paths a proof travels without a token and is the route's to read.
+        let proof = match bearer.as_ref().map(|_| proof_of(&request)).transpose() {
+            Ok(proof) => proof.flatten(),
+            Err(denial) => {
                 let body = request.into_body();
+                let nonce = self.authenticator.dpop_nonce();
                 return Box::pin(async move {
-                    let refusal = if challenged {
-                        bearer_refused(denial, grpc)
-                    } else {
-                        crate::gate::refused(denial, grpc)
-                    };
+                    let mut refusal = crate::gate::refused(denial, grpc);
+                    give_nonce(&mut refusal, nonce.as_deref());
                     Ok(crate::gate::drained(body, refusal).await)
                 });
             }
@@ -163,11 +200,22 @@ where
             .get::<ListenerProfile>()
             .copied()
             .unwrap_or_default();
-        let serving = Arc::clone(&self.serving);
-        match self
-            .authenticator
-            .authenticate(&Presented::new(peer.as_deref(), bearer.as_deref()).on(profile, &serving))
-        {
+        // A `DPoP` request is told the replica's nonce in every answer (RFC 9449, section 8).
+        let dpop = scheme == TokenScheme::Dpop || proof.is_some();
+        let presenting = Presenting {
+            peer,
+            bearer,
+            scheme,
+            proof,
+            // What a DPoP proof signs: the method and the path of this request, on gRPC `POST`
+            // and `/<service>/<method>`, joined to the listener's public URL by the authenticator.
+            method: request.method().as_str().to_owned(),
+            path: request.uri().path().to_owned(),
+            profile,
+            serving: Arc::clone(&self.serving),
+            public_url: self.public_url.clone(),
+        };
+        match self.authenticator.authenticate(&presenting.presented()) {
             Ok(Actor::Anonymous)
                 if !client_authenticates
                     && self.anonymous_refused.as_ref().is_some_and(|open| {
@@ -200,20 +248,29 @@ where
             Ok(actor) => {
                 let by_token =
                     matches!(&actor, Actor::Authenticated(context) if context.token().is_some());
+                let called = crate::idempotency::Called::of(&request);
+                request.extensions_mut().insert(called);
                 request.extensions_mut().insert(Arc::new(actor));
                 let answer = self.inner.call(request);
-                if !by_token || grpc {
+                if !(by_token || dpop) {
                     return Box::pin(answer);
                 }
+                let authenticator = Arc::clone(&self.authenticator);
                 // A token caller refused for what it asked is told the token's scope or target is
-                // what fell short (RFC 6750 `insufficient_scope`).
+                // what fell short (RFC 6750 `insufficient_scope`, RFC 9449 section 7.1).
                 Box::pin(async move {
                     let mut response = answer.await?;
-                    if response.status() == http::StatusCode::FORBIDDEN {
+                    if by_token && !grpc && response.status() == http::StatusCode::FORBIDDEN {
                         response.headers_mut().append(
                             http::header::WWW_AUTHENTICATE,
-                            http::HeaderValue::from_static(permguard_core::api::SCOPE_CHALLENGE),
+                            http::HeaderValue::from_static(match scheme {
+                                TokenScheme::Bearer => permguard_core::api::SCOPE_CHALLENGE,
+                                TokenScheme::Dpop => permguard_core::api::DPOP_SCOPE_CHALLENGE,
+                            }),
                         );
+                    }
+                    if dpop {
+                        give_nonce(&mut response, authenticator.dpop_nonce().as_deref());
                     }
                     Ok(response)
                 })
@@ -235,15 +292,18 @@ where
                     {
                         tokio::time::sleep(PENDING_POLL).await;
                         waited += PENDING_POLL;
-                        settled = authenticator.authenticate(
-                            &Presented::new(peer.as_deref(), bearer.as_deref())
-                                .on(profile, &serving),
-                        );
+                        settled = authenticator.authenticate(&presenting.presented());
                     }
                     match settled {
                         Ok(actor) => {
+                            let called = crate::idempotency::Called::of(&request);
+                            request.extensions_mut().insert(called);
                             request.extensions_mut().insert(Arc::new(actor));
-                            inner.call(request).await
+                            let mut response = inner.call(request).await?;
+                            if dpop {
+                                give_nonce(&mut response, authenticator.dpop_nonce().as_deref());
+                            }
+                            Ok(response)
                         }
                         Err(denial) => {
                             let pending = denial.is_pending();
@@ -251,13 +311,16 @@ where
                             let mut refusal = if pending {
                                 crate::gate::refused(denial, grpc)
                             } else {
-                                bearer_refused(denial, grpc)
+                                token_refused(denial, grpc, scheme)
                             };
                             if pending && !grpc {
                                 refusal.headers_mut().insert(
                                     http::header::RETRY_AFTER,
                                     http::HeaderValue::from_static("1"),
                                 );
+                            }
+                            if dpop {
+                                give_nonce(&mut refusal, authenticator.dpop_nonce().as_deref());
                             }
                             Ok(crate::gate::drained(body, refusal).await)
                         }
@@ -271,14 +334,16 @@ where
                     error.code = denial.code(),
                     "refused a credential that did not verify"
                 );
-                let challenged = bearer.is_some();
+                let challenged = presenting.bearer.is_some();
+                let nonce = dpop.then(|| self.authenticator.dpop_nonce()).flatten();
                 let body = request.into_body();
                 Box::pin(async move {
-                    let refusal = if challenged {
-                        bearer_refused(denial, grpc)
+                    let mut refusal = if challenged {
+                        token_refused(denial, grpc, scheme)
                     } else {
                         crate::gate::refused(denial, grpc)
                     };
+                    give_nonce(&mut refusal, nonce.as_deref());
                     Ok(crate::gate::drained(body, refusal).await)
                 })
             }
@@ -286,17 +351,47 @@ where
     }
 }
 
-/// The bearer token a request carries, read as RFC 7235 has it, or why it is refused unread and
-/// whether the refusal challenges for a bearer. Credentials the server does not understand are
-/// refused, not ignored: an `Authorization` header is a claim to be somebody, and only `Bearer`
-/// is a claim this boundary can read; on a path where a client proves itself with `Basic`, the
-/// token endpoint's, the header passes unread to the route. Nothing secret crosses a listener in
-/// the clear: a bearer or a client secret on one is refused before it is read.
-fn bearer_of(
+/// What a request presented, kept for as long as its authentication may be asked again.
+struct Presenting {
+    peer: Option<Arc<PeerIdentity>>,
+    bearer: Option<String>,
+    scheme: TokenScheme,
+    proof: Option<String>,
+    method: String,
+    path: String,
+    profile: ListenerProfile,
+    serving: Arc<[Identifier]>,
+    public_url: Option<Arc<str>>,
+}
+
+impl Presenting {
+    fn presented(&self) -> Presented<'_> {
+        Presented::new(self.peer.as_deref(), self.bearer.as_deref())
+            .on(self.profile, &self.serving)
+            .proving(
+                self.scheme,
+                self.proof.as_deref(),
+                Some(RequestLine {
+                    method: &self.method,
+                    path: &self.path,
+                }),
+            )
+            .at(self.public_url.as_deref())
+    }
+}
+
+/// The access token a request carries and the scheme it came under, read as RFC 7235 has it, or
+/// why it is refused unread and whether the refusal challenges for a token. Credentials the server
+/// does not understand are refused, not ignored: an `Authorization` header is a claim to be
+/// somebody, and only `Bearer` (RFC 6750) and `DPoP` (RFC 9449) are claims this boundary can read;
+/// on a path where a client proves itself with `Basic`, the token endpoint's, the header passes
+/// unread to the route. Nothing secret crosses a listener in the clear: a token or a client
+/// secret on one is refused before it is read.
+fn token_of(
     request: &Request<Body>,
     client_authenticates: bool,
     clear_bearer_refused: bool,
-) -> Result<Option<String>, (permguard_core::AccessDenial, bool)> {
+) -> Result<Option<(TokenScheme, String)>, (permguard_core::AccessDenial, bool)> {
     let Some(value) = request.headers().get(http::header::AUTHORIZATION) else {
         return Ok(None);
     };
@@ -315,37 +410,81 @@ fn bearer_of(
         }
         return Ok(None);
     }
-    let Some((_, token)) =
-        scheme_and_rest.filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-    else {
-        return Err((
-            permguard_core::AccessDenial::unauthenticated(
-                "the Authorization header carries a scheme this surface does not read; use Bearer",
-            ),
-            false,
-        ));
+    let scheme = match scheme_and_rest {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("bearer") => TokenScheme::Bearer,
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("dpop") => TokenScheme::Dpop,
+        _ => {
+            return Err((
+                permguard_core::AccessDenial::unauthenticated(
+                    "the Authorization header carries a scheme this surface does not read; use \
+                     Bearer or DPoP",
+                ),
+                false,
+            ));
+        }
     };
     if clear_bearer_refused {
         return Err((
             permguard_core::AccessDenial::unauthenticated(
-                "a bearer token travels only over TLS: this listener is in the clear, not on a \
+                "an access token travels only over TLS: this listener is in the clear, not on a \
                  loopback address and behind no declared TLS terminator",
             ),
             true,
         ));
     }
-    Ok(Some(token.trim().to_owned()))
+    let token = scheme_and_rest.map_or("", |(_, token)| token);
+    Ok(Some((scheme, token.trim().to_owned())))
 }
 
-/// A refused bearer token, answered like any denial plus, on an HTTP `401`, the RFC 6750 `Bearer`
-/// challenge, so a client knows the token is what to replace.
-fn bearer_refused(denial: permguard_core::AccessDenial, grpc: bool) -> Response<Body> {
-    let challenged = !grpc && denial.http_status() == 401;
+/// The DPoP proof a request carries: the one `DPoP` header (RFC 9449, section 4.1), the `dpop`
+/// metadata on gRPC. Two of them, or one that is not text, refuse the request as an invalid proof.
+fn proof_of(request: &Request<Body>) -> Result<Option<String>, permguard_core::AccessDenial> {
+    let mut proofs = request.headers().get_all(DPOP).iter();
+    let Some(proof) = proofs.next() else {
+        return Ok(None);
+    };
+    let invalid = |message: &str| {
+        permguard_core::AccessDenial::dpop(permguard_core::codes::iam::INVALID_DPOP_PROOF, message)
+    };
+    if proofs.next().is_some() {
+        return Err(invalid("a request carries one DPoP proof, not several"));
+    }
+    proof
+        .to_str()
+        .map(|proof| Some(proof.trim().to_owned()))
+        .map_err(|_| invalid("the DPoP proof is not text"))
+}
+
+/// Gives `response` this replica's DPoP nonce: the `DPoP-Nonce` header, the `dpop-nonce` metadata
+/// on gRPC, the same field of an HTTP/2 answer.
+fn give_nonce(response: &mut Response<Body>, nonce: Option<&str>) {
+    if let Some(nonce) = nonce.and_then(|nonce| http::HeaderValue::from_str(nonce).ok()) {
+        response
+            .headers_mut()
+            .insert(permguard_core::api::DPOP_NONCE_HEADER, nonce);
+    }
+}
+
+/// A refused access token, answered like any denial plus, on an HTTP `401`, the challenge of the
+/// scheme it came under, RFC 6750's `Bearer` or RFC 9449's `DPoP`, so a client knows the token is
+/// what to replace; a refused DPoP proof carries its own challenge already.
+fn token_refused(
+    denial: permguard_core::AccessDenial,
+    grpc: bool,
+    scheme: TokenScheme,
+) -> Response<Body> {
+    let proof = denial
+        .challenge()
+        .is_some_and(|challenge| challenge.starts_with("DPoP"));
+    let challenged = !grpc && denial.http_status() == 401 && !proof;
     let mut response = crate::gate::refused(denial, grpc);
     if challenged {
         response.headers_mut().append(
             http::header::WWW_AUTHENTICATE,
-            http::HeaderValue::from_static(permguard_core::api::BEARER_CHALLENGE),
+            http::HeaderValue::from_static(match scheme {
+                TokenScheme::Bearer => permguard_core::api::BEARER_CHALLENGE,
+                TokenScheme::Dpop => permguard_core::api::DPOP_TOKEN_CHALLENGE,
+            }),
         );
     }
 
@@ -808,5 +947,142 @@ mod tests {
         let response = router().oneshot(request).await.expect("answered");
         assert_eq!(response.status(), http::StatusCode::OK);
         assert!(challenges(&response).is_empty());
+    }
+
+    /// What a `DPoP` request hands the authentication boundary, and what comes back: the scheme,
+    /// the one proof, the method and path it signs and the listener's public URL go in; a proof's
+    /// refusal is answered with its own challenge and the replica's nonce, over HTTP as
+    /// `WWW-Authenticate` and `DPoP-Nonce`, over gRPC as `permguard-error-code` and `dpop-nonce`;
+    /// an accepted `DPoP` request's answer carries the nonce too.
+    #[tokio::test]
+    async fn a_dpop_request_hands_its_proof_and_is_given_the_nonce() {
+        use permguard_core::authz::TokenScheme;
+        const NONCE: &str = "n-1";
+        #[derive(Default)]
+        struct Proving(std::sync::Mutex<Vec<String>>);
+        impl Authenticator for Proving {
+            fn authenticate(
+                &self,
+                presented: &permguard_core::authz::Presented<'_>,
+            ) -> Result<Actor, AccessDenial> {
+                let request = presented.request.expect("the request line");
+                self.0.lock().expect("the record").push(format!(
+                    "{:?} {:?} {} {} {:?}",
+                    presented.scheme,
+                    presented.dpop,
+                    request.method,
+                    request.path,
+                    presented.public_url
+                ));
+                match (presented.scheme, presented.dpop) {
+                    (TokenScheme::Dpop, Some("with-nonce")) => {
+                        Ok(Actor::Authenticated(ActorContext::new(
+                            Principal::bootstrap(&"cc".repeat(32)).expect("p"),
+                            Credential::AccessToken,
+                            None,
+                        )))
+                    }
+                    (TokenScheme::Dpop, _) => Err(AccessDenial::dpop(
+                        permguard_core::codes::iam::USE_DPOP_NONCE,
+                        "sign again with the nonce",
+                    )),
+                    _ => Err(AccessDenial::unauthenticated("bad token")),
+                }
+            }
+
+            fn dpop_nonce(&self) -> Option<String> {
+                Some(NONCE.to_owned())
+            }
+        }
+        let proving = Arc::new(Proving::default());
+        let router = Router::new()
+            .route(
+                "/catalog/v1/zones",
+                axum::routing::post(|ActorOf(actor): ActorOf| async move { actor.label() }),
+            )
+            .layer(
+                ActorLayer::new(Arc::clone(&proving) as Arc<dyn Authenticator>)
+                    .public_url(Some("https://cp.acme.internal:6443".to_owned())),
+            );
+        let ask = |proof: Option<&str>, grpc: bool| {
+            let mut request = Request::post("/catalog/v1/zones")
+                .header(http::header::AUTHORIZATION, "DPoP the-token");
+            if let Some(proof) = proof {
+                request = request.header("DPoP", proof);
+            }
+            if grpc {
+                request = request.header(http::header::CONTENT_TYPE, "application/grpc");
+            }
+            request.body(Body::empty()).expect("a request")
+        };
+        let header = |response: &Response<Body>, name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        // Without the nonce, over HTTP: `401`, the `DPoP` challenge naming the error, the nonce.
+        let refused = router
+            .clone()
+            .oneshot(ask(Some("no-nonce"), false))
+            .await
+            .expect("answered");
+        assert_eq!(refused.status(), http::StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            header(&refused, "www-authenticate").as_deref(),
+            Some(permguard_core::api::DPOP_NONCE_CHALLENGE)
+        );
+        assert_eq!(header(&refused, "dpop-nonce").as_deref(), Some(NONCE));
+        // Over gRPC: the code and the nonce as metadata.
+        let refused = router
+            .clone()
+            .oneshot(ask(Some("no-nonce"), true))
+            .await
+            .expect("answered");
+        assert_eq!(
+            header(&refused, permguard_core::GRPC_ERROR_CODE).as_deref(),
+            Some(permguard_core::codes::iam::USE_DPOP_NONCE)
+        );
+        assert_eq!(header(&refused, "grpc-status").as_deref(), Some("16"));
+        assert_eq!(header(&refused, "dpop-nonce").as_deref(), Some(NONCE));
+        // With it: served, and told the nonce again.
+        let served = router
+            .clone()
+            .oneshot(ask(Some("with-nonce"), false))
+            .await
+            .expect("answered");
+        assert_eq!(served.status(), http::StatusCode::OK);
+        assert_eq!(header(&served, "dpop-nonce").as_deref(), Some(NONCE));
+        assert_eq!(
+            proving.0.lock().expect("the record")[2],
+            "Dpop Some(\"with-nonce\") POST /catalog/v1/zones Some(\"https://cp.acme.internal:6443\")"
+        );
+        // Two proofs: refused before the boundary, as an invalid proof.
+        let mut twice = ask(Some("one"), false);
+        twice
+            .headers_mut()
+            .append("dpop", http::HeaderValue::from_static("two"));
+        let refused = router.clone().oneshot(twice).await.expect("answered");
+        assert_eq!(refused.status(), http::StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            header(&refused, "www-authenticate").as_deref(),
+            Some(permguard_core::api::DPOP_PROOF_CHALLENGE)
+        );
+        // A `DPoP` token refused for itself: the `DPoP` scheme's `invalid_token`.
+        let refused = router
+            .oneshot(
+                Request::post("/catalog/v1/zones")
+                    .header(http::header::AUTHORIZATION, "Bearer the-token")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(refused.status(), http::StatusCode::UNAUTHORIZED);
+        assert!(
+            header(&refused, "dpop-nonce").is_none(),
+            "no DPoP, no nonce"
+        );
     }
 }

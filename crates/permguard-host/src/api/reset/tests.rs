@@ -20,7 +20,7 @@ fn code(refusal: &Refusal) -> &str {
 
 fn plan(request_id: &str, mode: &str) -> PlanIdentityReset {
     PlanIdentityReset {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         mode: mode.to_owned(),
         reason: "the identity key is believed compromised".to_owned(),
     }
@@ -28,7 +28,7 @@ fn plan(request_id: &str, mode: &str) -> PlanIdentityReset {
 
 fn run(request_id: &str, planned: &IdentityResetPlan) -> RunIdentityReset {
     RunIdentityReset {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         receipt: planned.receipt.clone(),
     }
 }
@@ -90,7 +90,7 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
         &admin(),
         &active_id,
         ApproveMember {
-            request_id: "approve-1".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("approve-1".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -249,7 +249,7 @@ async fn a_reset_plan_is_refused_without_its_grant_or_with_an_unknown_mode() {
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
-                request_id: "r".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("r".to_owned()),
                 receipt: crate::api::testing::unknown_receipt(),
             },
         )
@@ -293,7 +293,7 @@ async fn under_dual_control_a_reset_runs_once_another_operator_approved_it() {
             &crate::api::testing::actor(SECOND),
             &planned.plan_id,
             ApprovePlan {
-                request_id: "a-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("a-1".to_owned()),
             },
         )
         .await
@@ -419,7 +419,9 @@ async fn a_checkpoint_that_fails_refuses_the_reset_and_leaves_the_identity() {
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
-                request_id: "run-early".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "run-early".to_owned(),
+                ),
                 receipt: "AAAA".to_owned(),
             },
         )
@@ -616,7 +618,9 @@ async fn a_member_ends_a_membership_its_coordinator_no_longer_acknowledges() {
             &admin(),
             &id,
             PlanMemberRevoke {
-                request_id: "orphan-plan".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "orphan-plan".to_owned(),
+                ),
                 reason: "the coordinator was reset".to_owned(),
                 expected_revision: None,
             },
@@ -628,7 +632,9 @@ async fn a_member_ends_a_membership_its_coordinator_no_longer_acknowledges() {
             &admin(),
             &id,
             RunMemberRevoke {
-                request_id: "orphan-run".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "orphan-run".to_owned(),
+                ),
                 receipt: planned.receipt.clone(),
             },
         )
@@ -641,7 +647,9 @@ async fn a_member_ends_a_membership_its_coordinator_no_longer_acknowledges() {
             &admin(),
             &id,
             PlanMemberRevoke {
-                request_id: "orphan-plan-2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "orphan-plan-2".to_owned(),
+                ),
                 reason: "again".to_owned(),
                 expected_revision: None,
             },

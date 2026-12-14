@@ -275,11 +275,6 @@ fn role_out(role: RoleView) -> v1::Role {
     }
 }
 
-/// The idempotency key a request names: empty is none.
-fn key_of(key: String) -> Option<String> {
-    (!key.trim().is_empty()).then_some(key)
-}
-
 /// A token endpoint refusal over gRPC: the same `error` in the message, the class of its status.
 fn token_status(refusal: &TokenRefusal) -> Status {
     let message = format!("{}: {}", refusal.error(), refusal.description());
@@ -470,16 +465,14 @@ impl v1::token_service_server::TokenService for Served {
         request: Request<v1::RevokeTokenRequest>,
     ) -> Answer<v1::RevokeTokenResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let token = self
             .blocking(move |authority| {
-                authority.revoke_token(
-                    &actor,
-                    &asked.jti,
-                    RevokeToken {
-                        request_id: asked.request_id,
-                    },
-                )
+                authority.revoke_token(&actor, &asked.jti, RevokeToken { idempotency })
             })
             .await?;
         Ok(Response::new(v1::RevokeTokenResponse {
@@ -535,10 +528,14 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         request: Request<v1::CreateServiceAccountRequest>,
     ) -> Answer<v1::ServiceAccountResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let tenant = asked.tenant;
         let create = CreateAccount {
-            request_id: asked.request_id,
+            idempotency,
             name: asked.name,
             description: asked.description,
         };
@@ -555,10 +552,14 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         request: Request<v1::UpdateServiceAccountRequest>,
     ) -> Answer<v1::ServiceAccountResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let (tenant, name) = (asked.tenant, asked.name);
         let update = UpdateAccount {
-            request_id: asked.request_id,
+            idempotency,
             description: asked.description,
             expected_revision: asked.expected_revision,
         };
@@ -575,10 +576,14 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         request: Request<v1::DeleteServiceAccountRequest>,
     ) -> Answer<v1::DeleteServiceAccountResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let (tenant, name) = (asked.tenant, asked.name);
         let change = Change {
-            request_id: asked.request_id,
+            idempotency,
             expected_revision: asked.expected_revision,
         };
         let deleted = self
@@ -629,10 +634,14 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         request: Request<v1::CreateAccessKeyRequest>,
     ) -> Answer<v1::CreateAccessKeyResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let (tenant, name) = (asked.tenant, asked.name);
         let create = CreateKey {
-            request_id: asked.request_id,
+            idempotency,
             expires_at: asked.expires_at,
         };
         let created = self
@@ -652,10 +661,14 @@ impl v1::service_account_service_server::ServiceAccountService for Served {
         request: Request<v1::DeleteAccessKeyRequest>,
     ) -> Answer<v1::DeleteAccessKeyResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let (tenant, name, access_key) = (asked.tenant, asked.name, asked.access_key);
         let change = Change {
-            request_id: asked.request_id,
+            idempotency,
             expected_revision: asked.expected_revision,
         };
         let deleted = self
@@ -678,10 +691,14 @@ impl Served {
         suspended: bool,
     ) -> Answer<v1::ServiceAccountResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let (tenant, name) = (asked.tenant, asked.name);
         let change = Change {
-            request_id: asked.request_id,
+            idempotency,
             expected_revision: asked.expected_revision,
         };
         self.blocking(move |authority| {
@@ -741,6 +758,10 @@ impl v1::attestation_service_server::AttestationService for Served {
         request: Request<v1::SetAuthorityRequest>,
     ) -> Answer<v1::AuthorityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let id = asked.id;
         let set = SetAuthority {
@@ -748,7 +769,7 @@ impl v1::attestation_service_server::AttestationService for Served {
             tenant: tenant_of(asked.tenant),
             expected_revision: asked.expected_revision,
             allow_widen: asked.allow_widen,
-            idempotency_key: key_of(asked.idempotency_key),
+            idempotency,
             approval: approval_of(asked.approval),
         };
         self.blocking(move |authority| authority.set_authority(&actor, &id, set))
@@ -775,6 +796,10 @@ impl v1::attestation_service_server::AttestationService for Served {
         request: Request<v1::RetireAuthorityRequest>,
     ) -> Answer<v1::AuthorityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let id = asked.id;
         let retire = RetireAuthority {
@@ -782,7 +807,7 @@ impl v1::attestation_service_server::AttestationService for Served {
             release: asked.release,
             allow_widen: asked.allow_widen,
             expected_revision: asked.expected_revision,
-            idempotency_key: key_of(asked.idempotency_key),
+            idempotency,
             approval: approval_of(asked.approval),
         };
         self.blocking(move |authority| authority.retire_authority(&actor, &id, retire))
@@ -807,6 +832,10 @@ impl v1::attestation_service_server::AttestationService for Served {
         request: Request<v1::ApplyAuthoritiesRequest>,
     ) -> Answer<v1::ApplyAuthoritiesResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let document = asked
             .document
@@ -826,7 +855,7 @@ impl v1::attestation_service_server::AttestationService for Served {
             prune: asked.prune,
             dry_run: asked.dry_run,
             allow_widen: asked.allow_widen,
-            idempotency_key: key_of(asked.idempotency_key),
+            idempotency,
             approval: approval_of(asked.approval),
         };
         let applied = self
@@ -854,12 +883,16 @@ impl Served {
         enable: bool,
     ) -> Answer<v1::AuthorityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let id = asked.id;
         let change = StateChange {
             tenant: tenant_of(asked.tenant),
             expected_revision: asked.expected_revision,
-            idempotency_key: key_of(asked.idempotency_key),
+            idempotency,
             approval: approval_of(asked.approval),
         };
         self.blocking(move |authority| authority.set_authority_state(&actor, &id, enable, change))
@@ -916,6 +949,10 @@ impl v1::rights_service_server::RightsService for Served {
         request: Request<v1::SetGrantRequest>,
     ) -> Answer<v1::SetGrantResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let set = SetGrant {
             identifier: asked.identifier,
@@ -926,7 +963,7 @@ impl v1::rights_service_server::RightsService for Served {
             expire_after: asked.expire_after,
             max_session: asked.max_session,
             approval: approval_of(asked.approval),
-            idempotency_key: key_of(asked.idempotency_key),
+            idempotency,
         };
         let answered = self
             .blocking(move |authority| authority.set_grant(&actor, set))
@@ -942,13 +979,17 @@ impl v1::rights_service_server::RightsService for Served {
         request: Request<v1::DeleteGrantRequest>,
     ) -> Answer<v1::DeleteGrantResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let delete = DeleteGrant {
             identifier: asked.identifier,
             resource: asked.resource,
             expected_revision: asked.expected_revision,
             allow_widen: asked.allow_widen,
-            idempotency_key: key_of(asked.idempotency_key),
+            idempotency,
         };
         let answered = self
             .blocking(move |authority| authority.delete_grant(&actor, delete))
@@ -1006,6 +1047,10 @@ impl v1::rights_service_server::RightsService for Served {
         request: Request<v1::ApplyRightsRequest>,
     ) -> Answer<v1::ApplyRightsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let document = asked
             .document
@@ -1019,7 +1064,7 @@ impl v1::rights_service_server::RightsService for Served {
             prune: asked.prune,
             dry_run: asked.dry_run,
             allow_widen: asked.allow_widen,
-            idempotency_key: key_of(asked.idempotency_key),
+            idempotency,
         };
         let applied = self
             .blocking(move |authority| authority.apply_rights(&actor, apply))

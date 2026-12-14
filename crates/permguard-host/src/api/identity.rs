@@ -11,6 +11,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::idempotency::Idempotency;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, operations};
@@ -67,7 +68,10 @@ pub struct IdentityVerified {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RotateIdentity {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The epoch the caller read; the rotation produces the next one.
     pub expected_epoch: u64,
 }
@@ -163,7 +167,7 @@ impl HostApi {
         let admitted = self.admit(actor, operations::IDENTITY_ADMIN)?;
         let identity = self.host_identity()?;
         let mutation = Mutation {
-            request_id: rotate.request_id.clone(),
+            idempotency: rotate.idempotency.clone(),
             expected_revision: Some(rotate.expected_epoch),
         };
         let expected = rotate.expected_epoch;
@@ -372,7 +376,7 @@ mod tests {
 
     fn rotate(request_id: &str, expected_epoch: u64) -> RotateIdentity {
         RotateIdentity {
-            request_id: request_id.to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             expected_epoch,
         }
     }

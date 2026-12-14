@@ -310,7 +310,7 @@ impl Replay {
             return Err(Refusal::new(
                 ErrorClass::Unavailable,
                 codes::host::REQUEST_IN_FLIGHT,
-                "a mutation with this request id is in flight; retry once it has answered",
+                "a mutation with this idempotency key is in flight; retry once it has answered",
             ));
         }
         Ok(InFlight { replay: self, key })
@@ -339,7 +339,7 @@ impl Replay {
         if stored.operation != operation || stored.digest != digest {
             return Err(Refusal::new(
                 ErrorClass::Conflict,
-                codes::host::REQUEST_ID_REUSED,
+                codes::iam::IDEMPOTENCY_CONFLICT,
                 "this request id was already used for a different mutation inside the replay window",
             ));
         }

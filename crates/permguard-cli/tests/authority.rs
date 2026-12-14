@@ -272,6 +272,11 @@ fn serve(
         Arc::new(Authorization::closed()),
     );
     let authenticator = Arc::new(TokenAuthenticator {
+        dpop: std::sync::Arc::new(permguard_host::authz::dpop::Replica::new(
+            Default::default(),
+            permguard_core::Metrics::none(),
+            0,
+        )),
         trust: Arc::clone(&trust) as Arc<dyn Trust>,
         inner: Arc::new(PrincipalMapper::empty()),
         time,
@@ -491,6 +496,11 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         Presented::new(None, token).on(ListenerProfile::Tls, audiences)
     }
     let verifier = TokenAuthenticator {
+        dpop: std::sync::Arc::new(permguard_host::authz::dpop::Replica::new(
+            Default::default(),
+            permguard_core::Metrics::none(),
+            0,
+        )),
         trust: Arc::clone(&trust) as Arc<dyn Trust>,
         inner: Arc::new(PrincipalMapper::empty()),
         time: Arc::new(permguard_host::time::TimeGuard::system(

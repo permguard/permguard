@@ -497,6 +497,16 @@ impl PlaneService {
                 .validate()
                 .with_context(|| format!("validating TLS for {protocol}"))?;
         }
+        // Where callers reach this listener, what a DPoP proof's `htu` names: its own
+        // `public_url`, the HTTP one for a port both protocols share.
+        let public_url = match protocol {
+            listeners::GRPC => self.addresses.grpc_public_url_setting(),
+            _ => self.addresses.http_public_url_setting(),
+        }
+        .and_then(|setting| context.config().setting(setting))
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(|url| url.trim_end_matches('/').to_owned());
 
         let surface = Surface::listener(self.module.component(), configured.as_str(), router)
             .tls(secured.as_ref())
@@ -511,6 +521,7 @@ impl PlaneService {
                     .into_iter()
                     .collect(),
             )
+            .public_url(public_url)
             .client_authentication(self.module.client_authentication_paths())
             .readable_by_anyone(self.module.open_paths())
             .client_trust(client_trust)

@@ -791,7 +791,7 @@ impl Engine<'_> {
                 }
             }
             Err(MutationError::Refused(error)) => Err(error),
-            Err(MutationError::RequestIdReused(detail)) => Err(EngineError::Transfer {
+            Err(MutationError::IdempotencyConflict(detail)) => Err(EngineError::Transfer {
                 code: permguard_core::codes::host::REQUEST_ID_REUSED,
                 message: detail.to_owned(),
             }),

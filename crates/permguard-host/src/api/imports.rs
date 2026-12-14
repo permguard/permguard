@@ -15,6 +15,7 @@
 //! under `membership.admin`, with a reason: the gap stays on the record, marked when and by whom,
 //! and the acceptance is audited. The run is still not imported past it.
 
+use permguard_core::idempotency::Idempotency;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Resource, operations};
@@ -32,8 +33,10 @@ pub const AUDIT_GAP_ACCEPTED: &str = "host.imports.gap_accepted";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptImportGaps {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The ledger the gaps are of: `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.
     pub resource: String,
     /// The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
@@ -93,7 +96,7 @@ impl HostApi {
     ) -> Result<ImportGapsAccepted, Refusal> {
         let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
         let mutation = Mutation {
-            request_id: accept.request_id.clone(),
+            idempotency: accept.idempotency.clone(),
             expected_revision: None,
         };
         // Every mutation names its request id before anything else of it is judged.
@@ -256,7 +259,7 @@ mod tests {
 
     fn accept(request_id: &str, run: u8, reason: &str) -> AcceptImportGaps {
         AcceptImportGaps {
-            request_id: request_id.to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             resource: LEDGER.to_owned(),
             origin: "01".repeat(16),
             run: format!("{run:02x}").repeat(16),

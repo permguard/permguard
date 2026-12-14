@@ -314,7 +314,21 @@ impl Client {
         path: &str,
         body: Option<&str>,
     ) -> Result<Response, Error> {
-        let answered = self.exchange(endpoint, method, path, body);
+        self.request_keyed(endpoint, method, path, body, "")
+    }
+
+    /// The same, a change that names `idempotency_key` in its `Idempotency-Key` header, none when
+    /// empty (`req1-iam-community.md` Management APIs, Retry): sent again after a timeout, it is
+    /// applied once.
+    pub fn request_keyed(
+        &self,
+        endpoint: &Endpoint,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        idempotency_key: &str,
+    ) -> Result<Response, Error> {
+        let answered = self.exchange(endpoint, method, path, body, idempotency_key);
         // An exchange that failed is still an exchange, and it is the one an operator turns `-v` on
         // for: "refused" and "timed out" send them to different places, and the trace above this
         // line says only which endpoint was going to be tried. Narrated here rather than at each
@@ -334,6 +348,7 @@ impl Client {
         method: &str,
         path: &str,
         body: Option<&str>,
+        idempotency_key: &str,
     ) -> Result<Response, Error> {
         // One client may serve several endpoints (`inspect`): the token goes to none in the clear.
         self.tls
@@ -350,15 +365,25 @@ impl Client {
             .map_err(|source| Error::Transport { source })?;
 
         let mut stream = self.wrap(endpoint, &address, tcp)?;
+        // A key is printable text, as the server bounds it: anything else is not sent as a header.
+        let keyed = if idempotency_key.is_empty()
+            || !idempotency_key
+                .bytes()
+                .all(|byte| (0x20..0x7f).contains(&byte))
+        {
+            String::new()
+        } else {
+            format!("Idempotency-Key: {idempotency_key}\r\n")
+        };
         let request = match body {
             Some(body) => format!(
-                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}Accept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}{keyed}Accept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 endpoint.host_header(),
                 self.authorization,
                 body.len()
             ),
             None => format!(
-                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}Accept: application/json\r\nConnection: close\r\n\r\n",
+                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}{keyed}Accept: application/json\r\nConnection: close\r\n\r\n",
                 endpoint.host_header(),
                 self.authorization
             ),

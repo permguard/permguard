@@ -354,7 +354,7 @@ fn the_dpop_refusals_are_in_the_common_contract() {
         assert_eq!(
             planned(&format!("iam.{}", code.to_uppercase())),
             json!({ "kind": "denial", "status": 401 }),
-            "{code} is a 401 no path answers yet"
+            "{code} is a 401 denial"
         );
         let denial = AccessDenial::unauthenticated("planned");
         assert_eq!(
@@ -509,8 +509,8 @@ fn sec_041_a_retried_change_carries_an_idempotency_key_bound_to_its_caller_and_r
     );
 }
 
-/// The answer `codes.json` gives a code: its `planned` one while no path produces it, its own once
-/// one does.
+/// The answer `codes.json` gives a code, its `kind` and its `class` or `status`: its `planned`
+/// one while no path produces it, its own once one does.
 fn planned(name: &str) -> Value {
     let report: Value = serde_json::from_str(
         &std::fs::read_to_string(permguard_conformance::contracts::root().join("codes.json"))
@@ -518,10 +518,17 @@ fn planned(name: &str) -> Value {
     )
     .expect("codes.json is JSON");
     let entry = &report["codes"][name];
-    match entry["kind"].as_str() {
-        Some("unused") => entry["planned"].clone(),
-        _ => entry.clone(),
+    let answer = match entry["kind"].as_str() {
+        Some("unused") => &entry["planned"],
+        _ => entry,
+    };
+    let mut travels = serde_json::Map::new();
+    for member in ["kind", "class", "status"] {
+        if let Some(value) = answer.get(member) {
+            travels.insert(member.to_owned(), value.clone());
+        }
     }
+    Value::Object(travels)
 }
 
 /// The HTTP status and gRPC code `code` travels as, by its planned answer, through the core's own

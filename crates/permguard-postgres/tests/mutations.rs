@@ -224,7 +224,7 @@ fn an_operation_is_kept_whole_and_a_retry_learns_its_answer() {
         |applying| grant(applying, "write"),
     );
     assert!(
-        matches!(reused, Err(MutationError::RequestIdReused(_))),
+        matches!(reused, Err(MutationError::IdempotencyConflict(_))),
         "{reused:?}"
     );
     let other = run_checked_on(

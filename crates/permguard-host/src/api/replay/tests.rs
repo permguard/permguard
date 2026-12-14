@@ -52,14 +52,14 @@ fn a_result_is_replayed_for_the_same_request_and_refused_for_another() {
         .expect_err("another request under the same id");
     assert_eq!(
         reused.error().expect("refusal").code(),
-        codes::host::REQUEST_ID_REUSED
+        codes::iam::IDEMPOTENCY_CONFLICT
     );
     let other_op = replay
         .lookup::<u64>(&alice, "r1", "other", "d1")
         .expect_err("another operation under the same id");
     assert_eq!(
         other_op.error().expect("refusal").code(),
-        codes::host::REQUEST_ID_REUSED
+        codes::iam::IDEMPOTENCY_CONFLICT
     );
     // Another principal's namespace is its own.
     assert!(

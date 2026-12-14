@@ -32,6 +32,7 @@ pub use rights::{
 };
 pub use token::{DEFAULT_LIFETIME, Method, WORKLOAD_LIFETIME, scope_words, shared_plane_allowed};
 
+use permguard_core::idempotency::Idempotency;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -379,9 +380,11 @@ fn token_failure(error: TokenError) -> Failure<AccountsError> {
 fn mutation_refusal(error: MutationError<AccountsError>) -> Refusal {
     match error {
         MutationError::Refused(error) => refusal_of(error),
-        MutationError::RequestIdReused(detail) => {
-            refused(ErrorClass::Conflict, codes::host::REQUEST_ID_REUSED, detail)
-        }
+        MutationError::IdempotencyConflict(detail) => refused(
+            ErrorClass::Conflict,
+            codes::iam::IDEMPOTENCY_CONFLICT,
+            detail,
+        ),
         MutationError::InFlight(detail) => refused(
             ErrorClass::Unavailable,
             codes::host::REQUEST_IN_FLIGHT,
@@ -487,7 +490,10 @@ pub struct TokenView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateAccount {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -497,7 +503,10 @@ pub struct CreateAccount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateAccount {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub description: String,
     #[serde(default)]
     pub expected_revision: Option<u64>,
@@ -507,7 +516,10 @@ pub struct UpdateAccount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     #[serde(default)]
     pub expected_revision: Option<u64>,
 }
@@ -516,7 +528,10 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateKey {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// RFC 3339; never expires when absent.
     #[serde(default)]
     pub expires_at: Option<String>,
@@ -556,7 +571,10 @@ pub struct KeyDeleted {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevokeToken {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 fn rfc3339(seconds: u64) -> String {
@@ -1475,7 +1493,7 @@ impl Authority {
         domain: &'static str,
         operation: &'static str,
         action: &'static str,
-        request_id: Option<&str>,
+        idempotency: &Idempotency,
         request: &R,
         target: &str,
         check: impl FnMut() -> Result<(), AccountsError>,
@@ -1486,32 +1504,8 @@ impl Authority {
         T: Serialize + serde::de::DeserializeOwned,
         R: Serialize,
     {
-        let request = match request_id.map(str::trim) {
-            None => None,
-            Some(request_id)
-                if request_id.is_empty()
-                    || request_id.len() > 128
-                    || request_id.chars().any(char::is_control) =>
-            {
-                return Err(refused(
-                    ErrorClass::Validation,
-                    codes::host::REQUEST_ID_REQUIRED,
-                    "a change's `request_id` is 1 to 128 printable bytes",
-                ));
-            }
-            Some(request_id) => {
-                use sha2::Digest as _;
-                let bytes =
-                    serde_json::to_vec(&(operation, target, request)).map_err(unavailable)?;
-                Some(RequestKey {
-                    request_id: request_id.to_owned(),
-                    digest: sha2::Sha256::digest(&bytes)
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>(),
-                })
-            }
-        };
+        // Bound to the request line and to the change asked, the target with its body.
+        let request = RequestKey::of(idempotency, operation, &(target, request))?;
         let mutations = self.mutations.as_ref().ok_or_else(|| {
             unavailable("no mutation journal is open on this process: nothing was applied")
         })?;
@@ -1573,7 +1567,7 @@ impl Authority {
             accounts::DOMAIN,
             "authority.accounts.create",
             actions::CREATED,
-            Some(&create.request_id),
+            &create.idempotency,
             &(tenant.to_string(), &create),
             &key,
             || {
@@ -1640,7 +1634,7 @@ impl Authority {
             accounts::DOMAIN,
             "authority.accounts.update",
             actions::UPDATED,
-            Some(&update.request_id),
+            &update.idempotency,
             &update,
             &key,
             || changed(&held).map(|_| ()),
@@ -1718,7 +1712,7 @@ impl Authority {
             accounts::DOMAIN,
             operation,
             action,
-            Some(&change.request_id),
+            &change.idempotency,
             &change,
             &key,
             || changed(&held).map(|_| ()),
@@ -1768,7 +1762,7 @@ impl Authority {
             accounts::DOMAIN,
             "authority.accounts.delete",
             actions::DELETED,
-            Some(&change.request_id),
+            &change.idempotency,
             &change,
             &key,
             || {
@@ -1879,7 +1873,7 @@ impl Authority {
             accounts::DOMAIN,
             "authority.keys.create",
             actions::KEY_CREATED,
-            Some(&create.request_id),
+            &create.idempotency,
             &create,
             &account_key,
             || with_key(&held).map(|_| ()),
@@ -1958,7 +1952,7 @@ impl Authority {
             accounts::DOMAIN,
             "authority.keys.delete",
             actions::KEY_DELETED,
-            Some(&change.request_id),
+            &change.idempotency,
             &(access_key, &change),
             &account_key,
             || without_key(&held).map(|_| ()),
@@ -2033,7 +2027,7 @@ impl Authority {
             tokens::DOMAIN,
             "authority.tokens.revoke",
             actions::TOKEN_REVOKED,
-            Some(&revoke.request_id),
+            &revoke.idempotency,
             &revoke,
             jti,
             || {

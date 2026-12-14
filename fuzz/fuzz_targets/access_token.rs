@@ -41,6 +41,8 @@ fuzz_target!(|data: &[u8]| {
         profile: permguard_core::authz::ListenerProfile::Tls,
         certificate: None,
         audiences: &[],
+        scheme: permguard_core::authz::TokenScheme::Bearer,
+        proof: None,
     };
     assert!(
         access_tokens::verify(token, anchor(), &lists, 1_800_000_000, &listener).is_err(),

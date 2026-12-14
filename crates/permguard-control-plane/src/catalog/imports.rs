@@ -21,14 +21,15 @@
 //!
 //! A re-home of several ledgers checks every name free first, then creates and fills them one by
 //! one: a crash, or a ledger of the same name created meanwhile through the catalog, stops it
-//! after some, never replacing anything. The same `request_id` resumes it within the replay
-//! window, each ledger's create replayed and its objects landed write-once. An import of the same
-//! archive resumes it too, whatever its `request_id`: a ledger whose provenance names this
+//! after some, never replacing anything. The same idempotency key resumes it within its 24
+//! hours, each ledger's create replayed and its objects landed write-once. An import of the same
+//! archive resumes it too, whatever its key: a ledger whose provenance names this
 //! archive and its source ledger, and a head of which is not yet a root, was created and not
 //! filled, and its objects and roots are landed (BUG-0390). A ledger it filled keeps its name
 //! taken.
 
 use permguard_core::encoding::hex;
+use permguard_core::idempotency::Idempotency;
 use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::authz::{Actor, operations};
@@ -77,13 +78,22 @@ pub struct Request<'a> {
     pub mode: Mode,
     /// The archive's name, or the one ledger's of a one-ledger archive re-homed.
     pub name: Option<&'a str>,
-    pub request_id: &'a str,
+    /// The import's idempotency key, `Idempotency-Key` over REST, `idempotency_key` over gRPC:
+    /// required, the name a retry resumes it by and its archive's provenance keeps (BUG-0187).
+    pub idempotency: &'a Idempotency,
     pub archive: &'a [u8],
     /// The source Host's keys bundle: its manifest and items.
     pub bundle_manifest: &'a [u8],
     pub bundle_items: &'a [Vec<u8>],
     /// The source Host's identity pin.
     pub pin: &'a str,
+}
+
+impl Request<'_> {
+    /// The import's key, as its archive's provenance keeps it.
+    fn request_id(&self) -> &str {
+        self.idempotency.given()
+    }
 }
 
 /// An archive verified whole: its manifest, what its bundle carries per ledger, and the digest an
@@ -206,16 +216,10 @@ pub(crate) async fn import_with(
     }
     // Named, as every catalog change names it, and bounded as the Host API bounds it: a retry
     // repeats it, and both modes answer a retry by it (BUG-0187).
-    if request.request_id.trim().is_empty() {
-        return Err(invalid("an import names its `request_id`, which a retry repeats").into());
-    }
-    if request.request_id.len() > permguard_host::api::MAX_REQUEST_ID_BYTES
-        || request.request_id.chars().any(char::is_control)
-    {
-        return Err(invalid(format!(
-            "a `request_id` is at most {} bytes, with no control character",
-            permguard_host::api::MAX_REQUEST_ID_BYTES
-        ))
+    if request.idempotency.key()?.is_none() {
+        return Err(invalid(
+            "an import names its `Idempotency-Key`, which a retry repeats and its archive keeps",
+        )
         .into());
     }
     let exports = facade.exports.as_deref().ok_or_else(|| {
@@ -426,7 +430,7 @@ fn keep(
     };
     permguard_core::catalog::validate_name(&name).map_err(super::api_error)?;
     let asked = Requested {
-        request_id: request.request_id.to_owned(),
+        request_id: request.request_id().to_owned(),
         name: name.clone(),
         manifest_digest: verified.manifest_digest.clone(),
     };
@@ -461,11 +465,12 @@ fn keep(
         Keeping::Requested(kept, held) if held == asked => Ok((*kept, true)),
         Keeping::Requested(kept, _) => Err(ApiError::new(
             ErrorClass::Conflict,
-            codes::host::REQUEST_ID_REUSED,
+            codes::iam::IDEMPOTENCY_CONFLICT,
             format!(
                 "the request `{}` already kept the archive `{}` of another import: a new import \
-                 names a new `request_id`",
-                request.request_id, kept.name
+                 names a new idempotency key",
+                request.request_id(),
+                kept.name
             ),
         )
         .into()),
@@ -477,10 +482,10 @@ fn keep(
     }
 }
 
-/// The refusal of an `archive` import whose `request_id` a re-home already used: a re-home journals
+/// The refusal of an `archive` import whose key a re-home already used: a re-home journals
 /// its id per ledger, as the parts of its request, and the journal refuses a part asked for
 /// anything else, so asking it for the first part with this archive's request finds the re-home
-/// (BUG-0187). A part is a key no caller's `request_id` can be, so what a plain change journalled,
+/// (BUG-0187). A part is a key no caller's can be, so what a plain change journalled,
 /// `{id}#0` included, is never taken for a re-home (BUG-0349).
 async fn refuse_if_rehomed(
     facade: &CatalogFacade,
@@ -488,8 +493,8 @@ async fn refuse_if_rehomed(
     request: &Request<'_>,
 ) -> Result<(), Refusal> {
     let probe = super::Change {
-        request_id: request.request_id,
-        request: serde_json::json!({ "archive": request.request_id }),
+        idempotency: request.idempotency,
+        request: serde_json::json!({ "archive": request.request_id() }),
         name: None,
         part: Some(0),
     };
@@ -498,15 +503,15 @@ async fn refuse_if_rehomed(
         .await
     {
         Ok(None) => Ok(()),
-        Ok(Some(ledger)) => Err(reused_by_rehome(request.request_id, &ledger.name)),
-        Err(Refusal::Api(error)) if error.code() == codes::host::REQUEST_ID_REUSED => {
-            Err(reused_by_rehome(request.request_id, "another ledger"))
+        Ok(Some(ledger)) => Err(reused_by_rehome(request.request_id(), &ledger.name)),
+        Err(Refusal::Api(error)) if error.code() == codes::iam::IDEMPOTENCY_CONFLICT => {
+            Err(reused_by_rehome(request.request_id(), "another ledger"))
         }
         Err(other) => Err(other),
     }
 }
 
-/// The refusal of an import whose `request_id` an archive kept in another zone: the store keeps one
+/// The refusal of an import whose key an archive kept in another zone: the store keeps one
 /// archive a request id in each zone, and an import asks them all, so one id names one import
 /// across the zones (BUG-0187). The archive is another zone's, and is not named.
 fn refuse_if_kept_elsewhere(
@@ -515,18 +520,18 @@ fn refuse_if_kept_elsewhere(
     request: &Request<'_>,
 ) -> Result<(), Refusal> {
     let elsewhere = archives
-        .zones_keeping(request.request_id)
+        .zones_keeping(request.request_id())
         .map_err(internal)?
         .iter()
         .any(|held| *held != zone.id);
     if elsewhere {
         return Err(ApiError::new(
             ErrorClass::Conflict,
-            codes::host::REQUEST_ID_REUSED,
+            codes::iam::IDEMPOTENCY_CONFLICT,
             format!(
                 "the request `{}` already kept an archive of another import: a new import names \
-                 a new `request_id`",
-                request.request_id
+                 a new idempotency key",
+                request.request_id()
             ),
         )
         .into());
@@ -534,48 +539,14 @@ fn refuse_if_kept_elsewhere(
     Ok(())
 }
 
-/// The answer an earlier release journalled for a part of a re-home, under `{id}#{index}`: a retry
-/// of that same request, inside the replay window, still learns the ledger it created. Anything
-/// else under that key is a change a caller named, never this import's, and refuses nothing
-/// (BUG-0349).
-async fn replayed_before_parts(
-    facade: &CatalogFacade,
-    actor: &Actor,
-    change: &super::Change<'_>,
-) -> Result<Option<Ledger>, Refusal> {
-    let Some(part) = change.part else {
-        return Ok(None);
-    };
-    let earlier = format!("{}#{part}", change.request_id);
-    // A key past the bound was never journalled: the earlier release refused it.
-    if earlier.len() > permguard_host::api::MAX_REQUEST_ID_BYTES {
-        return Ok(None);
-    }
-    let asked = super::Change {
-        request_id: &earlier,
-        request: change.request.clone(),
-        name: change.name,
-        part: None,
-    };
-    match facade.replayed(actor, super::LEDGER_CREATE, &asked).await {
-        Err(Refusal::Api(error))
-            if error.code() == codes::host::REQUEST_ID_REUSED
-                || error.code() == codes::host::REQUEST_IN_FLIGHT =>
-        {
-            Ok(None)
-        }
-        answered => answered,
-    }
-}
-
-/// `409 request_id_reused`: the id already named a re-home.
+/// `409 idempotency_conflict`: the key already named a re-home.
 fn reused_by_rehome(request_id: &str, what: &str) -> Refusal {
     ApiError::new(
         ErrorClass::Conflict,
-        codes::host::REQUEST_ID_REUSED,
+        codes::iam::IDEMPOTENCY_CONFLICT,
         format!(
             "the request `{request_id}` already re-homed `{what}`: a new import names a new \
-             `request_id`"
+             idempotency key"
         ),
     )
     .into()
@@ -643,16 +614,17 @@ async fn rehome(
     // (BUG-0187).
     if let Some((record, _)) = exports
         .archives
-        .kept_by(&zone.id, request.request_id)
+        .kept_by(&zone.id, request.request_id())
         .map_err(internal)?
     {
         return Err(ApiError::new(
             ErrorClass::Conflict,
-            codes::host::REQUEST_ID_REUSED,
+            codes::iam::IDEMPOTENCY_CONFLICT,
             format!(
                 "the request `{}` already kept the archive `{}`: a new import names a new \
-                 `request_id`",
-                request.request_id, record.name
+                 idempotency key",
+                request.request_id(),
+                record.name
             ),
         )
         .into());
@@ -676,7 +648,7 @@ async fn rehome(
     // Each ledger is a part of the request, journalled apart from every id a caller names
     // (BUG-0349).
     let change = |index: usize| super::Change {
-        request_id: request.request_id,
+        idempotency: request.idempotency,
         request: serde_json::json!({
             "zone": zone.id,
             "name": names[index],
@@ -686,16 +658,14 @@ async fn rehome(
         name: Some(&names[index]),
         part: Some(index),
     };
-    // What this request already created, a retry's to resume rather than to refuse, an earlier
-    // release's journal included.
+    // What this request already created, a retry's to resume rather than to refuse.
     let mut replayed = Vec::new();
     for index in 0..names.len() {
-        let asked = change(index);
-        let done = match facade.replayed(actor, super::LEDGER_CREATE, &asked).await? {
-            Some(done) => Some(done),
-            None => replayed_before_parts(facade, actor, &asked).await?,
-        };
-        replayed.push(done);
+        replayed.push(
+            facade
+                .replayed(actor, super::LEDGER_CREATE, &change(index))
+                .await?,
+        );
     }
     // Every other name free before anything is written; what the catalog creates meanwhile, or a
     // crash, can still stop the loop below after some (see the module's note).
@@ -924,7 +894,8 @@ mod tests {
         Request {
             mode,
             name,
-            request_id: id,
+            // A test's request lives as long as the test: its key with it.
+            idempotency: Box::leak(Box::new(Idempotency::keyed(id))),
             archive: &fixture.archive,
             bundle_manifest: &[],
             bundle_items: &[],
@@ -1061,9 +1032,10 @@ mod tests {
         assert_eq!(held.len(), 2);
     }
 
-    /// BUG-0187: an archive import answers a retry by its `request_id`: the same request is
-    /// answered with the archive it kept, and keeps no second one; the same id asking another
-    /// name is `409 request_id_reused`; an empty id is `400` in both modes, nothing kept.
+    /// BUG-0187: an archive import answers a retry by its idempotency key: the same request is
+    /// answered with the archive it kept, and keeps no second one; the same key asking another
+    /// name is `409 idempotency_conflict`; no key, or one out of bounds, is `400` in both modes,
+    /// nothing kept.
     #[tokio::test]
     async fn an_archive_import_is_answered_by_its_request_id() {
         let fixture = fixture("archive-retry");
@@ -1104,7 +1076,7 @@ mod tests {
         assert_eq!(status(reused), 409);
 
         for mode in [Mode::Archive, Mode::ReHome] {
-            for id in ["", "   "] {
+            for id in ["", "a\u{7}b"] {
                 let refused = import_with(
                     &fixture.target,
                     &actor(),
@@ -1113,7 +1085,7 @@ mod tests {
                     &check,
                 )
                 .await
-                .expect_err("an empty request id");
+                .expect_err("no usable idempotency key");
                 assert_eq!(status(refused), 400, "{mode:?} {id:?}");
             }
         }
@@ -1123,8 +1095,8 @@ mod tests {
         assert_eq!(held.len(), 1, "one archive kept: {held:?}");
     }
 
-    /// BUG-0187: one `request_id` names one import, whichever mode used it first: an id a re-home
-    /// used is `409 request_id_reused` to an archive import, keeping nothing, and an id an archive
+    /// BUG-0187: one idempotency key names one import, whichever mode used it first: an id a re-home
+    /// used is `409 idempotency_conflict` to an archive import, keeping nothing, and an id an archive
     /// used is the same to a re-home, creating no ledger.
     #[tokio::test]
     async fn an_import_id_is_never_reused_across_modes() {
@@ -1202,8 +1174,8 @@ mod tests {
         }
     }
 
-    /// BUG-0187: one `request_id` names one import across the zones: an id an archive kept in one
-    /// zone is `409 request_id_reused` to an archive import or a re-home in another, keeping and
+    /// BUG-0187: one idempotency key names one import across the zones: an id an archive kept in one
+    /// zone is `409 idempotency_conflict` to an archive import or a re-home in another, keeping and
     /// creating nothing there, and an id a re-home used in one zone is the same to an archive in
     /// another; the first import is still answered to its retry.
     #[tokio::test]
@@ -1254,7 +1226,7 @@ mod tests {
             assert_eq!(status(refused.clone()), 409, "{mode:?} {name}");
             assert_eq!(
                 code(&refused),
-                codes::host::REQUEST_ID_REUSED,
+                codes::iam::IDEMPOTENCY_CONFLICT,
                 "{refused:?}"
             );
             assert!(
@@ -1286,7 +1258,7 @@ mod tests {
             .expect_err("the id re-homed a ledger in another zone");
         assert_eq!(
             code(&refused),
-            codes::host::REQUEST_ID_REUSED,
+            codes::iam::IDEMPOTENCY_CONFLICT,
             "{refused:?}"
         );
         assert!(archives.archived(&other.id).expect("listed").is_empty());
@@ -1300,9 +1272,15 @@ mod tests {
         let fixture = fixture("import-id-part-suffix");
         let check = under(&fixture.ring);
         for (id, name) in [("cc#0", "plain-cc"), ("dd#0", "plain-dd")] {
-            super::super::ledgers::create(&fixture.target, &actor(), &fixture.zone.id, name, id)
-                .await
-                .expect("a plain create");
+            super::super::ledgers::create(
+                &fixture.target,
+                &actor(),
+                &fixture.zone.id,
+                name,
+                &permguard_core::idempotency::Idempotency::keyed(id),
+            )
+            .await
+            .expect("a plain create");
         }
         let kept = import_with(
             &fixture.target,
@@ -1334,7 +1312,7 @@ mod tests {
         )
         .await
         .expect_err("a re-home used `dd`");
-        assert_eq!(code(&refused), codes::host::REQUEST_ID_REUSED);
+        assert_eq!(code(&refused), codes::iam::IDEMPOTENCY_CONFLICT);
         assert!(
             format!("{refused:?}").contains("the request `dd` already re-homed"),
             "{refused:?}"
@@ -1345,76 +1323,11 @@ mod tests {
             &actor(),
             &fixture.zone.id,
             "plain-dd",
-            "dd#0",
+            &permguard_core::idempotency::Idempotency::keyed("dd#0"),
         )
         .await
         .expect("the plain create learns its own first answer");
         assert_eq!(again.name, "plain-dd");
-    }
-
-    /// BUG-0349: a re-home an earlier release journalled, its ledger under `{id}#0`, is still
-    /// answered to its retry inside the replay window: the ledger it created, never `name_taken`.
-    #[tokio::test]
-    async fn a_rehome_an_earlier_release_journalled_is_answered_to_its_retry() {
-        let fixture = fixture("rehome-earlier-journal");
-        let check = under(&fixture.ring);
-        let asked = request(&fixture, Mode::ReHome, None, "earlier");
-        let verified = verify(&asked, &check).expect("verified");
-        let source = &verified.manifest.ledgers[0];
-        // What an earlier release journalled and wrote: the ledger created under `earlier#0`,
-        // then filled.
-        let created = super::super::ledgers::create_rehomed(
-            &fixture.target,
-            &actor(),
-            &fixture.zone,
-            &source.name,
-            &Provenance {
-                manifest_digest: verified.manifest_digest.clone(),
-                source_host_id: hex(&verified.manifest.host_id),
-                source_zone_id: verified.manifest.zone_id.clone(),
-                source_ledger_id: source.id.clone(),
-                exported_at: verified.manifest.exported_at,
-                heads: source
-                    .refs
-                    .iter()
-                    .map(|named| permguard_core::ImportedHead {
-                        r#ref: named.name.clone(),
-                        head: named.head.to_string(),
-                    })
-                    .collect(),
-            },
-            super::super::Change {
-                request_id: "earlier#0",
-                request: serde_json::json!({
-                    "zone": fixture.zone.id,
-                    "name": source.name,
-                    "imported": verified.manifest_digest,
-                    "ledger": source.id,
-                }),
-                name: Some(&source.name),
-                part: None,
-            },
-        )
-        .await
-        .expect("created as an earlier release did");
-        let store = fixture
-            .target
-            .exports
-            .as_ref()
-            .expect("transfers")
-            .ledgers
-            .ledger(&fixture.zone.id, &created.id);
-        for bytes in verified.objects[0].values() {
-            store.publish_object(bytes).expect("landed");
-        }
-        let heads: Vec<_> = source.refs.iter().map(|named| named.head.clone()).collect();
-        store.keep_roots(&heads).expect("kept as roots");
-
-        let retried = import_with(&fixture.target, &actor(), &fixture.zone.id, &asked, &check)
-            .await
-            .expect("the retry is answered");
-        assert_eq!(retried.ledgers.len(), 1);
-        assert_eq!(retried.ledgers[0].id, created.id, "the ledger it created");
     }
 
     /// WP-7.10: a `re-home` import creates a new ledger under this Host, its provenance in its
@@ -1796,7 +1709,7 @@ mod tests {
             let request = Request {
                 mode: Mode::Archive,
                 name: None,
-                request_id: "r",
+                idempotency: &permguard_core::idempotency::Idempotency::keyed("r"),
                 archive: &archive,
                 bundle_manifest: &[],
                 bundle_items: &[],
@@ -1813,7 +1726,7 @@ mod tests {
         let signed = Request {
             mode: Mode::Archive,
             name: None,
-            request_id: "r",
+            idempotency: &permguard_core::idempotency::Idempotency::keyed("r"),
             archive: &fixture.archive,
             bundle_manifest: &[],
             bundle_items: &[],
@@ -1921,7 +1834,8 @@ mod tests {
         Request {
             mode,
             name,
-            request_id: id,
+            // A test's request lives as long as the test: its key with it.
+            idempotency: Box::leak(Box::new(Idempotency::keyed(id))),
             archive,
             bundle_manifest: &[],
             bundle_items: &[],

@@ -27,7 +27,7 @@ pub(crate) fn task_view() -> TaskView {
 
 fn create(request_id: &str, member: Option<&Host>) -> CreateInvite {
     CreateInvite {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         selector: "plane/data/*".to_owned(),
         tasks: vec![task_view()],
         expires: None,
@@ -41,7 +41,7 @@ fn create(request_id: &str, member: Option<&Host>) -> CreateInvite {
 
 fn change(request_id: &str, expected_revision: u64) -> ChangeMember {
     ChangeMember {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_revision,
         reason: None,
     }
@@ -117,7 +117,7 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
     let memberships = Arc::clone(api.memberships.as_ref().expect("memberships"));
 
     let verify = VerifyMember {
-        request_id: "member-verify-1".to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed("member-verify-1".to_owned()),
     };
     let membership_id = id_of(&id).expect("an id");
     let held = member.store.membership(&membership_id).expect("held");
@@ -133,7 +133,7 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
             VERIFY,
             AUDIT_VERIFIED,
             &Mutation {
-                request_id: verify.request_id.clone(),
+                idempotency: verify.idempotency.clone(),
                 expected_revision: None,
             },
             &(&id, &verify),
@@ -170,7 +170,7 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
         .verify_member(&admin(), &other_id, verify)
         .await
         .expect_err("the same request id cannot name another member");
-    assert_eq!(code(&reused), codes::host::REQUEST_ID_REUSED);
+    assert_eq!(code(&reused), codes::iam::IDEMPOTENCY_CONFLICT);
     assert_eq!(down.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
@@ -187,7 +187,7 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
             &admin(),
             &id,
             VerifyMember {
-                request_id: "verify-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("verify-1".to_owned()),
             },
         )
         .await
@@ -208,7 +208,7 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
             &admin(),
             &id,
             VerifyMember {
-                request_id: "verify-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("verify-1".to_owned()),
             },
         )
         .await
@@ -223,7 +223,7 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
             &admin(),
             &id,
             VerifyMember {
-                request_id: "verify-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("verify-1".to_owned()),
             },
         )
         .await
@@ -234,12 +234,12 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
             &admin(),
             &other_id,
             VerifyMember {
-                request_id: "verify-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("verify-1".to_owned()),
             },
         )
         .await
         .expect_err("one request id cannot verify another target");
-    assert_eq!(code(&reused), codes::host::REQUEST_ID_REUSED);
+    assert_eq!(code(&reused), codes::iam::IDEMPOTENCY_CONFLICT);
 }
 
 /// [`enrolled`], the task requiring `controls` (WP-4.2).
@@ -445,15 +445,23 @@ async fn an_invitation_shows_its_token_once_lists_by_hash_and_keeps_it_in_no_fil
         }
     }
 
-    api.delete_invite(&admin(), &created.invite_id, "invite-2".to_owned())
-        .await
-        .expect("deleted");
+    api.delete_invite(
+        &admin(),
+        &created.invite_id,
+        permguard_core::idempotency::Idempotency::keyed("invite-2"),
+    )
+    .await
+    .expect("deleted");
     assert_eq!(
         api.invites(&admin()).expect("listed").invites[0].status,
         "revoked"
     );
     let unknown = api
-        .delete_invite(&admin(), &uuid_text(&[0x11; 16]), "invite-3".to_owned())
+        .delete_invite(
+            &admin(),
+            &uuid_text(&[0x11; 16]),
+            permguard_core::idempotency::Idempotency::keyed("invite-3"),
+        )
         .await
         .expect_err("no such invitation");
     assert_eq!(code(&unknown), codes::host::INVITE_UNKNOWN);
@@ -527,7 +535,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             ApproveMember {
-                request_id: "life-2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-2".to_owned()),
                 expected_revision: revision + 1,
                 narrow: None,
                 lease_policy: None,
@@ -549,7 +557,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             ApproveMember {
-                request_id: "life-3".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-3".to_owned()),
                 expected_revision: revision,
                 narrow: Some(NarrowView {
                     selector: "plane/data/*".to_owned(),
@@ -576,7 +584,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             ApproveMember {
-                request_id: "life-4".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-4".to_owned()),
                 expected_revision: revision,
                 narrow: None,
                 lease_policy: Some(LeasePolicyView {
@@ -653,7 +661,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             PlanMemberRevoke {
-                request_id: "life-10".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-10".to_owned()),
                 reason: "decommissioned".to_owned(),
                 expected_revision: Some(fenced.receipt.revision),
             },
@@ -665,7 +673,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             RunMemberRevoke {
-                request_id: "life-11".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-11".to_owned()),
                 receipt: crate::api::testing::tampered(&planned.receipt),
             },
         )
@@ -677,7 +685,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             RunMemberRevoke {
-                request_id: "life-12".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-12".to_owned()),
                 receipt: planned.receipt.clone(),
             },
         )
@@ -708,7 +716,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             RunMemberRevoke {
-                request_id: "life-13".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-13".to_owned()),
                 receipt: planned.receipt,
             },
         )
@@ -834,7 +842,7 @@ async fn a_pending_membership_is_rejected_by_a_genesis_and_is_never_resumed_into
             &admin(),
             &id,
             ApproveMember {
-                request_id: "reject-6".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("reject-6".to_owned()),
                 expected_revision: rejected.receipt.revision,
                 narrow: None,
                 lease_policy: None,
@@ -876,7 +884,7 @@ async fn the_routes_are_gated_and_the_member_side_needs_a_connector() {
     );
 
     let join = JoinMembership {
-        request_id: "gate-2".to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed("gate-2".to_owned()),
         coordinator: CoordinatorView {
             address: "https://coordinator:7443".to_owned(),
             host_id: uuid_text(&[0x33; 16]),
@@ -978,7 +986,7 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
         &admin(),
         &id,
         ApproveMember {
-            request_id: "bundle-2".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("bundle-2".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -1249,7 +1257,7 @@ async fn every_admin_route_is_denied_without_membership_admin() {
                 &who,
                 &id,
                 ApproveMember {
-                    request_id: "x".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
                     expected_revision: 1,
                     narrow: None,
                     lease_policy: None,
@@ -1286,7 +1294,7 @@ async fn every_admin_route_is_denied_without_membership_admin() {
                 &who,
                 &id,
                 PlanMemberRevoke {
-                    request_id: "x".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
                     reason: "r".to_owned(),
                     expected_revision: None,
                 },
@@ -1299,7 +1307,7 @@ async fn every_admin_route_is_denied_without_membership_admin() {
                 &who,
                 &id,
                 RunMemberRevoke {
-                    request_id: "x".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
                     receipt: crate::api::testing::unknown_receipt(),
                 },
             )
@@ -1308,16 +1316,20 @@ async fn every_admin_route_is_denied_without_membership_admin() {
         );
         denied(api.create_invite(&who, create("x", None)).await.map(|_| ()));
         denied(
-            api.delete_invite(&who, &id, "x".to_owned())
-                .await
-                .map(|_| ()),
+            api.delete_invite(
+                &who,
+                &id,
+                permguard_core::idempotency::Idempotency::keyed("x"),
+            )
+            .await
+            .map(|_| ()),
         );
         denied(
             api.sync_membership(
                 &who,
                 &id,
                 SyncMembership {
-                    request_id: "x".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
                 },
             )
             .await
@@ -1328,7 +1340,7 @@ async fn every_admin_route_is_denied_without_membership_admin() {
                 &who,
                 &id,
                 VerifyMember {
-                    request_id: "x".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
                 },
             )
             .await
@@ -1359,7 +1371,7 @@ async fn a_later_page_rebuilds_the_same_peers_after_the_memberships_moved() {
         &admin(),
         &id,
         ApproveMember {
-            request_id: "pages-2".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("pages-2".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -1466,7 +1478,7 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
     assert!(pending.assurance.is_none());
 
     let approve = |request_id: &str, assurance: Option<AssuranceOffer>| ApproveMember {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_revision: pending.revision,
         narrow: None,
         lease_policy: None,
@@ -1608,7 +1620,9 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
             &admin(),
             &id,
             AppraiseMember {
-                request_id: "appraise-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "appraise-1".to_owned(),
+                ),
                 expected_revision: active.revision,
                 approvals: vec![ApprovalView {
                     control: permguard_core::domains::assurance::OPERATIONS_DUAL_CONTROL.to_owned(),
@@ -1634,7 +1648,9 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
             &admin(),
             &id,
             AppraiseMember {
-                request_id: "appraise-2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "appraise-2".to_owned(),
+                ),
                 expected_revision: after.revision,
                 approvals: Vec::new(),
                 evidence: Vec::new(),
@@ -1652,7 +1668,9 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
             &admin(),
             &id,
             AppraiseMember {
-                request_id: "appraise-3".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "appraise-3".to_owned(),
+                ),
                 expected_revision: after.revision,
                 approvals: Vec::new(),
                 evidence: Vec::new(),
@@ -1703,7 +1721,9 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
             &admin(),
             &id,
             AppraiseMember {
-                request_id: "appraise-4".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "appraise-4".to_owned(),
+                ),
                 expected_revision: suspended.revision,
                 approvals: vec![ApprovalView {
                     control: permguard_core::domains::assurance::OPERATIONS_DUAL_CONTROL.to_owned(),
@@ -1751,7 +1771,7 @@ async fn attested_evidence_is_appraised_against_the_nonce_the_member_view_shows(
         }],
     };
     let approve = |request_id: &str, assurance: AssuranceOffer| ApproveMember {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_revision: pending.revision,
         narrow: None,
         lease_policy: None,
@@ -1881,7 +1901,7 @@ async fn a_held_membership_shows_the_epoch_it_was_held_at() {
         &admin(),
         &id,
         ApproveMember {
-            request_id: "approve-1".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("approve-1".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -1984,7 +2004,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
         &admin(),
         &id,
         ApproveMember {
-            request_id: "approve-1".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("approve-1".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -2207,7 +2227,7 @@ async fn approved(api: &HostApi, id: &str, request_id: &str) {
         &admin(),
         id,
         ApproveMember {
-            request_id: request_id.to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -3094,7 +3114,7 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_a
     .await;
     let revision = api.member(&admin(), &id).expect("read").revision;
     let approve = |request_id: &str, narrow: Option<NarrowView>| ApproveMember {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_revision: revision,
         narrow,
         lease_policy: None,
@@ -3146,7 +3166,7 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_a
         .expect("the test owns the membership service")
         .connector = Some(down.clone());
     let join = JoinMembership {
-        request_id: "floor-join".to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed("floor-join".to_owned()),
         coordinator: CoordinatorView {
             address: "https://coordinator:7443".to_owned(),
             host_id: uuid_text(&[0x33; 16]),

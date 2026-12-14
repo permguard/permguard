@@ -19,10 +19,12 @@ use std::sync::Arc;
 
 /// A canned HTTP/1.1 answerer: method+path → (status, body), the query left out of the match.
 /// Unknown paths answer 404 with the structured refusal shape. Every request is kept, as
-/// `METHOD target body`, for a test that asserts what the CLI sent.
+/// `METHOD target body`, for a test that asserts what the CLI sent, and its `Idempotency-Key`
+/// beside it, `None` when it sent none.
 struct Stub {
     address: String,
     requests: Arc<std::sync::Mutex<Vec<String>>>,
+    keys: Arc<std::sync::Mutex<Vec<Option<String>>>>,
     _server: std::thread::JoinHandle<()>,
 }
 
@@ -40,12 +42,15 @@ fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
     let routes = Arc::new(routes);
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let kept = Arc::clone(&requests);
+    let keys = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept_keys = Arc::clone(&keys);
 
     let server = std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let routes = Arc::clone(&routes);
             let kept = Arc::clone(&kept);
+            let kept_keys = Arc::clone(&kept_keys);
             std::thread::spawn(move || {
                 // One exchange per connection: the client sends
                 // `Connection: close` and reads to EOF, so the stub answers
@@ -62,6 +67,7 @@ fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
 
                     // Drain headers; honour a body via content-length.
                     let mut length = 0usize;
+                    let mut key = None;
                     loop {
                         let mut header = String::new();
                         if reader.read_line(&mut header).unwrap_or(0) == 0 {
@@ -70,6 +76,11 @@ fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
                         let header = header.trim();
                         if header.is_empty() {
                             break;
+                        }
+                        if let Some((name, value)) = header.split_once(':')
+                            && name.eq_ignore_ascii_case("idempotency-key")
+                        {
+                            key = Some(value.trim().to_owned());
                         }
                         if let Some(value) = header
                             .to_ascii_lowercase()
@@ -89,6 +100,7 @@ fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
                         "{method} {path} {}",
                         String::from_utf8_lossy(&body)
                     ));
+                    kept_keys.lock().expect("the log").push(key);
                     let route = path.split('?').next().unwrap_or_default().to_owned();
                     let (status, answer) = routes
                         .get(&(method.clone(), route))
@@ -113,6 +125,7 @@ fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
     Stub {
         address,
         requests,
+        keys,
         _server: server,
     }
 }
@@ -317,7 +330,7 @@ fn ledgers_commands_speak_to_a_server_end_to_end() {
 
 /// WP-7.3a, owner decision of 2026-10-20: a rename or a delete names the revision a read just
 /// before answered, or the one `--expected-revision` gave without reading; every change carries a
-/// fresh request id.
+/// fresh idempotency key, the `Idempotency-Key` header, and no body names one.
 #[test]
 fn the_cli_renames_with_the_revision_it_read() {
     let zone = r#"{"id":"z-1","name":"acme","created_at":1,"updated_at":1,"revision":7}"#;
@@ -339,11 +352,17 @@ fn the_cli_renames_with_the_revision_it_read() {
     let dir = scratch("revisions");
     let sent = |args: &[&str]| {
         stub.requests.lock().expect("the log").clear();
+        stub.keys.lock().expect("the log").clear();
         let mut full = vec!["--endpoint", endpoint.as_str(), "-o", "json"];
         full.extend(args);
         let output = run(&dir, &full);
         assert!(output.status.success(), "{args:?}: {}", stderr(&output));
         stub.requests.lock().expect("the log").clone()
+    };
+    let key = |index: usize| -> String {
+        stub.keys.lock().expect("the log")[index]
+            .clone()
+            .expect("an Idempotency-Key")
     };
     let body = |request: &str| -> serde_json::Value {
         serde_json::from_str(request.splitn(3, ' ').nth(2).expect("a body")).expect("JSON")
@@ -359,10 +378,8 @@ fn the_cli_renames_with_the_revision_it_read() {
     let rename = body(&read_first[1]);
     assert_eq!(rename["expected_revision"], 7);
     assert_eq!(rename["name"], "renamed");
-    let first_id = rename["request_id"]
-        .as_str()
-        .expect("a request id")
-        .to_owned();
+    assert!(rename.get("request_id").is_none(), "{rename}");
+    let first_id = key(1);
     assert_eq!(first_id.len(), 32);
 
     let given = sent(&[
@@ -376,11 +393,7 @@ fn the_cli_renames_with_the_revision_it_read() {
     ]);
     assert_eq!(given.len(), 1, "no read: {given:?}");
     assert_eq!(body(&given[0])["expected_revision"], 3);
-    assert_ne!(
-        body(&given[0])["request_id"],
-        first_id.as_str(),
-        "a fresh id"
-    );
+    assert_ne!(key(0), first_id, "a fresh key");
 
     let delete = sent(&["zones", "delete", "acme"]);
     assert!(
@@ -388,7 +401,8 @@ fn the_cli_renames_with_the_revision_it_read() {
         "{delete:?}"
     );
     assert!(delete[1].contains("expected_revision=7"), "{delete:?}");
-    assert!(delete[1].contains("request_id="), "{delete:?}");
+    assert!(!delete[1].contains("request_id="), "{delete:?}");
+    assert_eq!(key(1).len(), 32, "{delete:?}");
 
     let ledger_rename = sent(&[
         "ledgers",
@@ -467,6 +481,7 @@ fn the_cli_archives_and_restores_with_the_revision_it_read() {
     let dir = scratch("archive");
     let sent = |args: &[&str]| {
         stub.requests.lock().expect("the log").clear();
+        stub.keys.lock().expect("the log").clear();
         let mut full = vec!["--endpoint", endpoint.as_str(), "-o", "json"];
         full.extend(args);
         let output = run(&dir, &full);
@@ -484,7 +499,14 @@ fn the_cli_archives_and_restores_with_the_revision_it_read() {
     assert!(requests[1].starts_with(&format!("POST {by_ids}/archive ")));
     let archive = body(&requests[1]);
     assert_eq!(archive["expected_revision"], 6);
-    assert_eq!(archive["request_id"].as_str().map(str::len), Some(32));
+    assert!(archive.get("request_id").is_none(), "{archive}");
+    assert_eq!(
+        stub.keys.lock().expect("the log")[1]
+            .as_deref()
+            .map(str::len),
+        Some(32),
+        "a fresh Idempotency-Key"
+    );
     assert_eq!(
         (report["action"].as_str(), report["state"].as_str()),
         (Some("archived"), Some("archived"))

@@ -770,6 +770,15 @@ mod tests {
     /// Serves `authority`'s documents over HTTPS on a loopback port, as the Authority Plane's
     /// listener does: the key set, the list index and the list, and one route that redirects.
     async fn serve(authority: Arc<TestAuthority>, config: Arc<rustls::ServerConfig>) -> u16 {
+        serve_seen(authority, config, Arc::default()).await
+    }
+
+    /// [`serve`], recording in `seen` each path asked and when.
+    async fn serve_seen(
+        authority: Arc<TestAuthority>,
+        config: Arc<rustls::ServerConfig>,
+        seen: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
+    ) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a port");
@@ -782,6 +791,7 @@ mod tests {
                 };
                 let acceptor = acceptor.clone();
                 let authority = Arc::clone(&authority);
+                let seen = Arc::clone(&seen);
                 tokio::spawn(async move {
                     let Ok(mut stream) = acceptor.accept(tcp).await else {
                         return;
@@ -796,6 +806,9 @@ mod tests {
                     }
                     let head = String::from_utf8_lossy(&head);
                     let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    seen.lock()
+                        .expect("the record")
+                        .push((path.clone(), std::time::Instant::now()));
                     let (status, body) = if path == KEYS_PATH {
                         ("200 OK", authority.key_set().to_string())
                     } else if path == LISTS_PATH {
@@ -869,6 +882,11 @@ mod tests {
 
         let audiences = [permguard_host::authz::testing::audience()];
         let authenticator = TokenAuthenticator {
+            dpop: std::sync::Arc::new(permguard_host::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::clone(&trust) as Arc<dyn Trust>,
             inner: Arc::new(permguard_host::authz::PrincipalMapper::empty()),
             time: Arc::new(permguard_host::time::TimeGuard::system(
@@ -891,6 +909,74 @@ mod tests {
                 .is_err(),
             "the revoked token is refused once the new list is held"
         );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// `revocation.refresh` paces both reads (`req1-iam-community.md` Revocation; D-100): with
+    /// nothing asked early, the key set and the status lists are each fetched once a round, a
+    /// round every `revocation.refresh`, never sooner and the one no less often than the other.
+    #[tokio::test]
+    async fn the_keys_and_the_lists_are_read_every_revocation_refresh() {
+        let directory = scratch("paced");
+        let (ca, config) = pki(&directory);
+        let authority = Arc::new(TestAuthority::new());
+        let seen: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>> = Arc::default();
+        let port = serve_seen(Arc::clone(&authority), config, Arc::clone(&seen)).await;
+        let refresh = Duration::from_secs(1);
+        let source = Source {
+            url: format!("https://localhost:{port}"),
+            ca: Some(ca),
+            allow_http: false,
+            refresh,
+        };
+        let tls = Fetcher::of(&source).expect("the fetcher");
+        let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+        let running = tokio::spawn(run(
+            Arc::clone(&trust),
+            source,
+            tls,
+            permguard_core::Metrics::none(),
+            Arc::new(permguard_host::time::TimeGuard::system(
+                permguard_core::config::DEFAULT_TIME_MAX_CLOCK_SKEW,
+            )),
+        ));
+        let asked = |path: &str| -> Vec<std::time::Instant> {
+            seen.lock()
+                .expect("the record")
+                .iter()
+                .filter(|(asked, _)| asked == path)
+                .map(|(_, at)| *at)
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while asked(KEYS_PATH).len() < 4 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        running.abort();
+        let keys = asked(KEYS_PATH);
+        let lists = asked(LISTS_PATH);
+        assert!(
+            keys.len() >= 4,
+            "four rounds within the deadline: {}",
+            keys.len()
+        );
+        // A round every `revocation.refresh`: never sooner, the wake granularity, a quarter of a
+        // second, aside.
+        for pair in keys.windows(2) {
+            let between = pair[1].duration_since(pair[0]);
+            assert!(
+                between + Duration::from_millis(300) >= refresh,
+                "the key set read again after {between:?}"
+            );
+        }
+        // The lists in each round the key set is read in, the same pace.
+        assert!(
+            lists.len() + 1 >= keys.len() && lists.len() <= keys.len() + 1,
+            "{} key reads, {} list reads",
+            keys.len(),
+            lists.len()
+        );
+        assert!(trust.anchor().is_some(), "the key set is held");
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -923,6 +1009,11 @@ mod tests {
         ));
         let audiences = [permguard_host::authz::testing::audience()];
         let authenticator = TokenAuthenticator {
+            dpop: std::sync::Arc::new(permguard_host::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::clone(&trust) as Arc<dyn Trust>,
             inner: Arc::new(permguard_host::authz::PrincipalMapper::empty()),
             time: Arc::new(permguard_host::time::TimeGuard::system(
@@ -1135,6 +1226,11 @@ mod tests {
 
         let audiences = [permguard_host::authz::testing::audience()];
         let authenticator = TokenAuthenticator {
+            dpop: std::sync::Arc::new(permguard_host::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::clone(&trust) as Arc<dyn Trust>,
             inner: Arc::new(permguard_host::authz::PrincipalMapper::empty()),
             time: Arc::new(permguard_host::time::TimeGuard::system(

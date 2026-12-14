@@ -20,6 +20,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::idempotency::Idempotency;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, operations};
@@ -69,7 +70,10 @@ impl Mode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanIdentityReset {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// `normal` or `emergency`.
     pub mode: String,
     /// Why, printable: kept in the audit.
@@ -130,7 +134,10 @@ pub struct IdentityResetPlan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunIdentityReset {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The receipt the plan step answered.
     pub receipt: String,
 }
@@ -235,7 +242,7 @@ impl HostApi {
         let memberships = self.memberships_now()?;
         let now = self.time.now_secs();
         let mutation = Mutation {
-            request_id: plan.request_id.clone(),
+            idempotency: plan.idempotency.clone(),
             expected_revision: None,
         };
         let target = Some(format!("reset:{}", identity.host_id_text()));
@@ -302,7 +309,7 @@ impl HostApi {
     ) -> Result<IdentityResetDone, Refusal> {
         let admitted = self.admit(actor, operations::IDENTITY_ADMIN)?;
         let mutation = Mutation {
-            request_id: run.request_id.clone(),
+            idempotency: run.idempotency.clone(),
             expected_revision: None,
         };
         mutation.validated()?;

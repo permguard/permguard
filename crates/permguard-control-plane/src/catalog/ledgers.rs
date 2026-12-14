@@ -6,6 +6,7 @@
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::{Selector, Write};
+use permguard_core::idempotency::Idempotency;
 use permguard_core::{Ledger, LedgerState};
 
 use super::{CatalogFacade, ledger_resource};
@@ -34,10 +35,10 @@ pub async fn create(
     actor: &Actor,
     zone: &str,
     name: &str,
-    request_id: &str,
+    idempotency: &Idempotency,
 ) -> Result<Ledger, Refusal> {
     let change = super::Change {
-        request_id,
+        idempotency,
         request: serde_json::json!({ "zone": zone, "name": name }),
         name: Some(name),
         part: None,
@@ -157,10 +158,10 @@ pub async fn rename(
     ledger: &str,
     name: &str,
     expected_revision: u64,
-    request_id: &str,
+    idempotency: &Idempotency,
 ) -> Result<Ledger, Refusal> {
     let change = super::Change {
-        request_id,
+        idempotency,
         request: serde_json::json!({
             "zone": zone,
             "ledger": ledger,
@@ -211,10 +212,10 @@ pub async fn delete(
     zone: &str,
     ledger: &str,
     expected_revision: u64,
-    request_id: &str,
+    idempotency: &Idempotency,
 ) -> Result<Ledger, Refusal> {
     let change = super::Change {
-        request_id,
+        idempotency,
         request: serde_json::json!({
             "zone": zone,
             "ledger": ledger,
@@ -261,7 +262,7 @@ pub async fn archive(
     zone: &str,
     ledger: &str,
     expected_revision: u64,
-    request_id: &str,
+    idempotency: &Idempotency,
 ) -> Result<Ledger, Refusal> {
     set_state(
         facade,
@@ -269,7 +270,7 @@ pub async fn archive(
         (zone, ledger),
         LedgerState::Archived,
         expected_revision,
-        request_id,
+        idempotency,
     )
     .await
 }
@@ -282,7 +283,7 @@ pub async fn restore(
     zone: &str,
     ledger: &str,
     expected_revision: u64,
-    request_id: &str,
+    idempotency: &Idempotency,
 ) -> Result<Ledger, Refusal> {
     set_state(
         facade,
@@ -290,7 +291,7 @@ pub async fn restore(
         (zone, ledger),
         LedgerState::Active,
         expected_revision,
-        request_id,
+        idempotency,
     )
     .await
 }
@@ -301,14 +302,14 @@ async fn set_state(
     (zone, ledger): (&str, &str),
     state: LedgerState,
     expected_revision: u64,
-    request_id: &str,
+    idempotency: &Idempotency,
 ) -> Result<Ledger, Refusal> {
     let mutation = match state {
         LedgerState::Archived => super::LEDGER_ARCHIVE,
         LedgerState::Active => super::LEDGER_RESTORE,
     };
     let change = super::Change {
-        request_id,
+        idempotency,
         request: serde_json::json!({
             "zone": zone,
             "ledger": ledger,

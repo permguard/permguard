@@ -9,6 +9,7 @@
 //! | `POST /host/v1/memberships/control/replace`    | `membership.admin` | the memberships ended, the join     |
 //! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended               |
 
+use permguard_core::idempotency::Idempotency;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -40,7 +41,10 @@ const DRAIN_RETRY: Duration = Duration::from_millis(500);
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceControl {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// Why, recorded with each revocation: printable text of 1 to 256 bytes.
     pub reason: String,
     pub coordinator: CoordinatorView,
@@ -65,7 +69,7 @@ pub struct ReplaceControl {
 impl std::fmt::Debug for ReplaceControl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReplaceControl")
-            .field("request_id", &self.request_id)
+            .field("idempotency", &self.idempotency)
             .field("invite_id", &self.invite_id)
             .field("token", &"[redacted]")
             .finish_non_exhaustive()
@@ -76,7 +80,10 @@ impl std::fmt::Debug for ReplaceControl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseControl {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// Why, recorded with each revocation: printable text of 1 to 256 bytes.
     pub reason: String,
 }
@@ -144,7 +151,7 @@ impl HostApi {
         let (memberships, connector) = self.member_side()?;
         memberships.store.catch_up();
         Mutation {
-            request_id: replace.request_id.clone(),
+            idempotency: replace.idempotency.clone(),
             expected_revision: None,
         }
         .validated()?;
@@ -256,7 +263,7 @@ impl HostApi {
         let mut ended = Vec::new();
         for id in &ending {
             ended.push(
-                self.end_control(&admitted.principal, &replace.request_id, id, &reason)
+                self.end_control(&admitted.principal, &replace.idempotency, id, &reason)
                     .await?,
             );
         }
@@ -264,7 +271,7 @@ impl HostApi {
             .join_membership(
                 actor,
                 JoinMembership {
-                    request_id: replace.request_id.clone(),
+                    idempotency: replace.idempotency.clone(),
                     coordinator: replace.coordinator.clone(),
                     invite_id: replace.invite_id.clone(),
                     token: replace.token.clone(),
@@ -325,7 +332,7 @@ impl HostApi {
         let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
         let memberships = self.memberships_now()?;
         Mutation {
-            request_id: release.request_id.clone(),
+            idempotency: release.idempotency.clone(),
             expected_revision: None,
         }
         .validated()?;
@@ -335,7 +342,7 @@ impl HostApi {
             ended.push(
                 self.end_control(
                     &admitted.principal,
-                    &release.request_id,
+                    &release.idempotency,
                     id,
                     &release.reason,
                 )
@@ -351,7 +358,7 @@ impl HostApi {
     async fn end_control(
         &self,
         principal: &Principal,
-        request_id: &str,
+        idempotency: &Idempotency,
         id: &[u8; 16],
         reason: &str,
     ) -> Result<ControlEnded, Refusal> {
@@ -367,12 +374,14 @@ impl HostApi {
         // One request per membership, derived from the operator's, so a replace asked again
         // answers what each step recorded.
         let mutation = Mutation {
-            request_id: format!(
-                "control-{}",
-                permguard_core::encoding::hex(
-                    &<sha2::Sha256 as sha2::Digest>::digest(format!("{request_id}\n{text}"))[..16]
+            idempotency: idempotency.derived(|key| {
+                format!(
+                    "control-{}",
+                    permguard_core::encoding::hex(
+                        &<sha2::Sha256 as sha2::Digest>::digest(format!("{key}\n{text}"))[..16]
+                    )
                 )
-            ),
+            }),
             expected_revision: None,
         };
         let changed = self.transact(

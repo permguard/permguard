@@ -27,7 +27,7 @@ use super::imports::ArchiveRecord;
 
 /// What an archive keeps of the request that imported it: its id, and what the request asked,
 /// the name and the manifest. A retry naming the same id and asking the same is answered with the
-/// archive; the same id asking anything else is `request_id_reused`.
+/// archive; the same id asking anything else is `idempotency_conflict`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requested {

@@ -141,7 +141,7 @@
             }
           },
           "409": {
-            "description": "The name is taken (`name_taken`); a request id already used for another change (`request_id_reused`).",
+            "description": "The name is taken (`name_taken`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -178,7 +178,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -188,7 +188,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -200,8 +200,7 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/CreateZone",
         "x-grpc-body": {
-          "name": "name",
-          "request_id": "request_id"
+          "name": "name"
         },
         "x-permguard-endpoint": {
           "plane": "control",
@@ -209,7 +208,21 @@
           "credential": "access token",
           "operation": "catalog.write",
           "target": "plane/control"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}": {
@@ -341,7 +354,7 @@
             }
           },
           "409": {
-            "description": "The name is taken (`name_taken`); another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "The name is taken (`name_taken`); another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -378,7 +391,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -388,7 +401,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -401,7 +414,6 @@
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/RenameZone",
         "x-grpc-body": {
           "name": "name",
-          "request_id": "request_id",
           "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
@@ -410,7 +422,21 @@
           "credential": "access token",
           "operation": "catalog.write",
           "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteZone",
@@ -437,7 +463,7 @@
             }
           },
           "409": {
-            "description": "The zone still holds ledgers (`zone_not_empty`); another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "The zone still holds ledgers (`zone_not_empty`); another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -474,7 +500,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -484,7 +510,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -507,18 +533,6 @@
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/DeleteZone",
         "parameters": [
           {
-            "name": "request_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "description": "The delete's request id, repeated by a retry (WP-7.3a).",
-            "x-grpc-field": "request_id"
-          },
-          {
             "name": "expected_revision",
             "in": "query",
             "required": true,
@@ -528,6 +542,18 @@
             },
             "description": "The revision the zone was read at; another is `409 revision_conflict`.",
             "x-grpc-field": "expected_revision"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "x-permguard-endpoint": {
@@ -705,7 +731,7 @@
             }
           },
           "409": {
-            "description": "The name is taken in the zone (`name_taken`); a request id already used for another change (`request_id_reused`).",
+            "description": "The name is taken in the zone (`name_taken`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -742,7 +768,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -752,7 +778,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -764,8 +790,7 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/CreateLedger",
         "x-grpc-body": {
-          "name": "name",
-          "request_id": "request_id"
+          "name": "name"
         },
         "x-permguard-endpoint": {
           "plane": "control",
@@ -773,7 +798,21 @@
           "credential": "access token",
           "operation": "catalog.write",
           "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}/ledgers/{ledger}": {
@@ -915,7 +954,7 @@
             }
           },
           "409": {
-            "description": "The name is taken in the zone (`name_taken`); another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "The name is taken in the zone (`name_taken`); another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -952,7 +991,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -962,7 +1001,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -975,7 +1014,6 @@
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/RenameLedger",
         "x-grpc-body": {
           "name": "name",
-          "request_id": "request_id",
           "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
@@ -984,7 +1022,21 @@
           "credential": "access token",
           "operation": "catalog.write",
           "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteLedger",
@@ -1038,7 +1090,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1048,7 +1100,7 @@
             }
           },
           "409": {
-            "description": "Another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "Another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1058,7 +1110,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1081,18 +1133,6 @@
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/DeleteLedger",
         "parameters": [
           {
-            "name": "request_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "description": "The delete's request id, repeated by a retry (WP-7.3a).",
-            "x-grpc-field": "request_id"
-          },
-          {
             "name": "expected_revision",
             "in": "query",
             "required": true,
@@ -1102,6 +1142,18 @@
             },
             "description": "The revision the ledger was read at; another is `409 revision_conflict`.",
             "x-grpc-field": "expected_revision"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "x-permguard-endpoint": {
@@ -1181,7 +1233,7 @@
             }
           },
           "409": {
-            "description": "Another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "Another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1218,7 +1270,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1228,7 +1280,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1240,7 +1292,6 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/ArchiveLedger",
         "x-grpc-body": {
-          "request_id": "request_id",
           "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
@@ -1249,7 +1300,21 @@
           "credential": "access token",
           "operation": "catalog.write",
           "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}/ledgers/{ledger}/restore": {
@@ -1320,7 +1385,7 @@
             }
           },
           "409": {
-            "description": "Another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "Another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1357,7 +1422,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1367,7 +1432,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1379,7 +1444,6 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/RestoreLedger",
         "x-grpc-body": {
-          "request_id": "request_id",
           "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
@@ -1388,7 +1452,21 @@
           "credential": "access token",
           "operation": "catalog.write",
           "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}/ledgers/{ledger}/export": {
@@ -1721,7 +1799,7 @@
             }
           },
           "409": {
-            "description": "The zone keeps an archive or holds a ledger of a name the import would take (`name_taken`), or a request id already used for another change (`request_id_reused`). A re-home of several ledgers that meets a name taken after its check, or a crash, stops after some, never replacing anything: the same `request_id` resumes it within the replay window.",
+            "description": "The zone keeps an archive or holds a ledger of a name the import would take (`name_taken`), or an idempotency key already used for another change (`idempotency_conflict`). A re-home of several ledgers that meets a name taken after its check, or a crash, stops after some, never replacing anything: the same idempotency key resumes it within its 24 hours.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1731,7 +1809,7 @@
             }
           },
           "500": {
-            "description": "A store could not be written (`internal`), or the import was made and its audit record could not be written (`mutation_unrecorded`): retry with the same `request_id`, which resumes a re-home stopped after some ledgers.",
+            "description": "A store could not be written (`internal`), or the import was made and its audit record could not be written (`mutation_unrecorded`): retry with the same `Idempotency-Key`, which resumes a re-home stopped after some ledgers.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1741,7 +1819,7 @@
             }
           },
           "503": {
-            "description": "This plane composes no transfer of ledgers, or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "This plane composes no transfer of ledgers, or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1753,7 +1831,6 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/Import",
         "x-grpc-body": {
-          "request_id": "request_id",
           "mode": "mode",
           "name": "name",
           "archive": "archive",
@@ -1767,7 +1844,21 @@
           "credential": "access token",
           "operation": "catalog.write + policy.push",
           "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     }
   },
@@ -1780,12 +1871,6 @@
             "type": "string",
             "description": "The zone or ledger name: a-z, 0-9, `-`, `_`; letter first, alphanumeric last, 3 to 63 characters; a GUID-shaped name is refused with `invalid_name`."
           },
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The change's request id, chosen by the caller and repeated by a retry: the same id with the same body learns the first answer, with another body is `request_id_reused` (WP-7.3a)."
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 1,
@@ -1793,13 +1878,12 @@
           }
         },
         "required": [
-          "name",
-          "request_id"
+          "name"
         ],
         "additionalProperties": false,
         "description": "The body of a create or a rename, closed: an unknown or repeated member is `invalid_argument`.",
         "x-grpc-message": null,
-        "x-grpc-note": "The body of a create or rename: gRPC carries `name`, `request_id` and, on a rename, `expected_revision` as fields of each request (CreateZoneRequest, RenameZoneRequest, CreateLedgerRequest, RenameLedgerRequest), no standalone message."
+        "x-grpc-note": "The body of a create or rename: gRPC carries `name`, `idempotency_key` and, on a rename, `expected_revision` as fields of each request (CreateZoneRequest, RenameZoneRequest, CreateLedgerRequest, RenameLedgerRequest), no standalone message."
       },
       "Zone": {
         "type": "object",
@@ -2136,12 +2220,6 @@
       "StateBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The change's request id, repeated by a retry (WP-7.3a)."
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 1,
@@ -2149,13 +2227,12 @@
           }
         },
         "required": [
-          "request_id",
           "expected_revision"
         ],
         "additionalProperties": false,
         "description": "The body of an archive or a restore, closed.",
         "x-grpc-message": null,
-        "x-grpc-note": "gRPC carries `request_id` and `expected_revision` as fields of ArchiveLedgerRequest and RestoreLedgerRequest, no standalone message."
+        "x-grpc-note": "gRPC carries `idempotency_key` and `expected_revision` as fields of ArchiveLedgerRequest and RestoreLedgerRequest, no standalone message."
       },
       "ExportBody": {
         "type": "object",
@@ -2286,12 +2363,6 @@
       "ImportBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The import's request id, repeated by a retry."
-          },
           "mode": {
             "type": "string",
             "enum": [
@@ -2318,7 +2389,6 @@
           }
         },
         "required": [
-          "request_id",
           "mode",
           "archive",
           "bundle",

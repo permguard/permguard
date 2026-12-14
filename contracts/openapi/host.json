@@ -4,14 +4,14 @@
   "info": {
     "title": "Permguard Host API",
     "version": "1",
-    "description": "The Host listener (WP-2.5): `/host/v1` over TLS on `admin.addr`, and `permguard.host.v1` on the same port, one facade behind both. Every route authorizes with the Host's grants; every mutation carries a request id, may state the revision it expects, and answers a receipt. Identity, membership, evidence and the key and configuration mutations arrive with their packages; this document describes what this build serves."
+    "description": "The Host listener (WP-2.5): `/host/v1` over TLS on `admin.addr`, and `permguard.host.v1` on the same port, one facade behind both. Every route authorizes with the Host's grants; every mutation may carry an idempotency key (`Idempotency-Key`, `idempotency_key` over gRPC), may state the revision it expects, and answers a receipt. Identity, membership, evidence and the key and configuration mutations arrive with their packages; this document describes what this build serves."
   },
   "paths": {
     "/host/v1/backup/prepare": {
       "post": {
         "operationId": "prepareBackup",
         "summary": "Prepare an application-consistent backup",
-        "description": "Under `backup.manage` on the Host (WP-7.8). Raises the barrier: every new operation of the mutation transaction \u2014 grants, keys, memberships, the catalog, the refs, the collections \u2014 is refused `unavailable` until the backup is finalized, aborted, or its barrier expires after ten minutes; reads and decisions go on. Records `host.backup.prepared`, writes the inventory of every file below `host/`, `data/` and `operations/` and the COSE_Sign1 `permguard.snapshot.manifest.v1` under `host.operations`, flushes the roots and answers the token once. A client that disconnects before the answer leaves the backup prepared and its token unread: the barrier then holds until it expires.",
+        "description": "Under `backup.manage` on the Host (WP-7.8). Raises the barrier: every new operation of the mutation transaction — grants, keys, memberships, the catalog, the refs, the collections — is refused `unavailable` until the backup is finalized, aborted, or its barrier expires after ten minutes; reads and decisions go on. Records `host.backup.prepared`, writes the inventory of every file below `host/`, `data/` and `operations/` and the COSE_Sign1 `permguard.snapshot.manifest.v1` under `host.operations`, flushes the roots and answers the token once. A client that disconnects before the answer leaves the backup prepared and its token unread: the barrier then holds until it expires.",
         "requestBody": {
           "required": true,
           "description": "Nothing but the call.",
@@ -541,10 +541,10 @@
       "post": {
         "operationId": "rotateHostIdentity",
         "summary": "Rotate the Host identity",
-        "description": "Under `identity.admin` on the Host. A security mutation: the next epoch's key is generated, the current key signs the succession, the next signs the document. A retry with the same request id answers the stored receipt.",
+        "description": "Under `identity.admin` on the Host. A security mutation: the next epoch's key is generated, the current key signs the succession, the next signs the document. A retry under the same idempotency key answers the stored receipt.",
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id and the epoch the caller read.",
+          "description": "The epoch the caller read.",
           "content": {
             "application/json": {
               "schema": {
@@ -555,7 +555,7 @@
         },
         "responses": {
           "200": {
-            "description": "Rotated; a retry with the same request id answers the stored receipt.",
+            "description": "Rotated; a retry under the same idempotency key answers the stored receipt.",
             "content": {
               "application/json": {
                 "schema": {
@@ -565,7 +565,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -602,7 +602,7 @@
             }
           },
           "409": {
-            "description": "The epoch is not the one the caller read (`revision_mismatch`, the current epoch beside it), or the request id is in flight or was used for another request (`request_id_reused`).",
+            "description": "The epoch is not the one the caller read (`revision_mismatch`, the current epoch beside it), or the idempotency key is in flight (`request_in_flight`) or was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -612,7 +612,7 @@
             }
           },
           "500": {
-            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -622,7 +622,7 @@
             }
           },
           "503": {
-            "description": "No Host identity is open or it could not rotate (`identity_unavailable`), the mutation journal or the audit trail cannot record (`replay_unavailable`, `audit_unavailable`, nothing applied), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No Host identity is open or it could not rotate (`identity_unavailable`), the mutation journal or the audit trail cannot record (`replay_unavailable`, `audit_unavailable`, nothing applied), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -639,7 +639,21 @@
           "credential": "access token",
           "operation": "identity.admin",
           "target": "host"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/host/v1/identity/reset/plan": {
@@ -649,7 +663,7 @@
         "description": "Under `identity.admin` on the Host (WP-4.1). The first step of a reset: the plan names every live membership and what the reset does to it, and is held by the server, consumed once by the run.",
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the mode and the reason.",
+          "description": "The mode and the reason.",
           "content": {
             "application/json": {
               "schema": {
@@ -670,7 +684,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the mode or reason is malformed (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the mode or reason is malformed (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -707,7 +721,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused (`request_id_reused`).",
+            "description": "The idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -727,7 +741,7 @@
             }
           },
           "503": {
-            "description": "No identity is open, it was reset already, or this process cannot provision another (`identity_unavailable`); the journal or audit trail cannot record (`audit_unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No identity is open, it was reset already, or this process cannot provision another (`identity_unavailable`); the journal or audit trail cannot record (`audit_unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -744,7 +758,21 @@
           "credential": "access token",
           "operation": "identity.admin",
           "target": "host"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/host/v1/identity/reset/run": {
@@ -754,7 +782,7 @@
         "description": "Under `identity.admin` on the Host (WP-4.1). Each coordinator asked to revoke the memberships this Host is a member of; the memberships it coordinates ended here; the identity retired, its public evidence kept under `host/identity/retired/`, its private keys destroyed and a new identity provisioned. The process signs nothing more and serves the new identity after a restart.",
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, and the receipt the plan step answered.",
+          "description": "The receipt the plan step answered.",
           "content": {
             "application/json": {
               "schema": {
@@ -775,7 +803,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the receipt is not one, or not the one the plan step answered (`invalid_argument`, `plan_digest_mismatch`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the receipt is not one, or not the one the plan step answered (`invalid_argument`, `plan_digest_mismatch`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -822,7 +850,7 @@
             }
           },
           "409": {
-            "description": "A normal reset some coordinator did not acknowledge, the identity unchanged (`identity_reset_incomplete`); the identity or a membership moved since the plan (`revision_mismatch`); the plan expired or ran (`plan_expired`); or the request id was reused (`request_id_reused`); the plan holds fewer approvals than it requires (`plan_approvals_missing`).",
+            "description": "A normal reset some coordinator did not acknowledge, the identity unchanged (`identity_reset_incomplete`); the identity or a membership moved since the plan (`revision_mismatch`); the plan expired or ran (`plan_expired`); or the idempotency key was used for another request (`idempotency_conflict`); the plan holds fewer approvals than it requires (`plan_approvals_missing`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -842,7 +870,7 @@
             }
           },
           "503": {
-            "description": "No identity is open, it was reset already, or this process cannot provision another (`identity_unavailable`); the journal or audit trail cannot record (`audit_unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No identity is open, it was reset already, or this process cannot provision another (`identity_unavailable`); the journal or audit trail cannot record (`audit_unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -859,7 +887,21 @@
           "credential": "access token",
           "operation": "identity.admin",
           "target": "host"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/host/v1/imports/gaps/accept": {
@@ -890,7 +932,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, the resource is not a Data Plane ledger, an id is not 32 hex digits, or the reason is empty, malformed or looks like a secret (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`).",
+            "description": "The body is not the request's shape, the resource is not a Data Plane ledger, an id is not 32 hex digits, or the reason is empty, malformed or looks like a secret (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -937,7 +979,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused (`request_id_reused`).",
+            "description": "The idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -957,7 +999,7 @@
             }
           },
           "503": {
-            "description": "This Host imports no history, the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered (`request_in_flight`).",
+            "description": "This Host imports no history, the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -974,7 +1016,21 @@
           "credential": "access token",
           "operation": "membership.admin",
           "target": "host"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/host/v1/ring-bindings": {
@@ -1444,7 +1500,7 @@
       "post": {
         "operationId": "rotateKeyRing",
         "summary": "Rotate a key ring",
-        "description": "Under `keys.admin` on the Host (WP-3.1). A security mutation of the domain `keys`: a successor is prepublished now, the epoch rises, and it signs once `publish_ahead` has passed. A retry with the same request id answers the stored receipt.",
+        "description": "Under `keys.admin` on the Host (WP-3.1). A security mutation of the domain `keys`: a successor is prepublished now, the epoch rises, and it signs once `publish_ahead` has passed. A retry under the same idempotency key answers the stored receipt.",
         "parameters": [
           {
             "name": "ring",
@@ -1455,11 +1511,23 @@
             },
             "description": "The ring id: `host.operations`, `control.attest` or `data.attest`; `host.identity` rotates through `POST /host/v1/identity/rotate` (`ring_not_mutable`).",
             "x-grpc-field": "ring"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id and the epoch the caller read.",
+          "description": "The epoch the caller read.",
           "content": {
             "application/json": {
               "schema": {
@@ -1470,7 +1538,7 @@
         },
         "responses": {
           "200": {
-            "description": "Rotated; a retry with the same request id answers the stored receipt.",
+            "description": "Rotated; a retry under the same idempotency key answers the stored receipt.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1480,7 +1548,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); `host.identity` named (`ring_not_mutable`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); `host.identity` named (`ring_not_mutable`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1527,7 +1595,7 @@
             }
           },
           "409": {
-            "description": "The expected epoch is not the ring's (`revision_mismatch`, `revision` carried), a successor waits already (`key_rotation_pending`), or the request id was reused (`request_id_reused`).",
+            "description": "The expected epoch is not the ring's (`revision_mismatch`, `revision` carried), a successor waits already (`key_rotation_pending`), or the idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1537,7 +1605,7 @@
             }
           },
           "500": {
-            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1547,7 +1615,7 @@
             }
           },
           "503": {
-            "description": "A ring could not be read (`ring_unreadable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "A ring could not be read (`ring_unreadable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1582,11 +1650,23 @@
             },
             "description": "The ring id: `host.operations`, `control.attest` or `data.attest`; `host.identity` rotates through `POST /host/v1/identity/rotate` (`ring_not_mutable`).",
             "x-grpc-field": "ring"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the key, the reason and, optionally, the compromise time and the epoch the caller read.",
+          "description": "The key, the reason and, optionally, the compromise time and the epoch the caller read.",
           "content": {
             "application/json": {
               "schema": {
@@ -1597,7 +1677,7 @@
         },
         "responses": {
           "200": {
-            "description": "The plan, to present to the run step within its lifetime; a retry with the same request id answers the same plan.",
+            "description": "The plan, to present to the run step within its lifetime; a retry under the same idempotency key answers the same plan.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1607,7 +1687,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason or the time is malformed (`invalid_argument`); `host.identity` named (`ring_not_mutable`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason or the time is malformed (`invalid_argument`); `host.identity` named (`ring_not_mutable`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1654,7 +1734,7 @@
             }
           },
           "409": {
-            "description": "The key is revoked already (`key_revoked`), the expected epoch is not the ring's (`revision_mismatch`, `revision` carried), or the request id was reused (`request_id_reused`).",
+            "description": "The key is revoked already (`key_revoked`), the expected epoch is not the ring's (`revision_mismatch`, `revision` carried), or the idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1664,7 +1744,7 @@
             }
           },
           "500": {
-            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1674,7 +1754,7 @@
             }
           },
           "503": {
-            "description": "A ring could not be read (`ring_unreadable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "A ring could not be read (`ring_unreadable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1709,11 +1789,23 @@
             },
             "description": "The ring id: `host.operations`, `control.attest` or `data.attest`; `host.identity` rotates through `POST /host/v1/identity/rotate` (`ring_not_mutable`).",
             "x-grpc-field": "ring"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, and the receipt the plan step answered.",
+          "description": "The receipt the plan step answered.",
           "content": {
             "application/json": {
               "schema": {
@@ -1724,7 +1816,7 @@
         },
         "responses": {
           "200": {
-            "description": "The key is revoked; a retry with the same request id answers the stored receipt.",
+            "description": "The key is revoked; a retry under the same idempotency key answers the stored receipt.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1734,7 +1826,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the receipt is not one, or not the one the plan step answered (`invalid_argument`, `plan_digest_mismatch`); `host.identity` named (`ring_not_mutable`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the receipt is not one, or not the one the plan step answered (`invalid_argument`, `plan_digest_mismatch`); `host.identity` named (`ring_not_mutable`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1781,7 +1873,7 @@
             }
           },
           "409": {
-            "description": "The key is revoked already (`key_revoked`), the ring moved since the plan (`revision_mismatch`), the plan expired or ran (`plan_expired`), or the request id was reused (`request_id_reused`); the plan holds fewer approvals than it requires (`plan_approvals_missing`).",
+            "description": "The key is revoked already (`key_revoked`), the ring moved since the plan (`revision_mismatch`), the plan expired or ran (`plan_expired`), or the idempotency key was used for another request (`idempotency_conflict`); the plan holds fewer approvals than it requires (`plan_approvals_missing`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1791,7 +1883,7 @@
             }
           },
           "500": {
-            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1801,7 +1893,7 @@
             }
           },
           "503": {
-            "description": "A ring could not be read (`ring_unreadable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "A ring could not be read (`ring_unreadable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1976,7 +2068,7 @@
         "description": "Under `membership.admin` on the Host (WP-4.1). The token is answered here, once; the store keeps its hash.",
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the selector and tasks offered and, optionally, the expiry, the expected member and its least assurance.",
+          "description": "The selector and tasks offered and, optionally, the expiry, the expected member and its least assurance.",
           "content": {
             "application/json": {
               "schema": {
@@ -1997,7 +2089,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); a selector, task or time is malformed, or `max_uses` is not 1 (`invalid_argument`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); a selector, task or time is malformed, or `max_uses` is not 1 (`invalid_argument`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2034,7 +2126,7 @@
             }
           },
           "409": {
-            "description": "A retry of an invitation already answered (`invite_token_shown`): delete it and invite again; or the request id was reused (`request_id_reused`).",
+            "description": "A retry of an invitation already answered (`invite_token_shown`): delete it and invite again; or the idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2054,7 +2146,7 @@
             }
           },
           "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2071,7 +2163,21 @@
           "credential": "access token",
           "operation": "membership.admin",
           "target": "host"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/host/v1/members/invites/{id}": {
@@ -2091,14 +2197,16 @@
             "x-grpc-field": "invite_id"
           },
           {
-            "name": "request_id",
-            "in": "query",
-            "required": true,
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             },
-            "description": "The envelope's request id: a `DELETE` carries no body.",
-            "x-grpc-field": "request_id"
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "responses": {
@@ -2113,7 +2221,7 @@
             }
           },
           "400": {
-            "description": "The request id is absent or out of bounds (`request_id_required`), or the id is malformed (`invalid_argument`).",
+            "description": "The idempotency key is out of bounds, or the id is malformed (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2160,7 +2268,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused (`request_id_reused`).",
+            "description": "The idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2180,7 +2288,7 @@
             }
           },
           "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2367,7 +2475,7 @@
       "post": {
         "operationId": "verifyMember",
         "summary": "Prove or schedule proof of a membership",
-        "description": "Under `membership.admin`. A member opens a live proven session immediately; a coordinator durably schedules the exact member's next inbound proof. The mutation receipt and exact answer replay by request id.",
+        "description": "Under `membership.admin`. A member opens a live proven session immediately; a coordinator durably schedules the exact member's next inbound proof. The mutation receipt and exact answer replay by idempotency key.",
         "parameters": [
           {
             "name": "id",
@@ -2378,6 +2486,18 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
@@ -2442,7 +2562,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused for another request.",
+            "description": "The idempotency key was already used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2487,11 +2607,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the revision read and, optionally, a narrowing and a lease policy.",
+          "description": "The revision read and, optionally, a narrowing and a lease policy.",
           "content": {
             "application/json": {
               "schema": {
@@ -2512,7 +2644,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the narrowing widens the request (`membership_widened`); a task no Plane of this Host acts in (`task_unserved`); an approval or evidence malformed, or bringing what no task requires (`invalid_argument`); a control without the evidence the appraisal policy wants (`assurance_refused`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the narrowing widens the request (`membership_widened`); a task no Plane of this Host acts in (`task_unserved`); an approval or evidence malformed, or bringing what no task requires (`invalid_argument`); a control without the evidence the appraisal policy wants (`assurance_refused`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2559,7 +2691,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), the request id was reused (`request_id_reused`), or the member trusts another Authority Plane than this Host does now (`authority_mismatch`, iteration 05).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), the idempotency key was used for another request (`idempotency_conflict`), or the member trusts another Authority Plane than this Host does now (`authority_mismatch`, iteration 05).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2579,7 +2711,7 @@
             }
           },
           "503": {
-            "description": "A control wants a verifier this Host has not registered, or the evidence names one it does not know (`assurance_unavailable`), or the store, journal or audit trail cannot serve. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "A control wants a verifier this Host has not registered, or the evidence names one it does not know (`assurance_unavailable`), or the store, journal or audit trail cannot serve. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2614,11 +2746,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the revision read and, optionally, the reason.",
+          "description": "The revision read and, optionally, the reason.",
           "content": {
             "application/json": {
               "schema": {
@@ -2639,7 +2783,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason is malformed (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason is malformed (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2686,7 +2830,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the request id was reused (`request_id_reused`).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2706,7 +2850,7 @@
             }
           },
           "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2741,11 +2885,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the revision read and, optionally, the reason.",
+          "description": "The revision read and, optionally, the reason.",
           "content": {
             "application/json": {
               "schema": {
@@ -2766,7 +2922,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason is malformed (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason is malformed (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2813,7 +2969,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the request id was reused (`request_id_reused`); the membership is held for review, which only a revocation leaves (`membership_held`).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`); the membership is held for review, which only a revocation leaves (`membership_held`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2833,7 +2989,7 @@
             }
           },
           "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2868,11 +3024,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the revision read and, optionally, the reason.",
+          "description": "The revision read and, optionally, the reason.",
           "content": {
             "application/json": {
               "schema": {
@@ -2893,7 +3061,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason is malformed (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason is malformed (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2940,7 +3108,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the request id was reused (`request_id_reused`); the membership is held for review, which only a revocation leaves (`membership_held`).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`); the membership is held for review, which only a revocation leaves (`membership_held`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2960,7 +3128,7 @@
             }
           },
           "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2995,11 +3163,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the revision read and, optionally, the reason.",
+          "description": "The revision read and, optionally, the reason.",
           "content": {
             "application/json": {
               "schema": {
@@ -3020,7 +3200,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason is malformed (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason is malformed (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3067,7 +3247,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the request id was reused (`request_id_reused`); the membership is held for review, which only a revocation leaves (`membership_held`).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`); the membership is held for review, which only a revocation leaves (`membership_held`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3087,7 +3267,7 @@
             }
           },
           "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3122,11 +3302,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id, the revision read, and the name, the groups or both.",
+          "description": "The revision read, and the name, the groups or both.",
           "content": {
             "application/json": {
               "schema": {
@@ -3147,7 +3339,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason is malformed (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason is malformed (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3194,7 +3386,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the request id was reused (`request_id_reused`); the membership is held for review, which only a revocation leaves (`membership_held`).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`); the membership is held for review, which only a revocation leaves (`membership_held`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3214,7 +3406,7 @@
             }
           },
           "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3249,11 +3441,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the revision read, and the approvals and evidence, or the revocation.",
+          "description": "The revision read, and the approvals and evidence, or the revocation.",
           "content": {
             "application/json": {
               "schema": {
@@ -3274,7 +3478,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); an approval, evidence or reason malformed, a revocation with approvals or evidence, or no binding to revoke (`invalid_argument`); a control without the evidence the appraisal policy wants (`assurance_refused`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); an approval, evidence or reason malformed, a revocation with approvals or evidence, or no binding to revoke (`invalid_argument`); a control without the evidence the appraisal policy wants (`assurance_refused`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3321,7 +3525,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the request id was reused (`request_id_reused`); the membership is held for review, which only a revocation leaves (`membership_held`).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`); the membership is held for review, which only a revocation leaves (`membership_held`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3341,7 +3545,7 @@
             }
           },
           "503": {
-            "description": "A control wants a verifier this Host has not registered, or the evidence names one it does not know (`assurance_unavailable`), or the store, journal or audit trail cannot serve (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "A control wants a verifier this Host has not registered, or the evidence names one it does not know (`assurance_unavailable`), or the store, journal or audit trail cannot serve (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3472,11 +3676,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the reason and, optionally, the revision read.",
+          "description": "The reason and, optionally, the revision read.",
           "content": {
             "application/json": {
               "schema": {
@@ -3497,7 +3713,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason is malformed (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason is malformed (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3544,7 +3760,7 @@
             }
           },
           "409": {
-            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the request id was reused (`request_id_reused`).",
+            "description": "The transition is not allowed from the current status (`membership_transition_refused`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3564,7 +3780,7 @@
             }
           },
           "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3599,11 +3815,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, and the receipt the plan step answered.",
+          "description": "The receipt the plan step answered.",
           "content": {
             "application/json": {
               "schema": {
@@ -3624,7 +3852,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the receipt is not one, or not the one the plan step answered (`invalid_argument`, `plan_digest_mismatch`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the receipt is not one, or not the one the plan step answered (`invalid_argument`, `plan_digest_mismatch`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3671,7 +3899,7 @@
             }
           },
           "409": {
-            "description": "The membership moved since the plan (`revision_mismatch`), cannot be revoked from its status (`membership_transition_refused`), the plan expired or ran (`plan_expired`), or the request id was reused (`request_id_reused`); the plan holds fewer approvals than it requires (`plan_approvals_missing`).",
+            "description": "The membership moved since the plan (`revision_mismatch`), cannot be revoked from its status (`membership_transition_refused`), the plan expired or ran (`plan_expired`), or the idempotency key was used for another request (`idempotency_conflict`); the plan holds fewer approvals than it requires (`plan_approvals_missing`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3691,7 +3919,7 @@
             }
           },
           "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3718,7 +3946,7 @@
         "description": "Under `membership.admin` on the Host (WP-4.1). This Host, as a member, opens a peer session to the coordinator over its Host listener's TLS certificate, proves the token there and records the membership `pending`.",
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the coordinator, the invitation and its token, and what this Host asks for.",
+          "description": "The coordinator, the invitation and its token, and what this Host asks for.",
           "content": {
             "application/json": {
               "schema": {
@@ -3739,7 +3967,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the coordinator, invitation, token or scope is malformed (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the coordinator, invitation, token or scope is malformed (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3776,7 +4004,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused (`request_id_reused`); a `control` membership this Host cannot hold beside its live ones, another coordinator or a task they grant over an overlapping selector, or any remote `control` coordinator of a Host that runs a Control Plane (`membership_conflict`, iteration 05); a `control` coordinator trusting another Authority Plane, its issuer or its audience, than this Host, refused before anything is sent or by the coordinator at enrollment (`authority_mismatch`, iteration 05).",
+            "description": "The idempotency key was used for another request (`idempotency_conflict`); a `control` membership this Host cannot hold beside its live ones, another coordinator or a task they grant over an overlapping selector, or any remote `control` coordinator of a Host that runs a Control Plane (`membership_conflict`, iteration 05); a `control` coordinator trusting another Authority Plane, its issuer or its audience, than this Host, refused before anything is sent or by the coordinator at enrollment (`authority_mismatch`, iteration 05).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3796,7 +4024,7 @@
             }
           },
           "503": {
-            "description": "This Host has no outbound peer client: its Host listener has no TLS certificate or client CA (`peer_client_unconfigured`); or the coordinator refused or could not be reached (`enrollment_refused`, `unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "This Host has no outbound peer client: its Host listener has no TLS certificate or client CA (`peer_client_unconfigured`); or the coordinator refused or could not be reached (`enrollment_refused`, `unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3813,7 +4041,21 @@
           "credential": "access token",
           "operation": "membership.admin",
           "target": "host"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/host/v1/memberships/{id}/sync": {
@@ -3831,11 +4073,23 @@
             },
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id.",
+          "description": "An empty object: the change's idempotency key is its `Idempotency-Key` header.",
           "content": {
             "application/json": {
               "schema": {
@@ -3856,7 +4110,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5461,11 +5715,23 @@
             },
             "description": "The plan's id, 32 hex characters.",
             "x-grpc-field": "plan_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id.",
+          "description": "An empty object: the change's idempotency key is its `Idempotency-Key` header.",
           "content": {
             "application/json": {
               "schema": {
@@ -5476,7 +5742,7 @@
         },
         "responses": {
           "200": {
-            "description": "The approval, with the plan; a retry with the same request id answers the stored result.",
+            "description": "The approval, with the plan; a retry under the same idempotency key answers the stored result.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5486,7 +5752,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5533,7 +5799,7 @@
             }
           },
           "409": {
-            "description": "The planner's own approval (`plan_self_approval`); an approval the principal gave already, or one the plan does not need (`plan_approval_refused`); the plan expired or was run (`plan_expired`); the request id was reused (`request_id_reused`).",
+            "description": "The planner's own approval (`plan_self_approval`); an approval the principal gave already, or one the plan does not need (`plan_approval_refused`); the plan expired or was run (`plan_expired`); the idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5543,7 +5809,7 @@
             }
           },
           "500": {
-            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5553,7 +5819,7 @@
             }
           },
           "503": {
-            "description": "This Host runs without `operations.keys`, so nothing attests the approval (`unavailable`), the mutation journal is unavailable (`replay_unavailable`), or the principal is over its bound (`principal_bound_exceeded`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "This Host runs without `operations.keys`, so nothing attests the approval (`unavailable`), the mutation journal is unavailable (`replay_unavailable`), or the principal is over its bound (`principal_bound_exceeded`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5591,11 +5857,23 @@
             },
             "description": "The job: `objects`, the Control Plane's object sweep.",
             "x-grpc-field": "job"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id and, optionally, the scope.",
+          "description": "Optionally, the scope.",
           "content": {
             "application/json": {
               "schema": {
@@ -5616,7 +5894,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, or the scope is not the job's Plane, a zone or a ledger of it (`invalid_argument`); the request id is empty (`request_id_required`).",
+            "description": "The body is not the request's shape, or the scope is not the job's Plane, a zone or a ledger of it (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5697,7 +5975,7 @@
       "post": {
         "operationId": "runGc",
         "summary": "Run a planned garbage-collection job",
-        "description": "Under `gc.manage` on the scope the receipt names, by the planner alone (WP-7.11b). Spends the plan in the run's own transaction, then sweeps the scope again under every recheck of the background pass, within its bound and serialized with it: what the plan listed was removable then, not an order. Answers what was removed, what was kept and why, where the run stopped at its bound, and the receipt; a retry with the same request id answers the first run. Records `host.gc.ran`, even when nothing is removed, and the Plane's `store.swept` names the plan.",
+        "description": "Under `gc.manage` on the scope the receipt names, by the planner alone (WP-7.11b). Spends the plan in the run's own transaction, then sweeps the scope again under every recheck of the background pass, within its bound and serialized with it: what the plan listed was removable then, not an order. Answers what was removed, what was kept and why, where the run stopped at its bound, and the receipt; a retry under the same idempotency key answers the first run. Records `host.gc.ran`, even when nothing is removed, and the Plane's `store.swept` names the plan.",
         "parameters": [
           {
             "name": "job",
@@ -5711,11 +5989,23 @@
             },
             "description": "The job: `objects`, the Control Plane's object sweep.",
             "x-grpc-field": "job"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id and the plan's receipt.",
+          "description": "The plan's receipt.",
           "content": {
             "application/json": {
               "schema": {
@@ -5736,7 +6026,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape or the receipt is not a plan receipt (`invalid_argument`), the receipt is not the one the plan step answered (`plan_digest_mismatch`), or the request id is empty (`request_id_required`).",
+            "description": "The body is not the request's shape or the receipt is not a plan receipt (`invalid_argument`), the receipt is not the one the plan step answered (`plan_digest_mismatch`), or the idempotency key is out of bounds (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5783,7 +6073,7 @@
             }
           },
           "409": {
-            "description": "The plan was spent or expired (`plan_expired`), or the request id was reused for another run (`request_id_reused`).",
+            "description": "The plan was spent or expired (`plan_expired`), or the idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5803,7 +6093,7 @@
             }
           },
           "503": {
-            "description": "The Plane that provides the job is not composed or its sweep could not run, the Host has no `operations.keys`, or the mutation journal or the audit trail cannot record (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The Plane that provides the job is not composed or its sweep could not run, the Host has no `operations.keys`, or the mutation journal or the audit trail cannot record (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5830,7 +6120,7 @@
         "description": "Under `membership.admin` on the Host (iteration 05, C10). This Host, as a member, checks the new invitation as a join would, waits until every stream is acknowledged by its subscriptions, revokes each `control` membership of the coordinator in force, asking it and recording `orphaned` when it does not acknowledge, then joins the new coordinator. Each revocation is audited as `revoke/run` is, with the reason; a check that fails or a drain that does not complete changes nothing.",
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id, the reason, the new coordinator's invitation as a join takes it, and how long to drain.",
+          "description": "The reason, the new coordinator's invitation as a join takes it, and how long to drain.",
           "content": {
             "application/json": {
               "schema": {
@@ -5851,7 +6141,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason, the coordinator, invitation, token or scope is malformed, the drain timeout is out of 1 to 3600, or the invitation grants no `control` membership (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason, the coordinator, invitation, token or scope is malformed, the drain timeout is out of 1 to 3600, or the invitation grants no `control` membership (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5888,7 +6178,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused (`request_id_reused`); this Host has no `control` coordinator to replace, the invitation conflicts with a live `control` membership it does not end, or this Host runs a Control Plane (`membership_conflict`); the new coordinator trusts another Authority Plane than this Host (`authority_mismatch`).",
+            "description": "The idempotency key was used for another request (`idempotency_conflict`); this Host has no `control` coordinator to replace, the invitation conflicts with a live `control` membership it does not end, or this Host runs a Control Plane (`membership_conflict`); the new coordinator trusts another Authority Plane than this Host (`authority_mismatch`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5908,7 +6198,7 @@
             }
           },
           "503": {
-            "description": "A stream is still behind its subscriptions at the drain's deadline, and nothing was revoked (`control_not_drained`); this Host has no outbound peer client (`peer_client_unconfigured`); or the new coordinator refused or could not be reached after the revocations (`enrollment_refused`, `unavailable`), the message naming the memberships ended. The same request id is in flight (`request_in_flight`).",
+            "description": "A stream is still behind its subscriptions at the drain's deadline, and nothing was revoked (`control_not_drained`); this Host has no outbound peer client (`peer_client_unconfigured`); or the new coordinator refused or could not be reached after the revocations (`enrollment_refused`, `unavailable`), the message naming the memberships ended. The same idempotency key is in flight (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5925,7 +6215,21 @@
           "credential": "access token",
           "operation": "membership.admin",
           "target": "host"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/host/v1/memberships/control/release": {
@@ -5935,7 +6239,7 @@
         "description": "Under `membership.admin` on the Host (iteration 05, C10). This Host, as a member, ends every `control` membership it holds, asking each coordinator and recording `orphaned` when it does not acknowledge, as `revoke/run` does. Nothing recorded is deleted; a Host holding none answers an empty list.",
         "requestBody": {
           "required": true,
-          "description": "The envelope's request id and the reason.",
+          "description": "The reason.",
           "content": {
             "application/json": {
               "schema": {
@@ -5956,7 +6260,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the request id is absent or out of bounds (`request_id_required`); the reason is not printable text of 1 to 256 bytes (`invalid_argument`).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason is not printable text of 1 to 256 bytes (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5993,7 +6297,7 @@
             }
           },
           "409": {
-            "description": "The request id was reused (`request_id_reused`).",
+            "description": "The idempotency key was used for another request (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6013,7 +6317,7 @@
             }
           },
           "503": {
-            "description": "No membership store is open on this process (`unavailable`). The same request id is in flight (`request_in_flight`).",
+            "description": "No membership store is open on this process (`unavailable`). The same idempotency key is in flight (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6030,7 +6334,21 @@
           "credential": "access token",
           "operation": "membership.admin",
           "target": "host"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     }
   },
@@ -7403,11 +7721,6 @@
       "RotateIdentityBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The envelope's request id: a retry carries the same one.",
-            "x-grpc-field": "request_id"
-          },
           "expected_epoch": {
             "type": "integer",
             "minimum": 0,
@@ -7416,12 +7729,14 @@
           }
         },
         "required": [
-          "request_id",
           "expected_epoch"
         ],
         "additionalProperties": false,
         "description": "A rotation of the Host identity.",
-        "x-grpc-message": "permguard.host.v1.RotateIdentityRequest"
+        "x-grpc-message": "permguard.host.v1.RotateIdentityRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "IdentityRotated": {
         "type": "object",
@@ -7496,13 +7811,6 @@
       "RotateRingBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry is answered with the stored receipt.",
-            "x-grpc-field": "request_id"
-          },
           "expected_epoch": {
             "type": "integer",
             "minimum": 0,
@@ -7511,14 +7819,14 @@
           }
         },
         "required": [
-          "request_id",
           "expected_epoch"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/keys/{ring}/rotate` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.RotateKeyRingRequest",
         "x-grpc-only": [
-          "ring"
+          "ring",
+          "idempotency_key"
         ],
         "x-grpc-note": "`ring` travels in the path on REST."
       },
@@ -7547,13 +7855,6 @@
       "PlanKeyRevokeBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry is answered with the same plan.",
-            "x-grpc-field": "request_id"
-          },
           "kid": {
             "type": "string",
             "description": "The key to revoke, `<ring>:<thumbprint>`.",
@@ -7586,7 +7887,6 @@
           }
         },
         "required": [
-          "request_id",
           "kid",
           "reason"
         ],
@@ -7594,7 +7894,8 @@
         "description": "What `POST /host/v1/keys/{ring}/revoke/plan` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.PlanKeyRevokeRequest",
         "x-grpc-only": [
-          "ring"
+          "ring",
+          "idempotency_key"
         ],
         "x-grpc-note": "`ring` travels in the path on REST."
       },
@@ -7650,13 +7951,6 @@
       "RunKeyRevokeBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry is answered with the stored receipt.",
-            "x-grpc-field": "request_id"
-          },
           "receipt": {
             "type": "string",
             "minLength": 1,
@@ -7665,14 +7959,14 @@
           }
         },
         "required": [
-          "request_id",
           "receipt"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/keys/{ring}/revoke/run` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.RunKeyRevokeRequest",
         "x-grpc-only": [
-          "ring"
+          "ring",
+          "idempotency_key"
         ],
         "x-grpc-note": "`ring` travels in the path on REST."
       },
@@ -7882,13 +8176,6 @@
       "CreateInviteBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry is refused (`invite_token_shown`): the token is shown once.",
-            "x-grpc-field": "request_id"
-          },
           "selector": {
             "type": "string",
             "description": "The widest selector the invitation offers.",
@@ -7964,13 +8251,15 @@
           }
         },
         "required": [
-          "request_id",
           "selector",
           "tasks"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/invites` carries. A closed body.",
-        "x-grpc-message": "permguard.host.v1.CreateInviteRequest"
+        "x-grpc-message": "permguard.host.v1.CreateInviteRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "InviteCreated": {
         "type": "object",
@@ -8790,23 +9079,13 @@
       },
       "VerifyMemberBody": {
         "type": "object",
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's idempotency key.",
-            "x-grpc-field": "request_id"
-          }
-        },
-        "required": [
-          "request_id"
-        ],
+        "properties": {},
         "additionalProperties": false,
         "description": "A request to prove one membership.",
         "x-grpc-message": "permguard.host.v1.VerifyMemberRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
@@ -8856,13 +9135,6 @@
       "ApproveMemberBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the stored receipt and manifest.",
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 0,
@@ -8927,27 +9199,20 @@
           }
         },
         "required": [
-          "request_id",
           "expected_revision"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/{id}/approve` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.ApproveMemberRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
       "RejectMemberBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the stored receipt and manifest.",
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 0,
@@ -8965,27 +9230,20 @@
           }
         },
         "required": [
-          "request_id",
           "expected_revision"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/{id}/reject` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.RejectMemberRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
       "SuspendMemberBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the stored receipt and manifest.",
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 0,
@@ -9003,27 +9261,20 @@
           }
         },
         "required": [
-          "request_id",
           "expected_revision"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/{id}/suspend` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.SuspendMemberRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
       "ResumeMemberBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the stored receipt and manifest.",
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 0,
@@ -9041,27 +9292,20 @@
           }
         },
         "required": [
-          "request_id",
           "expected_revision"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/{id}/resume` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.ResumeMemberRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
       "FenceMemberBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the stored receipt and manifest.",
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 0,
@@ -9079,14 +9323,14 @@
           }
         },
         "required": [
-          "request_id",
           "expected_revision"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/{id}/fence` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.FenceMemberRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
@@ -9268,13 +9512,6 @@
       "ChangeMemberRecordBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the stored receipt and manifest.",
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 0,
@@ -9303,14 +9540,14 @@
           }
         },
         "required": [
-          "request_id",
           "expected_revision"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/{id}/record` carries: the member of membership `{id}` renamed, regrouped or both (WP-10.3). A closed body.",
         "x-grpc-message": "permguard.host.v1.ChangeMemberRecordRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
@@ -9387,13 +9624,6 @@
       "PlanMemberRevokeBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry is answered with the same plan.",
-            "x-grpc-field": "request_id"
-          },
           "reason": {
             "type": "string",
             "minLength": 1,
@@ -9412,14 +9642,14 @@
           }
         },
         "required": [
-          "request_id",
           "reason"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/{id}/revoke/plan` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.PlanMemberRevokeRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
@@ -9475,13 +9705,6 @@
       "RunMemberRevokeBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the stored receipt.",
-            "x-grpc-field": "request_id"
-          },
           "receipt": {
             "type": "string",
             "minLength": 1,
@@ -9490,14 +9713,14 @@
           }
         },
         "required": [
-          "request_id",
           "receipt"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/{id}/revoke/run` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.RunMemberRevokeRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
@@ -9560,13 +9783,6 @@
       "JoinMembershipBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the membership recorded.",
-            "x-grpc-field": "request_id"
-          },
           "coordinator": {
             "$ref": "#/components/schemas/MembershipCoordinator",
             "description": "The coordinator.",
@@ -9613,7 +9829,6 @@
           }
         },
         "required": [
-          "request_id",
           "coordinator",
           "invite_id",
           "token",
@@ -9621,27 +9836,20 @@
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/memberships/join` carries. A closed body.",
-        "x-grpc-message": "permguard.host.v1.JoinMembershipRequest"
+        "x-grpc-message": "permguard.host.v1.JoinMembershipRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "SyncMembershipBody": {
         "type": "object",
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; validated; a sync converges, so a retry fetches again.",
-            "x-grpc-field": "request_id"
-          }
-        },
-        "required": [
-          "request_id"
-        ],
+        "properties": {},
         "additionalProperties": false,
         "description": "What `POST /host/v1/memberships/{id}/sync` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.SyncMembershipRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
@@ -9664,13 +9872,6 @@
       "PlanIdentityResetBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry is answered with the same plan.",
-            "x-grpc-field": "request_id"
-          },
           "mode": {
             "type": "string",
             "enum": [
@@ -9689,13 +9890,15 @@
           }
         },
         "required": [
-          "request_id",
           "mode",
           "reason"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/identity/reset/plan` carries. A closed body.",
-        "x-grpc-message": "permguard.host.v1.PlanIdentityResetRequest"
+        "x-grpc-message": "permguard.host.v1.PlanIdentityResetRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "ResetMembership": {
         "type": "object",
@@ -9833,13 +10036,6 @@
       "RunIdentityResetBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers what the run answered.",
-            "x-grpc-field": "request_id"
-          },
           "receipt": {
             "type": "string",
             "minLength": 1,
@@ -9848,12 +10044,14 @@
           }
         },
         "required": [
-          "request_id",
           "receipt"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/identity/reset/run` carries. A closed body.",
-        "x-grpc-message": "permguard.host.v1.RunIdentityResetRequest"
+        "x-grpc-message": "permguard.host.v1.RunIdentityResetRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "ResetEnded": {
         "type": "object",
@@ -10289,13 +10487,6 @@
       "AppraiseMemberBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the stored receipt and manifest.",
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 0,
@@ -10333,14 +10524,14 @@
           }
         },
         "required": [
-          "request_id",
           "expected_revision"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/members/{id}/appraise` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.AppraiseMemberRequest",
         "x-grpc-only": [
-          "membership_id"
+          "membership_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
@@ -11653,23 +11844,13 @@
       },
       "ApprovePlanBody": {
         "type": "object",
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry is answered with the stored result.",
-            "x-grpc-field": "request_id"
-          }
-        },
-        "required": [
-          "request_id"
-        ],
+        "properties": {},
         "additionalProperties": false,
         "description": "What `POST /host/v1/plans/{id}/approve` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.ApprovePlanRequest",
         "x-grpc-only": [
-          "plan_id"
+          "plan_id",
+          "idempotency_key"
         ],
         "x-grpc-note": "`plan_id` travels in the path on REST."
       },
@@ -11784,13 +11965,6 @@
       "PlanGcBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The caller's name for this plan; a retry is answered with the same plan.",
-            "x-grpc-field": "request_id",
-            "minLength": 1,
-            "maxLength": 128
-          },
           "resource": {
             "type": [
               "string",
@@ -11800,27 +11974,18 @@
             "x-grpc-field": "resource"
           }
         },
-        "required": [
-          "request_id"
-        ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/gc/{job}/plan` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.PlanGcRequest",
         "x-grpc-only": [
-          "job"
+          "job",
+          "idempotency_key"
         ],
         "x-grpc-note": "`job` travels in the path on REST."
       },
       "RunGcBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The caller's name for this run; a retry is answered with the first run.",
-            "x-grpc-field": "request_id",
-            "minLength": 1,
-            "maxLength": 128
-          },
           "receipt": {
             "type": "string",
             "description": "The receipt the plan step answered, base64url without padding.",
@@ -11828,14 +11993,14 @@
           }
         },
         "required": [
-          "request_id",
           "receipt"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/gc/{job}/run` carries. A closed body.",
         "x-grpc-message": "permguard.host.v1.RunGcRequest",
         "x-grpc-only": [
-          "job"
+          "job",
+          "idempotency_key"
         ],
         "x-grpc-note": "`job` travels in the path on REST."
       },
@@ -12131,13 +12296,6 @@
       "AcceptImportGapsBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers the stored receipt.",
-            "x-grpc-field": "request_id"
-          },
           "resource": {
             "type": "string",
             "description": "The ledger: `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.",
@@ -12166,7 +12324,6 @@
           }
         },
         "required": [
-          "request_id",
           "resource",
           "origin",
           "run",
@@ -12174,7 +12331,10 @@
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/imports/gaps/accept` carries. A closed body.",
-        "x-grpc-message": "permguard.host.v1.AcceptImportGapsRequest"
+        "x-grpc-message": "permguard.host.v1.AcceptImportGapsRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "ImportGapsAccepted": {
         "type": "object",
@@ -12202,13 +12362,6 @@
       "ReplaceControlBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers what each step recorded.",
-            "x-grpc-field": "request_id"
-          },
           "reason": {
             "type": "string",
             "minLength": 1,
@@ -12277,7 +12430,6 @@
           }
         },
         "required": [
-          "request_id",
           "reason",
           "coordinator",
           "invite_id",
@@ -12286,18 +12438,14 @@
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/memberships/control/replace` carries. A closed body.",
-        "x-grpc-message": "permguard.host.v1.ReplaceControlRequest"
+        "x-grpc-message": "permguard.host.v1.ReplaceControlRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "ReleaseControlBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The caller's name for this mutation; a retry answers what each step recorded.",
-            "x-grpc-field": "request_id"
-          },
           "reason": {
             "type": "string",
             "minLength": 1,
@@ -12307,12 +12455,14 @@
           }
         },
         "required": [
-          "request_id",
           "reason"
         ],
         "additionalProperties": false,
         "description": "What `POST /host/v1/memberships/control/release` carries. A closed body.",
-        "x-grpc-message": "permguard.host.v1.ReleaseControlRequest"
+        "x-grpc-message": "permguard.host.v1.ReleaseControlRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "ControlEnded": {
         "type": "object",

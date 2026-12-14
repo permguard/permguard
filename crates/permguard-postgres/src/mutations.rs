@@ -156,8 +156,8 @@ fn lookup(unit: &Unit, begin: &Begin) -> Result<Option<Ended>, Stopped> {
     };
     let (operation, held_digest): (String, String) = (row.get(1), row.get(2));
     if operation != begin.operation || held_digest != digest {
-        return Err(Stopped::RequestIdReused(
-            "this request id was already used for a different mutation inside the replay window",
+        return Err(Stopped::IdempotencyConflict(
+            "this idempotency key was already used for another request inside its 24 hours",
         ));
     }
     let result: Option<Vec<u8>> = row.get(4);

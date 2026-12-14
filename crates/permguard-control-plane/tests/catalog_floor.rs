@@ -7,6 +7,7 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_core::idempotency::Idempotency;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -78,9 +79,14 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
 
     // A zone whose ledger index is much larger than one tombstone, so the deletion below writes
     // its tombstone and is refused at the index.
-    let zone = zones::create(&facade, &actor, "delivery", "request-zone")
-        .await
-        .expect("created");
+    let zone = zones::create(
+        &facade,
+        &actor,
+        "delivery",
+        &Idempotency::keyed("request-zone"),
+    )
+    .await
+    .expect("created");
     let mut held = Vec::new();
     for n in 0..24 {
         held.push(
@@ -89,7 +95,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
                 &actor,
                 &zone.id,
                 &format!("ledger-{n:02}"),
-                &format!("request-ledger-{n}"),
+                &Idempotency::keyed(format!("request-ledger-{n}")),
             )
             .await
             .expect("created"),
@@ -123,7 +129,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         &zone.id,
         &first.id,
         first.revision,
-        "request-delete",
+        &Idempotency::keyed("request-delete"),
     )
     .await
     .expect_err("below the floor");
@@ -156,13 +162,18 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         &zone.id,
         &first.id,
         first.revision,
-        "request-delete-again",
+        &Idempotency::keyed("request-delete-again"),
     )
     .await
     .expect("served once the space returned");
-    zones::create(&facade, &actor, "billing", "request-zone-2")
-        .await
-        .expect("and the next change too");
+    zones::create(
+        &facade,
+        &actor,
+        "billing",
+        &Idempotency::keyed("request-zone-2"),
+    )
+    .await
+    .expect("and the next change too");
     gate::uninstall(&zones_root);
     drop(volume);
 }

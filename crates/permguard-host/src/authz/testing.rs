@@ -179,6 +179,11 @@ impl TestAuthority {
         inner: Arc<dyn permguard_core::authz::Authenticator>,
     ) -> TokenAuthenticator {
         TokenAuthenticator {
+            dpop: std::sync::Arc::new(crate::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::clone(&self.trust) as Arc<dyn Trust>,
             inner,
             time: Arc::new(crate::time::TimeGuard::system(

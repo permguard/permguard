@@ -79,14 +79,14 @@ fn code(refusal: &Refusal) -> &str {
 
 fn plan(request_id: &str, resource: Option<&str>) -> PlanGc {
     PlanGc {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         resource: resource.map(str::to_owned),
     }
 }
 
 fn run(request_id: &str, receipt: &str) -> RunGc {
     RunGc {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         receipt: receipt.to_owned(),
     }
 }
@@ -269,9 +269,9 @@ async fn a_scope_outside_the_plane_or_a_job_nobody_provides_is_refused() {
         assert_eq!(code(&refused), codes::common::INVALID_ARGUMENT, "{scope}");
     }
     let refused = api
-        .plan_gc(&sweeper(), gc::OBJECTS, plan("", None))
-        .expect_err("no request id");
-    assert_eq!(code(&refused), codes::host::REQUEST_ID_REQUIRED);
+        .plan_gc(&sweeper(), gc::OBJECTS, plan("a\u{7}b", None))
+        .expect_err("an idempotency key that is not printable");
+    assert_eq!(code(&refused), codes::common::INVALID_ARGUMENT);
     assert!(
         fake.plans.lock().expect("plans").is_empty(),
         "nothing refused reached the job"

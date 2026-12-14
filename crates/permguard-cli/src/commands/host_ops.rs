@@ -18,7 +18,7 @@ use permguard_host::api::keys::{KeyBundleQuery, PlanKeyRevoke, RotateRing, RunKe
 use permguard_host::api::plans::ApprovePlan;
 use serde::Serialize;
 
-use super::host::{Reserved, online_host, read_json, render_json, request_id, rooted_file};
+use super::host::{Reserved, idempotency, online_host, read_json, render_json, rooted_file};
 use crate::args::{
     AuditAction, BundleAction, Globals, HostConfigAction, KeyRevokeAction, KeysAction, PlansAction,
 };
@@ -100,7 +100,7 @@ pub(super) fn keys(
                 .rotate_ring(
                     &ring,
                     &RotateRing {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         expected_epoch,
                     },
                 )
@@ -121,7 +121,7 @@ pub(super) fn keys(
                     .plan_key_revoke(
                         &ring,
                         &PlanKeyRevoke {
-                            request_id: request_id(),
+                            idempotency: idempotency(),
                             kid,
                             reason,
                             compromised_at,
@@ -139,7 +139,7 @@ pub(super) fn keys(
                     .run_key_revoke(
                         &ring,
                         &RunKeyRevoke {
-                            request_id: request_id(),
+                            idempotency: idempotency(),
                             receipt: plan.receipt,
                         },
                     )
@@ -473,7 +473,7 @@ pub(super) fn plans(
                 .approve_plan(
                     &plan_id,
                     &ApprovePlan {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                     },
                 )
                 .map_err(failed)?;
@@ -502,7 +502,7 @@ pub(super) fn imports(
         } => {
             let accepted = host
                 .accept_import_gaps(&permguard_host::api::imports::AcceptImportGaps {
-                    request_id: request_id(),
+                    idempotency: idempotency(),
                     resource,
                     origin,
                     run,
@@ -652,7 +652,7 @@ pub fn gc_command(
                 .plan_gc(
                     permguard_host::gc::OBJECTS,
                     &PlanGc {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         resource,
                     },
                 )
@@ -672,7 +672,7 @@ pub fn gc_command(
                 .run_gc(
                     permguard_host::gc::OBJECTS,
                     &RunGc {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         receipt: plan.receipt,
                     },
                 )

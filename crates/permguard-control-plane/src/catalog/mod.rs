@@ -117,6 +117,7 @@ pub mod ledgers;
 pub mod serving;
 pub mod zones;
 
+use permguard_core::idempotency::Idempotency;
 use std::sync::Arc;
 
 use permguard_core::catalog::{Catalog, CatalogError, Selector};
@@ -220,29 +221,32 @@ pub(crate) const LEDGER_RESTORE: Mutation = Mutation {
     refused: "ledger.restore.refused",
 };
 
-/// What a caller asks of one catalog mutation (WP-7.3a): its request id, and the request as it
-/// was sent, the selectors as given and the body, which a retry repeats byte for byte; the name a
-/// create or a rename gives, validated before any intent.
+/// What a caller asks of one catalog mutation (WP-7.3a): its idempotency key, and the request as
+/// it was sent, the selectors as given and the body, its canonical body; the name a create or a
+/// rename gives, validated before any intent.
 pub struct Change<'a> {
-    pub request_id: &'a str,
+    pub idempotency: &'a Idempotency,
     pub request: serde_json::Value,
     pub name: Option<&'a str>,
     /// The part of a request that makes several changes, a re-home's ledger by its index: the
-    /// journal keys it `{request_id}`, `PART`, `{index}`, which no caller's `request_id` can be.
+    /// journal keys it apart from the request's own key ([`part_key`]).
     pub part: Option<usize>,
 }
 
-/// What joins a request id and its part in the journal's key: a control character, which
-/// `CatalogFacade::begin` refuses in every `request_id` a caller names, so a part of one request
-/// is never another caller's change (BUG-0349).
-const PART: char = '\u{1f}';
+/// The key one part of a request is kept under: a digest of the request's key and the part's
+/// index, printable and bounded as every key is, so a part never answers for the request itself
+/// (BUG-0349).
+fn part_key(key: &str, part: usize) -> String {
+    let digest = permguard_objects::digest::Digest::compute(format!("{key}\n{part}").as_bytes());
+    format!("part-{digest}")
+}
 
 impl Change<'_> {
-    /// The key the journal holds this change under.
-    fn journal_key(&self) -> String {
+    /// The idempotency this change is kept under: the request's, or for a part its own key.
+    fn keyed(&self) -> Idempotency {
         match self.part {
-            None => self.request_id.to_owned(),
-            Some(part) => format!("{}{PART}{part}", self.request_id),
+            None => self.idempotency.clone(),
+            Some(part) => self.idempotency.derived(|key| part_key(key, part)),
         }
     }
 }
@@ -437,6 +441,16 @@ pub fn zone_resource(zone_id: &str) -> permguard_core::authz::Resource {
     )
 }
 
+/// The resource of a record a change named by its target ([`target`]): a zone, or a ledger in
+/// one; anything else, the Plane.
+fn target_resource(target: &str) -> permguard_core::authz::Resource {
+    match target.split('/').collect::<Vec<_>>().as_slice() {
+        ["zone", zone] => zone_resource(zone),
+        ["ledger", zone, ledger] => ledger_resource(zone, ledger),
+        _ => plane_resource(),
+    }
+}
+
 pub fn ledger_resource(zone_id: &str, ledger_id: &str) -> permguard_core::authz::Resource {
     permguard_core::authz::Resource::ledger(
         crate::PLANE,
@@ -485,27 +499,6 @@ impl CatalogFacade {
     > {
         use permguard_host::operations::journal::{Initiator, RequestKey};
 
-        if change.request_id.trim().is_empty() {
-            return Err(ApiError::new(
-                ErrorClass::Validation,
-                codes::common::INVALID_ARGUMENT,
-                "a catalog change names its `request_id`, which a retry repeats",
-            )
-            .into());
-        }
-        // Bounded as the Host API bounds it, before any intent: an id the journal could not
-        // keep is the caller's to shorten, never a storage fault to retry (BUG-0148).
-        let bound = permguard_host::api::MAX_REQUEST_ID_BYTES;
-        if change.request_id.len() > bound || change.request_id.chars().any(char::is_control) {
-            return Err(ApiError::new(
-                ErrorClass::Validation,
-                codes::common::INVALID_ARGUMENT,
-                format!(
-                    "a catalog change's `request_id` is printable text of at most {bound} bytes"
-                ),
-            )
-            .into());
-        }
         let Some(mutations) = &self.mutations else {
             return Err(ApiError::new(
                 ErrorClass::Unavailable,
@@ -515,14 +508,7 @@ impl CatalogFacade {
             .into());
         };
         let principal = actor.principal()?;
-        let digest = permguard_objects::digest::Digest::compute(
-            &serde_json::to_vec(&serde_json::json!({
-                "operation": mutation.operation,
-                "request": change.request,
-            }))
-            .unwrap_or_default(),
-        )
-        .to_string();
+        let request = RequestKey::of(&change.keyed(), mutation.operation, &change.request)?;
         Ok((
             mutations,
             permguard_host::operations::mutation::Begin {
@@ -530,10 +516,7 @@ impl CatalogFacade {
                 operation: mutation.operation,
                 action: mutation.action,
                 initiator: Initiator::Principal(principal.to_string()),
-                request: Some(RequestKey {
-                    request_id: change.journal_key(),
-                    digest,
-                }),
+                request,
                 target,
             },
         ))
@@ -555,22 +538,29 @@ impl CatalogFacade {
         use permguard_host::operations::mutation::Outcome;
 
         let (mutations, begin) = self.begin(actor, mutation, change, None)?;
-        match mutations.replayed::<T, CatalogError>(&begin) {
-            Ok(None) => Ok(None),
-            Ok(Some(Outcome::Applied(value) | Outcome::Replayed(value))) => Ok(Some(value)),
+        let answered = match mutations.replayed::<T, CatalogError>(&begin) {
+            Ok(None) => return Ok(None),
+            Ok(Some(Outcome::Applied(value) | Outcome::Replayed(value))) => value,
             Ok(Some(Outcome::Reconciled { target, .. })) => {
                 T::at(self.catalog.as_ref(), target.as_deref().unwrap_or_default())
-                    .map(Some)
-                    .map_err(|error| api_error(error).into())
+                    .map_err(|error| crate::refusal::Refusal::from(api_error(error)))?
             }
-            Err(error) => Err(self.failed(mutation, error).await),
-        }
+            Err(error) => return Err(self.failed(mutation, error).await),
+        };
+        // A repeat is authorized again before its first answer is returned (Management APIs,
+        // Retry): on the record that answer names, as the change itself was.
+        self.authorize(
+            actor,
+            permguard_core::authz::operations::CATALOG_WRITE,
+            &target_resource(&answered.target()),
+        )?;
+        Ok(Some(answered))
     }
 
     /// Runs one catalog mutation in the Host's security-mutation transaction (WP-7.3a): its
     /// intent, the store's write carrying the operation id, its commit and phased audit records.
-    /// A retry of the same `request_id` with the same request learns the first answer; the same
-    /// id with another request is `request_id_reused`. A name is validated before the intent;
+    /// A retry under the same idempotency key with the same request learns the first answer; the
+    /// same key with another request is `idempotency_conflict`. A name is validated before the intent;
     /// `apply` writes, held to the revision the caller expects.
     pub async fn mutate<T>(
         &self,
@@ -641,9 +631,12 @@ impl CatalogFacade {
 
         match error {
             MutationError::Refused(error) => self.refused(mutation.refused, error).await.into(),
-            MutationError::RequestIdReused(detail) => {
-                ApiError::new(ErrorClass::Conflict, codes::host::REQUEST_ID_REUSED, detail).into()
-            }
+            MutationError::IdempotencyConflict(detail) => ApiError::new(
+                ErrorClass::Conflict,
+                codes::iam::IDEMPOTENCY_CONFLICT,
+                detail,
+            )
+            .into(),
             // The same change in flight (BUG-0169): retried once the first has answered, it
             // learns that answer.
             MutationError::InFlight(detail) => ApiError::new(

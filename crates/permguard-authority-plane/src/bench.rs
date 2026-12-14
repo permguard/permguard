@@ -678,7 +678,7 @@ fn request(access_key: &str, secret: &Zeroizing<String>) -> TokenRequest {
 
 fn change(at: usize) -> Change {
     Change {
-        request_id: format!("bench-{at}"),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(format!("bench-{at}")),
         expected_revision: None,
     }
 }
@@ -977,7 +977,7 @@ fn sec_033_taking_a_prefix_away_never_widens_without_allow_widen() {
         tenant: None,
         expected_revision: None,
         allow_widen,
-        idempotency_key: None,
+        idempotency: permguard_core::idempotency::Idempotency::none(),
         approval: None,
     };
     bench
@@ -1078,7 +1078,7 @@ fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tena
         tenant: tenant.map(str::to_owned),
         expected_revision: None,
         allow_widen: false,
-        idempotency_key: None,
+        idempotency: permguard_core::idempotency::Idempotency::none(),
         approval: None,
     };
     let inside =
@@ -1393,7 +1393,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
                 prune: false,
                 dry_run: false,
                 allow_widen: false,
-                idempotency_key: None,
+                idempotency: permguard_core::idempotency::Idempotency::none(),
                 approval: None,
             },
         )
@@ -1411,7 +1411,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
                 prune: false,
                 dry_run: false,
                 allow_widen: false,
-                idempotency_key: None,
+                idempotency: permguard_core::idempotency::Idempotency::none(),
                 approval: None,
             },
         )
@@ -1425,7 +1425,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
             prune: false,
             dry_run: false,
             allow_widen: false,
-            idempotency_key: None,
+            idempotency: permguard_core::idempotency::Idempotency::none(),
             approval: None,
         },
     );
@@ -1448,7 +1448,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
                     prune: true,
                     dry_run: false,
                     allow_widen: false,
-                    idempotency_key: None,
+                    idempotency: permguard_core::idempotency::Idempotency::none(),
                     approval: None,
                 },
             )
@@ -1490,7 +1490,7 @@ fn a_change_that_leaves_no_attested_administrator_is_refused() {
                 tenant: None,
                 expected_revision: None,
                 allow_widen: false,
-                idempotency_key: None,
+                idempotency: permguard_core::idempotency::Idempotency::none(),
                 approval: None,
             },
         )

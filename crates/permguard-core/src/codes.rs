@@ -463,8 +463,6 @@ pub mod storage {
 /// The Host API, `/host/v1` and `permguard.host.v1` (WP-2.5): what the common envelope refuses
 /// beyond the shared codes.
 pub mod host {
-    /// A mutation arrived without a request id, or with one outside its bounds.
-    pub const REQUEST_ID_REQUIRED: &str = "request_id_required";
     /// A request id a principal already used for a different mutation inside the replay window.
     pub const REQUEST_ID_REUSED: &str = "request_id_reused";
     /// The same request id is in flight: retry once it has answered (BUG-0169).
@@ -991,7 +989,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         storage::OBJECTIVES_INCONSISTENT,
         storage::OBJECTIVE_MARGIN,
         storage::BACKEND_UNSUPPORTED,
-        host::REQUEST_ID_REQUIRED,
         host::REQUEST_ID_REUSED,
         host::REQUEST_IN_FLIGHT,
         host::REVISION_MISMATCH,

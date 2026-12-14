@@ -54,7 +54,7 @@ fn the_ring_is_public_with_its_epoch_digest_and_binding_and_the_list_is_gated() 
 
 fn rotate(request_id: &str, expected_epoch: u64) -> RotateRing {
     RotateRing {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_epoch,
     }
 }
@@ -122,9 +122,64 @@ async fn a_rotation_needs_keys_admin_states_its_epoch_and_is_replayed() {
     );
 }
 
+/// SEC-041: a repeat is authorized again before its first answer is returned. A caller whose
+/// grant is gone is refused, never handed what it was answered under the grant; another caller
+/// under the same key is a request of its own, never the first caller's answer.
+#[tokio::test]
+async fn sec_041_a_repeat_is_authorized_again_before_its_first_answer() {
+    use crate::api::testing::bearer;
+    let (api, _, volume) = reopen_with(
+        &scratch("keys-sec-041"),
+        vec![CONTROL_ATTEST],
+        Arc::new(Recording::default()),
+    );
+    std::mem::forget(volume);
+    let admin_of = |name: &str| {
+        bearer(
+            name,
+            vec![permguard_core::authz::AuthorizationDetail {
+                actions: [permguard_core::authz::operations::KEYS_ADMIN.to_owned()].into(),
+                selector: permguard_core::authz::Selector::under(
+                    permguard_core::authz::Resource::host(),
+                ),
+            }],
+        )
+    };
+    let rotated = api
+        .rotate_ring(&admin_of("keeper"), CONTROL_ATTEST, rotate("k-1", 1))
+        .await
+        .expect("rotated");
+    assert_eq!(
+        api.rotate_ring(&admin_of("keeper"), CONTROL_ATTEST, rotate("k-1", 1))
+            .await
+            .expect("replayed under the grant"),
+        rotated
+    );
+    // The grant gone: the repeat is refused before its stored answer is read.
+    let refused = api
+        .rotate_ring(
+            &bearer("keeper", Vec::new()),
+            CONTROL_ATTEST,
+            rotate("k-1", 1),
+        )
+        .await
+        .expect_err("authorized again first");
+    assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");
+    // Another caller, the same key and body: its own request, which the epoch the first one
+    // moved refuses, never the first caller's answer.
+    let other = api
+        .rotate_ring(&admin_of("other"), CONTROL_ATTEST, rotate("k-1", 1))
+        .await
+        .expect_err("a request of its own");
+    assert!(
+        matches!(other, Refusal::Conflict { revision: 2, .. }),
+        "{other:?}"
+    );
+}
+
 fn plan(request_id: &str, kid: &str, reason: &str) -> PlanKeyRevoke {
     PlanKeyRevoke {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         kid: kid.to_owned(),
         reason: reason.to_owned(),
         compromised_at: Some("2026-10-08T10:00:00Z".to_owned()),
@@ -186,7 +241,7 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
             &admin(),
             DATA_ATTEST,
             RunKeyRevoke {
-                request_id: "x1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("x1".to_owned()),
                 receipt: crate::api::testing::tampered(&planned.receipt),
             },
         )
@@ -198,7 +253,7 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
             &admin(),
             CONTROL_ATTEST,
             RunKeyRevoke {
-                request_id: "x2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("x2".to_owned()),
                 receipt: planned.receipt.clone(),
             },
         )
@@ -219,7 +274,7 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
             &admin(),
             DATA_ATTEST,
             RunKeyRevoke {
-                request_id: "x3".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("x3".to_owned()),
                 receipt: planned.receipt.clone(),
             },
         )
@@ -378,7 +433,7 @@ async fn the_bundle_pages_keep_one_signed_frontier_and_verify_offline() {
         &admin(),
         DATA_ATTEST,
         RunKeyRevoke {
-            request_id: "br".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("br".to_owned()),
             receipt: planned.receipt,
         },
     )
@@ -471,7 +526,7 @@ async fn a_frontier_is_the_hosts_signed_manifest_and_a_superseded_identity_key_b
     api.rotate_identity(
         &admin(),
         crate::api::RotateIdentity {
-            request_id: "i1".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("i1".to_owned()),
             expected_epoch: identity_epoch,
         },
     )

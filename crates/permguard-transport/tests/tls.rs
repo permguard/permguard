@@ -284,9 +284,13 @@ fn profile_router() -> Router {
 }
 
 /// The authentication boundary of a listener, recording what each request presented to it: the
-/// profile the transport attached and the identifiers the listener answers as.
+/// profile the transport attached, the identifiers the listener answers as and the URL it is
+/// reached at.
 #[derive(Default)]
-struct Recording(std::sync::Mutex<Vec<(ListenerProfile, Vec<String>)>>);
+struct Recording(std::sync::Mutex<Vec<Presentation>>);
+
+/// What one request presented: its profile, the identifiers answered as, the URL reached at.
+type Presentation = (ListenerProfile, Vec<String>, Option<String>);
 
 impl permguard_core::authz::Authenticator for Recording {
     fn authenticate(
@@ -300,6 +304,7 @@ impl permguard_core::authz::Authenticator for Recording {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            presented.public_url.map(str::to_owned),
         ));
         Ok(permguard_core::authz::Actor::Anonymous)
     }
@@ -388,7 +393,8 @@ async fn test_an_attestation_listener_requires_a_certificate_and_names_no_author
 /// `Attestation` on an `attestation` listener, whose connections all prove a certificate's key, and
 /// `Tls` on a TLS listener, which asks for none, whatever certificate a client holds. A token's
 /// `cnf` is checked against it: the authentication boundary, inside the connection's layer, is
-/// handed that profile with the identifiers the listener answers as.
+/// handed that profile with the identifiers the listener answers as, and the URL a DPoP proof's
+/// `htu` names: `https://` and the bound address, without a `public_url`.
 #[tokio::test]
 async fn sec_017_every_request_carries_the_profile_of_the_listener_it_arrived_on() {
     const SERVING: &str = "permguard://localhost/global/local/control-plane/local";
@@ -432,7 +438,11 @@ async fn sec_017_every_request_carries_the_profile_of_the_listener_it_arrived_on
         };
         assert_eq!(
             *recording.0.lock().expect("the record"),
-            vec![(profile, vec![SERVING.to_owned()])],
+            vec![(
+                profile,
+                vec![SERVING.to_owned()],
+                Some(format!("https://{}", surface.address()))
+            )],
             "{client_auth:?}: what the authentication boundary was handed"
         );
         surface

@@ -39,6 +39,7 @@ pub mod extension;
 pub mod fault;
 pub mod frontier;
 pub mod future;
+pub mod idempotency;
 pub mod identifier;
 pub mod identity;
 pub mod keys;

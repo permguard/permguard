@@ -43,6 +43,7 @@ mod digest;
 mod drain;
 mod gate;
 mod guard;
+mod idempotency;
 mod identity;
 mod inflight;
 mod material;
@@ -55,6 +56,7 @@ pub use actor::{ActorLayer, ActorOf, actor_of};
 pub use admission::{AdmissionLayer, AdmittedRoute, Requirement};
 pub use digest::digest;
 pub use guard::LimitedAcceptor;
+pub use idempotency::{Idempotent, idempotency_in, idempotency_of};
 pub use identity::{
     EXPORTER_LABEL, PeerAcceptor, PeerAddress, WithPeer, channel_binding, fingerprint, identity_of,
 };

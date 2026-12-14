@@ -238,6 +238,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dpop_proof"
+path = "fuzz_targets/dpop_proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "status_list_decode"
 path = "fuzz_targets/status_list_decode.rs"
 test = false

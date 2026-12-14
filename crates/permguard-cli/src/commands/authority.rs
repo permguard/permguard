@@ -17,7 +17,7 @@ use permguard_client::authority::{
 use permguard_client::tls::Credential;
 use serde::Deserialize;
 
-use super::host::{Reserved, render_json, request_id, rooted_file, volume_of};
+use super::host::{Reserved, idempotency_key, render_json, rooted_file, volume_of};
 use crate::args::{
     ApprovalArgs, AttestationsAction, AuthorityAction, Globals, KeysOfAccountAction, RightsAction,
     RolesAction, ServiceAccountsAction, TokenAction, TokensAction,
@@ -185,7 +185,7 @@ fn revoke_in_use(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> 
         .unwrap_or_default()
         .to_owned();
     let authority = authority_as(globals, &store, Some(token), trace)?;
-    let revoked = authority.revoke_token(&request_id(), &jti);
+    let revoked = authority.revoke_token(&idempotency_key(), &jti);
     // Revoked now, or refused as revoked or expired already: either way it is not kept.
     if let Some(path) = &kept_in
         && revoked.as_ref().map_or_else(
@@ -268,7 +268,7 @@ fn accounts(
             description,
         } => {
             let created = authority
-                .create_service_account(&request_id(), &tenant, &name, &description)
+                .create_service_account(&idempotency_key(), &tenant, &name, &description)
                 .map_err(failed)?;
             render_json(&created, globals, trace)?;
         }
@@ -278,25 +278,25 @@ fn accounts(
             description,
         } => {
             let updated = authority
-                .update_service_account(&request_id(), &tenant, &name, &description)
+                .update_service_account(&idempotency_key(), &tenant, &name, &description)
                 .map_err(failed)?;
             render_json(&updated, globals, trace)?;
         }
         ServiceAccountsAction::Suspend { name, tenant } => {
             let changed = authority
-                .set_suspended(&request_id(), &tenant, &name, true)
+                .set_suspended(&idempotency_key(), &tenant, &name, true)
                 .map_err(failed)?;
             render_json(&changed, globals, trace)?;
         }
         ServiceAccountsAction::Resume { name, tenant } => {
             let changed = authority
-                .set_suspended(&request_id(), &tenant, &name, false)
+                .set_suspended(&idempotency_key(), &tenant, &name, false)
                 .map_err(failed)?;
             render_json(&changed, globals, trace)?;
         }
         ServiceAccountsAction::Delete { name, tenant } => {
             let deleted = authority
-                .delete_service_account(&request_id(), &tenant, &name)
+                .delete_service_account(&idempotency_key(), &tenant, &name)
                 .map_err(failed)?;
             render_json(&deleted, globals, trace)?;
         }
@@ -334,7 +334,7 @@ fn keys(
             // The file first: a secret the Authority Plane answered has somewhere to go.
             let reserved = Reserved::claim(&rooted_file(globals, &secret_out))?;
             let created = authority
-                .create_access_key(&request_id(), &tenant, &name, expires.as_deref())
+                .create_access_key(&idempotency_key(), &tenant, &name, expires.as_deref())
                 .map_err(failed)?;
             if created.secret_key.is_empty() {
                 return Err(Failure::internal(
@@ -350,7 +350,7 @@ fn keys(
         }
         KeysOfAccountAction::Delete { name, key, tenant } => {
             let deleted = authority
-                .delete_access_key(&request_id(), &tenant, &name, &key)
+                .delete_access_key(&idempotency_key(), &tenant, &name, &key)
                 .map_err(failed)?;
             render_json(&deleted, globals, trace)?;
         }
@@ -374,7 +374,7 @@ fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<Exit
         }
         TokensAction::Revoke { jti } => {
             let revoked = authority
-                .revoke_token(&request_id(), &jti)
+                .revoke_token(&idempotency_key(), &jti)
                 .map_err(failed)?;
             render_json(&revoked, globals, trace)?;
         }
@@ -621,6 +621,7 @@ fn attestations(
             let set = authority_file(globals, &file)?;
             let answer = authority
                 .set_authority(
+                    &idempotency_key(),
                     &set,
                     &terms(tenant, expected_revision, allow_widen, approval),
                 )
@@ -635,6 +636,7 @@ fn attestations(
         } => {
             let answer = authority
                 .set_authority_state(
+                    &idempotency_key(),
                     &id,
                     false,
                     &terms(tenant, expected_revision, false, approval),
@@ -650,6 +652,7 @@ fn attestations(
         } => {
             let answer = authority
                 .set_authority_state(
+                    &idempotency_key(),
                     &id,
                     true,
                     &terms(tenant, expected_revision, false, approval),
@@ -667,6 +670,7 @@ fn attestations(
         } => {
             let answer = authority
                 .retire_authority(
+                    &idempotency_key(),
                     &id,
                     release,
                     &terms(tenant, expected_revision, allow_widen, approval),
@@ -709,6 +713,7 @@ fn attestations(
                 .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
             let answer = authority
                 .apply_authorities(
+                    &idempotency_key(),
                     &document,
                     &terms(tenant, None, allow_widen, approval),
                     prune,
@@ -775,7 +780,7 @@ fn rights(globals: &Globals, action: RightsAction, trace: &Trace) -> Result<Exit
                 approval: approval_of(approval),
             };
             let set = authority
-                .set_grant(&identifier, &resource, &scopes, &terms)
+                .set_grant(&idempotency_key(), &identifier, &resource, &scopes, &terms)
                 .map_err(failed)?;
             render_json(&set, globals, trace)?;
         }
@@ -787,6 +792,7 @@ fn rights(globals: &Globals, action: RightsAction, trace: &Trace) -> Result<Exit
         } => {
             let deleted = authority
                 .delete_grant(
+                    &idempotency_key(),
                     &identifier,
                     resource.as_deref(),
                     expected_revision,
@@ -833,7 +839,7 @@ fn rights(globals: &Globals, action: RightsAction, trace: &Trace) -> Result<Exit
             let document: RightsDocument = serde_norway::from_str(text)
                 .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
             let applied = authority
-                .apply_rights(&document, prune, dry_run, allow_widen)
+                .apply_rights(&idempotency_key(), &document, prune, dry_run, allow_widen)
                 .map_err(failed)?;
             render_json(&applied, globals, trace)?;
         }

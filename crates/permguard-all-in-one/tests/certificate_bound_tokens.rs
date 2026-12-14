@@ -404,6 +404,7 @@ fn admin_key_after_first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, 
     .expect("the Authority Plane's client");
     admin
         .set_authority(
+            "",
             &TrustedAuthority {
                 id: "test-ca".to_owned(),
                 owner: None,

@@ -89,6 +89,8 @@ pub struct Listener<'a> {
     /// What a client certificate is verified against on a TLS listener that asks for one without
     /// requiring it: the Authority Plane's own.
     client_trust: Option<Arc<dyn permguard_core::tls::ClientTrust>>,
+    /// Where callers reach this listener (`public_url`), when the configuration says.
+    public_url: Option<String>,
 }
 
 impl<'a> Listener<'a> {
@@ -97,6 +99,15 @@ impl<'a> Listener<'a> {
     /// them is refused (`req1-iam-community.md` One audience a Plane); none, every token.
     pub fn serving(mut self, identifiers: Vec<permguard_core::identifier::Identifier>) -> Self {
         self.serving = identifiers;
+
+        self
+    }
+
+    /// Where callers reach this listener, its configured `public_url`: what a DPoP proof's `htu`
+    /// names (`req1-iam-community.md` What a Plane checks). Without one, `https://` and the bound
+    /// address, `http://` for a listener in the clear behind no TLS terminator.
+    pub fn public_url(mut self, public_url: Option<String>) -> Self {
+        self.public_url = public_url;
 
         self
     }
@@ -209,6 +220,7 @@ impl<'a> Listener<'a> {
             trusted_proxies,
             serving: audiences,
             client_trust,
+            public_url,
         } = self;
 
         let parsed: SocketAddr = address
@@ -236,6 +248,16 @@ impl<'a> Listener<'a> {
             )),
             None => None,
         };
+
+        // Where callers reach it: what the configuration says, else the bound address.
+        let public_url = public_url.unwrap_or_else(|| {
+            let scheme = if tls.is_some() || upstream_tls {
+                "https"
+            } else {
+                "http"
+            };
+            format!("{scheme}://{bound}")
+        });
 
         // A bearer token travels only over TLS (WP-8.1): on a cleartext listener that is neither
         // on a loopback address nor behind a declared TLS terminator, one is refused unread.
@@ -294,7 +316,8 @@ impl<'a> Listener<'a> {
             let layer = crate::actor::ActorLayer::new(authenticator)
                 .refusing_clear_bearer(clear_bearer_refused)
                 .client_authentication(client_authentication)
-                .serving(audiences);
+                .serving(audiences)
+                .public_url(Some(public_url));
             // The probes and the discovery documents answer nobody in particular.
             let layer = if anonymous_refused {
                 layer.refusing_anonymous(
@@ -507,6 +530,7 @@ impl Surface {
             trusted_proxies: permguard_core::proxies::TrustedProxies::default(),
             serving: Vec::new(),
             client_trust: None,
+            public_url: None,
         }
     }
 

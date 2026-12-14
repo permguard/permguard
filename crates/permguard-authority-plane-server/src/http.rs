@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
 
 use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
-use permguard_transport::ActorOf;
+use permguard_transport::{ActorOf, Idempotent};
 
 use crate::authority::{
     ApplyAuthorities, ApplyRights, Authority, Change, CreateAccount, CreateKey, DeleteGrant,
@@ -501,10 +501,12 @@ async fn revoke_token(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(jti): Path<String>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<RevokeToken>(&bytes) {
-        Ok(revoke) => {
+        Ok(mut revoke) => {
+            revoke.idempotency = idempotency;
             blocking(&served, move |authority| {
                 authority.revoke_token(&actor, &jti, revoke)
             })
@@ -546,10 +548,12 @@ async fn create_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(tenant): Path<String>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<CreateAccount>(&bytes) {
-        Ok(create) => {
+        Ok(mut create) => {
+            create.idempotency = idempotency;
             blocking(&served, move |authority| {
                 let tenant = authority.tenant(&tenant)?;
                 authority.create_account(&actor, tenant, create)
@@ -577,10 +581,12 @@ async fn update_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path((tenant, name)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<UpdateAccount>(&bytes) {
-        Ok(update) => {
+        Ok(mut update) => {
+            update.idempotency = idempotency;
             blocking(&served, move |authority| {
                 let tenant = authority.tenant(&tenant)?;
                 authority.update_account(&actor, tenant, &name, update)
@@ -596,10 +602,12 @@ async fn delete_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path((tenant, name)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<Change>(&bytes) {
-        Ok(change) => {
+        Ok(mut change) => {
+            change.idempotency = idempotency;
             blocking(&served, move |authority| {
                 let tenant = authority.tenant(&tenant)?;
                 authority.delete_account(&actor, tenant, &name, change)
@@ -615,18 +623,20 @@ async fn suspend_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path((tenant, name)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    status_change(served, actor, tenant, name, true, bytes).await
+    status_change(served, actor, tenant, name, true, idempotency, bytes).await
 }
 
 async fn resume_account(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path((tenant, name)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    status_change(served, actor, tenant, name, false, bytes).await
+    status_change(served, actor, tenant, name, false, idempotency, bytes).await
 }
 
 async fn status_change(
@@ -635,10 +645,12 @@ async fn status_change(
     tenant: String,
     name: String,
     suspended: bool,
+    idempotency: permguard_core::idempotency::Idempotency,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<Change>(&bytes) {
-        Ok(change) => {
+        Ok(mut change) => {
+            change.idempotency = idempotency;
             blocking(&served, move |authority| {
                 let tenant = authority.tenant(&tenant)?;
                 authority.set_account_status(&actor, tenant, &name, suspended, change)
@@ -670,10 +682,12 @@ async fn create_key(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path((tenant, name)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<CreateKey>(&bytes) {
-        Ok(create) => {
+        Ok(mut create) => {
+            create.idempotency = idempotency;
             blocking(&served, move |authority| {
                 let tenant = authority.tenant(&tenant)?;
                 authority.create_key(&actor, tenant, &name, create)
@@ -692,10 +706,12 @@ async fn delete_key(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path((tenant, name, access_key)): Path<(String, String, String)>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<Change>(&bytes) {
-        Ok(change) => {
+        Ok(mut change) => {
+            change.idempotency = idempotency;
             blocking(&served, move |authority| {
                 let tenant = authority.tenant(&tenant)?;
                 authority.delete_key(&actor, tenant, &name, &access_key, change)
@@ -748,10 +764,12 @@ async fn set_authority(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<SetAuthority>(&bytes) {
-        Ok(set) => {
+        Ok(mut set) => {
+            set.idempotency = idempotency;
             blocking(&served, move |authority| {
                 authority.set_authority(&actor, &id, set)
             })
@@ -767,6 +785,7 @@ async fn authority_action(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(named): Path<String>,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let Some((id, action)) = named.rsplit_once(':') else {
@@ -778,7 +797,8 @@ async fn authority_action(
     let (id, action) = (id.to_owned(), action.to_owned());
     let result = match action.as_str() {
         "disable" | "enable" => match body::<StateChange>(&bytes) {
-            Ok(change) => {
+            Ok(mut change) => {
+                change.idempotency = idempotency;
                 blocking(&served, move |authority| {
                     authority.set_authority_state(&actor, &id, action == "enable", change)
                 })
@@ -787,7 +807,8 @@ async fn authority_action(
             Err(refusal) => Err(refusal),
         },
         "retire" => match body::<RetireAuthority>(&bytes) {
-            Ok(retire) => {
+            Ok(mut retire) => {
+                retire.idempotency = idempotency;
                 blocking(&served, move |authority| {
                     authority.retire_authority(&actor, &id, retire)
                 })
@@ -822,10 +843,12 @@ async fn export_authorities(
 async fn apply_authorities(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<ApplyAuthorities>(&bytes) {
-        Ok(apply) => {
+        Ok(mut apply) => {
+            apply.idempotency = idempotency;
             blocking(&served, move |authority| {
                 authority.apply_authorities(&actor, apply)
             })
@@ -876,10 +899,14 @@ async fn get_rights(
 async fn set_grant(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<SetGrant>(&bytes) {
-        Ok(set) => blocking(&served, move |authority| authority.set_grant(&actor, set)).await,
+        Ok(mut set) => {
+            set.idempotency = idempotency;
+            blocking(&served, move |authority| authority.set_grant(&actor, set)).await
+        }
         Err(refusal) => Err(refusal),
     };
     answer(&served, StatusCode::OK, result)
@@ -889,17 +916,12 @@ async fn set_grant(
 async fn delete_grant(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
     RawQuery(query): RawQuery,
 ) -> Response {
     let found = query_members(
         query.as_deref(),
-        &[
-            "identifier",
-            "resource",
-            "expected_revision",
-            "allow_widen",
-            "idempotency_key",
-        ],
+        &["identifier", "resource", "expected_revision", "allow_widen"],
     );
     let read = (|| {
         let expected_revision = found[2]
@@ -918,7 +940,7 @@ async fn delete_grant(
             resource: found[1].clone(),
             expected_revision,
             allow_widen,
-            idempotency_key: found[4].clone(),
+            idempotency,
         })
     })();
     let result = match read {
@@ -961,10 +983,12 @@ async fn export_rights(State(served): State<Served>, ActorOf(actor): ActorOf) ->
 async fn apply_rights(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
     let result = match body::<ApplyRights>(&bytes) {
-        Ok(apply) => {
+        Ok(mut apply) => {
+            apply.idempotency = idempotency;
             blocking(&served, move |authority| {
                 authority.apply_rights(&actor, apply)
             })

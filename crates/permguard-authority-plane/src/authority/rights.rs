@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use permguard_core::authz::Principal as Caller;
 use permguard_core::authz::{Actor, AuthorizationDetail, BUILT_IN_ROLES, Grantable, Role, Scope};
+use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{Identifier, Kind, Principal, Tenant};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
@@ -142,8 +143,10 @@ pub struct SetGrant {
     /// With `stopped` under `regulated`: the operator's approval (`operations.dual_control`).
     #[serde(default)]
     pub approval: Option<Approval>,
-    #[serde(default)]
-    pub idempotency_key: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// What `set` answers.
@@ -164,8 +167,10 @@ pub struct DeleteGrant {
     pub expected_revision: Option<u64>,
     #[serde(default)]
     pub allow_widen: bool,
-    #[serde(default)]
-    pub idempotency_key: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// One key a change adds, removes or changes toward one destination, before and after.
@@ -229,8 +234,10 @@ pub struct ApplyRights {
     pub dry_run: bool,
     #[serde(default)]
     pub allow_widen: bool,
-    #[serde(default)]
-    pub idempotency_key: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// A built-in role, as the API shows it.
@@ -708,7 +715,7 @@ impl Authority {
             rights::DOMAIN,
             actions::SET,
             actions::SET,
-            set.idempotency_key.as_deref(),
+            &set.idempotency,
             &set,
             &target,
             || Ok(()),
@@ -794,7 +801,7 @@ impl Authority {
             rights::DOMAIN,
             actions::DELETED,
             actions::DELETED,
-            delete.idempotency_key.as_deref(),
+            &delete.idempotency,
             &delete,
             &target,
             || Ok(()),
@@ -948,7 +955,7 @@ impl Authority {
             rights::DOMAIN,
             actions::APPLIED,
             actions::APPLIED,
-            apply.idempotency_key.as_deref(),
+            &apply.idempotency,
             &apply,
             "rights",
             || Ok(()),
@@ -1014,7 +1021,7 @@ impl Authority {
             rights::DOMAIN,
             actions::BOOTSTRAPPED,
             actions::BOOTSTRAPPED,
-            None,
+            &Idempotency::none(),
             &(identifier, authority.as_ref().map(Item::key)),
             &target,
             || Ok(()),

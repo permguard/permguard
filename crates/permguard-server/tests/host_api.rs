@@ -689,6 +689,44 @@ impl Transport {
         reduced_http(status, &bytes)
     }
 
+    /// [`Self::rest`], a change under its idempotency key, the `Idempotency-Key` header.
+    async fn rest_keyed(
+        &self,
+        method: &str,
+        path: &str,
+        who: Option<&str>,
+        key: &str,
+        body: Option<Value>,
+    ) -> Outcome {
+        let Self::Rest(router) = self else {
+            unreachable!("asked of the gRPC transport")
+        };
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("idempotency-key", key);
+        if let Some(who) = who {
+            request = request.header("authorization", format!("Bearer {who}"));
+        }
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let request = request
+            .body(axum::body::Body::from(
+                body.map(|body| body.to_string()).unwrap_or_default(),
+            ))
+            .expect("a request");
+        let response = router.clone().oneshot(request).await.expect("answered");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("reads")
+            .to_bytes();
+        reduced_http(status, &bytes)
+    }
+
     fn grpc_request<T>(who: Option<&str>, inner: T) -> tonic::Request<T> {
         let mut request = tonic::Request::new(inner);
         if let Some(who) = who {
@@ -1008,16 +1046,15 @@ impl Transport {
         let (rest, grpc) = Self::task();
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     "/host/v1/members/invites",
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "selector": "plane/data/*",
                         "tasks": [rest],
-                        "min_assurance": "production",
-                    })),
+                        "min_assurance": "production" })),
                 )
                 .await
             }
@@ -1027,7 +1064,7 @@ impl Transport {
                     .create_invite(Self::grpc_request(
                         who,
                         host_v1::CreateInviteRequest {
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             selector: "plane/data/*".to_owned(),
                             tasks: vec![grpc],
                             min_assurance: Some("production".to_owned()),
@@ -1060,10 +1097,11 @@ impl Transport {
     async fn delete_invite(&self, who: Option<&str>, id: &str, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "DELETE",
-                    &format!("/host/v1/members/invites/{id}?request_id={request_id}"),
+                    &format!("/host/v1/members/invites/{id}"),
                     who,
+                    request_id,
                     None,
                 )
                 .await
@@ -1075,7 +1113,7 @@ impl Transport {
                         who,
                         host_v1::DeleteInviteRequest {
                             invite_id: id.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                         },
                     ))
                     .await,
@@ -1129,11 +1167,12 @@ impl Transport {
     async fn suspend_member(&self, who: Option<&str>, id: &str, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/members/{id}/suspend"),
                     who,
-                    Some(json!({ "request_id": request_id, "expected_revision": 1 })),
+                    request_id,
+                    Some(json!({ "expected_revision": 1 })),
                 )
                 .await
             }
@@ -1144,7 +1183,7 @@ impl Transport {
                         who,
                         host_v1::SuspendMemberRequest {
                             membership_id: id.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_revision: 1,
                             reason: None,
                         },
@@ -1188,26 +1227,22 @@ impl Transport {
         let evidence = vec![0xEE_u8; 40];
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/members/{id}/approve"),
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "expected_revision": 1,
                         "assurance": {
                             "approvals": [{
                                 "control": control,
                                 "reason": "dual control witnessed",
-                                "expires_at": "2099-01-01T00:00:00Z",
-                            }],
+                                "expires_at": "2099-01-01T00:00:00Z" }],
                             "evidence": [{
                                 "verifier": "tpm-quote",
                                 "evidence": base64::engine::general_purpose::URL_SAFE_NO_PAD
-                                    .encode(&evidence),
-                            }],
-                        },
-                    })),
+                                    .encode(&evidence) }] } })),
                 )
                 .await
             }
@@ -1218,7 +1253,7 @@ impl Transport {
                         who,
                         host_v1::ApproveMemberRequest {
                             membership_id: id.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_revision: 1,
                             narrow: None,
                             lease_policy: None,
@@ -1254,19 +1289,17 @@ impl Transport {
         let reason = "dual control witnessed";
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/members/{id}/appraise"),
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "expected_revision": 1,
                         "approvals": [{
                             "control": control,
                             "reason": reason,
-                            "expires_at": expires_at,
-                        }],
-                    })),
+                            "expires_at": expires_at }] })),
                 )
                 .await
             }
@@ -1277,7 +1310,7 @@ impl Transport {
                         who,
                         host_v1::AppraiseMemberRequest {
                             membership_id: id.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_revision: 1,
                             approvals: vec![host_v1::OperatorApproval {
                                 control: control.to_owned(),
@@ -1300,21 +1333,19 @@ impl Transport {
         let fingerprint = format!("sha256:{}", "ab".repeat(32));
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     "/host/v1/memberships/join",
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "coordinator": {
                             "address": "https://coordinator:7443",
                             "host_id": host_id,
-                            "fingerprint": fingerprint,
-                        },
+                            "fingerprint": fingerprint },
                         "invite_id": invite_id,
                         "token": "B".repeat(43),
-                        "requested": { "selector": "plane/data/*", "tasks": [rest] },
-                    })),
+                        "requested": { "selector": "plane/data/*", "tasks": [rest] } })),
                 )
                 .await
             }
@@ -1324,7 +1355,7 @@ impl Transport {
                     .join_membership(Self::grpc_request(
                         who,
                         host_v1::JoinMembershipRequest {
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             coordinator: Some(host_v1::MembershipCoordinator {
                                 address: "https://coordinator:7443".to_owned(),
                                 host_id: host_id.to_owned(),
@@ -1349,15 +1380,14 @@ impl Transport {
     async fn plan_identity_reset(&self, who: Option<&str>, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     "/host/v1/identity/reset/plan",
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "mode": "emergency",
-                        "reason": "a drill",
-                    })),
+                        "reason": "a drill" })),
                 )
                 .await
             }
@@ -1367,7 +1397,7 @@ impl Transport {
                     .plan_identity_reset(Self::grpc_request(
                         who,
                         host_v1::PlanIdentityResetRequest {
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             mode: "emergency".to_owned(),
                             reason: "a drill".to_owned(),
                         },
@@ -1385,14 +1415,13 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     "/host/v1/identity/reset/run",
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
-                        "receipt": receipt,
-                    })),
+                        "receipt": receipt })),
                 )
                 .await
             }
@@ -1402,7 +1431,7 @@ impl Transport {
                     .run_identity_reset(Self::grpc_request(
                         who,
                         host_v1::RunIdentityResetRequest {
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             receipt: receipt_bytes(receipt),
                         },
                     ))
@@ -1505,11 +1534,12 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/keys/{ring}/rotate"),
                     who,
-                    Some(json!({ "request_id": request_id, "expected_epoch": expected_epoch })),
+                    request_id,
+                    Some(json!({ "expected_epoch": expected_epoch })),
                 )
                 .await
             }
@@ -1520,7 +1550,7 @@ impl Transport {
                         who,
                         host_v1::RotateKeyRingRequest {
                             ring: ring.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_epoch,
                         },
                     ))
@@ -1538,15 +1568,14 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/keys/{ring}/revoke/plan"),
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "kid": kid,
-                        "reason": "key-compromise",
-                    })),
+                        "reason": "key-compromise" })),
                 )
                 .await
             }
@@ -1557,7 +1586,7 @@ impl Transport {
                         who,
                         host_v1::PlanKeyRevokeRequest {
                             ring: ring.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             kid: kid.to_owned(),
                             reason: "key-compromise".to_owned(),
                             compromised_at: None,
@@ -1578,14 +1607,13 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/keys/{ring}/revoke/run"),
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
-                        "receipt": receipt,
-                    })),
+                        "receipt": receipt })),
                 )
                 .await
             }
@@ -1596,7 +1624,7 @@ impl Transport {
                         who,
                         host_v1::RunKeyRevokeRequest {
                             ring: ring.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             receipt: receipt_bytes(receipt),
                         },
                     ))
@@ -1623,11 +1651,12 @@ impl Transport {
     async fn approve_plan(&self, who: Option<&str>, plan_id: &str, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/plans/{plan_id}/approve"),
                     who,
-                    Some(json!({ "request_id": request_id })),
+                    request_id,
+                    Some(json!({})),
                 )
                 .await
             }
@@ -1638,7 +1667,7 @@ impl Transport {
                         who,
                         host_v1::ApprovePlanRequest {
                             plan_id: plan_id.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                         },
                     ))
                     .await,
@@ -1682,11 +1711,12 @@ impl Transport {
     async fn plan_gc(&self, who: Option<&str>, job: &str, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/gc/{job}/plan"),
                     who,
-                    Some(json!({"request_id": request_id})),
+                    request_id,
+                    Some(json!({})),
                 )
                 .await
             }
@@ -1697,7 +1727,7 @@ impl Transport {
                         who,
                         host_v1::PlanGcRequest {
                             job: job.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             resource: String::new(),
                         },
                     ))
@@ -1715,11 +1745,12 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/gc/{job}/run"),
                     who,
-                    Some(json!({"request_id": request_id, "receipt": receipt})),
+                    request_id,
+                    Some(json!({"receipt": receipt})),
                 )
                 .await
             }
@@ -1730,7 +1761,7 @@ impl Transport {
                         who,
                         host_v1::RunGcRequest {
                             job: job.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             receipt: receipt_bytes(receipt),
                         },
                     ))
@@ -1831,11 +1862,12 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     "/host/v1/identity/rotate",
                     who,
-                    Some(json!({ "request_id": request_id, "expected_epoch": expected_epoch })),
+                    request_id,
+                    Some(json!({ "expected_epoch": expected_epoch })),
                 )
                 .await
             }
@@ -1845,7 +1877,7 @@ impl Transport {
                     .rotate_identity(Self::grpc_request(
                         who,
                         host_v1::RotateIdentityRequest {
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_epoch,
                         },
                     ))
@@ -2514,7 +2546,7 @@ async fn every_rest_answer_conforms_to_the_host_api_document() {
         "POST",
         "/host/v1/identity/rotate",
         Some(ADMIN),
-        Some(json!({ "request_id": "rot-0", "expected_epoch": 9 })),
+        Some(json!({ "expected_epoch": 9 })),
     )
     .await;
     assert_eq!(
@@ -2526,21 +2558,15 @@ async fn every_rest_answer_conforms_to_the_host_api_document() {
         "POST",
         "/host/v1/identity/rotate",
         Some(ADMIN),
-        Some(json!({ "request_id": "rot-1", "expected_epoch": 1 })),
+        Some(json!({ "expected_epoch": 1 })),
     )
     .await;
     document.check_json("IdentityRotated", &rotated);
-    document.check_json(
-        "RotateIdentityBody",
-        &json!({ "request_id": "r", "expected_epoch": 1 }),
-    );
+    document.check_json("RotateIdentityBody", &json!({ "expected_epoch": 1 }));
     let denied = raw("GET", "/host/v1/status", None, None).await;
     common.check_json("WireDenial", &denied);
     // And the bodies the routes accept are instances of their request schemas.
-    document.check_json(
-        "RunKeyRevokeBody",
-        &json!({ "request_id": "r", "receipt": "r" }),
-    );
+    document.check_json("RunKeyRevokeBody", &json!({ "receipt": "r" }));
 }
 
 /// The refusals the script expects, by step: a vector whose class or code drifts fails here,
@@ -2841,7 +2867,7 @@ async fn the_rest_binding_carries_the_revision_the_cache_policy_and_refuses_an_o
     let (status, _, body) = send(
         "POST",
         "/host/v1/identity/rotate".to_owned(),
-        Some(json!({ "request_id": "s1", "expected_epoch": 77 })),
+        Some(json!({ "expected_epoch": 77 })),
         Some(ADMIN),
     )
     .await;
@@ -2855,7 +2881,7 @@ async fn the_rest_binding_carries_the_revision_the_cache_policy_and_refuses_an_o
     let (status, _, body) = send(
         "POST",
         "/host/v1/identity/rotate".to_owned(),
-        Some(json!({ "request_id": "s2", "expected_epoch": 1, "surprise": true })),
+        Some(json!({ "expected_epoch": 1, "surprise": true })),
         Some(ADMIN),
     )
     .await;
@@ -2868,19 +2894,18 @@ async fn the_rest_binding_carries_the_revision_the_cache_policy_and_refuses_an_o
     let (status, _, body) = send(
         "POST",
         "/host/v1/identity/rotate".to_owned(),
-        Some(json!({ "request_id": "", "expected_epoch": 1 })),
+        Some(json!({ "request_id": "s3", "expected_epoch": 1 })),
         Some(ADMIN),
     )
     .await;
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
-        "a body without a request id: {body}"
+        "a key travels as the `Idempotency-Key` header, never as a member of the body: {body}"
     );
     assert_eq!(
         body["code"],
-        permguard_core::codes::host::REQUEST_ID_REQUIRED,
-        "the facade decides, as on gRPC"
+        permguard_core::codes::common::INVALID_ARGUMENT
     );
 
     let (status, headers, body) = send(
@@ -3708,12 +3733,11 @@ async fn a_call_a_token_allowed_names_its_jti_in_the_access_trail() {
     assert!(!record.contains(TOKEN_BYTES), "never the token: {found}");
 }
 
-/// BUG-0089: every Host API mutation whose body leaves out `request_id` answers
-/// `request_id_required` over REST, as the contract says and gRPC answers, never a shape error.
-#[tokio::test]
-async fn every_rest_mutation_without_its_request_id_answers_request_id_required() {
-    let router = host_api::routes(facade("no-request-id"), Disclosure::Minimal)
-        .layer(ActorLayer::new(Arc::new(Bearers)));
+/// Management APIs, Retry: every Host API mutation takes its idempotency key as the
+/// `Idempotency-Key` header, mapped to the `idempotency_key` of its gRPC message, and no body
+/// carries one.
+#[test]
+fn every_rest_mutation_takes_its_idempotency_key_as_a_header() {
     let document: Value = serde_json::from_slice(
         &std::fs::read(permguard_conformance::contracts::root().join("openapi/host.json"))
             .expect("host.json reads"),
@@ -3723,74 +3747,39 @@ async fn every_rest_mutation_without_its_request_id_answers_request_id_required(
     let mut walked = 0;
     for (path, operations) in document["paths"].as_object().expect("paths") {
         for (method, operation) in operations.as_object().expect("operations") {
-            let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
-            let Some(name) = schema["$ref"]
-                .as_str()
-                .and_then(|reference| reference.rsplit('/').next())
-            else {
+            let Some(rpc) = operation["x-grpc-rpc"].as_str() else {
                 continue;
             };
-            let body_schema = &document["components"]["schemas"][name];
-            let requires = body_schema["required"]
-                .as_array()
-                .is_some_and(|required| required.iter().any(|field| field == "request_id"));
-            if !requires {
+            if method == "get" || rpc.ends_with("/Hello") || rpc.ends_with("/Prove") {
                 continue;
             }
-            let mut body = walk_body(&document, schema, 1);
-            body.as_object_mut()
-                .expect("an object body")
-                .remove("request_id");
-            let concrete = path
-                .split('/')
-                .map(|segment| {
-                    if segment.starts_with('{') {
-                        match segment {
-                            "{class}" => "security",
-                            "{plane}" => "data",
-                            "{job}" => "objects",
-                            "{ring}" => permguard_host::keys::ring::HOST_OPERATIONS,
-                            _ => "walk",
-                        }
-                    } else {
-                        segment
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("/");
-            let response = router
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(method.to_uppercase().as_str())
-                        .uri(&concrete)
-                        .header("authorization", format!("Bearer {ADMIN}"))
-                        .header("content-type", "application/json")
-                        .body(axum::body::Body::from(body.to_string()))
-                        .expect("a request"),
-                )
-                .await
-                .expect("answered");
-            let status = response.status().as_u16();
-            let bytes = response
-                .into_body()
-                .collect()
-                .await
-                .expect("reads")
-                .to_bytes();
-            let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            walked += 1;
-            // A path naming a plan nobody holds is answered `not_found` before its body is read.
-            let unheld = path.starts_with("/host/v1/plans/") && answer["code"] == "plan_unknown";
-            if !unheld && (status != 400 || answer["code"] != "request_id_required") {
-                offences.push(format!(
-                    "{} {path}: {status} {answer}",
-                    method.to_uppercase()
-                ));
+            let keyed = operation["parameters"]
+                .as_array()
+                .is_some_and(|parameters| {
+                    parameters.iter().any(|parameter| {
+                        parameter["name"] == "Idempotency-Key"
+                            && parameter["in"] == "header"
+                            && parameter["x-grpc-field"] == "idempotency_key"
+                    })
+                });
+            if keyed {
+                walked += 1;
+            } else if operation["parameters"].to_string().contains("request_id") {
+                offences.push(format!("{method} {path}: a request id beside its key"));
             }
         }
     }
-    assert!(walked >= 20, "{walked} mutations walked");
+    for (name, schema) in document["components"]["schemas"]
+        .as_object()
+        .expect("schemas")
+    {
+        if schema["properties"]["request_id"].is_object()
+            || schema["properties"]["idempotency_key"].is_object()
+        {
+            offences.push(format!("{name}: a key in the body"));
+        }
+    }
+    assert!(walked >= 20, "{walked} mutations keyed");
     assert!(offences.is_empty(), "{}", offences.join("\n"));
 }
 

@@ -20,6 +20,7 @@ use permguard_host::api::members::{
 use super::super::v1;
 use super::super::v1::membership_service_server::MembershipService;
 use super::{Answer, Served, blank, raw, receipt};
+use permguard_core::idempotency::Idempotency;
 
 fn task_in(task: v1::MembershipTask) -> TaskView {
     let limits = task.limits.unwrap_or_default();
@@ -269,14 +270,14 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
 
 fn change_in(
     membership_id: &str,
-    request_id: String,
+    idempotency: Idempotency,
     expected_revision: u64,
     reason: Option<String>,
 ) -> (String, ChangeMember) {
     (
         membership_id.to_owned(),
         ChangeMember {
-            request_id,
+            idempotency,
             expected_revision,
             reason,
         },
@@ -316,13 +317,17 @@ impl MembershipService for Served {
         request: Request<v1::CreateInviteRequest>,
     ) -> Answer<v1::CreateInviteResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let created = self
             .api
             .create_invite(
                 &actor,
                 CreateInvite {
-                    request_id: asked.request_id,
+                    idempotency,
                     selector: asked.selector,
                     tasks: asked.tasks.into_iter().map(task_in).collect(),
                     expires: asked.expires,
@@ -381,10 +386,14 @@ impl MembershipService for Served {
         request: Request<v1::DeleteInviteRequest>,
     ) -> Answer<v1::DeleteInviteResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let deleted = self
             .api
-            .delete_invite(&actor, &asked.invite_id, asked.request_id)
+            .delete_invite(&actor, &asked.invite_id, idempotency)
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(v1::DeleteInviteResponse {
@@ -431,6 +440,10 @@ impl MembershipService for Served {
         request: Request<v1::ApproveMemberRequest>,
     ) -> Answer<v1::ApproveMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let answer = self
             .api
@@ -438,7 +451,7 @@ impl MembershipService for Served {
                 &actor,
                 &asked.membership_id,
                 ApproveMember {
-                    request_id: asked.request_id,
+                    idempotency,
                     expected_revision: asked.expected_revision,
                     narrow: asked.narrow.map(scope_in),
                     lease_policy: asked.lease_policy.map(lease_in),
@@ -471,10 +484,14 @@ impl MembershipService for Served {
         request: Request<v1::RejectMemberRequest>,
     ) -> Answer<v1::RejectMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let (id, change) = change_in(
             &asked.membership_id,
-            asked.request_id,
+            idempotency,
             asked.expected_revision,
             asked.reason,
         );
@@ -502,10 +519,14 @@ impl MembershipService for Served {
         request: Request<v1::SuspendMemberRequest>,
     ) -> Answer<v1::SuspendMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let (id, change) = change_in(
             &asked.membership_id,
-            asked.request_id,
+            idempotency,
             asked.expected_revision,
             asked.reason,
         );
@@ -533,10 +554,14 @@ impl MembershipService for Served {
         request: Request<v1::ResumeMemberRequest>,
     ) -> Answer<v1::ResumeMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let (id, change) = change_in(
             &asked.membership_id,
-            asked.request_id,
+            idempotency,
             asked.expected_revision,
             asked.reason,
         );
@@ -564,10 +589,14 @@ impl MembershipService for Served {
         request: Request<v1::FenceMemberRequest>,
     ) -> Answer<v1::FenceMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let (id, change) = change_in(
             &asked.membership_id,
-            asked.request_id,
+            idempotency,
             asked.expected_revision,
             asked.reason,
         );
@@ -595,13 +624,17 @@ impl MembershipService for Served {
         request: Request<v1::AcceptImportGapsRequest>,
     ) -> Answer<v1::AcceptImportGapsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let answer = self
             .api
             .accept_import_gaps(
                 &actor,
                 permguard_host::api::imports::AcceptImportGaps {
-                    request_id: asked.request_id,
+                    idempotency,
                     resource: asked.resource,
                     origin: asked.origin,
                     run: asked.run,
@@ -621,6 +654,10 @@ impl MembershipService for Served {
         request: Request<v1::ChangeMemberRecordRequest>,
     ) -> Answer<v1::ChangeMemberRecordResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let answer = self
             .api
@@ -628,7 +665,7 @@ impl MembershipService for Served {
                 &actor,
                 &asked.membership_id,
                 ChangeMemberRecord {
-                    request_id: asked.request_id,
+                    idempotency,
                     expected_revision: asked.expected_revision,
                     name: asked.name,
                     groups: asked.groups.map(|groups| groups.names),
@@ -655,6 +692,10 @@ impl MembershipService for Served {
         request: Request<v1::AppraiseMemberRequest>,
     ) -> Answer<v1::AppraiseMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let answer = self
             .api
@@ -662,7 +703,7 @@ impl MembershipService for Served {
                 &actor,
                 &asked.membership_id,
                 AppraiseMember {
-                    request_id: asked.request_id,
+                    idempotency,
                     expected_revision: asked.expected_revision,
                     approvals: approvals_in(asked.approvals),
                     evidence: evidence_in(asked.evidence),
@@ -692,6 +733,10 @@ impl MembershipService for Served {
         request: Request<v1::PlanMemberRevokeRequest>,
     ) -> Answer<v1::PlanMemberRevokeResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let planned = self
             .api
@@ -699,7 +744,7 @@ impl MembershipService for Served {
                 &actor,
                 &asked.membership_id,
                 PlanMemberRevoke {
-                    request_id: asked.request_id,
+                    idempotency,
                     reason: asked.reason,
                     expected_revision: asked.expected_revision,
                 },
@@ -721,6 +766,10 @@ impl MembershipService for Served {
         request: Request<v1::RunMemberRevokeRequest>,
     ) -> Answer<v1::RunMemberRevokeResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let answer = self
             .api
@@ -728,7 +777,7 @@ impl MembershipService for Served {
                 &actor,
                 &asked.membership_id,
                 RunMemberRevoke {
-                    request_id: asked.request_id,
+                    idempotency,
                     receipt: super::b64(&asked.receipt),
                 },
             )
@@ -779,6 +828,10 @@ impl MembershipService for Served {
         request: Request<v1::ReplaceControlRequest>,
     ) -> Answer<v1::ReplaceControlResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let coordinator = asked.coordinator.unwrap_or_default();
         let replaced = self
@@ -786,7 +839,7 @@ impl MembershipService for Served {
             .replace_control(
                 &actor,
                 ReplaceControl {
-                    request_id: asked.request_id,
+                    idempotency,
                     reason: asked.reason,
                     coordinator: CoordinatorView {
                         address: coordinator.address,
@@ -829,13 +882,17 @@ impl MembershipService for Served {
         request: Request<v1::ReleaseControlRequest>,
     ) -> Answer<v1::ReleaseControlResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let released = self
             .api
             .release_control(
                 &actor,
                 ReleaseControl {
-                    request_id: asked.request_id,
+                    idempotency,
                     reason: asked.reason,
                 },
             )
@@ -851,6 +908,10 @@ impl MembershipService for Served {
         request: Request<v1::JoinMembershipRequest>,
     ) -> Answer<v1::JoinMembershipResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let coordinator = asked.coordinator.unwrap_or_default();
         let view = self
@@ -858,7 +919,7 @@ impl MembershipService for Served {
             .join_membership(
                 &actor,
                 JoinMembership {
-                    request_id: asked.request_id,
+                    idempotency,
                     coordinator: CoordinatorView {
                         address: coordinator.address,
                         host_id: coordinator.host_id,
@@ -887,16 +948,14 @@ impl MembershipService for Served {
         request: Request<v1::SyncMembershipRequest>,
     ) -> Answer<v1::SyncMembershipResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let view = self
             .api
-            .sync_membership(
-                &actor,
-                &asked.membership_id,
-                SyncMembership {
-                    request_id: asked.request_id,
-                },
-            )
+            .sync_membership(&actor, &asked.membership_id, SyncMembership { idempotency })
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(v1::SyncMembershipResponse {
@@ -909,16 +968,14 @@ impl MembershipService for Served {
         request: Request<v1::VerifyMemberRequest>,
     ) -> Answer<v1::VerifyMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let verified = self
             .api
-            .verify_member(
-                &actor,
-                &asked.membership_id,
-                VerifyMember {
-                    request_id: asked.request_id,
-                },
-            )
+            .verify_member(&actor, &asked.membership_id, VerifyMember { idempotency })
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(v1::VerifyMemberResponse {

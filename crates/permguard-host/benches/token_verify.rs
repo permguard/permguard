@@ -110,6 +110,8 @@ fn main() {
         profile: permguard_core::authz::ListenerProfile::Tls,
         certificate: None,
         audiences: &audiences,
+        scheme: permguard_core::authz::TokenScheme::Bearer,
+        proof: None,
     };
     let once = || {
         let verified =

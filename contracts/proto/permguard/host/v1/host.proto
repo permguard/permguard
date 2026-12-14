@@ -248,7 +248,7 @@ message VerifyIdentityResponse {
 }
 // `POST /host/v1/identity/rotate` (WP-2.2), under `identity.admin`.
 message RotateIdentityRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   uint64 expected_epoch = 2;
 }
 message RotateIdentityResponse {
@@ -258,7 +258,7 @@ message RotateIdentityResponse {
 }
 // `POST /host/v1/identity/reset/plan` (WP-4.1), under `identity.admin`.
 message PlanIdentityResetRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   // `normal` or `emergency`.
   string mode = 2;
   string reason = 3;
@@ -289,7 +289,7 @@ message ResetMembership {
 // `POST /host/v1/identity/reset/run` (WP-4.1), under `identity.admin`.
 message RunIdentityResetRequest {
   reserved 2, 3;
-  string request_id = 1;
+  string idempotency_key = 1;
   // The receipt the plan step answered (WP-3.9).
   bytes receipt = 4;
 }
@@ -333,7 +333,7 @@ message RingBinding {
 }
 // `POST /host/v1/members/invites` (WP-4.1), under `membership.admin`.
 message CreateInviteRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   string selector = 2;
   repeated MembershipTask tasks = 3;
   // RFC 3339; 24 hours from now when absent, at most 7 days.
@@ -419,7 +419,7 @@ message Invite {
 // `DELETE /host/v1/members/invites/{id}` (WP-4.1), under `membership.admin`.
 message DeleteInviteRequest {
   string invite_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
 }
 message DeleteInviteResponse {
   Receipt receipt = 1;
@@ -653,7 +653,7 @@ message MembershipScope {
 // `POST /host/v1/members/{id}/approve` (WP-4.1), under `membership.admin`.
 message ApproveMemberRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   uint64 expected_revision = 3;
   // A narrowing of the request, never wider.
   MembershipScope narrow = 4;
@@ -674,7 +674,7 @@ message ApproveMemberResponse {
 // `POST /host/v1/members/{id}/reject` (WP-4.1), under `membership.admin`.
 message RejectMemberRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   uint64 expected_revision = 3;
   optional string reason = 4;
 }
@@ -687,7 +687,7 @@ message RejectMemberResponse {
 // `POST /host/v1/members/{id}/suspend` (WP-4.1), under `membership.admin`.
 message SuspendMemberRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   uint64 expected_revision = 3;
   optional string reason = 4;
 }
@@ -700,7 +700,7 @@ message SuspendMemberResponse {
 // `POST /host/v1/members/{id}/resume` (WP-4.1), under `membership.admin`.
 message ResumeMemberRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   uint64 expected_revision = 3;
   optional string reason = 4;
 }
@@ -713,7 +713,7 @@ message ResumeMemberResponse {
 // `POST /host/v1/members/{id}/fence` (WP-4.1), under `membership.admin`.
 message FenceMemberRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   uint64 expected_revision = 3;
   optional string reason = 4;
 }
@@ -725,7 +725,7 @@ message FenceMemberResponse {
 }
 // `POST /host/v1/imports/gaps/accept` (BUG-0128).
 message AcceptImportGapsRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   // `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.
   string resource = 2;
   // The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
@@ -742,7 +742,7 @@ message AcceptImportGapsResponse {
 // membership of the member's Host revised in place.
 message ChangeMemberRecordRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   uint64 expected_revision = 3;
   optional string name = 4;
   optional MemberGroups groups = 5;
@@ -756,7 +756,7 @@ message ChangeMemberRecordResponse {
 // `POST /host/v1/members/{id}/appraise` (WP-4.2), under `membership.admin`.
 message AppraiseMemberRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   uint64 expected_revision = 3;
   repeated OperatorApproval approvals = 4;
   repeated AttestationEvidence evidence = 5;
@@ -776,7 +776,7 @@ message AppraiseMemberResponse {
 // `POST /host/v1/members/{id}/revoke/plan` (WP-4.1), under `membership.admin`.
 message PlanMemberRevokeRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   string reason = 3;
   optional uint64 expected_revision = 4;
 }
@@ -794,7 +794,7 @@ message PlanMemberRevokeResponse {
 message RunMemberRevokeRequest {
   reserved 3, 4;
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   // The receipt the plan step answered (WP-3.9).
   bytes receipt = 5;
 }
@@ -824,7 +824,7 @@ message MemberSession {
 // `POST /host/v1/memberships/join` (WP-4.1), under `membership.admin`: the coordinator, the
 // invitation and its token, from the coordinator's operator out of band.
 message JoinMembershipRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   MembershipCoordinator coordinator = 2;
   string invite_id = 3;
   // Never kept.
@@ -850,14 +850,14 @@ message JoinMembershipResponse {
 // `POST /host/v1/memberships/{id}/sync` (WP-4.1), under `membership.admin`.
 message SyncMembershipRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
 }
 message SyncMembershipResponse {
   Member member = 1;
 }
 // `POST /host/v1/memberships/control/replace` (iteration 05, C10), under `membership.admin`.
 message ReplaceControlRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   // Why, recorded with each revocation.
   string reason = 2;
   MembershipCoordinator coordinator = 3;
@@ -878,7 +878,7 @@ message ReplaceControlResponse {
 }
 // `POST /host/v1/memberships/control/release` (iteration 05, C10), under `membership.admin`.
 message ReleaseControlRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   string reason = 2;
 }
 message ReleaseControlResponse {
@@ -902,7 +902,7 @@ message StreamAbandoned {
 // `POST /host/v1/members/{id}/verify` (WP-4.8), under `membership.admin`.
 message VerifyMemberRequest {
   string membership_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
 }
 message VerifyMemberResponse {
   string membership_id = 1;
@@ -1009,7 +1009,7 @@ message Jwk {
 // `POST /host/v1/keys/{ring}/rotate` (WP-3.1), under `keys.admin`.
 message RotateKeyRingRequest {
   string ring = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   uint64 expected_epoch = 3;
 }
 message RotateKeyRingResponse {
@@ -1020,7 +1020,7 @@ message RotateKeyRingResponse {
 // `POST /host/v1/keys/{ring}/revoke/plan` (WP-3.1), under `keys.admin`.
 message PlanKeyRevokeRequest {
   string ring = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   string kid = 3;
   string reason = 4;
   // RFC 3339.
@@ -1043,7 +1043,7 @@ message PlanKeyRevokeResponse {
 message RunKeyRevokeRequest {
   reserved 3, 4;
   string ring = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   // The receipt the plan step answered (WP-3.9).
   bytes receipt = 5;
 }
@@ -1543,7 +1543,7 @@ message Backup {
 message PlanGcRequest {
   // `objects`.
   string job = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   // The Plane's zone or ledger, as a grant names it; the whole Plane when empty.
   string resource = 3;
 }
@@ -1563,7 +1563,7 @@ message PlanGcResponse {
 // `POST /host/v1/gc/{job}/run` (WP-7.11b).
 message RunGcRequest {
   string job = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   // The receipt the plan step answered.
   bytes receipt = 3;
 }
@@ -1640,7 +1640,7 @@ message OperationPlanApproval {
 // `POST /host/v1/plans/{id}/approve` (WP-3.9), under the plan's operation grant.
 message ApprovePlanRequest {
   string plan_id = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
 }
 message ApprovePlanResponse {
   Receipt receipt = 1;

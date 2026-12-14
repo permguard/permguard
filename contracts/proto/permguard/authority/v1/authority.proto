@@ -292,7 +292,7 @@ message ListTokensResponse {
 
 message RevokeTokenRequest {
   string jti = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
 }
 
 message RevokeTokenResponse {
@@ -348,14 +348,14 @@ message ServiceAccountResponse {
 }
 
 message CreateServiceAccountRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   string tenant = 2;
   string name = 3;
   string description = 4;
 }
 
 message UpdateServiceAccountRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   string tenant = 2;
   string name = 3;
   string description = 4;
@@ -363,7 +363,7 @@ message UpdateServiceAccountRequest {
 }
 
 message DeleteServiceAccountRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   string tenant = 2;
   string name = 3;
   optional uint64 expected_revision = 4;
@@ -376,7 +376,7 @@ message DeleteServiceAccountResponse {
 }
 
 message ServiceAccountStatusRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   string tenant = 2;
   string name = 3;
   optional uint64 expected_revision = 4;
@@ -392,7 +392,7 @@ message ListAccessKeysResponse {
 }
 
 message CreateAccessKeyRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   string tenant = 2;
   string name = 3;
   // RFC 3339; the key never expires when absent.
@@ -406,7 +406,7 @@ message CreateAccessKeyResponse {
 }
 
 message DeleteAccessKeyRequest {
-  string request_id = 1;
+  string idempotency_key = 1;
   string tenant = 2;
   string name = 3;
   string access_key = 4;

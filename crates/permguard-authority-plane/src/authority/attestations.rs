@@ -17,6 +17,7 @@
 //! | Revocation           | every token whose identifier's authority the change moves, or whose anchor it removes |
 //! | Audit                | a security mutation, with the whole authority before and after in the trail |
 
+use permguard_core::idempotency::Idempotency;
 use std::collections::BTreeMap;
 
 use permguard_core::authz::{Actor, operations};
@@ -155,8 +156,10 @@ pub struct SetAuthority {
     /// Under `regulated`, the operator's approval of `operations.dual_control`.
     #[serde(default)]
     pub approval: Option<Approval>,
-    #[serde(default)]
-    pub idempotency_key: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// `POST /authority/v1/attestations/{id}:disable` and `:enable`.
@@ -170,8 +173,10 @@ pub struct StateChange {
     /// Under `regulated`, the operator's approval of `operations.dual_control`.
     #[serde(default)]
     pub approval: Option<Approval>,
-    #[serde(default)]
-    pub idempotency_key: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// `POST /authority/v1/attestations/{id}:retire`.
@@ -190,8 +195,10 @@ pub struct RetireAuthority {
     /// Under `regulated`, the operator's approval of `operations.dual_control`.
     #[serde(default)]
     pub approval: Option<Approval>,
-    #[serde(default)]
-    pub idempotency_key: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// A prefix and the authority that attests it, before and after: `<owner>/<id>`, empty for none.
@@ -252,8 +259,10 @@ pub struct ApplyAuthorities {
     /// Under `regulated`, the operator's approval of `operations.dual_control`.
     #[serde(default)]
     pub approval: Option<Approval>,
-    #[serde(default)]
-    pub idempotency_key: Option<String>,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// One authority an apply adds, changes or retires.
@@ -451,7 +460,7 @@ impl Authority {
             id,
             actions::AUTHORITY_SET,
             "authority.attestations.set",
-            set.idempotency_key.as_deref(),
+            &set.idempotency,
             &set,
             set.expected_revision,
             set.allow_widen,
@@ -494,7 +503,7 @@ impl Authority {
             id,
             action,
             operation,
-            change.idempotency_key.as_deref(),
+            &change.idempotency,
             &(enable, &change),
             change.expected_revision,
             false,
@@ -536,7 +545,7 @@ impl Authority {
             id,
             actions::AUTHORITY_RETIRED,
             "authority.attestations.retire",
-            retire.idempotency_key.as_deref(),
+            &retire.idempotency,
             &retire,
             retire.expected_revision,
             retire.allow_widen,
@@ -567,7 +576,7 @@ impl Authority {
         id: &str,
         action: &'static str,
         operation: &'static str,
-        idempotency_key: Option<&str>,
+        idempotency: &Idempotency,
         request: &R,
         expected_revision: Option<u64>,
         allow_widen: bool,
@@ -596,7 +605,7 @@ impl Authority {
             authorities::DOMAIN,
             operation,
             action,
-            idempotency_key,
+            idempotency,
             request,
             &key,
             || Ok(()),
@@ -810,7 +819,7 @@ impl Authority {
             authorities::DOMAIN,
             "authority.attestations.apply",
             actions::AUTHORITIES_APPLIED,
-            apply.idempotency_key.as_deref(),
+            &apply.idempotency,
             &apply,
             &owner_name,
             || Ok(()),

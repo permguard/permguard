@@ -39,6 +39,7 @@ pub mod sessions;
 pub mod status;
 pub mod streams;
 
+use permguard_core::idempotency::Idempotency;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -140,44 +141,22 @@ impl Refusal {
     }
 }
 
-/// What a mutation carries beside its own members: its request id and, when the record it
+/// What a mutation carries beside its own members: its idempotency key and, when the record it
 /// replaces has one, the revision it expects.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mutation {
-    /// The caller's name for this attempt; a retry carries the same one.
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to (`req1-iam-community.md` Management
+    /// APIs, Retry): optional, a change without one applied whenever it is asked.
+    pub idempotency: Idempotency,
     /// The revision the caller read, when it read one.
-    #[serde(default)]
     pub expected_revision: Option<u64>,
 }
 
 impl Mutation {
-    /// Refuses a request id outside its bounds: absent, empty, over
-    /// [`MAX_REQUEST_ID_BYTES`], or carrying a control character.
-    pub fn validated(&self) -> Result<&str, Refusal> {
-        let id = self.request_id.as_str();
-        if id.is_empty() {
-            return Err(Refusal::new(
-                ErrorClass::Validation,
-                codes::host::REQUEST_ID_REQUIRED,
-                "every mutation carries a `request_id`",
-            ));
-        }
-        if id.len() > MAX_REQUEST_ID_BYTES {
-            return Err(Refusal::new(
-                ErrorClass::Validation,
-                codes::host::REQUEST_ID_REQUIRED,
-                format!("`request_id` is longer than {MAX_REQUEST_ID_BYTES} bytes"),
-            ));
-        }
-        if id.chars().any(char::is_control) {
-            return Err(Refusal::new(
-                ErrorClass::Validation,
-                codes::host::REQUEST_ID_REQUIRED,
-                "`request_id` carries a control character",
-            ));
-        }
-        Ok(id)
+    /// The idempotency key, when the request gives one; one out of bounds is refused before any
+    /// intent.
+    pub fn validated(&self) -> Result<Option<&str>, Refusal> {
+        self.idempotency.key().map_err(Refusal::Api)
     }
 }
 
@@ -554,14 +533,17 @@ impl HostApi {
         R: Serialize,
     {
         let mutations = self.mutations()?;
-        let request_id = mutation.validated()?;
-        let digest = replay::digest_of(request)?;
+        let request = RequestKey::of(&mutation.idempotency, operation, request)?;
         // Held from here to the answer, across both windows.
-        let _in_flight = self.replay.begin(principal, request_id)?;
+        let _in_flight = request
+            .as_ref()
+            .map(|key| self.replay.begin(principal, &key.request_id))
+            .transpose()?;
         // An answer the replay journal recorded before WP-3.6 answers until its window ends.
-        if let Some(stored) = self
-            .replay
-            .lookup::<T>(principal, request_id, operation, &digest)?
+        if let Some(key) = &request
+            && let Some(stored) =
+                self.replay
+                    .lookup::<T>(principal, &key.request_id, operation, &key.digest)?
         {
             return Ok(stored);
         }
@@ -571,10 +553,7 @@ impl HostApi {
                 operation,
                 action,
                 initiator: Initiator::Principal(principal.to_string()),
-                request: Some(RequestKey {
-                    request_id: request_id.to_owned(),
-                    digest,
-                }),
+                request,
                 target,
             },
             check,
@@ -620,12 +599,14 @@ impl HostApi {
         R: Serialize,
     {
         let mutations = self.mutations()?;
-        let request_id = mutation.validated()?;
-        let digest = replay::digest_of(request)?;
-        let _in_flight = self.replay.begin(principal, request_id)?;
-        if let Some(stored) = self
-            .replay
-            .lookup::<T>(principal, request_id, operation, &digest)?
+        let Some(request) = RequestKey::of(&mutation.idempotency, operation, request)? else {
+            // Without a key nothing was kept to answer from.
+            return Ok(None);
+        };
+        let _in_flight = self.replay.begin(principal, &request.request_id)?;
+        if let Some(stored) =
+            self.replay
+                .lookup::<T>(principal, &request.request_id, operation, &request.digest)?
         {
             return Ok(Some(stored));
         }
@@ -634,10 +615,7 @@ impl HostApi {
             operation,
             action,
             initiator: Initiator::Principal(principal.to_string()),
-            request: Some(RequestKey {
-                request_id: request_id.to_owned(),
-                digest,
-            }),
+            request: Some(request),
             target,
         };
         match mutations.replayed::<T, Refusal>(&begin) {
@@ -682,9 +660,11 @@ impl HostApi {
 fn refusal_of_mutation(operation: &str, error: MutationError<Refusal>) -> Refusal {
     match error {
         MutationError::Refused(refusal) => refusal,
-        MutationError::RequestIdReused(detail) => {
-            Refusal::new(ErrorClass::Conflict, codes::host::REQUEST_ID_REUSED, detail)
-        }
+        MutationError::IdempotencyConflict(detail) => Refusal::new(
+            ErrorClass::Conflict,
+            codes::iam::IDEMPOTENCY_CONFLICT,
+            detail,
+        ),
         MutationError::InFlight(detail) => Refusal::new(
             ErrorClass::Unavailable,
             codes::host::REQUEST_IN_FLIGHT,
@@ -1236,26 +1216,23 @@ mod tests {
     use super::testing::{actor, admin, facade_with};
     use super::*;
 
+    /// An idempotency key is optional, and bounded and printable when given.
     #[test]
-    fn a_request_id_is_bounded_and_printable() {
-        let short = Mutation {
-            request_id: "r-1".to_owned(),
+    fn an_idempotency_key_is_optional_bounded_and_printable() {
+        let keyed = |key: &str| Mutation {
+            idempotency: Idempotency::keyed(key),
             expected_revision: None,
         };
-        assert_eq!(short.validated().expect("fits"), "r-1");
-        for bad in [
-            String::new(),
-            "x".repeat(MAX_REQUEST_ID_BYTES + 1),
-            "a\u{7}b".to_owned(),
-        ] {
-            let refused = Mutation {
-                request_id: bad,
-                expected_revision: None,
-            }
-            .validated()
-            .expect_err("refused");
+        assert_eq!(keyed("r-1").validated().expect("fits"), Some("r-1"));
+        let none = Mutation {
+            idempotency: Idempotency::none(),
+            expected_revision: None,
+        };
+        assert_eq!(none.validated().expect("none"), None);
+        for bad in ["x".repeat(MAX_REQUEST_ID_BYTES + 1), "a\u{7}b".to_owned()] {
+            let refused = keyed(&bad).validated().expect_err("refused");
             let error = refused.error().expect("a domain refusal");
-            assert_eq!(error.code(), codes::host::REQUEST_ID_REQUIRED);
+            assert_eq!(error.code(), codes::common::INVALID_ARGUMENT);
             assert_eq!(error.http_status(), 400);
         }
     }

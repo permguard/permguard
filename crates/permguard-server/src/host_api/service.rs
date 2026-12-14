@@ -98,6 +98,8 @@ impl Service for HostApiService {
             // A token for what a call is about: the Host, `…/host/<host_id>`, for its own
             // resources, or one of its spaces for that space's memberships and grants.
             .serving(context.identifiers())
+            // Where callers reach it, what a DPoP proof's `htu` names: `admin.public_url`.
+            .public_url(context.config().admin_public_url().map(str::to_owned))
             // The peer channel is one long-lived stream: bounded per frame, not in total.
             .streaming([super::peer::channel_path()])
             .start()

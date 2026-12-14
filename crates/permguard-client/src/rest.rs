@@ -28,8 +28,20 @@ pub(crate) fn call<T: for<'de> Deserialize<'de>>(
     path: &str,
     body: Option<&str>,
 ) -> Result<T, Failure> {
+    call_keyed(client, endpoint, method, path, body, "")
+}
+
+/// The same, a change under `idempotency_key`, its `Idempotency-Key` header, none when empty.
+pub(crate) fn call_keyed<T: for<'de> Deserialize<'de>>(
+    client: &Client,
+    endpoint: &Endpoint,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    idempotency_key: &str,
+) -> Result<T, Failure> {
     let response = client
-        .request(endpoint, method, path, body)
+        .request_keyed(endpoint, method, path, body, idempotency_key)
         .map_err(|error| error.failure())?;
 
     if (200..300).contains(&response.status) {

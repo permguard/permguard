@@ -27,6 +27,7 @@
 //! (WP-4.2): `approve` and `appraise` take the operator's approvals and the evidence; the member
 //! view shows the binding and, while one is wanted, the appraisal state and its nonce.
 
+use permguard_core::idempotency::Idempotency;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -297,7 +298,10 @@ pub(super) fn id_of(text: &str) -> Result<[u8; 16], Refusal> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateInvite {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub selector: String,
     pub tasks: Vec<TaskView>,
     /// RFC 3339; 24 hours from now when absent, at most 7 days.
@@ -1116,7 +1120,10 @@ pub struct Members {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApproveMember {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub expected_revision: u64,
     /// A narrowing of the request: never wider.
     #[serde(default)]
@@ -1174,7 +1181,10 @@ pub struct AssuranceOffer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppraiseMember {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub expected_revision: u64,
     #[serde(default)]
     pub approvals: Vec<ApprovalView>,
@@ -1247,7 +1257,10 @@ pub struct NarrowView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeMember {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub expected_revision: u64,
     #[serde(default)]
     pub reason: Option<String>,
@@ -1257,7 +1270,10 @@ pub struct ChangeMember {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeMemberRecord {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The revision of the membership `{id}` names.
     pub expected_revision: u64,
     #[serde(default)]
@@ -1281,7 +1297,10 @@ pub struct MemberChanged {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanMemberRevoke {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub reason: String,
     #[serde(default)]
     pub expected_revision: Option<u64>,
@@ -1291,7 +1310,10 @@ pub struct PlanMemberRevoke {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunMemberRevoke {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The receipt the plan step answered.
     pub receipt: String,
 }
@@ -1300,7 +1322,10 @@ pub struct RunMemberRevoke {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinMembership {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub coordinator: CoordinatorView,
     pub invite_id: String,
     /// The token the coordinator's operator handed over, base64url; never kept.
@@ -1318,7 +1343,7 @@ pub struct JoinMembership {
 impl std::fmt::Debug for JoinMembership {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JoinMembership")
-            .field("request_id", &self.request_id)
+            .field("idempotency", &self.idempotency)
             .field("invite_id", &self.invite_id)
             .field("token", &"[redacted]")
             .finish_non_exhaustive()
@@ -1343,14 +1368,20 @@ pub struct CoordinatorView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncMembership {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// `POST /host/v1/members/{id}/verify` on either side of a membership.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyMember {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// One verification operation: immediate proof by a member, or a durable challenge scheduled by
@@ -1750,7 +1781,7 @@ impl HostApi {
             groups: invite.groups.clone(),
         };
         let mutation = Mutation {
-            request_id: invite.request_id.clone(),
+            idempotency: invite.idempotency.clone(),
             expected_revision: None,
         };
         let now = self.time.now_secs();
@@ -1819,13 +1850,13 @@ impl HostApi {
         &self,
         actor: &Actor,
         id: &str,
-        request_id: String,
+        idempotency: Idempotency,
     ) -> Result<InviteDeleted, Refusal> {
         let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
         let memberships = self.memberships_now()?;
         let invite_id = id_of(id)?;
         let mutation = Mutation {
-            request_id,
+            idempotency,
             expected_revision: None,
         };
         let now = self.time.now_secs();
@@ -2180,7 +2211,7 @@ impl HostApi {
                 .map(|(manifest, _, approvals)| (manifest, approvals))
         };
         let mutation = Mutation {
-            request_id: approve.request_id.clone(),
+            idempotency: approve.idempotency.clone(),
             expected_revision: Some(approve.expected_revision),
         };
         self.transact(
@@ -2305,7 +2336,7 @@ impl HostApi {
             )
         };
         let mutation = Mutation {
-            request_id: change.request_id.clone(),
+            idempotency: change.idempotency.clone(),
             expected_revision: Some(change.expected_revision),
         };
         self.transact(
@@ -2377,7 +2408,7 @@ impl HostApi {
             )
         };
         let mutation = Mutation {
-            request_id: change.request_id.clone(),
+            idempotency: change.idempotency.clone(),
             expected_revision: Some(change.expected_revision),
         };
         self.transact(
@@ -2552,7 +2583,7 @@ impl HostApi {
             )
         };
         let mutation = Mutation {
-            request_id: appraise.request_id.clone(),
+            idempotency: appraise.idempotency.clone(),
             expected_revision: Some(appraise.expected_revision),
         };
         self.transact(
@@ -2647,7 +2678,7 @@ impl HostApi {
                 .map_or(0, |held| held.revision))
         };
         let mutation = Mutation {
-            request_id: plan.request_id.clone(),
+            idempotency: plan.idempotency.clone(),
             expected_revision: plan.expected_revision,
         };
         let target = format!("{id}\n{}", plan.reason);
@@ -2735,7 +2766,7 @@ impl HostApi {
             Ok(plan)
         };
         let mutation = Mutation {
-            request_id: run.request_id.clone(),
+            idempotency: run.idempotency.clone(),
             expected_revision: None,
         };
         // A membership this Host holds as a member (BUG-0164): its coordinator is asked first,
@@ -3873,7 +3904,7 @@ impl HostApi {
         let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
         let (memberships, connector) = self.member_side()?;
         Mutation {
-            request_id: join.request_id.clone(),
+            idempotency: join.idempotency.clone(),
             expected_revision: None,
         }
         .validated()?;
@@ -4058,7 +4089,7 @@ impl HostApi {
         let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
         let (memberships, connector) = self.member_side()?;
         Mutation {
-            request_id: sync.request_id.clone(),
+            idempotency: sync.idempotency.clone(),
             expected_revision: None,
         }
         .validated()?;
@@ -4084,7 +4115,7 @@ impl HostApi {
     ) -> Result<MemberVerification, Refusal> {
         let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
         let mutation = Mutation {
-            request_id: verify.request_id.clone(),
+            idempotency: verify.idempotency.clone(),
             expected_revision: None,
         };
         mutation.validated()?;

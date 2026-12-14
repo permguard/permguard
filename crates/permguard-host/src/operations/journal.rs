@@ -21,6 +21,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use permguard_core::api::{ApiError, ErrorClass};
+use permguard_core::idempotency::Idempotency;
 use permguard_objects::cbor::{self, Value};
 
 /// The most bytes one entry takes: the largest stored answer a Host mutation returns is a grant
@@ -91,12 +93,46 @@ impl Initiator {
     }
 }
 
-/// The idempotency key of an externally retryable operation: the caller's request id and the
-/// digest of what it asked, so the same id under another request is told apart.
+/// The idempotency key of an externally retryable operation (`req1-iam-community.md` Management
+/// APIs, Retry): where the caller's key is kept beside its `sub`, its issuer, its audience, the
+/// operation and the key ([`Idempotency::scope`]), and the digest of what it asked, so the same key
+/// under another request is told apart. A NOTP push keeps its own request id here, its protocol's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestKey {
     pub request_id: String,
     pub digest: String,
+}
+
+impl RequestKey {
+    /// The key `idempotency` gives `operation`, bound to the SHA-256 of the request's method, path
+    /// and query and of `body`, its canonical body, the request as the Plane read it, serialized
+    /// with its fields in their declared order; none when the request gives no key.
+    pub fn of<B: serde::Serialize>(
+        idempotency: &Idempotency,
+        operation: &str,
+        body: &B,
+    ) -> Result<Option<Self>, ApiError> {
+        use sha2::Digest as _;
+        let Some(scope) = idempotency.scope(operation)? else {
+            return Ok(None);
+        };
+        let body = serde_json::to_vec(body).map_err(|error| {
+            ApiError::new(
+                ErrorClass::Internal,
+                permguard_core::codes::common::INTERNAL,
+                "the request does not serialize for its idempotency digest",
+            )
+            .with_internal(error.to_string())
+        })?;
+        let mut digest = sha2::Sha256::new();
+        digest.update(idempotency.request_line().as_bytes());
+        digest.update(b"\n");
+        digest.update(&body);
+        Ok(Some(Self {
+            request_id: scope,
+            digest: permguard_core::encoding::hex(&digest.finalize()),
+        }))
+    }
 }
 
 /// An INTENT: what is about to be applied, flushed before anything is.

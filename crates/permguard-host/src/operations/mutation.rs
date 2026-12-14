@@ -19,7 +19,7 @@
 //! | ---------------------------------- | ---------------------------------------------------------------------------------- |
 //! | before the domain applied          | the domain does not show the id: FAILED and an audit `failed` record               |
 //! | after the domain applied           | the domain shows the id and its revision: COMMIT and an audit `reconciled` record   |
-//! | after COMMIT, before the reply     | a retry with the same request id is answered from the COMMIT                       |
+//! | after COMMIT, before the reply     | a retry with the same idempotency key is answered from the COMMIT                  |
 //! | the audit intent fails             | FAILED, nothing applied, refused as audit unavailable                              |
 //! | the audit outcome record fails     | the COMMIT stands, never rolled back; answered as unrecorded; projected again later |
 //!
@@ -30,9 +30,11 @@
 //! A domain's mutators take an [`Applying`], which only this module builds, inside step 4: the
 //! engine is the only way to them, and `task check:mutations` keeps it so.
 //!
-//! An operation is idempotent per `(principal, request id)` inside [`WINDOW`]: a retry with the
-//! same request learns the stored answer, the same id under another request is refused, and a
-//! retry of an operation that FAILED applies anew under a new operation id. The intent's audit
+//! An operation is idempotent per `(principal, idempotency key)` inside [`WINDOW`], the key kept
+//! with its caller's issuer and audience and the operation (`req1-iam-community.md` Management
+//! APIs, Retry; [`super::journal::RequestKey`]): a retry with the same request learns the stored
+//! answer, the same key under another request is refused `idempotency_conflict`, and a retry of an
+//! operation that FAILED applies anew under a new operation id. The intent's audit
 //! record is not written again at recovery: the outcome record carries the operation id.
 //!
 //! An outcome record is written at least once (owner decision of 2026-10-08): a crash after it
@@ -73,8 +75,8 @@ pub const SNAPSHOT: &str = "snapshot.cbor";
 pub const CAPABILITY: &str = "security_mutations";
 /// What holds readiness while a recovery stopped on a domain that could not say.
 pub const RECOVERY_HOLD: &str = "security_mutations.recovery";
-/// How long a committed answer is kept for a retry.
-pub const WINDOW: Duration = Duration::from_secs(10 * 60);
+/// How long a committed answer is kept for a retry: 24 hours, past which its key is forgotten.
+pub const WINDOW: Duration = permguard_core::idempotency::WINDOW;
 /// How many entries the journal takes before it is folded into the snapshot.
 const COMPACT_AFTER: usize = 1024;
 
@@ -407,8 +409,8 @@ pub enum Outcome<T> {
 pub enum MutationError<E> {
     /// The domain refused it: nothing was applied.
     Refused(E),
-    /// The request id names another request inside the window.
-    RequestIdReused(&'static str),
+    /// The idempotency key names another request inside the window: `idempotency_conflict`.
+    IdempotencyConflict(&'static str),
     /// The same request id is in flight: the same request succeeds, or learns the first answer,
     /// once that one has answered (BUG-0169).
     InFlight(&'static str),
@@ -469,7 +471,7 @@ pub enum Stopped {
     Refused,
     /// The domain could not say whether it applied.
     Indeterminate,
-    RequestIdReused(&'static str),
+    IdempotencyConflict(&'static str),
     InFlight(&'static str),
     AuditUnavailable(String),
     Unrecorded(String),
@@ -669,7 +671,7 @@ fn typed<T: DeserializeOwned, E>(ended: Ended) -> Result<Outcome<T>, MutationErr
 /// An engine's own stop, as the caller is told it.
 fn untyped<E>(stopped: Stopped) -> MutationError<E> {
     match stopped {
-        Stopped::RequestIdReused(detail) => MutationError::RequestIdReused(detail),
+        Stopped::IdempotencyConflict(detail) => MutationError::IdempotencyConflict(detail),
         Stopped::InFlight(detail) => MutationError::InFlight(detail),
         Stopped::AuditUnavailable(detail) => MutationError::AuditUnavailable(detail),
         Stopped::Unrecorded(detail) => MutationError::Unrecorded(detail),
@@ -687,7 +689,7 @@ impl<E: std::fmt::Display> std::fmt::Display for MutationError<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(error) => write!(f, "{error}"),
-            Self::RequestIdReused(detail) | Self::InFlight(detail) => f.write_str(detail),
+            Self::IdempotencyConflict(detail) | Self::InFlight(detail) => f.write_str(detail),
             Self::AuditUnavailable(detail) => {
                 write!(
                     f,
@@ -1671,7 +1673,7 @@ impl Mutations {
                 .unwrap_or_else(PoisonError::into_inner);
             if !in_flight.insert(key.clone()) {
                 return Err(Stopped::InFlight(
-                    "a mutation with this request id is in flight; retry once it has answered",
+                    "a mutation with this idempotency key is in flight; retry once it has answered",
                 ));
             }
         }
@@ -1701,8 +1703,8 @@ impl Mutations {
             Some(End::Commit(commit)) if commit.at.saturating_add(WINDOW.as_secs()) < now => {
                 Ok(None)
             }
-            _ if !same => Err(Stopped::RequestIdReused(
-                "this request id was already used for a different mutation inside the replay window",
+            _ if !same => Err(Stopped::IdempotencyConflict(
+                "this idempotency key was already used for another request inside its 24 hours",
             )),
             Some(End::Commit(commit)) => match &commit.result {
                 Some(bytes) => Ok(Some(Ended::Replayed(bytes.clone()))),
@@ -1713,8 +1715,8 @@ impl Mutations {
                 })),
             },
             None => Err(Stopped::Unrecorded(
-                "an earlier attempt with this request id may have been applied and is unresolved \
-                 until the next start"
+                "an earlier attempt with this idempotency key may have been applied and is \
+                 unresolved until the next start"
                     .to_owned(),
             )),
         }

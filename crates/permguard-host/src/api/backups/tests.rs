@@ -60,7 +60,7 @@ async fn mutate(
     api.create_invite(
         &admin(),
         crate::api::members::CreateInvite {
-            request_id: request_id.to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             selector: "plane/data/*".to_owned(),
             tasks: vec![crate::api::members::tests::task_view()],
             expires: None,
@@ -946,7 +946,7 @@ async fn a_manifest_under_a_revoked_key_is_refused() {
         &admin(),
         HOST_OPERATIONS,
         RotateRing {
-            request_id: "rotate".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("rotate".to_owned()),
             expected_epoch: epoch.expect("an epoch"),
         },
     )
@@ -957,7 +957,7 @@ async fn a_manifest_under_a_revoked_key_is_refused() {
             &admin(),
             HOST_OPERATIONS,
             PlanKeyRevoke {
-                request_id: "plan".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("plan".to_owned()),
                 kid: kid.clone(),
                 reason: "compromise".to_owned(),
                 compromised_at: Some("2026-10-08T10:00:00Z".to_owned()),
@@ -970,7 +970,7 @@ async fn a_manifest_under_a_revoked_key_is_refused() {
         &admin(),
         HOST_OPERATIONS,
         RunKeyRevoke {
-            request_id: "run".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("run".to_owned()),
             receipt: planned.receipt,
         },
     )
@@ -1066,7 +1066,7 @@ async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
         &admin(),
         HOST_OPERATIONS,
         RotateRing {
-            request_id: "rotate".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("rotate".to_owned()),
             expected_epoch: epoch.expect("an epoch"),
         },
     )
@@ -1077,7 +1077,7 @@ async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
             &admin(),
             HOST_OPERATIONS,
             PlanKeyRevoke {
-                request_id: "plan".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("plan".to_owned()),
                 kid,
                 reason: "compromise".to_owned(),
                 compromised_at: Some("2026-10-08T10:00:00Z".to_owned()),
@@ -1090,7 +1090,7 @@ async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
         &admin(),
         HOST_OPERATIONS,
         RunKeyRevoke {
-            request_id: "run".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("run".to_owned()),
             receipt: planned.receipt,
         },
     )

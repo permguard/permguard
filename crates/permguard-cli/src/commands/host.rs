@@ -420,7 +420,7 @@ fn hold_refused(error: permguard_host::holds::HoldError) -> Failure {
 fn hold_mutation_refused(error: MutationError<permguard_host::holds::HoldError>) -> Failure {
     match error {
         MutationError::Refused(error) => hold_refused(error),
-        MutationError::RequestIdReused(detail) => Failure::usage(detail),
+        MutationError::IdempotencyConflict(detail) => Failure::usage(detail),
         other @ (MutationError::AuditUnavailable(_)
         | MutationError::Unavailable(_)
         | MutationError::Quiesced(_)
@@ -535,7 +535,7 @@ impl Report for HoldListReport {
 fn refused(error: MutationError<AuthzError>) -> Failure {
     match error {
         MutationError::Refused(error) => failure(error),
-        MutationError::RequestIdReused(detail) => Failure::usage(detail),
+        MutationError::IdempotencyConflict(detail) => Failure::usage(detail),
         other @ (MutationError::AuditUnavailable(_)
         | MutationError::Unavailable(_)
         | MutationError::Quiesced(_)
@@ -805,7 +805,7 @@ fn identity(
         IdentityAction::Rotate { expected_epoch } => {
             let answer = online_host(globals, trace, false)?
                 .rotate_identity(&permguard_host::api::RotateIdentity {
-                    request_id: request_id(),
+                    idempotency: idempotency(),
                     expected_epoch,
                 })
                 .map_err(|failure| Failure::from_client(&failure))?;
@@ -819,7 +819,14 @@ fn identity(
 
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn request_id() -> String {
+/// A change's idempotency key, one per change this process asks (`Idempotency-Key`): a retry of
+/// the same call carries it again.
+pub(super) fn idempotency() -> permguard_core::idempotency::Idempotency {
+    permguard_core::idempotency::Idempotency::keyed(idempotency_key())
+}
+
+/// A fresh idempotency key, unique to this process and call.
+pub(super) fn idempotency_key() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1095,7 +1102,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 let verified = verify_identity(&identity)?;
                 let created = backend
                     .create_invite(&CreateInvite {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         selector: selector.clone(),
                         tasks: tasks.clone(),
                         expires,
@@ -1146,7 +1153,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             }
             InviteAction::Revoke { id } => {
                 let answer = online_host(globals, trace, false)?
-                    .delete_invite(&id, &request_id())
+                    .delete_invite(&id, &idempotency_key())
                     .map_err(|failure| Failure::from_client(&failure))?;
                 render_json(&answer, globals, trace)?;
             }
@@ -1195,7 +1202,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             }
             let answer = online_host_with_store(globals, trace, &member_url, &store, true)?
                 .join(&JoinMembership {
-                    request_id: request_id(),
+                    idempotency: idempotency(),
                     coordinator: handoff.coordinator,
                     invite_id: handoff.invite_id,
                     token: handoff.token,
@@ -1249,7 +1256,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 }
                 let answer = online_host_with_store(globals, trace, &member_url, &store, true)?
                     .replace_control(&ReplaceControl {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         reason,
                         coordinator: handoff.coordinator,
                         invite_id: handoff.invite_id,
@@ -1266,7 +1273,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             MemberControlAction::Release { reason } => {
                 let answer = online_host(globals, trace, false)?
                     .release_control(&ReleaseControl {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         reason,
                     })
                     .map_err(|failure| Failure::from_client(&failure))?;
@@ -1304,7 +1311,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 .approve_member(
                     &id,
                     &ApproveMember {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         expected_revision,
                         narrow,
                         lease_policy,
@@ -1326,7 +1333,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 .change_member_record(
                     &id,
                     &ChangeMemberRecord {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         expected_revision,
                         name,
                         groups: (!groups.is_empty()).then_some(groups),
@@ -1356,7 +1363,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 .sync_membership(
                     &id,
                     &permguard_host::api::members::SyncMembership {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                     },
                 )
                 .map_err(|failure| Failure::from_client(&failure))?;
@@ -1374,7 +1381,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                     .plan_member_revoke(
                         &id,
                         &PlanMemberRevoke {
-                            request_id: request_id(),
+                            idempotency: idempotency(),
                             reason,
                             expected_revision,
                         },
@@ -1392,7 +1399,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                     .run_member_revoke(
                         &id,
                         &RunMemberRevoke {
-                            request_id: request_id(),
+                            idempotency: idempotency(),
                             receipt: plan.receipt,
                         },
                     )
@@ -1426,7 +1433,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 .verify_member(
                     &id,
                     &VerifyMember {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                     },
                 )
                 .map_err(|failure| Failure::from_client(&failure))?;
@@ -1447,7 +1454,7 @@ fn change_member(
             change,
             &args.id,
             &permguard_host::api::members::ChangeMember {
-                request_id: request_id(),
+                idempotency: idempotency(),
                 expected_revision: args.expected_revision,
                 reason: Some(args.reason),
             },

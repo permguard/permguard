@@ -522,12 +522,6 @@
       "kind": "refusal",
       "class": "unavailable"
     },
-    "host.REQUEST_ID_REQUIRED": {
-      "code": "request_id_required",
-      "contract": "7-contracts/8-contract-host-api.md",
-      "kind": "refusal",
-      "class": "validation"
-    },
     "host.REQUEST_ID_REUSED": {
       "code": "request_id_reused",
       "contract": "7-contracts/8-contract-host-api.md",
@@ -791,11 +785,8 @@
     "iam.DPOP_PROOF_REPLAYED": {
       "code": "dpop_proof_replayed",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "denial",
-        "status": 401
-      }
+      "kind": "denial",
+      "status": 401
     },
     "iam.FENCE_TRANSITION": {
       "code": "fence_transition",
@@ -818,11 +809,8 @@
     "iam.IDEMPOTENCY_CONFLICT": {
       "code": "idempotency_conflict",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "conflict"
-      }
+      "kind": "refusal",
+      "class": "conflict"
     },
     "iam.INFRASTRUCTURE_MISMATCH": {
       "code": "infrastructure_mismatch",
@@ -839,11 +827,8 @@
     "iam.INVALID_DPOP_PROOF": {
       "code": "invalid_dpop_proof",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "denial",
-        "status": 401
-      }
+      "kind": "denial",
+      "status": 401
     },
     "iam.INVALID_TARGET": {
       "code": "invalid_target",
@@ -958,11 +943,8 @@
     "iam.USE_DPOP_NONCE": {
       "code": "use_dpop_nonce",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "denial",
-        "status": 401
-      }
+      "kind": "denial",
+      "status": 401
     },
     "legacy.REJECTED": {
       "code": "rejected",

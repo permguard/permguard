@@ -122,7 +122,7 @@ impl ZoneCatalog for FakePlane {
         request: Request<proto::CreateZoneRequest>,
     ) -> Result<Response<proto::ZoneResponse>, Status> {
         let asked = request.into_inner();
-        if asked.request_id.len() != 32 {
+        if asked.idempotency_key.len() != 32 {
             return Err(Status::invalid_argument(
                 "a change names a fresh request id",
             ));
@@ -172,7 +172,7 @@ impl ZoneCatalog for FakePlane {
         request: Request<proto::DeleteZoneRequest>,
     ) -> Result<Response<proto::ZoneResponse>, Status> {
         let asked = request.into_inner();
-        if asked.request_id.len() != 32 || asked.expected_revision != 1 {
+        if asked.idempotency_key.len() != 32 || asked.expected_revision != 1 {
             return Err(Status::invalid_argument(
                 "a delete names its request id and revision",
             ));
@@ -225,7 +225,7 @@ impl ZoneCatalog for FakePlane {
         request: Request<proto::RenameLedgerRequest>,
     ) -> Result<Response<proto::LedgerResponse>, Status> {
         let asked = request.into_inner();
-        if asked.request_id.len() != 32 {
+        if asked.idempotency_key.len() != 32 {
             return Err(Status::invalid_argument(
                 "a change names a fresh request id",
             ));
@@ -244,7 +244,7 @@ impl ZoneCatalog for FakePlane {
         request: Request<proto::ArchiveLedgerRequest>,
     ) -> Result<Response<proto::LedgerResponse>, Status> {
         let asked = request.into_inner();
-        if asked.request_id.len() != 32 {
+        if asked.idempotency_key.len() != 32 {
             return Err(Status::invalid_argument(
                 "a change names a fresh request id",
             ));

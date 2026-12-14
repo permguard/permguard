@@ -111,7 +111,11 @@ pub trait Host: Operations {
     /// `GET /host/v1/members/invites`, `MembershipService.ListInvites`.
     fn invites(&self) -> Result<Invites, Failure>;
     /// `DELETE /host/v1/members/invites/{id}`, `MembershipService.DeleteInvite`.
-    fn delete_invite(&self, invite_id: &str, request_id: &str) -> Result<InviteDeleted, Failure>;
+    fn delete_invite(
+        &self,
+        invite_id: &str,
+        idempotency_key: &str,
+    ) -> Result<InviteDeleted, Failure>;
     /// `GET /host/v1/members?status=`, `MembershipService.ListMembers`.
     fn members(&self, status: Option<&str>) -> Result<Members, Failure>;
     /// `GET /host/v1/members/{id}`, `MembershipService.GetMember`.
@@ -321,28 +325,37 @@ impl Host for RestHost {
     }
 
     fn rotate_identity(&self, request: &RotateIdentity) -> Result<IdentityRotated, Failure> {
-        self.post("/host/v1/identity/rotate", &json(request)?)
+        self.post_keyed(
+            "/host/v1/identity/rotate",
+            &json(request)?,
+            request.idempotency.given(),
+        )
     }
 
     fn create_invite(&self, request: &CreateInvite) -> Result<InviteCreated, Failure> {
-        self.post("/host/v1/members/invites", &json(request)?)
+        self.post_keyed(
+            "/host/v1/members/invites",
+            &json(request)?,
+            request.idempotency.given(),
+        )
     }
 
     fn invites(&self) -> Result<Invites, Failure> {
         self.get("/host/v1/members/invites")
     }
 
-    fn delete_invite(&self, invite_id: &str, request_id: &str) -> Result<InviteDeleted, Failure> {
-        crate::rest::call(
+    fn delete_invite(
+        &self,
+        invite_id: &str,
+        idempotency_key: &str,
+    ) -> Result<InviteDeleted, Failure> {
+        crate::rest::call_keyed(
             &self.client,
             &self.endpoint,
             "DELETE",
-            &format!(
-                "/host/v1/members/invites/{}?request_id={}",
-                segment(invite_id)?,
-                query_value(request_id)
-            ),
+            &format!("/host/v1/members/invites/{}", segment(invite_id)?),
             None,
+            idempotency_key,
         )
     }
 
@@ -362,9 +375,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &ApproveMember,
     ) -> Result<MemberChanged, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/approve", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -374,13 +388,14 @@ impl Host for RestHost {
         membership_id: &str,
         request: &ChangeMember,
     ) -> Result<MemberChanged, Failure> {
-        self.post(
+        self.post_keyed(
             &format!(
                 "/host/v1/members/{}/{}",
                 segment(membership_id)?,
                 change.verb()
             ),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -389,9 +404,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &ChangeMemberRecord,
     ) -> Result<MemberChanged, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/record", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -399,7 +415,11 @@ impl Host for RestHost {
         &self,
         request: &permguard_host::api::imports::AcceptImportGaps,
     ) -> Result<permguard_host::api::imports::ImportGapsAccepted, Failure> {
-        self.post("/host/v1/imports/gaps/accept", &json(request)?)
+        self.post_keyed(
+            "/host/v1/imports/gaps/accept",
+            &json(request)?,
+            request.idempotency.given(),
+        )
     }
 
     fn plan_member_revoke(
@@ -407,9 +427,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &PlanMemberRevoke,
     ) -> Result<Planned, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/revoke/plan", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -418,9 +439,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &RunMemberRevoke,
     ) -> Result<MemberChanged, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/revoke/run", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -432,15 +454,27 @@ impl Host for RestHost {
     }
 
     fn join(&self, request: &JoinMembership) -> Result<MemberView, Failure> {
-        self.post("/host/v1/memberships/join", &json(request)?)
+        self.post_keyed(
+            "/host/v1/memberships/join",
+            &json(request)?,
+            request.idempotency.given(),
+        )
     }
 
     fn replace_control(&self, request: &ReplaceControl) -> Result<ControlReplaced, Failure> {
-        self.post("/host/v1/memberships/control/replace", &json(request)?)
+        self.post_keyed(
+            "/host/v1/memberships/control/replace",
+            &json(request)?,
+            request.idempotency.given(),
+        )
     }
 
     fn release_control(&self, request: &ReleaseControl) -> Result<ControlReleased, Failure> {
-        self.post("/host/v1/memberships/control/release", &json(request)?)
+        self.post_keyed(
+            "/host/v1/memberships/control/release",
+            &json(request)?,
+            request.idempotency.given(),
+        )
     }
 
     fn sync_membership(
@@ -448,9 +482,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &SyncMembership,
     ) -> Result<MemberView, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/memberships/{}/sync", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -459,9 +494,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &VerifyMember,
     ) -> Result<MemberVerification, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/verify", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 }
@@ -478,6 +514,23 @@ impl RestHost {
         body: &str,
     ) -> Result<T, Failure> {
         crate::rest::call(&self.client, &self.endpoint, "POST", path, Some(body))
+    }
+
+    /// A change, under its idempotency key (`Idempotency-Key`).
+    fn post_keyed<T: for<'de> serde::Deserialize<'de>>(
+        &self,
+        path: &str,
+        body: &str,
+        idempotency_key: &str,
+    ) -> Result<T, Failure> {
+        crate::rest::call_keyed(
+            &self.client,
+            &self.endpoint,
+            "POST",
+            path,
+            Some(body),
+            idempotency_key,
+        )
     }
 }
 
@@ -763,7 +816,7 @@ impl Host for GrpcHost {
             .run(
                 "RotateIdentity",
                 client.rotate_identity(proto::RotateIdentityRequest {
-                    request_id: request.request_id.clone(),
+                    idempotency_key: request.idempotency.given().to_owned(),
                     expected_epoch: request.expected_epoch,
                 }),
             )
@@ -781,7 +834,7 @@ impl Host for GrpcHost {
                 "CreateInvite",
                 self.members_client()
                     .create_invite(proto::CreateInviteRequest {
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         selector: request.selector.clone(),
                         tasks: request.tasks.iter().map(map::task_out).collect(),
                         expires: request.expires.clone(),
@@ -824,7 +877,11 @@ impl Host for GrpcHost {
         })
     }
 
-    fn delete_invite(&self, invite_id: &str, request_id: &str) -> Result<InviteDeleted, Failure> {
+    fn delete_invite(
+        &self,
+        invite_id: &str,
+        idempotency_key: &str,
+    ) -> Result<InviteDeleted, Failure> {
         let answer = self
             .0
             .run(
@@ -832,7 +889,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .delete_invite(proto::DeleteInviteRequest {
                         invite_id: invite_id.to_owned(),
-                        request_id: request_id.to_owned(),
+                        idempotency_key: idempotency_key.to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -909,7 +966,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .approve_member(proto::ApproveMemberRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         expected_revision: request.expected_revision,
                         narrow: request.narrow.as_ref().map(map::scope_out),
                         lease_policy: request.lease_policy.as_ref().map(map::lease_out),
@@ -937,9 +994,9 @@ impl Host for GrpcHost {
         request: &ChangeMember,
     ) -> Result<MemberChanged, Failure> {
         let mut client = self.members_client();
-        let (id, request_id, revision, reason) = (
+        let (id, idempotency_key, revision, reason) = (
             membership_id.to_owned(),
-            request.request_id.clone(),
+            request.idempotency.given().to_owned(),
             request.expected_revision,
             request.reason.clone(),
         );
@@ -950,7 +1007,7 @@ impl Host for GrpcHost {
                     "RejectMember",
                     client.reject_member(proto::RejectMemberRequest {
                         membership_id: id,
-                        request_id,
+                        idempotency_key,
                         expected_revision: revision,
                         reason,
                     }),
@@ -962,7 +1019,7 @@ impl Host for GrpcHost {
                     "SuspendMember",
                     client.suspend_member(proto::SuspendMemberRequest {
                         membership_id: id,
-                        request_id,
+                        idempotency_key,
                         expected_revision: revision,
                         reason,
                     }),
@@ -974,7 +1031,7 @@ impl Host for GrpcHost {
                     "ResumeMember",
                     client.resume_member(proto::ResumeMemberRequest {
                         membership_id: id,
-                        request_id,
+                        idempotency_key,
                         expected_revision: revision,
                         reason,
                     }),
@@ -986,7 +1043,7 @@ impl Host for GrpcHost {
                     "FenceMember",
                     client.fence_member(proto::FenceMemberRequest {
                         membership_id: id,
-                        request_id,
+                        idempotency_key,
                         expected_revision: revision,
                         reason,
                     }),
@@ -1009,7 +1066,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .change_member_record(proto::ChangeMemberRecordRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         expected_revision: request.expected_revision,
                         name: request.name.clone(),
                         groups: request
@@ -1037,7 +1094,7 @@ impl Host for GrpcHost {
                 "AcceptImportGaps",
                 self.members_client()
                     .accept_import_gaps(proto::AcceptImportGapsRequest {
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         resource: request.resource.clone(),
                         origin: request.origin.clone(),
                         run: request.run.clone(),
@@ -1063,7 +1120,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .plan_member_revoke(proto::PlanMemberRevokeRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
                         expected_revision: request.expected_revision,
                     }),
@@ -1092,7 +1149,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .run_member_revoke(proto::RunMemberRevokeRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         receipt,
                     }),
             )
@@ -1129,7 +1186,7 @@ impl Host for GrpcHost {
                 "JoinMembership",
                 self.members_client()
                     .join_membership(proto::JoinMembershipRequest {
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         coordinator: Some(proto::MembershipCoordinator {
                             address: request.coordinator.address.clone(),
                             host_id: request.coordinator.host_id.clone(),
@@ -1163,7 +1220,7 @@ impl Host for GrpcHost {
                 "ReplaceControl",
                 self.members_client()
                     .replace_control(proto::ReplaceControlRequest {
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
                         coordinator: Some(proto::MembershipCoordinator {
                             address: request.coordinator.address.clone(),
@@ -1212,7 +1269,7 @@ impl Host for GrpcHost {
                 "ReleaseControl",
                 self.members_client()
                     .release_control(proto::ReleaseControlRequest {
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
                     }),
             )
@@ -1234,7 +1291,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .sync_membership(proto::SyncMembershipRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -1253,7 +1310,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .verify_member(proto::VerifyMemberRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;

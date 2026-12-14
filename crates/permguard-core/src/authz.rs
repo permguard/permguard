@@ -1831,6 +1831,9 @@ pub struct Presented<'a> {
     pub dpop: Option<&'a str>,
     /// The request a DPoP proof signs, when the transport knows it.
     pub request: Option<RequestLine<'a>>,
+    /// The listener's public URL (`public_url`): what a DPoP proof's `htu` is compared with, joined
+    /// to the request's path, never what the request says its host was.
+    pub public_url: Option<&'a str>,
 }
 
 /// How a request's `Authorization` header carries its access token (`req1-iam-community.md` Token
@@ -1864,6 +1867,7 @@ impl<'a> Presented<'a> {
             scheme: TokenScheme::Bearer,
             dpop: None,
             request: None,
+            public_url: None,
         }
     }
 
@@ -1892,6 +1896,12 @@ impl<'a> Presented<'a> {
             ..self
         }
     }
+
+    /// The same, on a listener reached at `public_url`.
+    #[must_use]
+    pub fn at(self, public_url: Option<&'a str>) -> Self {
+        Self { public_url, ..self }
+    }
 }
 
 /// What establishes who a request acts as: the Host's credential mapper, behind the transport.
@@ -1907,6 +1917,13 @@ pub trait Authenticator: Send + Sync {
     /// listener that accepts tokens can address a signed response to (BUG-0183). No by default.
     fn verifies_bearer_tokens(&self) -> bool {
         false
+    }
+
+    /// The `DPoP-Nonce` this replica's DPoP proofs carry now (RFC 9449, section 8): what a
+    /// `use_dpop_nonce` refusal gives the caller, and what every answer to a `DPoP` request
+    /// carries. None for an authenticator that verifies no DPoP proof.
+    fn dpop_nonce(&self) -> Option<String> {
+        None
     }
 }
 

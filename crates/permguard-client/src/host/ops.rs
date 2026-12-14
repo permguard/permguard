@@ -128,23 +128,26 @@ impl Operations for RestHost {
     }
 
     fn rotate_ring(&self, ring: &str, request: &RotateRing) -> Result<RingRotated, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/keys/{}/rotate", segment(ring)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
     fn plan_key_revoke(&self, ring: &str, request: &PlanKeyRevoke) -> Result<Planned, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/keys/{}/revoke/plan", segment(ring)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
     fn run_key_revoke(&self, ring: &str, request: &RunKeyRevoke) -> Result<KeyRevoked, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/keys/{}/revoke/run", segment(ring)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -233,9 +236,10 @@ impl Operations for RestHost {
     }
 
     fn approve_plan(&self, plan_id: &str, request: &ApprovePlan) -> Result<PlanApproved, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/plans/{}/approve", segment(plan_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -256,16 +260,18 @@ impl Operations for RestHost {
     }
 
     fn plan_gc(&self, job: &str, request: &PlanGc) -> Result<GcPlanned, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/gc/{}/plan", segment(job)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
     fn run_gc(&self, job: &str, request: &RunGc) -> Result<GcRan, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/gc/{}/run", segment(job)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 }
@@ -479,7 +485,7 @@ impl Operations for GrpcHost {
                 self.keys_client()
                     .rotate_key_ring(proto::RotateKeyRingRequest {
                         ring: ring.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         expected_epoch: request.expected_epoch,
                     }),
             )
@@ -499,7 +505,7 @@ impl Operations for GrpcHost {
                 self.keys_client()
                     .plan_key_revoke(proto::PlanKeyRevokeRequest {
                         ring: ring.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         kid: request.kid.clone(),
                         reason: request.reason.clone(),
                         compromised_at: request.compromised_at.clone(),
@@ -527,7 +533,7 @@ impl Operations for GrpcHost {
                 self.keys_client()
                     .run_key_revoke(proto::RunKeyRevokeRequest {
                         ring: ring.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         receipt,
                     }),
             )
@@ -739,7 +745,7 @@ impl Operations for GrpcHost {
                 self.operations_client()
                     .approve_plan(proto::ApprovePlanRequest {
                         plan_id: plan_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -839,7 +845,7 @@ impl Operations for GrpcHost {
                 "PlanGc",
                 self.operations_client().plan_gc(proto::PlanGcRequest {
                     job: job.to_owned(),
-                    request_id: request.request_id.clone(),
+                    idempotency_key: request.idempotency.given().to_owned(),
                     resource: request.resource.clone().unwrap_or_default(),
                 }),
             )
@@ -865,7 +871,7 @@ impl Operations for GrpcHost {
                 "RunGc",
                 self.operations_client().run_gc(proto::RunGcRequest {
                     job: job.to_owned(),
-                    request_id: request.request_id.clone(),
+                    idempotency_key: request.idempotency.given().to_owned(),
                     receipt,
                 }),
             )

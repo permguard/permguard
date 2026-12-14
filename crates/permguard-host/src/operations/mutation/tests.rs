@@ -235,7 +235,7 @@ fn a_retry_learns_the_answer_inside_the_window_and_another_request_is_refused() 
             |_| -> Result<Applied<String>, Failure<String>> { panic!("refused before it applies") },
         )
         .expect_err("another request under the same id");
-    assert!(matches!(reused, MutationError::RequestIdReused(_)));
+    assert!(matches!(reused, MutationError::IdempotencyConflict(_)));
     assert_eq!(trail.phases().len(), 2, "a retry records nothing");
     // Past the window the id is free again.
     wall.jump(i64::try_from(WINDOW.as_secs()).expect("fits") + 1);
@@ -1420,4 +1420,143 @@ fn an_engine_that_did_not_run_the_domain_write_is_not_believed() {
         matches!(answered, Err(MutationError::Unrecorded(_))),
         "{answered:?}"
     );
+}
+
+/// The token of `sub` from `issuer` for `audience`, as an access token's actor.
+fn caller(issuer: &str, sub: &str, audience: &str) -> permguard_core::authz::Actor {
+    permguard_core::authz::Actor::Authenticated(permguard_core::authz::ActorContext::of_token(
+        permguard_core::authz::Principal::of_subject(issuer, sub).expect("a principal"),
+        permguard_core::authz::TokenGrant {
+            tenant: None,
+            expires_at: u64::MAX,
+            degraded: false,
+            details: Vec::new(),
+            audience: audience.to_owned(),
+            confirmation: permguard_core::authz::Confirmation::Bearer,
+            jti: "j".to_owned(),
+            list_uri: "u".to_owned(),
+            list_iat: 1,
+            list_digest: [0; 32],
+            list_index: 0,
+        },
+    ))
+}
+
+/// SEC-041: a management mutation retried with its key within 24 hours applies once, after a
+/// crash or a timeout, the key and its answer kept in the change's own commit; the key is bound
+/// to the SHA-256 of the method, path, query and canonical body, and the same key with another
+/// request is `idempotency_conflict`; a key never crosses callers, (`iss`, `sub`, `aud`,
+/// operation, key); past 24 hours the key is forgotten and a repeat is a new request. That a
+/// repeat is authorized again before its first answer is the API's, proved in
+/// `sec_041_a_repeat_is_authorized_again_before_its_first_answer`.
+#[test]
+fn sec_041_a_change_retried_with_its_key_applies_once_bound_to_its_caller_and_request() {
+    use permguard_core::idempotency::Idempotency;
+    const ISSUER: &str = "https://ap.acme.com:8443";
+    const PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const MARIO: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario";
+    const LUCIA: &str =
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia";
+    assert_eq!(WINDOW, Duration::from_secs(24 * 60 * 60));
+    let root = scratch("sec-041");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (wall, time) = guard();
+    let trail = Arc::new(Trail::default());
+    let ledger = Ledger::default();
+    let keyed = |actor: &permguard_core::authz::Actor, path: &str, query: &str| {
+        Idempotency::new(Some("k-1"), "PUT", path, query, actor)
+    };
+    let change = |sub: &str, idempotency: &Idempotency, body: &serde_json::Value| Begin {
+        initiator: Initiator::Principal(sub.to_owned()),
+        request: RequestKey::of(idempotency, "ledger.write", body).expect("a key in bounds"),
+        ..begin(None, "")
+    };
+    let mario = caller(ISSUER, MARIO, PLANE);
+    let body = serde_json::json!({ "name": "release-pipeline" });
+    let first = change(
+        MARIO,
+        &keyed(&mario, "/catalog/v1/zones/z/ledgers", ""),
+        &body,
+    );
+    {
+        let engine = open(&volume, &trail, &time);
+        let applied = engine
+            .run(first.clone(), |applying| {
+                Ok::<_, Failure<String>>(ledger.apply(applying, "l1"))
+            })
+            .expect("applied");
+        assert_eq!(applied, Outcome::Applied("l1@1".to_owned()));
+    }
+    // After a crash or a timeout the retry, in another process, learns the first answer: it was
+    // kept in the change's own commit.
+    let engine = open(&volume, &trail, &time);
+    let never = |_: &Applying<'_>| -> Result<Applied<String>, Failure<String>> {
+        panic!("a retry under its key never applies again")
+    };
+    assert_eq!(
+        engine.run(first.clone(), never).expect("replayed"),
+        Outcome::Replayed("l1@1".to_owned())
+    );
+    // The same key with another request: another body, another path, another query.
+    for other in [
+        change(
+            MARIO,
+            &keyed(&mario, "/catalog/v1/zones/z/ledgers", ""),
+            &serde_json::json!({ "name": "other" }),
+        ),
+        change(
+            MARIO,
+            &keyed(&mario, "/catalog/v1/zones/y/ledgers", ""),
+            &body,
+        ),
+        change(
+            MARIO,
+            &keyed(&mario, "/catalog/v1/zones/z/ledgers", "dry_run=true"),
+            &body,
+        ),
+    ] {
+        let refused = engine.run(other, never).expect_err("another request");
+        assert!(matches!(refused, MutationError::IdempotencyConflict(_)));
+    }
+    // The same key never crosses callers: another `sub`, another issuer, another audience is a
+    // change of its own.
+    let lucia = caller(ISSUER, LUCIA, PLANE);
+    let elsewhere = caller(
+        ISSUER,
+        MARIO,
+        "permguard://acme.com/global/eu-west-1/control-plane/payments",
+    );
+    let other_issuer = caller("https://ap.other.com:8443", MARIO, PLANE);
+    for (n, (sub, actor)) in [(LUCIA, &lucia), (MARIO, &elsewhere), (MARIO, &other_issuer)]
+        .into_iter()
+        .enumerate()
+    {
+        let target = format!("l{}", n + 2);
+        let own = change(sub, &keyed(actor, "/catalog/v1/zones/z/ledgers", ""), &body);
+        assert_eq!(
+            engine
+                .run(own, |applying| Ok::<_, Failure<String>>(
+                    ledger.apply(applying, &target)
+                ))
+                .expect("its own change"),
+            Outcome::Applied(format!("{target}@{}", n + 2))
+        );
+    }
+    // Within 24 hours the first answer stands; past them the key is forgotten, and a repeat is a
+    // new request.
+    wall.jump(i64::try_from(WINDOW.as_secs()).expect("fits") - 1);
+    assert_eq!(
+        engine.run(first.clone(), never).expect("still replayed"),
+        Outcome::Replayed("l1@1".to_owned())
+    );
+    wall.jump(2);
+    assert_eq!(
+        engine
+            .run(first, |applying| Ok::<_, Failure<String>>(
+                ledger.apply(applying, "l1")
+            ))
+            .expect("a new request"),
+        Outcome::Applied("l1@5".to_owned())
+    );
+    let _ = std::fs::remove_dir_all(root);
 }

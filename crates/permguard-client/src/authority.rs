@@ -402,27 +402,27 @@ pub trait Authority {
     fn service_account(&self, tenant: &str, name: &str) -> Result<ServiceAccount, Failure>;
     fn create_service_account(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         description: &str,
     ) -> Result<ServiceAccount, Failure>;
     fn update_service_account(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         description: &str,
     ) -> Result<ServiceAccount, Failure>;
     fn delete_service_account(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
     ) -> Result<Deleted, Failure>;
     fn set_suspended(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         suspended: bool,
@@ -430,14 +430,14 @@ pub trait Authority {
     fn access_keys(&self, tenant: &str, name: &str) -> Result<Vec<AccessKey>, Failure>;
     fn create_access_key(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         expires_at: Option<&str>,
     ) -> Result<KeyCreated, Failure>;
     fn delete_access_key(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         access_key: &str,
@@ -448,7 +448,7 @@ pub trait Authority {
         account: Option<(&str, &str)>,
         status: Option<&str>,
     ) -> Result<Vec<Token>, Failure>;
-    fn revoke_token(&self, request_id: &str, jti: &str) -> Result<Token, Failure>;
+    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<Token, Failure>;
     /// One page of one owner's authorities, or every owner's for a platform caller naming none.
     fn authorities(
         &self,
@@ -458,18 +458,21 @@ pub trait Authority {
     fn authority(&self, id: &str, tenant: Option<&str>) -> Result<AuthorityGot, Failure>;
     fn set_authority(
         &self,
+        idempotency_key: &str,
         authority: &TrustedAuthority,
         terms: &AuthorityTerms,
     ) -> Result<AuthorityAnswer, Failure>;
     /// Disables the authority, or enables it again.
     fn set_authority_state(
         &self,
+        idempotency_key: &str,
         id: &str,
         enable: bool,
         terms: &AuthorityTerms,
     ) -> Result<AuthorityAnswer, Failure>;
     fn retire_authority(
         &self,
+        idempotency_key: &str,
         id: &str,
         release: bool,
         terms: &AuthorityTerms,
@@ -477,6 +480,7 @@ pub trait Authority {
     fn export_authorities(&self, tenant: Option<&str>) -> Result<AuthoritiesDocument, Failure>;
     fn apply_authorities(
         &self,
+        idempotency_key: &str,
         document: &AuthoritiesDocument,
         terms: &AuthorityTerms,
         prune: bool,
@@ -491,6 +495,7 @@ pub trait Authority {
     fn rights_entry(&self, identifier: &str) -> Result<RightsGot, Failure>;
     fn set_grant(
         &self,
+        idempotency_key: &str,
         identifier: &str,
         resource: &str,
         scopes: &[String],
@@ -498,6 +503,7 @@ pub trait Authority {
     ) -> Result<GrantSet, Failure>;
     fn delete_grant(
         &self,
+        idempotency_key: &str,
         identifier: &str,
         resource: Option<&str>,
         expected_revision: Option<u64>,
@@ -507,6 +513,7 @@ pub trait Authority {
     fn export_rights(&self) -> Result<RightsDocument, Failure>;
     fn apply_rights(
         &self,
+        idempotency_key: &str,
         document: &RightsDocument,
         prune: bool,
         dry_run: bool,
@@ -615,6 +622,24 @@ impl RestAuthority {
         body: Option<&str>,
     ) -> Result<T, Failure> {
         crate::rest::call(&self.client, &self.endpoint, method, path, body)
+    }
+
+    /// A change, under its idempotency key (`Idempotency-Key`), none when empty.
+    fn change<T: for<'de> Deserialize<'de>>(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        idempotency_key: &str,
+    ) -> Result<T, Failure> {
+        crate::rest::call_keyed(
+            &self.client,
+            &self.endpoint,
+            method,
+            path,
+            Some(body),
+            idempotency_key,
+        )
     }
 
     /// The path of `tenant`'s account `name`, and what follows it.
@@ -798,64 +823,72 @@ impl Authority for RestAuthority {
 
     fn create_service_account(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         description: &str,
     ) -> Result<ServiceAccount, Failure> {
         let body = json(&serde_json::json!({
-            "request_id": request_id, "name": name, "description": description,
+            "name": name, "description": description,
         }))?;
-        self.call(
+        self.change(
             "POST",
             &format!(
                 "/authority/v1/tenants/{}/service-accounts",
                 segment(tenant)?
             ),
-            Some(&body),
+            &body,
+            idempotency_key,
         )
     }
 
     fn update_service_account(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         description: &str,
     ) -> Result<ServiceAccount, Failure> {
         let body = json(&serde_json::json!({
-            "request_id": request_id, "description": description,
+            "description": description,
         }))?;
-        self.call("PATCH", &Self::account_path(tenant, name, "")?, Some(&body))
+        self.change(
+            "PATCH",
+            &Self::account_path(tenant, name, "")?,
+            &body,
+            idempotency_key,
+        )
     }
 
     fn delete_service_account(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
     ) -> Result<Deleted, Failure> {
-        let body = json(&serde_json::json!({ "request_id": request_id }))?;
-        self.call(
+        let body = json(&serde_json::json!({}))?;
+        self.change(
             "DELETE",
             &Self::account_path(tenant, name, "")?,
-            Some(&body),
+            &body,
+            idempotency_key,
         )
     }
 
     fn set_suspended(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         suspended: bool,
     ) -> Result<ServiceAccount, Failure> {
-        let body = json(&serde_json::json!({ "request_id": request_id }))?;
+        let body = json(&serde_json::json!({}))?;
         let verb = if suspended { "/suspend" } else { "/resume" };
-        self.call(
+        self.change(
             "POST",
             &Self::account_path(tenant, name, verb)?,
-            Some(&body),
+            &body,
+            idempotency_key,
         )
     }
 
@@ -866,33 +899,35 @@ impl Authority for RestAuthority {
 
     fn create_access_key(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         expires_at: Option<&str>,
     ) -> Result<KeyCreated, Failure> {
         let body = json(&serde_json::json!({
-            "request_id": request_id, "expires_at": expires_at,
+            "expires_at": expires_at,
         }))?;
-        self.call(
+        self.change(
             "POST",
             &Self::account_path(tenant, name, "/keys")?,
-            Some(&body),
+            &body,
+            idempotency_key,
         )
     }
 
     fn delete_access_key(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         access_key: &str,
     ) -> Result<KeyDeleted, Failure> {
-        let body = json(&serde_json::json!({ "request_id": request_id }))?;
-        self.call(
+        let body = json(&serde_json::json!({}))?;
+        self.change(
             "DELETE",
             &Self::account_path(tenant, name, &format!("/keys/{}", segment(access_key)?))?,
-            Some(&body),
+            &body,
+            idempotency_key,
         )
     }
 
@@ -912,12 +947,13 @@ impl Authority for RestAuthority {
             .map(|body| body.tokens)
     }
 
-    fn revoke_token(&self, request_id: &str, jti: &str) -> Result<Token, Failure> {
-        let body = json(&serde_json::json!({ "request_id": request_id }))?;
-        self.call(
+    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<Token, Failure> {
+        let body = json(&serde_json::json!({}))?;
+        self.change(
             "POST",
             &format!("/authority/v1/tokens/{}/revoke", segment(jti)?),
-            Some(&body),
+            &body,
+            idempotency_key,
         )
     }
 
@@ -955,6 +991,7 @@ impl Authority for RestAuthority {
 
     fn set_authority(
         &self,
+        idempotency_key: &str,
         authority: &TrustedAuthority,
         terms: &AuthorityTerms,
     ) -> Result<AuthorityAnswer, Failure> {
@@ -965,15 +1002,17 @@ impl Authority for RestAuthority {
             "allow_widen": terms.allow_widen,
             "approval": terms.approval,
         }))?;
-        self.call(
+        self.change(
             "PUT",
             &format!("/authority/v1/attestations/{}", segment(&authority.id)?),
-            Some(&body),
+            &body,
+            idempotency_key,
         )
     }
 
     fn set_authority_state(
         &self,
+        idempotency_key: &str,
         id: &str,
         enable: bool,
         terms: &AuthorityTerms,
@@ -984,15 +1023,17 @@ impl Authority for RestAuthority {
             "approval": terms.approval,
         }))?;
         let action = if enable { "enable" } else { "disable" };
-        self.call(
+        self.change(
             "POST",
             &format!("/authority/v1/attestations/{}:{action}", segment(id)?),
-            Some(&body),
+            &body,
+            idempotency_key,
         )
     }
 
     fn retire_authority(
         &self,
+        idempotency_key: &str,
         id: &str,
         release: bool,
         terms: &AuthorityTerms,
@@ -1004,10 +1045,11 @@ impl Authority for RestAuthority {
             "expected_revision": terms.expected_revision,
             "approval": terms.approval,
         }))?;
-        self.call(
+        self.change(
             "POST",
             &format!("/authority/v1/attestations/{}:retire", segment(id)?),
-            Some(&body),
+            &body,
+            idempotency_key,
         )
     }
 
@@ -1021,6 +1063,7 @@ impl Authority for RestAuthority {
 
     fn apply_authorities(
         &self,
+        idempotency_key: &str,
         document: &AuthoritiesDocument,
         terms: &AuthorityTerms,
         prune: bool,
@@ -1034,7 +1077,12 @@ impl Authority for RestAuthority {
             "allow_widen": terms.allow_widen,
             "approval": terms.approval,
         }))?;
-        self.call("POST", "/authority/v1/attestations:apply", Some(&body))
+        self.change(
+            "POST",
+            "/authority/v1/attestations:apply",
+            &body,
+            idempotency_key,
+        )
     }
 
     fn rights(
@@ -1070,6 +1118,7 @@ impl Authority for RestAuthority {
 
     fn set_grant(
         &self,
+        idempotency_key: &str,
         identifier: &str,
         resource: &str,
         scopes: &[String],
@@ -1085,11 +1134,12 @@ impl Authority for RestAuthority {
             "max_session": terms.max_session,
             "approval": terms.approval,
         }))?;
-        self.call("PUT", "/authority/v1/rights/entry", Some(&body))
+        self.change("PUT", "/authority/v1/rights/entry", &body, idempotency_key)
     }
 
     fn delete_grant(
         &self,
+        idempotency_key: &str,
         identifier: &str,
         resource: Option<&str>,
         expected_revision: Option<u64>,
@@ -1105,10 +1155,13 @@ impl Authority for RestAuthority {
         if allow_widen {
             query.push("allow_widen=true".to_owned());
         }
-        self.call(
+        crate::rest::call_keyed(
+            &self.client,
+            &self.endpoint,
             "DELETE",
             &format!("/authority/v1/rights/entry?{}", query.join("&")),
             None,
+            idempotency_key,
         )
     }
 
@@ -1130,6 +1183,7 @@ impl Authority for RestAuthority {
 
     fn apply_rights(
         &self,
+        idempotency_key: &str,
         document: &RightsDocument,
         prune: bool,
         dry_run: bool,
@@ -1141,7 +1195,7 @@ impl Authority for RestAuthority {
             "dry_run": dry_run,
             "allow_widen": allow_widen,
         }))?;
-        self.call("POST", "/authority/v1/rights/apply", Some(&body))
+        self.change("POST", "/authority/v1/rights/apply", &body, idempotency_key)
     }
 
     fn roles(&self, page_token: Option<&str>) -> Result<RoleList, Failure> {
@@ -1500,7 +1554,7 @@ impl Authority for GrpcAuthority {
 
     fn create_service_account(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         description: &str,
@@ -1509,7 +1563,7 @@ impl Authority for GrpcAuthority {
         self.account(
             "CreateServiceAccount",
             client.create_service_account(proto::CreateServiceAccountRequest {
-                request_id: request_id.to_owned(),
+                idempotency_key: idempotency_key.to_owned(),
                 tenant: tenant.to_owned(),
                 name: name.to_owned(),
                 description: description.to_owned(),
@@ -1519,7 +1573,7 @@ impl Authority for GrpcAuthority {
 
     fn update_service_account(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         description: &str,
@@ -1528,7 +1582,7 @@ impl Authority for GrpcAuthority {
         self.account(
             "UpdateServiceAccount",
             client.update_service_account(proto::UpdateServiceAccountRequest {
-                request_id: request_id.to_owned(),
+                idempotency_key: idempotency_key.to_owned(),
                 tenant: tenant.to_owned(),
                 name: name.to_owned(),
                 description: description.to_owned(),
@@ -1539,7 +1593,7 @@ impl Authority for GrpcAuthority {
 
     fn delete_service_account(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
     ) -> Result<Deleted, Failure> {
@@ -1549,7 +1603,7 @@ impl Authority for GrpcAuthority {
             .run(
                 "DeleteServiceAccount",
                 client.delete_service_account(proto::DeleteServiceAccountRequest {
-                    request_id: request_id.to_owned(),
+                    idempotency_key: idempotency_key.to_owned(),
                     tenant: tenant.to_owned(),
                     name: name.to_owned(),
                     expected_revision: None,
@@ -1564,14 +1618,14 @@ impl Authority for GrpcAuthority {
 
     fn set_suspended(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         suspended: bool,
     ) -> Result<ServiceAccount, Failure> {
         let mut client = self.accounts_client();
         let request = proto::ServiceAccountStatusRequest {
-            request_id: request_id.to_owned(),
+            idempotency_key: idempotency_key.to_owned(),
             tenant: tenant.to_owned(),
             name: name.to_owned(),
             expected_revision: None,
@@ -1605,7 +1659,7 @@ impl Authority for GrpcAuthority {
 
     fn create_access_key(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         expires_at: Option<&str>,
@@ -1616,7 +1670,7 @@ impl Authority for GrpcAuthority {
             .run(
                 "CreateAccessKey",
                 client.create_access_key(proto::CreateAccessKeyRequest {
-                    request_id: request_id.to_owned(),
+                    idempotency_key: idempotency_key.to_owned(),
                     tenant: tenant.to_owned(),
                     name: name.to_owned(),
                     expires_at: expires_at.map(str::to_owned),
@@ -1632,7 +1686,7 @@ impl Authority for GrpcAuthority {
 
     fn delete_access_key(
         &self,
-        request_id: &str,
+        idempotency_key: &str,
         tenant: &str,
         name: &str,
         access_key: &str,
@@ -1643,7 +1697,7 @@ impl Authority for GrpcAuthority {
             .run(
                 "DeleteAccessKey",
                 client.delete_access_key(proto::DeleteAccessKeyRequest {
-                    request_id: request_id.to_owned(),
+                    idempotency_key: idempotency_key.to_owned(),
                     tenant: tenant.to_owned(),
                     name: name.to_owned(),
                     access_key: access_key.to_owned(),
@@ -1677,7 +1731,7 @@ impl Authority for GrpcAuthority {
             .map_err(crate::grpc::failure_of)
     }
 
-    fn revoke_token(&self, request_id: &str, jti: &str) -> Result<Token, Failure> {
+    fn revoke_token(&self, idempotency_key: &str, jti: &str) -> Result<Token, Failure> {
         let mut client = self.tokens_client();
         let answer = self
             .0
@@ -1685,7 +1739,7 @@ impl Authority for GrpcAuthority {
                 "RevokeToken",
                 client.revoke_token(proto::RevokeTokenRequest {
                     jti: jti.to_owned(),
-                    request_id: request_id.to_owned(),
+                    idempotency_key: idempotency_key.to_owned(),
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -1740,6 +1794,7 @@ impl Authority for GrpcAuthority {
 
     fn set_authority(
         &self,
+        idempotency_key: &str,
         authority: &TrustedAuthority,
         terms: &AuthorityTerms,
     ) -> Result<AuthorityAnswer, Failure> {
@@ -1752,7 +1807,7 @@ impl Authority for GrpcAuthority {
                 tenant: terms.tenant.clone().unwrap_or_default(),
                 expected_revision: terms.expected_revision,
                 allow_widen: terms.allow_widen,
-                idempotency_key: String::new(),
+                idempotency_key: idempotency_key.to_owned(),
                 approval: approval_out(terms.approval.as_ref()),
             }),
         )
@@ -1760,6 +1815,7 @@ impl Authority for GrpcAuthority {
 
     fn set_authority_state(
         &self,
+        idempotency_key: &str,
         id: &str,
         enable: bool,
         terms: &AuthorityTerms,
@@ -1769,7 +1825,7 @@ impl Authority for GrpcAuthority {
             id: id.to_owned(),
             tenant: terms.tenant.clone().unwrap_or_default(),
             expected_revision: terms.expected_revision,
-            idempotency_key: String::new(),
+            idempotency_key: idempotency_key.to_owned(),
             approval: approval_out(terms.approval.as_ref()),
         };
         if enable {
@@ -1781,6 +1837,7 @@ impl Authority for GrpcAuthority {
 
     fn retire_authority(
         &self,
+        idempotency_key: &str,
         id: &str,
         release: bool,
         terms: &AuthorityTerms,
@@ -1794,7 +1851,7 @@ impl Authority for GrpcAuthority {
                 release,
                 allow_widen: terms.allow_widen,
                 expected_revision: terms.expected_revision,
-                idempotency_key: String::new(),
+                idempotency_key: idempotency_key.to_owned(),
                 approval: approval_out(terms.approval.as_ref()),
             }),
         )
@@ -1825,6 +1882,7 @@ impl Authority for GrpcAuthority {
 
     fn apply_authorities(
         &self,
+        idempotency_key: &str,
         document: &AuthoritiesDocument,
         terms: &AuthorityTerms,
         prune: bool,
@@ -1846,7 +1904,7 @@ impl Authority for GrpcAuthority {
                     prune,
                     dry_run,
                     allow_widen: terms.allow_widen,
-                    idempotency_key: String::new(),
+                    idempotency_key: idempotency_key.to_owned(),
                     approval: approval_out(terms.approval.as_ref()),
                 }),
             )
@@ -1908,6 +1966,7 @@ impl Authority for GrpcAuthority {
 
     fn set_grant(
         &self,
+        idempotency_key: &str,
         identifier: &str,
         resource: &str,
         scopes: &[String],
@@ -1926,7 +1985,7 @@ impl Authority for GrpcAuthority {
                     barrier: terms.barrier.clone(),
                     expire_after: terms.expire_after,
                     max_session: terms.max_session,
-                    idempotency_key: String::new(),
+                    idempotency_key: idempotency_key.to_owned(),
                     approval: approval_out(terms.approval.as_ref()),
                 }),
             )
@@ -1939,6 +1998,7 @@ impl Authority for GrpcAuthority {
 
     fn delete_grant(
         &self,
+        idempotency_key: &str,
         identifier: &str,
         resource: Option<&str>,
         expected_revision: Option<u64>,
@@ -1954,7 +2014,7 @@ impl Authority for GrpcAuthority {
                     resource: resource.map(str::to_owned),
                     expected_revision,
                     allow_widen,
-                    idempotency_key: String::new(),
+                    idempotency_key: idempotency_key.to_owned(),
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -2014,6 +2074,7 @@ impl Authority for GrpcAuthority {
 
     fn apply_rights(
         &self,
+        idempotency_key: &str,
         document: &RightsDocument,
         prune: bool,
         dry_run: bool,
@@ -2033,7 +2094,7 @@ impl Authority for GrpcAuthority {
                     prune,
                     dry_run,
                     allow_widen,
-                    idempotency_key: String::new(),
+                    idempotency_key: idempotency_key.to_owned(),
                 }),
             )
             .map_err(crate::grpc::failure_of)?;

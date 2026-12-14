@@ -127,34 +127,32 @@ pub use crate::failure::Failure;
 #[cfg(feature = "http")]
 pub(crate) use crate::rest::call;
 
-/// A fresh request id, what a retry of the same change repeats (WP-7.3a): 16 random bytes in hex,
-/// minted as the Host mints an operation's.
-pub fn request_id() -> Result<String, Failure> {
+/// A fresh idempotency key, what a retry of the same change repeats (`Idempotency-Key`,
+/// `idempotency_key`): 16 random bytes in hex, minted as the Host mints an operation's.
+pub fn idempotency_key() -> Result<String, Failure> {
     permguard_host::operations::journal::OperationId::mint()
         .map(|id| id.to_string())
         .ok_or_else(|| Failure {
             class: "internal".to_owned(),
             reason: permguard_core::codes::client::ENCODE_FAILED.to_owned(),
-            detail: "no randomness for a request id".to_owned(),
+            detail: "no randomness for an idempotency key".to_owned(),
             usage: false,
         })
 }
 
 #[cfg(feature = "http")]
-/// A create's or a rename's body (WP-7.3a): the name, a fresh request id and, for a rename, the
-/// revision the record was read at.
+/// A create's or a rename's body (WP-7.3a): the name and, for a rename, the revision the record
+/// was read at.
 fn name_body(name: &str, expected_revision: Option<u64>) -> Result<String, Failure> {
     #[derive(Serialize)]
     struct Body<'a> {
         name: &'a str,
-        request_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         expected_revision: Option<u64>,
     }
 
     serde_json::to_string(&Body {
         name,
-        request_id: request_id()?,
         expected_revision,
     })
     .map_err(|error| Failure {
@@ -167,12 +165,13 @@ fn name_body(name: &str, expected_revision: Option<u64>) -> Result<String, Failu
 
 #[cfg(feature = "http")]
 pub fn create_zone(client: &Client, endpoint: &Endpoint, name: &str) -> Result<Zone, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "POST",
         "/catalog/v1/zones",
         Some(&name_body(name, None)?),
+        &idempotency_key()?,
     )
 }
 
@@ -223,22 +222,20 @@ pub fn rename_zone(
     name: &str,
     expected_revision: u64,
 ) -> Result<Zone, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "PATCH",
         &format!("/catalog/v1/zones/{}", crate::encode::value(zone)),
         Some(&name_body(name, Some(expected_revision))?),
+        &idempotency_key()?,
     )
 }
 
 #[cfg(feature = "http")]
-/// A delete's query (WP-7.3a): a fresh request id and the revision the record was read at.
+/// A delete's query (WP-7.3a): the revision the record was read at.
 fn deletion(expected_revision: u64) -> Result<String, Failure> {
-    Ok(format!(
-        "request_id={}&expected_revision={expected_revision}",
-        request_id()?
-    ))
+    Ok(format!("expected_revision={expected_revision}"))
 }
 
 #[cfg(feature = "http")]
@@ -248,7 +245,7 @@ pub fn delete_zone(
     zone: &str,
     expected_revision: u64,
 ) -> Result<Zone, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "DELETE",
@@ -258,6 +255,7 @@ pub fn delete_zone(
             deletion(expected_revision)?
         ),
         None,
+        &idempotency_key()?,
     )
 }
 
@@ -268,12 +266,13 @@ pub fn create_ledger(
     zone: &str,
     name: &str,
 ) -> Result<Ledger, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "POST",
         &format!("/catalog/v1/zones/{}/ledgers", crate::encode::value(zone)),
         Some(&name_body(name, None)?),
+        &idempotency_key()?,
     )
 }
 
@@ -327,7 +326,7 @@ pub fn rename_ledger(
     name: &str,
     expected_revision: u64,
 ) -> Result<Ledger, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "PATCH",
@@ -337,6 +336,7 @@ pub fn rename_ledger(
             crate::encode::value(ledger)
         ),
         Some(&name_body(name, Some(expected_revision))?),
+        &idempotency_key()?,
     )
 }
 
@@ -352,21 +352,16 @@ pub fn set_ledger_state(
 ) -> Result<Ledger, Failure> {
     #[derive(Serialize)]
     struct Body {
-        request_id: String,
         expected_revision: u64,
     }
 
-    let body = serde_json::to_string(&Body {
-        request_id: request_id()?,
-        expected_revision,
-    })
-    .map_err(|error| Failure {
+    let body = serde_json::to_string(&Body { expected_revision }).map_err(|error| Failure {
         class: "internal".to_owned(),
         reason: permguard_core::codes::client::ENCODE_FAILED.to_owned(),
         detail: error.to_string(),
         usage: false,
     })?;
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "POST",
@@ -376,6 +371,7 @@ pub fn set_ledger_state(
             crate::encode::value(ledger)
         ),
         Some(&body),
+        &idempotency_key()?,
     )
 }
 
@@ -387,7 +383,7 @@ pub fn delete_ledger(
     ledger: &str,
     expected_revision: u64,
 ) -> Result<Ledger, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "DELETE",
@@ -398,6 +394,7 @@ pub fn delete_ledger(
             deletion(expected_revision)?
         ),
         None,
+        &idempotency_key()?,
     )
 }
 
@@ -516,7 +513,6 @@ pub fn import(
     use base64::Engine as _;
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     let mut body = serde_json::json!({
-        "request_id": request_id()?,
         "mode": request.mode,
         "archive": b64(&request.archive),
         "bundle": {
@@ -528,12 +524,13 @@ pub fn import(
     if let Some(name) = &request.name {
         body["name"] = serde_json::Value::String(name.clone());
     }
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "POST",
         &format!("/catalog/v1/zones/{}/import", crate::encode::value(zone)),
         Some(&body.to_string()),
+        &idempotency_key()?,
     )
 }
 

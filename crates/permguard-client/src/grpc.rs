@@ -773,7 +773,7 @@ impl crate::catalog::Catalog for GrpcAdmin {
                 "Import",
                 client.import(proto::ImportRequest {
                     zone: zone.to_owned(),
-                    request_id: crate::catalog::request_id()?,
+                    idempotency_key: crate::catalog::idempotency_key()?,
                     mode: request.mode.clone(),
                     name: request.name.clone().unwrap_or_default(),
                     archive: request.archive.clone(),
@@ -971,7 +971,7 @@ impl GrpcAdmin {
                     "CreateZone",
                     client.create_zone(proto::CreateZoneRequest {
                         name,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                     }),
                 )
                 .map_err(Self::failure)?,
@@ -1029,7 +1029,7 @@ impl GrpcAdmin {
                     client.rename_zone(proto::RenameZoneRequest {
                         zone,
                         name,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1046,7 +1046,7 @@ impl GrpcAdmin {
                     "DeleteZone",
                     client.delete_zone(proto::DeleteZoneRequest {
                         zone,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1064,7 +1064,7 @@ impl GrpcAdmin {
                     client.create_ledger(proto::CreateLedgerRequest {
                         zone,
                         name,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                     }),
                 )
                 .map_err(Self::failure)?,
@@ -1135,7 +1135,7 @@ impl GrpcAdmin {
                         zone,
                         ledger,
                         name,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1158,7 +1158,7 @@ impl GrpcAdmin {
                     client.delete_ledger(proto::DeleteLedgerRequest {
                         zone,
                         ledger,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1182,7 +1182,7 @@ impl GrpcAdmin {
                     client.archive_ledger(proto::ArchiveLedgerRequest {
                         zone,
                         ledger,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1206,7 +1206,7 @@ impl GrpcAdmin {
                     client.restore_ledger(proto::RestoreLedgerRequest {
                         zone,
                         ledger,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )

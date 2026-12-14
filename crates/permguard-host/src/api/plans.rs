@@ -17,6 +17,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::idempotency::Idempotency;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Principal, Resource, operations};
@@ -86,8 +87,10 @@ pub struct PlanList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovePlan {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// What an approval answers.
@@ -630,7 +633,7 @@ impl HostApi {
             )
         })?;
         let mutation = Mutation {
-            request_id: approve.request_id.clone(),
+            idempotency: approve.idempotency.clone(),
             expected_revision: None,
         };
         let now = self.time.now_secs();

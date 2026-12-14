@@ -324,7 +324,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -391,11 +391,23 @@
             },
             "description": "The token's id.",
             "x-grpc-field": "jti"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id.",
+          "description": "An empty object: the change's idempotency key is its `Idempotency-Key` header.",
           "content": {
             "application/json": {
               "schema": {
@@ -416,7 +428,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), or the request id is absent (`request_id_required`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -620,7 +632,7 @@
       "post": {
         "operationId": "createServiceAccount",
         "summary": "Create a service account",
-        "description": "Under `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: an account of the tenant, its identifier `…/authority-plane/tenants/<tenant>/service-account/<name>`; what it may do is given by the rights. Audited `authority.account.created`; a retry under the same request id answers the stored result.",
+        "description": "Under `accounts.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: an account of the tenant, its identifier `…/authority-plane/tenants/<tenant>/service-account/<name>`; what it may do is given by the rights. Audited `authority.account.created`; a retry under the same idempotency key answers the stored result.",
         "requestBody": {
           "required": true,
           "description": "The account's name and description.",
@@ -644,7 +656,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -719,6 +731,18 @@
             },
             "description": "The tenant the account belongs to: `administration` or `application` in Community.",
             "x-grpc-field": "tenant"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ]
       }
@@ -842,11 +866,23 @@
             },
             "description": "The account's name.",
             "x-grpc-field": "name"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id, the new description and the revision expected.",
+          "description": "The new description and the revision expected.",
           "content": {
             "application/json": {
               "schema": {
@@ -867,7 +903,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -967,11 +1003,23 @@
             },
             "description": "The account's name.",
             "x-grpc-field": "name"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id and the revision expected.",
+          "description": "The revision expected.",
           "content": {
             "application/json": {
               "schema": {
@@ -992,7 +1040,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1094,11 +1142,23 @@
             },
             "description": "The account's name.",
             "x-grpc-field": "name"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id and the revision expected.",
+          "description": "The revision expected.",
           "content": {
             "application/json": {
               "schema": {
@@ -1119,7 +1179,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1221,11 +1281,23 @@
             },
             "description": "The account's name.",
             "x-grpc-field": "name"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id and the revision expected.",
+          "description": "The revision expected.",
           "content": {
             "application/json": {
               "schema": {
@@ -1246,7 +1318,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1442,11 +1514,23 @@
             },
             "description": "The account's name.",
             "x-grpc-field": "name"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id and, optionally, when the key expires.",
+          "description": "Optionally, when the key expires.",
           "content": {
             "application/json": {
               "schema": {
@@ -1467,7 +1551,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1579,11 +1663,23 @@
             },
             "description": "The access key, `pgak_…`.",
             "x-grpc-field": "access_key"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "The request id and the revision expected.",
+          "description": "The revision expected.",
           "content": {
             "application/json": {
               "schema": {
@@ -1604,7 +1700,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1730,7 +1826,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, a value is invalid (`invalid_argument`), the request id is absent (`request_id_required`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2041,8 +2137,7 @@
           "tenant": "tenant",
           "prune": "prune",
           "dry_run": "dry_run",
-          "allow_widen": "allow_widen",
-          "idempotency_key": "idempotency_key"
+          "allow_widen": "allow_widen"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -2050,7 +2145,21 @@
           "credential": "access token",
           "operation": "attestations.write",
           "target": "plane/authority | plane/authority/tenant/<tenant>"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/authority/v1/attestations/{id}": {
@@ -2162,6 +2271,18 @@
             },
             "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
             "x-grpc-field": "id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
@@ -2249,8 +2370,7 @@
           "authority": "authority",
           "tenant": "tenant",
           "expected_revision": "expected_revision",
-          "allow_widen": "allow_widen",
-          "idempotency_key": "idempotency_key"
+          "allow_widen": "allow_widen"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -2276,6 +2396,18 @@
             },
             "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
             "x-grpc-field": "id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
@@ -2371,8 +2503,7 @@
         "x-grpc-rpc": "permguard.authority.v1.AttestationService/DisableAuthority",
         "x-grpc-body": {
           "tenant": "tenant",
-          "expected_revision": "expected_revision",
-          "idempotency_key": "idempotency_key"
+          "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -2398,6 +2529,18 @@
             },
             "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
             "x-grpc-field": "id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
@@ -2493,8 +2636,7 @@
         "x-grpc-rpc": "permguard.authority.v1.AttestationService/EnableAuthority",
         "x-grpc-body": {
           "tenant": "tenant",
-          "expected_revision": "expected_revision",
-          "idempotency_key": "idempotency_key"
+          "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -2520,6 +2662,18 @@
             },
             "description": "The authority's `id`, `[a-z0-9-]`, 1 to 63 characters, unique for its owner.",
             "x-grpc-field": "id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
           }
         ],
         "requestBody": {
@@ -2616,7 +2770,6 @@
         "x-grpc-body": {
           "tenant": "tenant",
           "expected_revision": "expected_revision",
-          "idempotency_key": "idempotency_key",
           "release": "release",
           "allow_widen": "allow_widen"
         },
@@ -2905,8 +3058,7 @@
           "barrier": "barrier",
           "expire_after": "expire_after",
           "max_session": "max_session",
-          "approval": "approval",
-          "idempotency_key": "idempotency_key"
+          "approval": "approval"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -2914,7 +3066,21 @@
           "credential": "access token",
           "operation": "rights.write",
           "target": "plane/authority | plane/authority/tenant/<tenant>"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteGrant",
@@ -2963,13 +3129,15 @@
             "x-grpc-field": "allow_widen"
           },
           {
-            "name": "idempotency_key",
-            "in": "query",
+            "name": "Idempotency-Key",
+            "in": "header",
             "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             },
-            "description": "A retry under the same key answers the stored result.",
             "x-grpc-field": "idempotency_key"
           }
         ],
@@ -3313,8 +3481,7 @@
           "document": "document",
           "prune": "prune",
           "dry_run": "dry_run",
-          "allow_widen": "allow_widen",
-          "idempotency_key": "idempotency_key"
+          "allow_widen": "allow_widen"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
@@ -3322,7 +3489,21 @@
           "credential": "access token",
           "operation": "rights.write",
           "target": "plane/authority | plane/authority/tenant/<tenant>"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ]
       }
     },
     "/authority/v1/roles": {
@@ -3633,12 +3814,6 @@
       "CreateServiceAccountBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The envelope's request id: a retry under it answers the stored result.",
-            "minLength": 1,
-            "x-grpc-field": "request_id"
-          },
           "name": {
             "type": "string",
             "description": "An identifier segment, unique within the tenant; `admin` is taken in `administration`.",
@@ -3651,25 +3826,19 @@
           }
         },
         "required": [
-          "request_id",
           "name"
         ],
         "additionalProperties": false,
         "description": "A new account.",
         "x-grpc-message": "permguard.authority.v1.CreateServiceAccountRequest",
         "x-grpc-only": [
-          "tenant"
+          "tenant",
+          "idempotency_key"
         ]
       },
       "UpdateServiceAccountBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The envelope's request id: a retry under it answers the stored result.",
-            "minLength": 1,
-            "x-grpc-field": "request_id"
-          },
           "description": {
             "type": "string",
             "description": "Its new description.",
@@ -3683,7 +3852,6 @@
           }
         },
         "required": [
-          "request_id",
           "description"
         ],
         "additionalProperties": false,
@@ -3691,18 +3859,13 @@
         "x-grpc-message": "permguard.authority.v1.UpdateServiceAccountRequest",
         "x-grpc-only": [
           "tenant",
-          "name"
+          "name",
+          "idempotency_key"
         ]
       },
       "DeleteServiceAccountBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The envelope's request id: a retry under it answers the stored result.",
-            "minLength": 1,
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "description": "The account's revision the change expects; a stale one is a `conflict`.",
@@ -3710,26 +3873,18 @@
             "x-grpc-field": "expected_revision"
           }
         },
-        "required": [
-          "request_id"
-        ],
         "additionalProperties": false,
         "description": "An account's deletion.",
         "x-grpc-message": "permguard.authority.v1.DeleteServiceAccountRequest",
         "x-grpc-only": [
           "tenant",
-          "name"
+          "name",
+          "idempotency_key"
         ]
       },
       "ServiceAccountStatusBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The envelope's request id: a retry under it answers the stored result.",
-            "minLength": 1,
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "description": "The account's revision the change expects; a stale one is a `conflict`.",
@@ -3737,15 +3892,13 @@
             "x-grpc-field": "expected_revision"
           }
         },
-        "required": [
-          "request_id"
-        ],
         "additionalProperties": false,
         "description": "A suspension or a resumption.",
         "x-grpc-message": "permguard.authority.v1.ServiceAccountStatusRequest",
         "x-grpc-only": [
           "tenant",
-          "name"
+          "name",
+          "idempotency_key"
         ]
       },
       "AccountDeleted": {
@@ -3793,27 +3946,19 @@
       "CreateAccessKeyBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The envelope's request id: a retry under it answers the stored result.",
-            "minLength": 1,
-            "x-grpc-field": "request_id"
-          },
           "expires_at": {
             "type": "string",
             "description": "RFC 3339; the key never expires when absent.",
             "x-grpc-field": "expires_at"
           }
         },
-        "required": [
-          "request_id"
-        ],
         "additionalProperties": false,
         "description": "A new access key.",
         "x-grpc-message": "permguard.authority.v1.CreateAccessKeyRequest",
         "x-grpc-only": [
           "tenant",
-          "name"
+          "name",
+          "idempotency_key"
         ]
       },
       "AccessKeyCreated": {
@@ -3841,12 +3986,6 @@
       "DeleteAccessKeyBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The envelope's request id: a retry under it answers the stored result.",
-            "minLength": 1,
-            "x-grpc-field": "request_id"
-          },
           "expected_revision": {
             "type": "integer",
             "description": "The account's revision the change expects; a stale one is a `conflict`.",
@@ -3854,16 +3993,14 @@
             "x-grpc-field": "expected_revision"
           }
         },
-        "required": [
-          "request_id"
-        ],
         "additionalProperties": false,
         "description": "An access key's deletion.",
         "x-grpc-message": "permguard.authority.v1.DeleteAccessKeyRequest",
         "x-grpc-only": [
           "tenant",
           "name",
-          "access_key"
+          "access_key",
+          "idempotency_key"
         ]
       },
       "AccessKeyDeleted": {
@@ -3999,22 +4136,13 @@
       },
       "RevokeTokenBody": {
         "type": "object",
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The envelope's request id: a retry under it answers the stored result.",
-            "minLength": 1,
-            "x-grpc-field": "request_id"
-          }
-        },
-        "required": [
-          "request_id"
-        ],
+        "properties": {},
         "additionalProperties": false,
         "description": "A token's revocation.",
         "x-grpc-message": "permguard.authority.v1.RevokeTokenRequest",
         "x-grpc-only": [
-          "jti"
+          "jti",
+          "idempotency_key"
         ]
       },
       "TokenAnswer": {
@@ -4342,11 +4470,6 @@
             "description": "Let a shorter authority attest what a prefix taken away covered.",
             "x-grpc-field": "allow_widen"
           },
-          "idempotency_key": {
-            "type": "string",
-            "description": "A retry under the same key answers the stored result.",
-            "x-grpc-field": "idempotency_key"
-          },
           "approval": {
             "$ref": "#/components/schemas/DualControlApproval",
             "description": "Under `regulated`, the operator's approval of `operations.dual_control`; refused without it (`assurance_refused`).",
@@ -4360,7 +4483,8 @@
         "description": "An authority set.",
         "x-grpc-message": "permguard.authority.v1.SetAuthorityRequest",
         "x-grpc-only": [
-          "id"
+          "id",
+          "idempotency_key"
         ]
       },
       "AuthorityStateBody": {
@@ -4377,11 +4501,6 @@
             "x-grpc-field": "expected_revision",
             "minimum": 0
           },
-          "idempotency_key": {
-            "type": "string",
-            "description": "A retry under the same key answers the stored result.",
-            "x-grpc-field": "idempotency_key"
-          },
           "approval": {
             "$ref": "#/components/schemas/DualControlApproval",
             "description": "Under `regulated`, the operator's approval of `operations.dual_control`; refused without it (`assurance_refused`).",
@@ -4392,7 +4511,8 @@
         "description": "An authority disabled or enabled.",
         "x-grpc-message": "permguard.authority.v1.AuthorityStateRequest",
         "x-grpc-only": [
-          "id"
+          "id",
+          "idempotency_key"
         ]
       },
       "RetireAuthorityBody": {
@@ -4419,11 +4539,6 @@
             "x-grpc-field": "expected_revision",
             "minimum": 0
           },
-          "idempotency_key": {
-            "type": "string",
-            "description": "A retry under the same key answers the stored result.",
-            "x-grpc-field": "idempotency_key"
-          },
           "approval": {
             "$ref": "#/components/schemas/DualControlApproval",
             "description": "Under `regulated`, the operator's approval of `operations.dual_control`; refused without it (`assurance_refused`).",
@@ -4434,7 +4549,8 @@
         "description": "An authority retired.",
         "x-grpc-message": "permguard.authority.v1.RetireAuthorityRequest",
         "x-grpc-only": [
-          "id"
+          "id",
+          "idempotency_key"
         ]
       },
       "ManagementAnswer": {
@@ -4616,11 +4732,6 @@
             "description": "Let a shorter authority attest what a prefix taken away covered.",
             "x-grpc-field": "allow_widen"
           },
-          "idempotency_key": {
-            "type": "string",
-            "description": "A retry under the same key answers the stored result.",
-            "x-grpc-field": "idempotency_key"
-          },
           "approval": {
             "$ref": "#/components/schemas/DualControlApproval",
             "description": "Under `regulated`, the operator's approval of `operations.dual_control`; refused without it (`assurance_refused`).",
@@ -4632,7 +4743,10 @@
         ],
         "additionalProperties": false,
         "description": "One owner's authorities applied.",
-        "x-grpc-message": "permguard.authority.v1.ApplyAuthoritiesRequest"
+        "x-grpc-message": "permguard.authority.v1.ApplyAuthoritiesRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "AuthorityChange": {
         "type": "object",
@@ -4865,11 +4979,6 @@
             "$ref": "#/components/schemas/DualControlApproval",
             "description": "With `stopped` under `regulated`, the operator's approval of `operations.dual_control`.",
             "x-grpc-field": "approval"
-          },
-          "idempotency_key": {
-            "type": "string",
-            "description": "A retry under the same key answers the stored result.",
-            "x-grpc-field": "idempotency_key"
           }
         },
         "required": [
@@ -4879,7 +4988,10 @@
         ],
         "additionalProperties": false,
         "description": "One destination set.",
-        "x-grpc-message": "permguard.authority.v1.SetGrantRequest"
+        "x-grpc-message": "permguard.authority.v1.SetGrantRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "SetGrantAnswer": {
         "type": "object",
@@ -5109,11 +5221,6 @@
             "type": "boolean",
             "description": "Let a removal make reachable what was not.",
             "x-grpc-field": "allow_widen"
-          },
-          "idempotency_key": {
-            "type": "string",
-            "description": "A retry under the same key answers the stored result.",
-            "x-grpc-field": "idempotency_key"
           }
         },
         "required": [
@@ -5121,7 +5228,10 @@
         ],
         "additionalProperties": false,
         "description": "A document applied in one change.",
-        "x-grpc-message": "permguard.authority.v1.ApplyRightsRequest"
+        "x-grpc-message": "permguard.authority.v1.ApplyRightsRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
       },
       "ApplyRightsAnswer": {
         "type": "object",

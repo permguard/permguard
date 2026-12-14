@@ -16,7 +16,8 @@
 //! | 5   | `nbf` and `iat` not in the future, `exp` not passed, within 60 s of skew                 |
 //! | 6   | `status` present; the held list current; the index in range and `VALID`; the list's age  |
 //! |     | within `revocation.max_staleness`, else the Plane degraded                               |
-//! | 7   | `cnf` proved as the listener proves keys (Accept or refuse)                              |
+//! | 7   | `cnf` proved as the listener proves keys (Accept or refuse): `x5t#S256` by the           |
+//! |     | certificate on mTLS, `jkt` by a DPoP proof on TLS ([`super::dpop`])                      |
 //!
 //! What the token allows, one element's operation and selector against the route's resource, the
 //! resource inside the token's tenant, is the authorization's: the verified token becomes an actor
@@ -28,10 +29,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::{
     AuthorizationDetail, CRIT, Confirmation, CritError, ListenerProfile, MAX_TOKEN_SCOPES,
-    Principal, SCOPE_TYPE, TENANT, TenantClaim, TokenGrant, check_crit,
+    Principal, SCOPE_TYPE, TENANT, TenantClaim, TokenGrant, TokenScheme, check_crit,
 };
 use permguard_core::identifier::Identifier;
 
+use super::dpop;
 use super::status_lists::{HeldList, HeldLists, PinnedKey};
 
 /// The most bytes an access token takes, checked before it is split.
@@ -56,7 +58,7 @@ pub struct Anchor {
 }
 
 /// The listener a token came on: how it proves a caller's key, the certificate the connection
-/// showed, and the identifiers it answers as.
+/// showed, the identifiers it answers as, and how the request carried its token.
 #[derive(Debug, Clone, Copy)]
 pub struct Listener<'a> {
     pub profile: ListenerProfile,
@@ -64,6 +66,23 @@ pub struct Listener<'a> {
     pub certificate: Option<&'a str>,
     /// What a token's `aud` must be one of.
     pub audiences: &'a [Identifier],
+    /// The scheme of the `Authorization` header: `Bearer`, or `DPoP` for a `jkt` token.
+    pub scheme: TokenScheme,
+    /// The DPoP proof the request presented, with what it must sign.
+    pub proof: Option<Proving<'a>>,
+}
+
+/// A DPoP proof a request presented, the request it signs and the replica that judges its nonce
+/// and `jti`.
+#[derive(Debug, Clone, Copy)]
+pub struct Proving<'a> {
+    pub proof: &'a str,
+    /// The request's method; none when the transport could not say it.
+    pub method: Option<&'a str>,
+    /// The listener's `public_url` joined to the request's path ([`dpop::url_of`]); none when the
+    /// listener has no public URL or the transport could not say the path.
+    pub url: Option<&'a str>,
+    pub replica: &'a dpop::Replica,
 }
 
 /// The `x5t#S256` thumbprint of the certificate `peer` presented (RFC 8705 §3.1): the SHA-256 of
@@ -121,11 +140,13 @@ pub fn standing_in(list: Option<&HeldList>, index: u64, now: u64) -> Option<bool
 
 /// Why a token was refused: `401 invalid_token` to the caller, which learns nothing more, or `503`
 /// when the Plane itself is at fault ([`NO_KEY_SET`], [`LIST_EXPIRED`], [`LIST_STALE`]);
-/// the step is for the log and the metric.
+/// the step is for the log and the metric. A DPoP proof refused carries its own code, which the
+/// caller is answered with its challenge ([`dpop::Refusal::code`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub step: u8,
     pub reason: &'static str,
+    pub code: Option<&'static str>,
 }
 
 impl std::fmt::Display for Refused {
@@ -135,7 +156,20 @@ impl std::fmt::Display for Refused {
 }
 
 fn refused(step: u8, reason: &'static str) -> Refused {
-    Refused { step, reason }
+    Refused {
+        step,
+        reason,
+        code: None,
+    }
+}
+
+/// A token refused at step 7 because its DPoP proof was.
+fn refused_proof(refusal: dpop::Refusal) -> Refused {
+    Refused {
+        step: 7,
+        reason: refusal.sentence(),
+        code: Some(refusal.code()),
+    }
 }
 
 /// What a verified token says of its subject.
@@ -348,18 +382,31 @@ fn confirmation_of(claims: &serde_json::Value) -> Result<Confirmation, &'static 
 }
 
 /// Whether the listener `on` proves the key `confirmation` names (`req1-iam-community.md` Accept or
-/// refuse): the listener decides, never the token. A token without `cnf` only for a service
-/// account, on TLS, and never under `regulated`; `x5t#S256` only on mTLS, with that certificate;
-/// `jkt` needs a DPoP proof, which this Plane does not check yet, so it is refused everywhere.
+/// refuse): the listener decides, never the token, and a token has one profile. A token without
+/// `cnf` only for a service account, as `Bearer` on TLS with no proof, and never under
+/// `regulated`; `x5t#S256` only on mTLS, as `Bearer`, with that certificate; `jkt` only on TLS, as
+/// `DPoP`, with a proof of that key for this request ([`dpop::Replica::check`]), its `jti` spent
+/// against `principal`'s share at `now`.
 fn proved(
     confirmation: &Confirmation,
     subject: &Identifier,
     on: &Listener<'_>,
     regulated: bool,
-) -> Result<(), &'static str> {
+    token: &str,
+    principal: &str,
+    now: u64,
+) -> Result<(), Refused> {
+    let refuse = |reason| Err(refused(7, reason));
+    // A DPoP proof, or the `DPoP` scheme, goes with a `jkt` token alone: a bearer and a
+    // certificate-bound token are never sent as `DPoP`.
+    if !matches!(confirmation, Confirmation::Key(_))
+        && (on.scheme == TokenScheme::Dpop || on.proof.is_some())
+    {
+        return refuse("a token not bound by DPoP, sent as DPoP");
+    }
     match (confirmation, on.profile) {
         (Confirmation::Bearer, _) if regulated => {
-            Err("not bound to a key, which `regulated` requires")
+            refuse("not bound to a key, which `regulated` requires")
         }
         (Confirmation::Bearer, ListenerProfile::Tls)
             if subject.principal()
@@ -368,24 +415,51 @@ fn proved(
             Ok(())
         }
         (Confirmation::Bearer, ListenerProfile::Tls) => {
-            Err("not bound to a key, and its sub is not a service account")
+            refuse("not bound to a key, and its sub is not a service account")
         }
         (Confirmation::Bearer, ListenerProfile::Attestation) => {
-            Err("not bound to a key, on a listener that proves keys by certificate")
+            refuse("not bound to a key, on a listener that proves keys by certificate")
         }
         (Confirmation::Certificate(bound), ListenerProfile::Attestation) => match on.certificate {
             Some(presented) if presented == bound => Ok(()),
-            Some(_) => Err("bound to another certificate"),
-            None => Err("bound to a certificate the connection does not present"),
+            Some(_) => refuse("bound to another certificate"),
+            None => refuse("bound to a certificate the connection does not present"),
         },
         (Confirmation::Certificate(_), ListenerProfile::Tls) => {
-            Err("bound to a certificate, on a listener that proves keys by DPoP")
-        }
-        (Confirmation::Key(_), ListenerProfile::Tls) => {
-            Err("bound to a key whose DPoP proof this Plane does not check yet")
+            refuse("bound to a certificate, on a listener that proves keys by DPoP")
         }
         (Confirmation::Key(_), ListenerProfile::Attestation) => {
-            Err("bound to a key by DPoP, on a listener that proves keys by certificate")
+            refuse("bound to a key by DPoP, on a listener that proves keys by certificate")
+        }
+        (Confirmation::Key(_), ListenerProfile::Tls) if on.scheme != TokenScheme::Dpop => {
+            refuse("a DPoP token sent as Bearer")
+        }
+        (Confirmation::Key(jkt), ListenerProfile::Tls) => {
+            let Some(proving) = on.proof else {
+                return Err(refused_proof(dpop::Refusal::Invalid(
+                    "a DPoP token without its DPoP proof",
+                )));
+            };
+            let (Some(method), Some(url)) = (proving.method, proving.url) else {
+                return Err(refused_proof(dpop::Refusal::Invalid(
+                    "this listener cannot say which URL a proof must name: set its public_url",
+                )));
+            };
+            proving
+                .replica
+                .check(
+                    proving.proof,
+                    &dpop::Expected {
+                        method,
+                        url,
+                        access_token: Some(token),
+                        jkt: Some(jkt),
+                        principal,
+                    },
+                    now,
+                )
+                .map(|_| ())
+                .map_err(refused_proof)
         }
     }
 }
@@ -523,9 +597,19 @@ pub fn verify(
         return Err(refused(6, LIST_STALE));
     }
     // 7. The key the token is bound to, proved as the listener proves keys: a copied token is
-    // worth nothing without it.
+    // worth nothing without it. A DPoP proof spends its principal's share of the `jti` cache only
+    // once everything else of its token verified.
     let confirmation = confirmation_of(&claims).map_err(|why| refused(7, why))?;
-    proved(&confirmation, &subject, on, anchor.regulated).map_err(|why| refused(7, why))?;
+    let principal = format!("{} {subject}", anchor.issuer);
+    proved(
+        &confirmation,
+        &subject,
+        on,
+        anchor.regulated,
+        token,
+        &principal,
+        now,
+    )?;
     Ok(Verified {
         subject: Principal::identified(anchor.issuer.clone(), subject),
         client_id: text(&claims, "client_id").unwrap_or_default(),
@@ -566,16 +650,22 @@ pub trait Trust: Send + Sync {
 
 /// The Host's authenticator: a bearer is an access token of the Authority Plane, verified here,
 /// the request acting within its grant, `401` when it fails, never handed on; a request without
-/// one is the inner authenticator's, which knows the bootstrap certificate.
+/// one is the inner authenticator's, which knows the bootstrap certificate. A `DPoP` token's proof
+/// is judged by this replica's DPoP state, one for the process.
 pub struct TokenAuthenticator {
     pub trust: Arc<dyn Trust>,
     pub inner: Arc<dyn permguard_core::authz::Authenticator>,
     pub time: Arc<crate::time::TimeGuard>,
+    pub dpop: Arc<dpop::Replica>,
 }
 
 impl permguard_core::authz::Authenticator for TokenAuthenticator {
     fn verifies_bearer_tokens(&self) -> bool {
         true
+    }
+
+    fn dpop_nonce(&self) -> Option<String> {
+        self.dpop.nonce(self.time.now_secs())
     }
 
     fn authenticate(
@@ -587,10 +677,21 @@ impl permguard_core::authz::Authenticator for TokenAuthenticator {
         };
         let mut key_fetched = false;
         let certificate = presented.peer.and_then(thumbprint_of);
+        let url = presented
+            .public_url
+            .zip(presented.request)
+            .map(|(public_url, request)| dpop::url_of(public_url, request.path));
         let on = Listener {
             profile: presented.profile,
             certificate: certificate.as_deref(),
             audiences: presented.audiences,
+            scheme: presented.scheme,
+            proof: presented.dpop.map(|proof| Proving {
+                proof,
+                method: presented.request.map(|request| request.method),
+                url: url.as_deref(),
+                replica: &self.dpop,
+            }),
         };
         let outcome = match self.trust.anchor() {
             Some(anchor) => verify(
@@ -666,6 +767,21 @@ impl permguard_core::authz::Authenticator for TokenAuthenticator {
                     "this Host cannot judge access tokens now: retry in a moment",
                 ))
             }
+            // A DPoP proof refused: its own code and challenge, the nonce given beside it.
+            Err(Refused {
+                code: Some(code),
+                reason,
+                ..
+            }) => {
+                tracing::info!(
+                    event.name = "authz.dpop_refused",
+                    component = "host",
+                    error.code = code,
+                    reason,
+                    "a DPoP proof was refused"
+                );
+                Err(permguard_core::AccessDenial::dpop(code, reason))
+            }
             Err(refused) => {
                 let said = said_of(token);
                 tracing::info!(
@@ -736,6 +852,8 @@ mod tests {
             profile: ListenerProfile::Tls,
             certificate: None,
             audiences,
+            scheme: TokenScheme::Bearer,
+            proof: None,
         }
     }
 
@@ -745,6 +863,8 @@ mod tests {
             profile: ListenerProfile::Attestation,
             certificate,
             audiences,
+            scheme: TokenScheme::Bearer,
+            proof: None,
         }
     }
 
@@ -902,8 +1022,9 @@ mod tests {
 
     /// SEC-004: no path turns a key-bound token into a bearer. The listener decides which proof
     /// a `cnf` needs, every row of Accept or refuse: without `cnf` only a service account on TLS;
-    /// `x5t#S256` only on mTLS with that certificate; `jkt` nowhere until its DPoP proof is
-    /// checked; both, or anything else, never.
+    /// `x5t#S256` only on mTLS with that certificate; `jkt` never without its DPoP proof (proved
+    /// in `sec_017_a_jkt_token_is_accepted_only_on_tls_with_its_proof`); both, or anything else,
+    /// never.
     #[test]
     fn sec_004_no_path_turns_a_key_bound_token_into_a_bearer() {
         let pair = pair();
@@ -962,8 +1083,7 @@ mod tests {
         ] {
             assert_eq!(check(bound.clone(), &on).expect_err("refused").step, 7);
         }
-        // `jkt`: a DPoP proof this Plane does not check yet, so nowhere; both, or another
-        // confirmation, never.
+        // `jkt` without a DPoP proof, as a bearer: nowhere; both, or another confirmation, never.
         for confirmation in [
             json!({"jkt": "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw"}),
             json!({"x5t#S256": thumbprint, "jkt": "abc"}),
@@ -1079,6 +1199,11 @@ mod tests {
             }
         }
         let authenticator = TokenAuthenticator {
+            dpop: std::sync::Arc::new(crate::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::new(Held(regulated, held(NOW - 301))),
             inner: Arc::new(permguard_core::NoRules),
             time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
@@ -1409,6 +1534,11 @@ mod tests {
             }
         }
         let authenticator = TokenAuthenticator {
+            dpop: std::sync::Arc::new(crate::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::new(Held(anchor(&pair), lists(NOW + 60))),
             inner: Arc::new(permguard_core::NoRules),
             time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
@@ -1684,6 +1814,11 @@ mod tests {
             std::sync::Mutex::default(),
         ));
         let authenticator = TokenAuthenticator {
+            dpop: std::sync::Arc::new(crate::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::clone(&trust) as Arc<dyn Trust>,
             inner: Arc::new(Inner),
             time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
@@ -1725,6 +1860,11 @@ mod tests {
         // No key set held yet: every bearer refused, as the Host's fault, `503` and never `401`,
         // so no client drops a good token for it.
         let empty = TokenAuthenticator {
+            dpop: std::sync::Arc::new(crate::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::new(Fixed(
                 None,
                 HeldLists::in_memory(),
@@ -1743,6 +1883,11 @@ mod tests {
         // The token's list held but expired, the Authority Plane away: refused as the Host's
         // fault too.
         let stale = TokenAuthenticator {
+            dpop: std::sync::Arc::new(crate::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::new(Fixed(
                 Some(anchor(&pair)),
                 lists(NOW - 1),
@@ -1788,6 +1933,11 @@ mod tests {
             std::sync::atomic::AtomicBool::new(true),
         ));
         let authenticator = TokenAuthenticator {
+            dpop: std::sync::Arc::new(crate::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
             trust: Arc::clone(&trust) as Arc<dyn Trust>,
             inner: Arc::new(Inner),
             time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
@@ -1830,5 +1980,217 @@ mod tests {
         assert_eq!(said.sub.chars().count(), LOGGED_CLAIM);
         let nothing = said_of("opaque");
         assert!(nothing.kid.is_empty() && nothing.sub.is_empty() && nothing.exp.is_none());
+    }
+
+    /// A DPoP proof of `key` for `token` on `URL`, under `nonce`, with `changes` to its claims.
+    fn dpop_proof(
+        key: &Ed25519KeyPair,
+        token: &str,
+        nonce: Option<&str>,
+        jti: &str,
+        changes: serde_json::Value,
+    ) -> String {
+        let mut claims = json!({
+            "jti": jti, "htm": "POST", "htu": DPOP_URL, "iat": NOW,
+            "ath": crate::authz::dpop::token_hash(token),
+        });
+        if let Some(nonce) = nonce {
+            claims["nonce"] = json!(nonce);
+        }
+        for (name, value) in changes.as_object().expect("an object") {
+            claims[name] = value.clone();
+        }
+        sign(
+            key,
+            json!({"typ": "dpop+jwt", "alg": "EdDSA", "jwk": dpop_jwk(key)}),
+            claims,
+        )
+    }
+
+    fn dpop_jwk(key: &Ed25519KeyPair) -> serde_json::Value {
+        json!({"kty": "OKP", "crv": "Ed25519", "x": URL_SAFE_NO_PAD.encode(key.public_key().as_ref())})
+    }
+
+    const DPOP_PUBLIC_URL: &str = "https://dp-01.billing.acme.internal:7443";
+    const DPOP_PATH: &str = "/permguard.data.v1.PolicyDecisionPoint/Evaluate";
+    const DPOP_URL: &str =
+        "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate";
+
+    /// The Host's authenticator over `pair`'s key set, its DPoP replica made at `NOW`.
+    fn dpop_authenticator(pair: &Ed25519KeyPair) -> TokenAuthenticator {
+        struct Held(Anchor, HeldLists);
+        impl Trust for Held {
+            fn anchor(&self) -> Option<Anchor> {
+                Some(self.0.clone())
+            }
+            fn lists(&self) -> &dyn StatusLists {
+                &self.1
+            }
+        }
+        TokenAuthenticator {
+            trust: Arc::new(Held(anchor(pair), lists(NOW + 60))),
+            inner: Arc::new(permguard_core::NoRules),
+            time: Arc::new(crate::time::TimeGuard::fixed(NOW)),
+            dpop: Arc::new(crate::authz::dpop::Replica::new(
+                crate::authz::dpop::Settings::default(),
+                permguard_core::Metrics::none(),
+                NOW,
+            )),
+        }
+    }
+
+    /// SEC-017, its DPoP half: a token has one profile and is accepted only on a listener of that
+    /// profile. A `jkt` token is accepted on a TLS listener under the `DPoP` scheme with a proof of
+    /// its key for this request, at this replica, once; never as `Bearer`, never without its proof,
+    /// never on mTLS. A bearer and a certificate-bound token are never sent as `DPoP`. The refusals
+    /// of the proof carry their own code and challenge, and the replica gives its nonce.
+    #[test]
+    fn sec_017_a_jkt_token_is_accepted_only_on_tls_with_its_proof() {
+        use permguard_core::authz::{RequestLine, TokenScheme};
+        use permguard_core::codes;
+        let pair = pair();
+        let audiences = audiences();
+        let authenticator = dpop_authenticator(&pair);
+        let key = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).expect("a key");
+        let jkt = crate::authz::dpop::thumbprint(&dpop_jwk(&key)).expect("a thumbprint");
+        let workload = "permguard://acme.com/global/eu-west-1/application/orders";
+        let token = sign(
+            &pair,
+            header(),
+            claims(json!({"sub": workload, "permguard_tenant": null, "cnf": {"jkt": jkt}})),
+        );
+        let request = RequestLine {
+            method: "POST",
+            path: DPOP_PATH,
+        };
+        let present = |scheme: TokenScheme, proof: Option<&str>, profile: ListenerProfile| {
+            authenticator.authenticate(
+                &Presented::new(None, Some(&token))
+                    .on(profile, &audiences)
+                    .proving(scheme, proof, Some(request))
+                    .at(Some(DPOP_PUBLIC_URL)),
+            )
+        };
+        // The first proof carries no nonce: `use_dpop_nonce`, the replica's nonce given beside it.
+        let refused = present(
+            TokenScheme::Dpop,
+            Some(&dpop_proof(&key, &token, None, "first", json!({}))),
+            ListenerProfile::Tls,
+        )
+        .expect_err("no nonce");
+        assert_eq!(refused.code(), codes::iam::USE_DPOP_NONCE);
+        assert_eq!(refused.http_status(), 401);
+        assert_eq!(
+            refused.challenge(),
+            Some(permguard_core::api::DPOP_NONCE_CHALLENGE)
+        );
+        let nonce = authenticator.dpop_nonce().expect("the replica's nonce");
+        // With it: accepted, bound to that key.
+        let proof = dpop_proof(&key, &token, Some(&nonce), "second", json!({}));
+        let actor = present(TokenScheme::Dpop, Some(&proof), ListenerProfile::Tls)
+            .expect("a DPoP token with its proof on TLS");
+        let Actor::Authenticated(context) = &actor else {
+            panic!("authenticated: {actor:?}");
+        };
+        assert_eq!(context.authorization_principal().to_string(), workload);
+        assert_eq!(
+            context.token().map(|grant| grant.confirmation.clone()),
+            Some(Confirmation::Key(jkt.clone()))
+        );
+        // The same proof again: replayed.
+        let refused =
+            present(TokenScheme::Dpop, Some(&proof), ListenerProfile::Tls).expect_err("replayed");
+        assert_eq!(refused.code(), codes::iam::DPOP_PROOF_REPLAYED);
+        assert_eq!(
+            refused.challenge(),
+            Some(permguard_core::api::DPOP_PROOF_CHALLENGE)
+        );
+        // A proof for another request, another key or another token: `invalid_dpop_proof`.
+        let other = Ed25519KeyPair::from_seed_unchecked(&[12; 32]).expect("a key");
+        for (case, proof) in [
+            (
+                "another URL",
+                dpop_proof(
+                    &key,
+                    &token,
+                    Some(&nonce),
+                    "u",
+                    json!({"htu": "https://dp-02.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"}),
+                ),
+            ),
+            (
+                "another method",
+                dpop_proof(&key, &token, Some(&nonce), "m", json!({"htm": "GET"})),
+            ),
+            (
+                "another key",
+                dpop_proof(&other, &token, Some(&nonce), "k", json!({})),
+            ),
+            (
+                "another token",
+                dpop_proof(&key, "another", Some(&nonce), "t", json!({})),
+            ),
+        ] {
+            let refused =
+                present(TokenScheme::Dpop, Some(&proof), ListenerProfile::Tls).expect_err(case);
+            assert_eq!(refused.code(), codes::iam::INVALID_DPOP_PROOF, "{case}");
+        }
+        let fresh = || dpop_proof(&key, &token, Some(&nonce), "fresh", json!({}));
+        // Without its proof, as `Bearer`, or on mTLS: refused, whatever proof came.
+        let refused = present(TokenScheme::Dpop, None, ListenerProfile::Tls).expect_err("no proof");
+        assert_eq!(refused.code(), codes::iam::INVALID_DPOP_PROOF);
+        for (scheme, proof, profile) in [
+            (TokenScheme::Bearer, None, ListenerProfile::Tls),
+            (TokenScheme::Bearer, Some(fresh()), ListenerProfile::Tls),
+            (
+                TokenScheme::Dpop,
+                Some(fresh()),
+                ListenerProfile::Attestation,
+            ),
+            (TokenScheme::Bearer, None, ListenerProfile::Attestation),
+        ] {
+            let refused =
+                present(scheme, proof.as_deref(), profile).expect_err("not this token's profile");
+            assert_eq!(refused.http_status(), 401, "{scheme:?} on {profile:?}");
+            assert_eq!(refused.code(), codes::common::UNAUTHENTICATED);
+        }
+        // A listener that cannot say its URL cannot check a proof: refused, never admitted.
+        let refused = authenticator
+            .authenticate(
+                &Presented::new(None, Some(&token))
+                    .on(ListenerProfile::Tls, &audiences)
+                    .proving(TokenScheme::Dpop, Some(&fresh()), Some(request)),
+            )
+            .expect_err("no public URL");
+        assert_eq!(refused.code(), codes::iam::INVALID_DPOP_PROOF);
+        // A service account's bearer: TLS with no proof, never as `DPoP`; a certificate-bound
+        // token never as `DPoP` either.
+        let bearer = sign(&pair, header(), claims(json!({})));
+        let (shown, thumbprint) = peer(0xab);
+        let bound = sign(
+            &pair,
+            header(),
+            claims(
+                json!({"sub": workload, "permguard_tenant": null, "cnf": {"x5t#S256": thumbprint}}),
+            ),
+        );
+        authenticator
+            .authenticate(&Presented::new(None, Some(&bearer)).on(ListenerProfile::Tls, &audiences))
+            .expect("a service account's bearer on TLS");
+        for (token, peer, profile) in [
+            (&bearer, None, ListenerProfile::Tls),
+            (&bound, Some(&shown), ListenerProfile::Attestation),
+        ] {
+            let proof = dpop_proof(&key, token, Some(&nonce), "sent-as-dpop", json!({}));
+            let refused = authenticator
+                .authenticate(
+                    &Presented::new(peer, Some(token))
+                        .on(profile, &audiences)
+                        .proving(TokenScheme::Dpop, Some(&proof), Some(request))
+                        .at(Some(DPOP_PUBLIC_URL)),
+                )
+                .expect_err("sent as DPoP");
+            assert_eq!(refused.code(), codes::common::UNAUTHENTICATED);
+        }
     }
 }

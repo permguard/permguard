@@ -310,7 +310,6 @@
     "host.PLAN_UNKNOWN": "plan_unknown",
     "host.PRINCIPAL_BOUND_EXCEEDED": "principal_bound_exceeded",
     "host.REPLAY_UNAVAILABLE": "replay_unavailable",
-    "host.REQUEST_ID_REQUIRED": "request_id_required",
     "host.REQUEST_ID_REUSED": "request_id_reused",
     "host.REQUEST_IN_FLIGHT": "request_in_flight",
     "host.REVISION_MISMATCH": "revision_mismatch",

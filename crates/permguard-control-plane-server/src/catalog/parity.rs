@@ -265,7 +265,7 @@ mod tests {
         use crate::v1::zone_catalog_server::ZoneCatalog as _;
         use crate::wire::{GRPC_ERROR_CLASS, GRPC_ERROR_CODE};
 
-        /// A request id no other call of the run uses (WP-7.3a).
+        /// An idempotency key no other call of the run uses (WP-7.3a).
         pub(super) fn fresh() -> String {
             use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -273,9 +273,9 @@ mod tests {
             format!("raw-{}", NEXT.fetch_add(1, Ordering::SeqCst))
         }
 
-        /// A create body naming `name`, under a fresh request id.
+        /// A create body naming `name`; its key, when it has one, travels as a header.
         pub(super) fn named(name: &str) -> String {
-            serde_json::json!({ "name": name, "request_id": fresh() }).to_string()
+            serde_json::json!({ "name": name }).to_string()
         }
 
         /// `(status, class, code)` of one REST call.
@@ -331,7 +331,7 @@ mod tests {
             crate::served::Served(facade.clone())
                 .create_zone(anonymous_request(v1::CreateZoneRequest {
                     name: name.to_owned(),
-                    request_id: fresh(),
+                    idempotency_key: fresh(),
                 }))
                 .await
                 .expect_err("the case is a refusal")
@@ -350,7 +350,7 @@ mod tests {
             crate::served::Served(facade.clone())
                 .delete_zone(anonymous_request(v1::DeleteZoneRequest {
                     zone: zone.to_owned(),
-                    request_id: fresh(),
+                    idempotency_key: fresh(),
                     expected_revision: 1,
                 }))
                 .await
@@ -366,7 +366,7 @@ mod tests {
                 .create_ledger(anonymous_request(v1::CreateLedgerRequest {
                     zone: zone.to_owned(),
                     name: name.to_owned(),
-                    request_id: fresh(),
+                    idempotency_key: fresh(),
                 }))
                 .await
                 .expect_err("the case is a refusal")
@@ -424,10 +424,7 @@ mod tests {
                 raw::rest(
                     &facade,
                     "DELETE",
-                    &format!(
-                        "/catalog/v1/zones/billing?request_id={}&expected_revision=1",
-                        raw::fresh()
-                    ),
+                    "/catalog/v1/zones/billing?expected_revision=1",
                     None,
                 )
                 .await,

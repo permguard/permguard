@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::codes;
+use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Tenant;
 use permguard_host::audit::record::{AuditRecord, FactValue};
 use permguard_host::authz::Authorization;
@@ -63,6 +64,11 @@ fn set(identifier: &str, resource: &str, scopes: &[&str]) -> SetGrant {
         scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
         ..SetGrant::default()
     }
+}
+
+/// The administrator's key `key` on `PUT /authority/v1/rights/entry`, as the transport reads it.
+fn keyed(key: &str) -> Idempotency {
+    Idempotency::new(Some(key), "PUT", "/authority/v1/rights/entry", "", &admin())
 }
 
 fn delete(identifier: &str, resource: Option<&str>) -> DeleteGrant {
@@ -300,7 +306,7 @@ fn an_authority_change_is_recorded_whole_before_and_after_in_its_owners_trail() 
                 expected_revision: None,
                 allow_widen: false,
                 approval: None,
-                idempotency_key: None,
+                idempotency: Idempotency::none(),
             },
         )
         .expect("set");
@@ -667,7 +673,7 @@ fn sec_028_and_sec_040_one_control_plane_moved_only_through_its_barrier() {
                 prune: false,
                 dry_run: false,
                 allow_widen: false,
-                idempotency_key: None
+                idempotency: Idempotency::none()
             }
         )),
         codes::iam::BARRIER_UNMET,
@@ -1205,7 +1211,7 @@ fn arch_006_and_sec_041_the_rights_api_keeps_the_management_contract() {
         .set_grant(
             &admin(),
             SetGrant {
-                idempotency_key: Some("lucia-1".to_owned()),
+                idempotency: keyed("lucia-1"),
                 ..set(LUCIA, CP, &[&format!("ledger-reader@{NATIVE}")])
             },
         )
@@ -1215,7 +1221,7 @@ fn arch_006_and_sec_041_the_rights_api_keeps_the_management_contract() {
         .set_grant(
             &admin(),
             SetGrant {
-                idempotency_key: Some("lucia-1".to_owned()),
+                idempotency: keyed("lucia-1"),
                 ..set(LUCIA, CP, &[&format!("ledger-reader@{NATIVE}")])
             },
         )
@@ -1224,17 +1230,15 @@ fn arch_006_and_sec_041_the_rights_api_keeps_the_management_contract() {
         first.answer.operation_id, again.answer.operation_id,
         "applied once"
     );
-    assert!(
-        bench
-            .authority
-            .set_grant(
-                &admin(),
-                SetGrant {
-                    idempotency_key: Some("lucia-1".to_owned()),
-                    ..set(LUCIA, CP, &[&format!("ledger-manager@{NATIVE}")])
-                }
-            )
-            .is_err(),
+    assert_eq!(
+        refused(bench.authority.set_grant(
+            &admin(),
+            SetGrant {
+                idempotency: keyed("lucia-1"),
+                ..set(LUCIA, CP, &[&format!("ledger-manager@{NATIVE}")])
+            }
+        )),
+        codes::iam::IDEMPOTENCY_CONFLICT,
         "the key with another request"
     );
     let owner = first.answer.revision;
@@ -1282,7 +1286,7 @@ fn arch_006_and_sec_041_the_rights_api_keeps_the_management_contract() {
                 prune: true,
                 dry_run: true,
                 allow_widen: false,
-                idempotency_key: None,
+                idempotency: Idempotency::none(),
             },
         )
         .expect("a dry run");
@@ -1299,7 +1303,7 @@ fn arch_006_and_sec_041_the_rights_api_keeps_the_management_contract() {
                 prune: true,
                 dry_run: false,
                 allow_widen: false,
-                idempotency_key: None,
+                idempotency: Idempotency::none(),
             },
         )
         .expect("applied");
@@ -1317,7 +1321,7 @@ fn arch_006_and_sec_041_the_rights_api_keeps_the_management_contract() {
                 prune: true,
                 dry_run: false,
                 allow_widen: false,
-                idempotency_key: None
+                idempotency: Idempotency::none()
             }
         )),
         codes::catalog::REVISION_CONFLICT,
@@ -1497,7 +1501,7 @@ fn two_authorities_with_one_prefix_are_refused_naming_no_owner() {
                 expected_revision: None,
                 allow_widen: false,
                 approval: None,
-                idempotency_key: None,
+                idempotency: Idempotency::none(),
             },
         )
         .expect_err("one prefix, one authority");
@@ -1688,7 +1692,7 @@ fn a_tenant_scoped_caller_manages_its_own_accounts_keys_and_tokens_only() {
     let create = |name: &str| crate::authority::CreateAccount {
         name: name.to_owned(),
         description: String::new(),
-        request_id: format!("create-{name}"),
+        idempotency: Idempotency::none(),
     };
     bench
         .authority
@@ -1707,7 +1711,7 @@ fn a_tenant_scoped_caller_manages_its_own_accounts_keys_and_tokens_only() {
             Tenant::Application,
             "billing",
             crate::authority::CreateKey {
-                request_id: "key-1".to_owned(),
+                idempotency: Idempotency::none(),
                 expires_at: None,
             },
         )

@@ -20,6 +20,7 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_core::idempotency::Idempotency;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -108,18 +109,24 @@ impl Plane {
         }
     }
 
-    /// The script, each change under a request id of its own: the zone as it ends, the id of
+    /// The script, each change under an idempotency key of its own: the zone as it ends, the id of
     /// the ledger it deleted, and whether the deletion was answered with the ledger. A `retry`
     /// accepts `not_found` for it: the first attempt's deletion landed and its answer was lost.
     async fn script(&self, retry: bool) -> Result<(Zone, String, bool), String> {
         let (facade, actor) = (&self.facade, actor());
         let said = |step: &str, refused: Refusal| format!("{step}: {refused:?}");
-        let zone = zones::create(facade, &actor, "delivery", "request-1")
+        let zone = zones::create(facade, &actor, "delivery", &Idempotency::keyed("request-1"))
             .await
             .map_err(|refused| said("the zone's creation", refused))?;
-        let ledger = ledgers::create(facade, &actor, &zone.id, "policies", "request-2")
-            .await
-            .map_err(|refused| said("the ledger's creation", refused))?;
+        let ledger = ledgers::create(
+            facade,
+            &actor,
+            &zone.id,
+            "policies",
+            &Idempotency::keyed("request-2"),
+        )
+        .await
+        .map_err(|refused| said("the ledger's creation", refused))?;
         let renamed = ledgers::rename(
             facade,
             &actor,
@@ -127,7 +134,7 @@ impl Plane {
             &ledger.id,
             "rules",
             ledger.revision,
-            "request-3",
+            &Idempotency::keyed("request-3"),
         )
         .await
         .map_err(|refused| said("the ledger's rename", refused))?;
@@ -137,7 +144,7 @@ impl Plane {
             &zone.id,
             &ledger.id,
             renamed.revision,
-            "request-4",
+            &Idempotency::keyed("request-4"),
         )
         .await
         {
@@ -156,7 +163,7 @@ impl Plane {
             &zone.id,
             "delivery-eu",
             zone.revision,
-            "request-5",
+            &Idempotency::keyed("request-5"),
         )
         .await
         .map_err(|refused| said("the zone's rename", refused))?;

@@ -207,9 +207,11 @@ message ServingProgress {
   bool stale = 6;
 }
 
-// Every change names the `request_id` a retry repeats, printable text of 1 to 128 bytes, and a
-// change of a record the `expected_revision` it read the record at, 0 being none (WP-7.3a).
-message CreateZoneRequest { string name = 1; string request_id = 2; }
+// Every change may name an `idempotency_key`, `Idempotency-Key` over REST, printable text of 1 to
+// 128 bytes, kept under the caller with the SHA-256 of the method, path, query and canonical body
+// for 24 hours (`idempotency_conflict`), and a change of a record the `expected_revision` it read
+// the record at, 0 being none (WP-7.3a).
+message CreateZoneRequest { string name = 1; string idempotency_key = 2; }
 // A page of the listing: 0-based `page`, at most `size` per page. Both absent
 // means everything — the shape a synchronizing mirror wants, and what every
 // caller sent before pagination existed. The fields carry presence so that
@@ -224,15 +226,15 @@ message GetZoneRequest { string zone = 1; }
 message RenameZoneRequest {
   string zone = 1;
   string name = 2;
-  string request_id = 3;
+  string idempotency_key = 3;
   uint64 expected_revision = 4;
 }
-message DeleteZoneRequest { string zone = 1; string request_id = 2; uint64 expected_revision = 3; }
+message DeleteZoneRequest { string zone = 1; string idempotency_key = 2; uint64 expected_revision = 3; }
 
 message ZoneResponse { Zone zone = 1; }
 message ListZonesResponse { repeated Zone zones = 1; }
 
-message CreateLedgerRequest { string zone = 1; string name = 2; string request_id = 3; }
+message CreateLedgerRequest { string zone = 1; string name = 2; string idempotency_key = 3; }
 message ListLedgersRequest {
   string zone = 1;
   // Same paging contract as ListZonesRequest.
@@ -244,27 +246,27 @@ message RenameLedgerRequest {
   string zone = 1;
   string ledger = 2;
   string name = 3;
-  string request_id = 4;
+  string idempotency_key = 4;
   uint64 expected_revision = 5;
 }
 message DeleteLedgerRequest {
   string zone = 1;
   string ledger = 2;
-  string request_id = 3;
+  string idempotency_key = 3;
   uint64 expected_revision = 4;
 }
 
 message ArchiveLedgerRequest {
   string zone = 1;
   string ledger = 2;
-  string request_id = 3;
+  string idempotency_key = 3;
   uint64 expected_revision = 4;
 }
 
 message RestoreLedgerRequest {
   string zone = 1;
   string ledger = 2;
-  string request_id = 3;
+  string idempotency_key = 3;
   uint64 expected_revision = 4;
 }
 
@@ -298,7 +300,7 @@ message ExportResponse {
 
 message ImportRequest {
   string zone = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   // `archive` or `re-home`.
   string mode = 3;
   // The archive's name, or the one ledger's of a one-ledger archive re-homed; empty for none.

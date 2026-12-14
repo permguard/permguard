@@ -1534,6 +1534,12 @@ impl Composition {
                 trust: Arc::clone(&trust) as Arc<dyn permguard_host::authz::access_tokens::Trust>,
                 inner: Arc::new(mapper),
                 time: Arc::clone(time),
+                // This replica's DPoP nonce and `jti` cache, new at every start.
+                dpop: Arc::new(permguard_host::authz::dpop::Replica::new(
+                    permguard_host::authz::dpop::Settings::of(config),
+                    self.metrics.clone(),
+                    time.now_secs(),
+                )),
             });
         Ok(HostAuthz {
             authorization,

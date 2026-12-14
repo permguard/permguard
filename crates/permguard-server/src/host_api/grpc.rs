@@ -280,13 +280,17 @@ impl IdentityService for Served {
         request: Request<v1::RotateIdentityRequest>,
     ) -> Answer<v1::RotateIdentityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let rotated = self
             .api
             .rotate_identity(
                 &actor,
                 api::RotateIdentity {
-                    request_id: asked.request_id,
+                    idempotency,
                     expected_epoch: asked.expected_epoch,
                 },
             )
@@ -303,13 +307,17 @@ impl IdentityService for Served {
         request: Request<v1::PlanIdentityResetRequest>,
     ) -> Answer<v1::PlanIdentityResetResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let planned = self
             .api
             .plan_identity_reset(
                 &actor,
                 api::reset::PlanIdentityReset {
-                    request_id: asked.request_id,
+                    idempotency,
                     mode: asked.mode,
                     reason: asked.reason,
                 },
@@ -344,13 +352,17 @@ impl IdentityService for Served {
         request: Request<v1::RunIdentityResetRequest>,
     ) -> Answer<v1::RunIdentityResetResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let done = self
             .api
             .run_identity_reset(
                 &actor,
                 api::reset::RunIdentityReset {
-                    request_id: asked.request_id,
+                    idempotency,
                     receipt: b64(&asked.receipt),
                 },
             )
@@ -466,6 +478,10 @@ impl KeyService for Served {
         request: Request<v1::RotateKeyRingRequest>,
     ) -> Answer<v1::RotateKeyRingResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let rotated = self
             .api
@@ -473,7 +489,7 @@ impl KeyService for Served {
                 &actor,
                 &asked.ring,
                 api::RotateRing {
-                    request_id: asked.request_id,
+                    idempotency,
                     expected_epoch: asked.expected_epoch,
                 },
             )
@@ -490,6 +506,10 @@ impl KeyService for Served {
         request: Request<v1::PlanKeyRevokeRequest>,
     ) -> Answer<v1::PlanKeyRevokeResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let planned = self
             .api
@@ -497,7 +517,7 @@ impl KeyService for Served {
                 &actor,
                 &asked.ring,
                 api::PlanKeyRevoke {
-                    request_id: asked.request_id,
+                    idempotency,
                     kid: asked.kid,
                     reason: asked.reason,
                     compromised_at: asked.compromised_at,
@@ -521,6 +541,10 @@ impl KeyService for Served {
         request: Request<v1::RunKeyRevokeRequest>,
     ) -> Answer<v1::RunKeyRevokeResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let revoked = self
             .api
@@ -528,7 +552,7 @@ impl KeyService for Served {
                 &actor,
                 &asked.ring,
                 api::RunKeyRevoke {
-                    request_id: asked.request_id,
+                    idempotency,
                     receipt: b64(&asked.receipt),
                 },
             )
@@ -762,6 +786,10 @@ impl OperationsService for Served {
     /// `POST /host/v1/gc/{job}/plan` (WP-7.11b): the job's sweep is read off the async workers.
     async fn plan_gc(&self, request: Request<v1::PlanGcRequest>) -> Answer<v1::PlanGcResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let job = asked.job;
         let planned = self
@@ -770,7 +798,7 @@ impl OperationsService for Served {
                     &actor,
                     &job,
                     api::gc::PlanGc {
-                        request_id: asked.request_id,
+                        idempotency,
                         resource: blank(asked.resource),
                     },
                 )
@@ -791,6 +819,10 @@ impl OperationsService for Served {
     /// `POST /host/v1/gc/{job}/run` (WP-7.11b).
     async fn run_gc(&self, request: Request<v1::RunGcRequest>) -> Answer<v1::RunGcResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let job = asked.job;
         let ran = self
@@ -799,7 +831,7 @@ impl OperationsService for Served {
                     &actor,
                     &job,
                     api::gc::RunGc {
-                        request_id: asked.request_id,
+                        idempotency,
                         receipt: b64(&asked.receipt),
                     },
                 )
@@ -839,15 +871,17 @@ impl OperationsService for Served {
         request: Request<v1::ApprovePlanRequest>,
     ) -> Answer<v1::ApprovePlanResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let approved = self
             .api
             .approve_plan(
                 &actor,
                 &asked.plan_id,
-                api::plans::ApprovePlan {
-                    request_id: asked.request_id,
-                },
+                api::plans::ApprovePlan { idempotency },
             )
             .await
             .map_err(|refusal| self.refuse(refusal))?;

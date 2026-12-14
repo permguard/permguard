@@ -16,7 +16,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use permguard_core::{ApiError, ErrorClass, codes};
-use permguard_transport::ActorOf;
+use permguard_transport::{ActorOf, Idempotent};
 
 use super::{CatalogFacade, exports, imports, ledgers, zones};
 use crate::wire;
@@ -69,7 +69,6 @@ pub(crate) fn routes(facade: CatalogFacade, body_bytes: usize) -> Router {
 #[serde(deny_unknown_fields)]
 struct NameBody {
     name: String,
-    request_id: String,
     #[serde(default)]
     expected_revision: Option<u64>,
 }
@@ -92,23 +91,18 @@ fn revision_of(body: &NameBody, required: bool) -> Result<Option<u64>, ApiError>
     }
 }
 
-/// A delete's `request_id` and `expected_revision`, strict typed query parameters, both required.
-fn deletion_of(query: Option<&str>) -> Result<(String, u64), ApiError> {
-    let query = crate::query::parse(query, &["request_id", "expected_revision"], &[])?;
-    let missing = |name: &str| {
+/// A delete's `expected_revision`, a strict typed query parameter, required; its idempotency key
+/// is the `Idempotency-Key` header, as every change's.
+fn deletion_of(query: Option<&str>) -> Result<u64, ApiError> {
+    let query = crate::query::parse(query, &["expected_revision"], &[])?;
+    let revision = query.number("expected_revision")?.ok_or_else(|| {
         ApiError::new(
             ErrorClass::Validation,
             codes::common::INVALID_ARGUMENT,
-            format!("a delete names its `{name}`"),
+            "a delete names its `expected_revision`",
         )
-    };
-    let request_id = query
-        .value("request_id")
-        .ok_or_else(|| missing("request_id"))?;
-    let revision = query
-        .number("expected_revision")?
-        .ok_or_else(|| missing("expected_revision"))?;
-    Ok((request_id, positive(revision)?))
+    })?;
+    positive(revision)
 }
 
 /// A revision a change names: 1 or more, records starting at 1, so 0 names none and is refused.
@@ -150,7 +144,6 @@ impl FromRequest<CatalogFacade> for Named {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateBody {
-    request_id: String,
     expected_revision: u64,
 }
 
@@ -229,12 +222,13 @@ fn answer<T: serde::Serialize>(
 async fn create_zone(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
     Named(body): Named,
 ) -> Response {
     if let Err(error) = revision_of(&body, false) {
         return wire::http_error(&error, facade.disclosure);
     }
-    let outcome = zones::create(&facade, &actor, &body.name, &body.request_id).await;
+    let outcome = zones::create(&facade, &actor, &body.name, &idempotency).await;
 
     answer(&facade, StatusCode::CREATED, outcome)
 }
@@ -267,21 +261,14 @@ async fn rename_zone(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path(zone): Path<String>,
+    Idempotent(idempotency): Idempotent,
     Named(body): Named,
 ) -> Response {
     let revision = match revision_of(&body, true) {
         Ok(revision) => revision.unwrap_or_default(),
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = zones::rename(
-        &facade,
-        &actor,
-        &zone,
-        &body.name,
-        revision,
-        &body.request_id,
-    )
-    .await;
+    let outcome = zones::rename(&facade, &actor, &zone, &body.name, revision, &idempotency).await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -290,13 +277,14 @@ async fn delete_zone(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path(zone): Path<String>,
+    Idempotent(idempotency): Idempotent,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let (request_id, revision) = match deletion_of(query.as_deref()) {
-        Ok(asked) => asked,
+    let revision = match deletion_of(query.as_deref()) {
+        Ok(revision) => revision,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = zones::delete(&facade, &actor, &zone, revision, &request_id).await;
+    let outcome = zones::delete(&facade, &actor, &zone, revision, &idempotency).await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -305,12 +293,13 @@ async fn create_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path(zone): Path<String>,
+    Idempotent(idempotency): Idempotent,
     Named(body): Named,
 ) -> Response {
     if let Err(error) = revision_of(&body, false) {
         return wire::http_error(&error, facade.disclosure);
     }
-    let outcome = ledgers::create(&facade, &actor, &zone, &body.name, &body.request_id).await;
+    let outcome = ledgers::create(&facade, &actor, &zone, &body.name, &idempotency).await;
 
     answer(&facade, StatusCode::CREATED, outcome)
 }
@@ -347,6 +336,7 @@ async fn rename_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path((zone, ledger)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
     Named(body): Named,
 ) -> Response {
     let revision = match revision_of(&body, true) {
@@ -360,7 +350,7 @@ async fn rename_ledger(
         &ledger,
         &body.name,
         revision,
-        &body.request_id,
+        &idempotency,
     )
     .await;
 
@@ -418,7 +408,6 @@ struct BundleBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportBody {
-    request_id: String,
     mode: String,
     #[serde(default)]
     name: Option<String>,
@@ -446,6 +435,7 @@ async fn import(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path(zone): Path<String>,
+    Idempotent(idempotency): Idempotent,
     request: Request,
 ) -> Response {
     let body = match closed::<ImportBody>(request, &facade, "an import").await {
@@ -481,7 +471,7 @@ async fn import(
         imports::Request {
             mode,
             name: body.name.as_deref(),
-            request_id: &body.request_id,
+            idempotency: &idempotency,
             archive: &archive,
             bundle_manifest: &manifest,
             bundle_items: &items,
@@ -497,14 +487,14 @@ async fn archive_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path((zone, ledger)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
     Stating(body): Stating,
 ) -> Response {
     let revision = match positive(body.expected_revision) {
         Ok(revision) => revision,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome =
-        ledgers::archive(&facade, &actor, &zone, &ledger, revision, &body.request_id).await;
+    let outcome = ledgers::archive(&facade, &actor, &zone, &ledger, revision, &idempotency).await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -513,14 +503,14 @@ async fn restore_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path((zone, ledger)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
     Stating(body): Stating,
 ) -> Response {
     let revision = match positive(body.expected_revision) {
         Ok(revision) => revision,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome =
-        ledgers::restore(&facade, &actor, &zone, &ledger, revision, &body.request_id).await;
+    let outcome = ledgers::restore(&facade, &actor, &zone, &ledger, revision, &idempotency).await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -529,13 +519,14 @@ async fn delete_ledger(
     State(facade): State<CatalogFacade>,
     ActorOf(actor): ActorOf,
     Path((zone, ledger)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let (request_id, revision) = match deletion_of(query.as_deref()) {
-        Ok(asked) => asked,
+    let revision = match deletion_of(query.as_deref()) {
+        Ok(revision) => revision,
         Err(error) => return wire::http_error(&error, facade.disclosure),
     };
-    let outcome = ledgers::delete(&facade, &actor, &zone, &ledger, revision, &request_id).await;
+    let outcome = ledgers::delete(&facade, &actor, &zone, &ledger, revision, &idempotency).await;
 
     answer(&facade, StatusCode::OK, outcome)
 }
@@ -639,11 +630,12 @@ mod tests {
             );
         }
 
-        let (status, said) = send(
+        let (status, said) = send_keyed(
             &routes,
             "POST",
             "/catalog/v1/zones",
-            Some(r#"{"name":"small","request_id":"r-1"}"#),
+            "r-1",
+            Some(r#"{"name":"small"}"#),
         )
         .await;
         assert_eq!(status, 201, "a body within the bound is served: {said}");
@@ -676,16 +668,41 @@ mod tests {
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// A create or rename body naming `name`, under a request id no other call in the run uses.
-    fn named(name: &str) -> String {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    /// [`send`], a change under its idempotency key, the `Idempotency-Key` header.
+    async fn send_keyed(
+        routes: &Router,
+        method: &str,
+        path: &str,
+        key: &str,
+        body: Option<&str>,
+    ) -> (u16, String) {
+        let builder = HttpRequest::builder()
+            .method(method)
+            .uri(path)
+            .header("idempotency-key", key);
+        let request = match body {
+            Some(body) => builder
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_owned())),
+            None => builder.body(Body::empty()),
+        }
+        .expect("a request builds");
+        let answer = routes
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        let status = answer.status().as_u16();
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .expect("the body reads");
 
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        serde_json::json!({
-            "name": name,
-            "request_id": format!("named-{}", NEXT.fetch_add(1, Ordering::SeqCst)),
-        })
-        .to_string()
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// A create or rename body naming `name`; its key, when it has one, travels as a header.
+    fn named(name: &str) -> String {
+        serde_json::json!({ "name": name }).to_string()
     }
 
     /// The status table in the wire module, proved row by row — and every refusal carries the same
@@ -735,10 +752,11 @@ mod tests {
         .await;
         assert_eq!(status, 201, "{body}");
 
-        let (status, body) = send(
+        let (status, body) = send_keyed(
             &routes,
             "DELETE",
-            "/catalog/v1/zones/delivery?request_id=r-delete&expected_revision=1",
+            "/catalog/v1/zones/delivery?expected_revision=1",
+            "r-delete",
             None,
         )
         .await;
@@ -746,21 +764,22 @@ mod tests {
         assert!(body.contains(r#""code":"zone_not_empty""#), "{body}");
     }
 
-    /// A create or rename body is closed: an unknown member, a repeated one, a missing `name` or
-    /// `request_id`, a create naming a revision and malformed JSON are each refused as
-    /// `invalid_argument` in the shared shape, and nothing is created (WP-7.3a).
+    /// A create or rename body is closed: an unknown member, a repeated one, a missing `name`, a
+    /// key named in the body (`request_id`: the key is the `Idempotency-Key` header), a create
+    /// naming a revision and malformed JSON are each refused as `invalid_argument` in the shared
+    /// shape, and nothing is created (WP-7.3a).
     #[tokio::test]
     async fn test_a_name_body_is_closed_and_refused_in_the_shared_shape() {
         let routes = testing_routes(Disclosure::Minimal);
         for body in [
-            r#"{"name":"delivery","request_id":"r-1","extra":1}"#,
-            r#"{"name":"delivery","name":"other","request_id":"r-1"}"#,
-            r#"{"request_id":"r-1"}"#,
-            r#"{"name":"delivery"}"#,
-            r#"{"name":"delivery","request_id":""}"#,
-            r#"{"name":"delivery","request_id":"r-1","revision":1}"#,
+            r#"{"name":"delivery","extra":1}"#,
+            r#"{"name":"delivery","name":"other"}"#,
+            r#"{}"#,
+            r#"{"name":"delivery","request_id":"r-1"}"#,
+            r#"{"name":"delivery","idempotency_key":"r-1"}"#,
+            r#"{"name":"delivery","revision":1}"#,
             // A create names no revision: there is none to expect yet.
-            r#"{"name":"delivery","request_id":"r-1","expected_revision":1}"#,
+            r#"{"name":"delivery","expected_revision":1}"#,
             r#"{"name":"#,
         ] {
             let (status, answer) = send(&routes, "POST", "/catalog/v1/zones", Some(body)).await;
@@ -1065,15 +1084,22 @@ mod tests {
             .expect("stored");
         assert_eq!(stored.operation.as_deref().map(str::len), Some(32));
 
-        let rename = r#"{"name":"delivery-eu","request_id":"r-rename","expected_revision":1}"#;
-        let (status, renamed) =
-            send(&routes, "PATCH", "/catalog/v1/zones/delivery", Some(rename)).await;
+        let rename = r#"{"name":"delivery-eu","expected_revision":1}"#;
+        let (status, renamed) = send_keyed(
+            &routes,
+            "PATCH",
+            "/catalog/v1/zones/delivery",
+            "r-rename",
+            Some(rename),
+        )
+        .await;
         assert_eq!(status, 200, "{renamed}");
         assert!(renamed.contains(r#""revision":2"#), "{renamed}");
-        let (status, deleted) = send(
+        let (status, deleted) = send_keyed(
             &routes,
             "DELETE",
-            &format!("/catalog/v1/zones/{id}?request_id=r-delete&expected_revision=2"),
+            &format!("/catalog/v1/zones/{id}?expected_revision=2"),
+            "r-delete",
             None,
         )
         .await;
@@ -1139,11 +1165,14 @@ mod tests {
         )
         .await;
 
-        let twice = |method: &'static str, uri: &'static str, body: Option<&'static str>| {
+        let twice = |method: &'static str,
+                     uri: &'static str,
+                     key: &'static str,
+                     body: Option<&'static str>| {
             let routes = routes.clone();
             async move {
-                let first = send(&routes, method, uri, body).await;
-                let again = send(&routes, method, uri, body).await;
+                let first = send_keyed(&routes, method, uri, key, body).await;
+                let again = send_keyed(&routes, method, uri, key, body).await;
                 assert_eq!(first.0, 200, "{uri}: {}", first.1);
                 assert_eq!(first, again, "{uri}: the first answer");
             }
@@ -1151,30 +1180,35 @@ mod tests {
         twice(
             "PATCH",
             "/catalog/v1/zones/delivery/ledgers/policies",
-            Some(r#"{"name":"policies-v2","request_id":"r-ledger-rename","expected_revision":1}"#),
+            "r-ledger-rename",
+            Some(r#"{"name":"policies-v2","expected_revision":1}"#),
         )
         .await;
         twice(
             "DELETE",
-            "/catalog/v1/zones/delivery/ledgers/rules?request_id=r-ledger-delete&expected_revision=1",
+            "/catalog/v1/zones/delivery/ledgers/rules?expected_revision=1",
+            "r-ledger-delete",
             None,
         )
         .await;
         twice(
             "DELETE",
-            "/catalog/v1/zones/delivery/ledgers/policies-v2?request_id=r-ledger-delete-2&expected_revision=2",
+            "/catalog/v1/zones/delivery/ledgers/policies-v2?expected_revision=2",
+            "r-ledger-delete-2",
             None,
         )
         .await;
         twice(
             "PATCH",
             "/catalog/v1/zones/delivery",
-            Some(r#"{"name":"delivery-eu","request_id":"r-zone-rename","expected_revision":1}"#),
+            "r-zone-rename",
+            Some(r#"{"name":"delivery-eu","expected_revision":1}"#),
         )
         .await;
         twice(
             "DELETE",
-            "/catalog/v1/zones/delivery-eu?request_id=r-zone-delete&expected_revision=2",
+            "/catalog/v1/zones/delivery-eu?expected_revision=2",
+            "r-zone-delete",
             None,
         )
         .await;
@@ -1217,11 +1251,12 @@ mod tests {
         .await;
         let base = "/catalog/v1/zones/delivery/ledgers/policies";
 
-        let (status, archived) = send(
+        let (status, archived) = send_keyed(
             &routes,
             "POST",
             &format!("{base}/archive"),
-            Some(r#"{"request_id":"r-archive","expected_revision":1}"#),
+            "r-archive",
+            Some(r#"{"expected_revision":1}"#),
         )
         .await;
         assert_eq!(status, 200, "{archived}");
@@ -1230,35 +1265,34 @@ mod tests {
             (read["state"].as_str(), read["revision"].as_u64()),
             (Some("archived"), Some(2))
         );
-        let (_, again) = send(
+        let (_, again) = send_keyed(
             &routes,
             "POST",
             &format!("{base}/archive"),
-            Some(r#"{"request_id":"r-archive","expected_revision":1}"#),
+            "r-archive",
+            Some(r#"{"expected_revision":1}"#),
         )
         .await;
         assert_eq!(again, archived, "a retry learns the first answer");
         let (_, got) = send(&routes, "GET", base, None).await;
         assert!(got.contains(r#""state":"archived""#), "{got}");
 
-        for (body, code) in [
-            (r#"{"request_id":"r-stale","expected_revision":1}"#, 409),
-            (r#"{"request_id":"r-zero","expected_revision":0}"#, 400),
-            (r#"{"request_id":"r-open"}"#, 400),
-            (
-                r#"{"request_id":"r-more","expected_revision":2,"state":"active"}"#,
-                400,
-            ),
+        for (key, body, code) in [
+            ("r-stale", r#"{"expected_revision":1}"#, 409),
+            ("r-zero", r#"{"expected_revision":0}"#, 400),
+            ("r-open", r#"{}"#, 400),
+            ("r-more", r#"{"expected_revision":2,"state":"active"}"#, 400),
         ] {
             let (status, answer) =
-                send(&routes, "POST", &format!("{base}/restore"), Some(body)).await;
+                send_keyed(&routes, "POST", &format!("{base}/restore"), key, Some(body)).await;
             assert_eq!(status, code, "{body}: {answer}");
         }
-        let (status, restored) = send(
+        let (status, restored) = send_keyed(
             &routes,
             "POST",
             &format!("{base}/restore"),
-            Some(r#"{"request_id":"r-restore","expected_revision":2}"#),
+            "r-restore",
+            Some(r#"{"expected_revision":2}"#),
         )
         .await;
         assert_eq!(status, 200, "{restored}");
@@ -1330,17 +1364,17 @@ mod tests {
             (
                 "PATCH",
                 "/catalog/v1/zones/delivery".to_owned(),
-                r#"{"name":"delivery","request_id":"n-zone","expected_revision":1}"#,
+                r#"{"name":"delivery","expected_revision":1}"#,
             ),
             (
                 "PATCH",
                 ledger.to_owned(),
-                r#"{"name":"policies","request_id":"n-ledger","expected_revision":1}"#,
+                r#"{"name":"policies","expected_revision":1}"#,
             ),
             (
                 "POST",
                 format!("{ledger}/restore"),
-                r#"{"request_id":"n-restore","expected_revision":1}"#,
+                r#"{"expected_revision":1}"#,
             ),
         ] {
             let (status, answer) = send(&routes, method, &path, Some(body)).await;
@@ -1350,40 +1384,44 @@ mod tests {
         }
         assert_eq!(applied(), before, "nothing applied");
         // An archived ledger archived again: revision 2 stays 2.
-        send(
+        send_keyed(
             &routes,
             "POST",
             &format!("{ledger}/archive"),
-            Some(r#"{"request_id":"a-1","expected_revision":1}"#),
+            "a-1",
+            Some(r#"{"expected_revision":1}"#),
         )
         .await;
         let after_archive = applied();
-        let (status, again) = send(
+        let (status, again) = send_keyed(
             &routes,
             "POST",
             &format!("{ledger}/archive"),
-            Some(r#"{"request_id":"a-2","expected_revision":2}"#),
+            "a-2",
+            Some(r#"{"expected_revision":2}"#),
         )
         .await;
         assert_eq!(status, 200, "{again}");
         assert!(again.contains(r#""revision":2"#), "{again}");
         assert_eq!(applied(), after_archive, "nothing applied");
         // A second client holding the zone's revision 1 still renames it.
-        let (status, renamed) = send(
+        let (status, renamed) = send_keyed(
             &routes,
             "PATCH",
             "/catalog/v1/zones/delivery",
-            Some(r#"{"name":"shipping","request_id":"rename-1","expected_revision":1}"#),
+            "rename-1",
+            Some(r#"{"name":"shipping","expected_revision":1}"#),
         )
         .await;
         assert_eq!(status, 200, "{renamed}");
 
         let long = "r".repeat(129);
-        let (status, refused) = send(
+        let (status, refused) = send_keyed(
             &routes,
             "POST",
             "/catalog/v1/zones",
-            Some(&format!(r#"{{"name":"other","request_id":"{long}"}}"#)),
+            &long,
+            Some(r#"{"name":"other"}"#),
         )
         .await;
         assert_eq!(status, 400, "{refused}");
@@ -1552,28 +1590,30 @@ mod tests {
         let path = format!("/catalog/v1/zones/{}/import", fixture.zone.id);
         let body = |mode: &str, archive: &str| {
             format!(
-                r#"{{"request_id":"r","mode":"{mode}","archive":"{archive}","bundle":{{"manifest":"oA","items":[]}},"pin":"p"}}"#
+                r#"{{"mode":"{mode}","archive":"{archive}","bundle":{{"manifest":"oA","items":[]}},"pin":"p"}}"#
             )
         };
         let served = routes(facade(Some(Arc::new(fixture.exports))));
         for (sent, code) in [
             (body("copy", "oA"), 400),
             (body("re-home", "not base64!"), 400),
-            (r#"{"request_id":"r"}"#.to_owned(), 400),
+            (r#"{}"#.to_owned(), 400),
             (body("re-home", "oA"), 400),
         ] {
-            let (status, answer) = send(&served, "POST", &path, Some(&sent)).await;
+            let (status, answer) = send_keyed(&served, "POST", &path, "r", Some(&sent)).await;
             assert_eq!(status, code, "{sent}: {answer}");
         }
         let unserved = routes(facade(None));
-        let (status, answer) = send(&unserved, "POST", &path, Some(&body("re-home", "oA"))).await;
+        let (status, answer) =
+            send_keyed(&unserved, "POST", &path, "r", Some(&body("re-home", "oA"))).await;
         assert_eq!(status, 503, "{answer}");
     }
 
-    /// BUG-0187: over REST an import without a `request_id`, empty or blank, is `400
-    /// invalid_argument` in both modes, before the archive is read.
+    /// BUG-0187: over REST an import names its `Idempotency-Key`, the key a retry resumes it by
+    /// and its archive keeps: without one, with one given twice, or with a `request_id` in the
+    /// body, it is `400 invalid_argument` in both modes, before the archive is read.
     #[tokio::test]
-    async fn over_rest_an_import_names_its_request_id_in_both_modes() {
+    async fn over_rest_an_import_names_its_idempotency_key_in_both_modes() {
         let fixture = crate::testing::exports::fixture("http-import-request-id", 1 << 20);
         let served = routes(CatalogFacade {
             host: None,
@@ -1589,18 +1629,39 @@ mod tests {
         });
         let path = format!("/catalog/v1/zones/{}/import", fixture.zone.id);
         for mode in ["archive", "re-home"] {
-            for request_id in ["", "   "] {
-                let sent = format!(
-                    r#"{{"request_id":"{request_id}","mode":"{mode}","name":"evidence","archive":"oA","bundle":{{"manifest":"oA","items":[]}},"pin":"p"}}"#
-                );
-                let (status, answer) = send(&served, "POST", &path, Some(&sent)).await;
-                assert_eq!(status, 400, "{mode} {request_id:?}: {answer}");
-                assert!(
-                    answer.contains(r#""code":"invalid_argument""#)
-                        && answer.contains("request_id"),
-                    "{mode} {request_id:?}: {answer}"
-                );
-            }
+            let sent = format!(
+                r#"{{"mode":"{mode}","name":"evidence","archive":"oA","bundle":{{"manifest":"oA","items":[]}},"pin":"p"}}"#
+            );
+            let (status, answer) = send(&served, "POST", &path, Some(&sent)).await;
+            assert_eq!(status, 400, "{mode} without a key: {answer}");
+            assert!(
+                answer.contains(r#""code":"invalid_argument""#)
+                    && answer.contains("Idempotency-Key"),
+                "{mode} without a key: {answer}"
+            );
+            let twice = HttpRequest::builder()
+                .method("POST")
+                .uri(&path)
+                .header("content-type", "application/json")
+                .header("idempotency-key", "r-1")
+                .header("idempotency-key", "r-2")
+                .body(Body::from(sent.clone()))
+                .expect("a request builds");
+            let answer = served
+                .clone()
+                .oneshot(twice)
+                .await
+                .expect("the router answers");
+            assert_eq!(answer.status().as_u16(), 400, "{mode} with two keys");
+            let in_body = format!(
+                r#"{{"request_id":"r","mode":"{mode}","name":"evidence","archive":"oA","bundle":{{"manifest":"oA","items":[]}},"pin":"p"}}"#
+            );
+            let (status, answer) = send_keyed(&served, "POST", &path, "r", Some(&in_body)).await;
+            assert_eq!(status, 400, "{mode}: a key in the body: {answer}");
+            assert!(
+                answer.contains(r#""code":"invalid_argument""#),
+                "{mode}: {answer}"
+            );
         }
     }
 
@@ -1630,10 +1691,11 @@ mod tests {
         .await;
         assert_eq!(status, 503, "{body}");
         assert!(body.contains(r#""code":"unavailable""#), "{body}");
-        let (status, body) = send(
+        let (status, body) = send_keyed(
             &routes,
             "DELETE",
-            "/catalog/v1/zones/delivery?request_id=r-1&expected_revision=1",
+            "/catalog/v1/zones/delivery?expected_revision=1",
+            "r-1",
             None,
         )
         .await;
@@ -1642,10 +1704,10 @@ mod tests {
         assert_eq!((status, body.as_str()), (200, "[]"));
     }
 
-    /// WP-7.3a: a retry of a create with the same request id learns the first answer, applying
-    /// nothing twice.
+    /// WP-7.3a, Management APIs (Retry): a retry of a create with the same idempotency key learns
+    /// the first answer, applying nothing twice.
     #[tokio::test]
-    async fn a_retry_with_the_same_request_id_learns_the_first_answer() {
+    async fn a_retry_with_the_same_idempotency_key_learns_the_first_answer() {
         let root = scratch("replay");
         let trail = Arc::new(Trail::default());
         let routes = transacted(
@@ -1654,9 +1716,11 @@ mod tests {
             &trail,
         );
 
-        let body = r#"{"name":"delivery","request_id":"r-once"}"#;
-        let (first_status, first) = send(&routes, "POST", "/catalog/v1/zones", Some(body)).await;
-        let (again_status, again) = send(&routes, "POST", "/catalog/v1/zones", Some(body)).await;
+        let body = r#"{"name":"delivery"}"#;
+        let (first_status, first) =
+            send_keyed(&routes, "POST", "/catalog/v1/zones", "r-once", Some(body)).await;
+        let (again_status, again) =
+            send_keyed(&routes, "POST", "/catalog/v1/zones", "r-once", Some(body)).await;
         assert_eq!((first_status, again_status), (201, 201), "{again}");
         assert_eq!(first, again, "the first answer, not a second zone");
         let (_, listed) = send(&routes, "GET", "/catalog/v1/zones", None).await;
@@ -1672,9 +1736,10 @@ mod tests {
         );
     }
 
-    /// WP-7.3a: the same request id for another body is `409 request_id_reused`, nothing applied.
+    /// WP-7.3a, Management APIs (Retry): the same idempotency key for another body is `409
+    /// idempotency_conflict`, nothing applied.
     #[tokio::test]
-    async fn a_request_id_reused_for_another_body_is_refused() {
+    async fn an_idempotency_key_reused_for_another_body_is_refused() {
         let root = scratch("reused");
         let trail = Arc::new(Trail::default());
         let routes = transacted(
@@ -1683,23 +1748,25 @@ mod tests {
             &trail,
         );
 
-        let (status, _) = send(
+        let (status, _) = send_keyed(
             &routes,
             "POST",
             "/catalog/v1/zones",
-            Some(r#"{"name":"alpha","request_id":"r-same"}"#),
+            "r-same",
+            Some(r#"{"name":"alpha"}"#),
         )
         .await;
         assert_eq!(status, 201);
-        let (status, body) = send(
+        let (status, body) = send_keyed(
             &routes,
             "POST",
             "/catalog/v1/zones",
-            Some(r#"{"name":"beta","request_id":"r-same"}"#),
+            "r-same",
+            Some(r#"{"name":"beta"}"#),
         )
         .await;
         assert_eq!(status, 409, "{body}");
-        assert!(body.contains(r#""code":"request_id_reused""#), "{body}");
+        assert!(body.contains(r#""code":"idempotency_conflict""#), "{body}");
         let (status, _) = send(&routes, "GET", "/catalog/v1/zones/beta", None).await;
         assert_eq!(status, 404, "nothing applied");
     }
@@ -1732,39 +1799,48 @@ mod tests {
         .await;
 
         let rename = |name: &str, revision: u64, id: &str| {
-            format!(r#"{{"name":"{name}","request_id":"{id}","expected_revision":{revision}}}"#)
+            (
+                id.to_owned(),
+                format!(r#"{{"name":"{name}","expected_revision":{revision}}}"#),
+            )
         };
-        let (status, body) = send(
+        let (key, sent) = rename("other", 2, "r-1");
+        let (status, body) = send_keyed(
             &routes,
             "PATCH",
             "/catalog/v1/zones/delivery",
-            Some(&rename("other", 2, "r-1")),
+            &key,
+            Some(&sent),
         )
         .await;
         assert_eq!(status, 409, "{body}");
         assert!(body.contains(r#""class":"conflict""#), "{body}");
         assert!(body.contains(r#""code":"revision_conflict""#), "{body}");
-        let (status, body) = send(
+        let (status, body) = send_keyed(
             &routes,
             "PATCH",
             "/catalog/v1/zones/delivery",
-            Some(r#"{"name":"other","request_id":"r-2"}"#),
+            "r-2",
+            Some(r#"{"name":"other"}"#),
         )
         .await;
         assert_eq!(status, 400, "a rename names its revision: {body}");
-        let (status, body) = send(
+        let (key, sent) = rename("rules", 3, "r-3");
+        let (status, body) = send_keyed(
             &routes,
             "PATCH",
             "/catalog/v1/zones/delivery/ledgers/policies",
-            Some(&rename("rules", 3, "r-3")),
+            &key,
+            Some(&sent),
         )
         .await;
         assert_eq!(status, 409, "{body}");
         assert!(body.contains(r#""code":"revision_conflict""#), "{body}");
-        let (status, body) = send(
+        let (status, body) = send_keyed(
             &routes,
             "DELETE",
-            "/catalog/v1/zones/delivery/ledgers/policies?request_id=r-4&expected_revision=2",
+            "/catalog/v1/zones/delivery/ledgers/policies?expected_revision=2",
+            "r-4",
             None,
         )
         .await;
@@ -1783,11 +1859,13 @@ mod tests {
         assert_eq!(status, 200, "still there: {ledger}");
         assert!(ledger.contains(r#""revision":1"#), "unchanged: {ledger}");
 
-        let (status, body) = send(
+        let (key, sent) = rename("rules", 1, "r-5");
+        let (status, body) = send_keyed(
             &routes,
             "PATCH",
             "/catalog/v1/zones/delivery/ledgers/policies",
-            Some(&rename("rules", 1, "r-5")),
+            &key,
+            Some(&sent),
         )
         .await;
         assert_eq!(status, 200, "{body}");
@@ -1795,7 +1873,7 @@ mod tests {
     }
 
     /// WP-7.3 step 3: a listing's and a delete's query parameters are strict, unique and typed; a
-    /// delete names its request id and revision.
+    /// delete names its revision, and its idempotency key is a header, never a parameter.
     #[tokio::test]
     async fn an_unknown_duplicated_or_malformed_parameter_is_refused() {
         let routes = testing_routes(Disclosure::Minimal);
@@ -1823,12 +1901,11 @@ mod tests {
         }
         for uri in [
             "/catalog/v1/zones/delivery",
-            "/catalog/v1/zones/delivery?request_id=r-1",
-            "/catalog/v1/zones/delivery?expected_revision=1",
-            "/catalog/v1/zones/delivery?request_id=r-1&expected_revision=x",
-            "/catalog/v1/zones/delivery?request_id=r-1&expected_revision=0",
-            "/catalog/v1/zones/delivery?request_id=r-1&request_id=r-2&expected_revision=1",
-            "/catalog/v1/zones/delivery?request_id=r-1&expected_revision=1&force=true",
+            "/catalog/v1/zones/delivery?request_id=r-1&expected_revision=1",
+            "/catalog/v1/zones/delivery?expected_revision=x",
+            "/catalog/v1/zones/delivery?expected_revision=0",
+            "/catalog/v1/zones/delivery?expected_revision=1&expected_revision=1",
+            "/catalog/v1/zones/delivery?expected_revision=1&force=true",
         ] {
             let (status, body) = send(&routes, "DELETE", uri, None).await;
             assert_eq!(status, 400, "{uri}: {body}");
@@ -1950,19 +2027,20 @@ mod tests {
 
     /// WP-7.3a, owner decision of 2026-10-20: a create whose answer was lost after the write is
     /// left open, `mutation_unrecorded`; the next start finds the record carrying the operation and
-    /// commits it, and the retry with the same request id learns the zone, not a second one.
+    /// commits it, and the retry with the same idempotency key learns the zone, not a second one.
     #[tokio::test]
     async fn an_operation_a_crash_left_open_is_resolved_at_start() {
         let root = scratch("recovery");
         let trail = Arc::new(Trail::default());
-        let body = r#"{"name":"delivery","request_id":"r-lost"}"#;
+        let body = r#"{"name":"delivery"}"#;
         {
             let losing = transacted(
                 &root,
                 Arc::new(LosingAnswers(FileCatalog::new(root.join("catalog")))),
                 &trail,
             );
-            let (status, answer) = send(&losing, "POST", "/catalog/v1/zones", Some(body)).await;
+            let (status, answer) =
+                send_keyed(&losing, "POST", "/catalog/v1/zones", "r-lost", Some(body)).await;
             assert_eq!(status, 500, "{answer}");
             assert!(
                 answer.contains(r#""code":"mutation_unrecorded""#),
@@ -1987,7 +2065,14 @@ mod tests {
             "{:?}",
             trail.records.lock().expect("lock")
         );
-        let (status, answer) = send(&restarted, "POST", "/catalog/v1/zones", Some(body)).await;
+        let (status, answer) = send_keyed(
+            &restarted,
+            "POST",
+            "/catalog/v1/zones",
+            "r-lost",
+            Some(body),
+        )
+        .await;
         assert_eq!(status, 201, "{answer}");
         let (_, got) = send(&restarted, "GET", "/catalog/v1/zones/delivery", None).await;
         let id = |json: &str| {
@@ -2007,14 +2092,14 @@ mod tests {
         // the first answer carried no longer existing.
         let id = id(&got);
         let id = id.as_str().expect("an id");
-        let delete = format!("/catalog/v1/zones/{id}?request_id=r-gone&expected_revision=1");
+        let delete = format!("/catalog/v1/zones/{id}?expected_revision=1");
         {
             let losing = transacted(
                 &root,
                 Arc::new(LosingAnswers(FileCatalog::new(root.join("catalog")))),
                 &trail,
             );
-            let (status, answer) = send(&losing, "DELETE", &delete, None).await;
+            let (status, answer) = send_keyed(&losing, "DELETE", &delete, "r-gone", None).await;
             assert_eq!(status, 500, "{answer}");
         }
         let restarted = transacted(
@@ -2034,7 +2119,7 @@ mod tests {
             "{:?}",
             trail.records.lock().expect("lock")
         );
-        let (status, answer) = send(&restarted, "DELETE", &delete, None).await;
+        let (status, answer) = send_keyed(&restarted, "DELETE", &delete, "r-gone", None).await;
         assert_eq!(status, 404, "{answer}");
     }
 
@@ -2189,19 +2274,20 @@ mod tests {
 
         let doc = Document::load("catalog.json");
 
-        let sent = serde_json::json!({"name": "delivery", "request_id": "r-1"});
+        let sent = serde_json::json!({"name": "delivery"});
         let body: NameBody = serde_json::from_value(sent.clone()).expect("a name body parses");
         assert_eq!(body.name, "delivery");
         doc.check_json("NameBody", &sent);
-        // The schema and the type refuse the same bodies: an unknown member, a missing name.
+        // The schema and the type refuse the same bodies: an unknown member, a key in the body, a
+        // missing name.
         doc.check_json(
             "NameBody",
-            &serde_json::json!({"name": "delivery", "request_id": "r-2", "expected_revision": 1}),
+            &serde_json::json!({"name": "delivery", "expected_revision": 1}),
         );
         for refused in [
-            serde_json::json!({"name": "x", "request_id": "r-1", "extra": 1}),
-            serde_json::json!({"request_id": "r-1"}),
-            serde_json::json!({"name": "x"}),
+            serde_json::json!({"name": "x", "extra": 1}),
+            serde_json::json!({"name": "x", "request_id": "r-1"}),
+            serde_json::json!({"name": "x", "idempotency_key": "r-1"}),
             serde_json::json!({}),
         ] {
             assert!(!doc.accepts_json("NameBody", &refused), "{refused}");
@@ -2212,17 +2298,14 @@ mod tests {
         }
 
         // An archive's or a restore's body, closed as a name's (WP-7.3b).
-        let sent = serde_json::json!({"request_id": "r-1", "expected_revision": 2});
+        let sent = serde_json::json!({"expected_revision": 2});
         let body: StateBody = serde_json::from_value(sent.clone()).expect("a state body parses");
-        assert_eq!(
-            (body.request_id.as_str(), body.expected_revision),
-            ("r-1", 2)
-        );
+        assert_eq!(body.expected_revision, 2);
         doc.check_json("StateBody", &sent);
         for refused in [
-            serde_json::json!({"request_id": "r-1"}),
-            serde_json::json!({"expected_revision": 1}),
-            serde_json::json!({"request_id": "r-1", "expected_revision": 1, "state": "archived"}),
+            serde_json::json!({}),
+            serde_json::json!({"request_id": "r-1", "expected_revision": 1}),
+            serde_json::json!({"expected_revision": 1, "state": "archived"}),
         ] {
             assert!(!doc.accepts_json("StateBody", &refused), "{refused}");
             assert!(
@@ -2256,7 +2339,6 @@ mod tests {
 
         // An import's body, closed, and its answer in both modes (WP-7.10).
         let sent = serde_json::json!({
-            "request_id": "r-1",
             "mode": "re-home",
             "name": "release",
             "archive": "oA",
@@ -2267,9 +2349,10 @@ mod tests {
         doc.check_json("ImportBody", &sent);
         doc.check_json("BundleBody", &sent["bundle"]);
         for refused in [
-            serde_json::json!({"request_id": "r", "mode": "archive", "archive": "oA", "pin": "p"}),
-            serde_json::json!({"request_id": "r", "mode": "archive", "archive": "oA", "bundle": {"manifest": "oA", "items": []}, "pin": "p", "extra": 1}),
-            serde_json::json!({"request_id": "r", "mode": "archive", "archive": "oA", "bundle": {"manifest": "oA"}, "pin": "p"}),
+            serde_json::json!({"mode": "archive", "archive": "oA", "pin": "p"}),
+            serde_json::json!({"mode": "archive", "archive": "oA", "bundle": {"manifest": "oA", "items": []}, "pin": "p", "extra": 1}),
+            serde_json::json!({"mode": "archive", "archive": "oA", "bundle": {"manifest": "oA"}, "pin": "p"}),
+            serde_json::json!({"request_id": "r", "mode": "archive", "archive": "oA", "bundle": {"manifest": "oA", "items": []}, "pin": "p"}),
         ] {
             assert!(!doc.accepts_json("ImportBody", &refused), "{refused}");
             assert!(

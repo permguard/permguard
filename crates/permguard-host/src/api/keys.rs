@@ -21,6 +21,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::encoding::hex;
+use permguard_core::idempotency::Idempotency;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, operations};
@@ -206,7 +207,10 @@ pub struct KeyBundlePage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RotateRing {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The epoch the caller read; the rotation produces the next one.
     pub expected_epoch: u64,
 }
@@ -224,8 +228,10 @@ pub struct RingRotated {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanKeyRevoke {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The key to revoke.
     pub kid: String,
     /// Why: printable text of 1 to 256 bytes, kept in the journal and the audit.
@@ -242,8 +248,10 @@ pub struct PlanKeyRevoke {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunKeyRevoke {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The receipt the plan step answered.
     pub receipt: String,
 }
@@ -562,7 +570,7 @@ impl HostApi {
         let admitted = self.admit(actor, operations::KEYS_ADMIN)?;
         let ring = self.mutable_ring(name)?;
         let mutation = Mutation {
-            request_id: rotate.request_id.clone(),
+            idempotency: rotate.idempotency.clone(),
             expected_revision: Some(rotate.expected_epoch),
         };
         let expected = rotate.expected_epoch;
@@ -648,7 +656,7 @@ impl HostApi {
             ));
         }
         let mutation = Mutation {
-            request_id: plan.request_id.clone(),
+            idempotency: plan.idempotency.clone(),
             expected_revision: plan.expected_epoch,
         };
         let target = (name, &plan);
@@ -727,7 +735,7 @@ impl HostApi {
         let admitted = self.admit(actor, operations::KEYS_ADMIN)?;
         let ring = self.mutable_ring(name)?;
         let mutation = Mutation {
-            request_id: run.request_id.clone(),
+            idempotency: run.idempotency.clone(),
             expected_revision: None,
         };
         let now = self.time.now_secs();

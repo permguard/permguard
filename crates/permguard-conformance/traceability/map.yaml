@@ -1978,7 +1978,7 @@ sections:
       - crates/permguard-std/tests/catalog.rs::a_stale_revision_is_a_conflict_and_changes_nothing
       - crates/permguard-std/src/catalog.rs::a_minted_id_that_has_a_tombstone_is_never_used
       - crates/permguard-control-plane-server/src/notp/http.rs::a_deleted_ledger_serves_no_ref
-      - crates/permguard-control-plane-server/src/catalog/http.rs::a_retry_with_the_same_request_id_learns_the_first_answer
+      - crates/permguard-control-plane-server/src/catalog/http.rs::a_retry_with_the_same_idempotency_key_learns_the_first_answer
       - crates/permguard-core/src/catalog.rs::test_what_a_name_may_be
       - crates/permguard-control-plane-server/src/catalog/http.rs::get_ledger_lists_the_members_serving_it_with_their_reported_progress
     gaps:

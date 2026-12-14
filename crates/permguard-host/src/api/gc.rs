@@ -18,6 +18,7 @@
 //! before its record leaves its plan spent, and the caller plans again. No plan requires an
 //! approval: holds, pins, refs and the grace keep what must stay whoever runs it.
 
+use permguard_core::idempotency::Idempotency;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -44,8 +45,10 @@ pub const AUDIT_RAN: &str = "host.gc.ran";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanGc {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The Plane's zone or ledger to sweep, as a grant names it; the whole Plane when absent.
     #[serde(default)]
     pub resource: Option<String>,
@@ -72,8 +75,10 @@ pub struct GcPlanned {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunGc {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The receipt the plan step answered.
     pub receipt: String,
 }
@@ -187,7 +192,7 @@ impl HostApi {
             )));
         }
         let mutation = Mutation {
-            request_id: plan.request_id.clone(),
+            idempotency: plan.idempotency.clone(),
             expected_revision: None,
         };
         let now = self.time.now_secs();
@@ -275,7 +280,7 @@ impl HostApi {
         let admitted = self.admit_on(actor, operations::GC_MANAGE, &scope)?;
         let provided = self.provided_job(job)?;
         let mutation = Mutation {
-            request_id: run.request_id.clone(),
+            idempotency: run.idempotency.clone(),
             expected_revision: None,
         };
         let now = self.time.now_secs();

@@ -29,7 +29,7 @@ use permguard_host::api::{
     HostApi, KeyBundleQuery, PlanKeyRevoke, Refusal, RotateIdentity, RotateRing, RunKeyRevoke,
     VerifyIdentity,
 };
-use permguard_transport::ActorOf;
+use permguard_transport::{ActorOf, Idempotent};
 
 use super::wire;
 
@@ -184,18 +184,9 @@ impl<T: DeserializeOwned> FromRequest<Served> for Closed<T> {
         let bytes = Bytes::from_request(request, served)
             .await
             .map_err(IntoResponse::into_response)?;
-        serde_json::from_slice(&bytes).map(Closed).map_err(|error| {
-            // A mutation without its request id answers what the contract and gRPC answer, not
-            // a shape error (BUG-0089, DEC-0007).
-            if error.to_string().starts_with("missing field `request_id`") {
-                return served.refuse(&Refusal::Api(ApiError::new(
-                    ErrorClass::Validation,
-                    codes::host::REQUEST_ID_REQUIRED,
-                    "every mutation carries a `request_id`",
-                )));
-            }
-            refuse(format!("the body is not the request's shape: {error}"))
-        })
+        serde_json::from_slice(&bytes)
+            .map(Closed)
+            .map_err(|error| refuse(format!("the body is not the request's shape: {error}")))
     }
 }
 
@@ -235,8 +226,10 @@ async fn verify_identity(
 async fn rotate_identity(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(rotate): Closed<RotateIdentity>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut rotate): Closed<RotateIdentity>,
 ) -> Response {
+    rotate.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -247,8 +240,10 @@ async fn rotate_identity(
 async fn plan_identity_reset(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(plan): Closed<PlanIdentityReset>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<PlanIdentityReset>,
 ) -> Response {
+    plan.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -259,8 +254,10 @@ async fn plan_identity_reset(
 async fn run_identity_reset(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(run): Closed<RunIdentityReset>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<RunIdentityReset>,
 ) -> Response {
+    run.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -569,8 +566,10 @@ async fn rotate_ring(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(ring): Path<String>,
-    Closed(rotate): Closed<RotateRing>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut rotate): Closed<RotateRing>,
 ) -> Response {
+    rotate.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -582,8 +581,10 @@ async fn plan_key_revoke(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(ring): Path<String>,
-    Closed(plan): Closed<PlanKeyRevoke>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<PlanKeyRevoke>,
 ) -> Response {
+    plan.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -595,8 +596,10 @@ async fn run_key_revoke(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(ring): Path<String>,
-    Closed(run): Closed<RunKeyRevoke>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<RunKeyRevoke>,
 ) -> Response {
+    run.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -611,8 +614,10 @@ async fn list_invites(State(served): State<Served>, ActorOf(actor): ActorOf) -> 
 async fn create_invite(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(invite): Closed<CreateInvite>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut invite): Closed<CreateInvite>,
 ) -> Response {
+    invite.idempotency = idempotency;
     answer(
         &served,
         StatusCode::CREATED,
@@ -620,28 +625,18 @@ async fn create_invite(
     )
 }
 
-/// `DELETE` carries no body: its request id is the query's `request_id`.
+/// `DELETE` carries no body: its idempotency key is the `Idempotency-Key` header, as every
+/// change's.
 async fn delete_invite(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    RawQuery(query): RawQuery,
+    Idempotent(idempotency): Idempotent,
 ) -> Response {
-    let ([request_id], malformed) = read_query(query.as_deref(), ["request_id"]);
-    if let Some(malformed) = malformed {
-        return refuse_query(
-            &served,
-            &actor,
-            &[operations::MEMBERSHIP_ADMIN],
-            None,
-            &malformed,
-        );
-    }
-    let request_id = request_id.unwrap_or_default();
     answer(
         &served,
         StatusCode::OK,
-        served.api.delete_invite(&actor, &id, request_id).await,
+        served.api.delete_invite(&actor, &id, idempotency).await,
     )
 }
 
@@ -697,8 +692,10 @@ async fn approve_plan(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(approve): Closed<permguard_host::api::plans::ApprovePlan>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut approve): Closed<permguard_host::api::plans::ApprovePlan>,
 ) -> Response {
+    approve.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -757,8 +754,10 @@ async fn plan_gc(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(job): Path<String>,
-    Closed(plan): Closed<permguard_host::api::gc::PlanGc>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<permguard_host::api::gc::PlanGc>,
 ) -> Response {
+    plan.idempotency = idempotency;
     blocking(&served, move |api| api.plan_gc(&actor, &job, plan)).await
 }
 
@@ -767,8 +766,10 @@ async fn run_gc(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(job): Path<String>,
-    Closed(run): Closed<permguard_host::api::gc::RunGc>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<permguard_host::api::gc::RunGc>,
 ) -> Response {
+    run.idempotency = idempotency;
     blocking(&served, move |api| api.run_gc(&actor, &job, run)).await
 }
 
@@ -806,8 +807,10 @@ async fn approve_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(approve): Closed<ApproveMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut approve): Closed<ApproveMember>,
 ) -> Response {
+    approve.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -819,8 +822,10 @@ async fn reject_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -832,8 +837,10 @@ async fn suspend_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -845,8 +852,10 @@ async fn resume_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -858,8 +867,10 @@ async fn fence_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -870,8 +881,10 @@ async fn fence_member(
 async fn accept_import_gaps(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(accept): Closed<permguard_host::api::imports::AcceptImportGaps>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut accept): Closed<permguard_host::api::imports::AcceptImportGaps>,
 ) -> Response {
+    accept.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -883,8 +896,10 @@ async fn change_member_record(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMemberRecord>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMemberRecord>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -896,8 +911,10 @@ async fn appraise_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(appraise): Closed<AppraiseMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut appraise): Closed<AppraiseMember>,
 ) -> Response {
+    appraise.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -909,8 +926,10 @@ async fn plan_member_revoke(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(plan): Closed<PlanMemberRevoke>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<PlanMemberRevoke>,
 ) -> Response {
+    plan.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -922,8 +941,10 @@ async fn run_member_revoke(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(run): Closed<RunMemberRevoke>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<RunMemberRevoke>,
 ) -> Response {
+    run.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -934,8 +955,10 @@ async fn run_member_revoke(
 async fn join_membership(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(join): Closed<JoinMembership>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut join): Closed<JoinMembership>,
 ) -> Response {
+    join.idempotency = idempotency;
     answer(
         &served,
         StatusCode::CREATED,
@@ -946,8 +969,10 @@ async fn join_membership(
 async fn replace_control(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(replace): Closed<ReplaceControl>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut replace): Closed<ReplaceControl>,
 ) -> Response {
+    replace.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -958,8 +983,10 @@ async fn replace_control(
 async fn release_control(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(release): Closed<ReleaseControl>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut release): Closed<ReleaseControl>,
 ) -> Response {
+    release.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -971,8 +998,10 @@ async fn sync_membership(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(sync): Closed<SyncMembership>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut sync): Closed<SyncMembership>,
 ) -> Response {
+    sync.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -984,8 +1013,10 @@ async fn verify_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(verify): Closed<VerifyMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut verify): Closed<VerifyMember>,
 ) -> Response {
+    verify.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,

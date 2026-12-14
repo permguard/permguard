@@ -14,6 +14,7 @@
 use permguard_core::Zone;
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::{Selector, Write};
+use permguard_core::idempotency::Idempotency;
 
 use super::{CatalogFacade, plane_resource, zone_resource};
 use crate::refusal::Refusal;
@@ -23,11 +24,11 @@ pub async fn create(
     facade: &CatalogFacade,
     actor: &Actor,
     name: &str,
-    request_id: &str,
+    idempotency: &Idempotency,
 ) -> Result<Zone, Refusal> {
     facade.authorize(actor, operations::CATALOG_WRITE, &plane_resource())?;
     let change = super::Change {
-        request_id,
+        idempotency,
         request: serde_json::json!({ "name": name }),
         name: Some(name),
         part: None,
@@ -83,10 +84,10 @@ pub async fn rename(
     zone: &str,
     name: &str,
     expected_revision: u64,
-    request_id: &str,
+    idempotency: &Idempotency,
 ) -> Result<Zone, Refusal> {
     let change = super::Change {
-        request_id,
+        idempotency,
         request: serde_json::json!({
             "zone": zone,
             "name": name,
@@ -138,10 +139,10 @@ pub async fn delete(
     actor: &Actor,
     zone: &str,
     expected_revision: u64,
-    request_id: &str,
+    idempotency: &Idempotency,
 ) -> Result<Zone, Refusal> {
     let change = super::Change {
-        request_id,
+        idempotency,
         request: serde_json::json!({ "zone": zone, "expected_revision": expected_revision }),
         name: None,
         part: None,

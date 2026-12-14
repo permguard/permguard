@@ -371,6 +371,25 @@ pub const BEARER_REQUIRED_CHALLENGE: &str = "Bearer realm=\"permguard\"";
 /// rather than a fresh one (`2-security/8` On a member, step 9).
 pub const SCOPE_CHALLENGE: &str = "Bearer realm=\"permguard\", error=\"insufficient_scope\"";
 
+/// The challenge of a DPoP proof without the replica's current nonce (RFC 9449, section 8): the
+/// client signs again with the nonce `DPoP-Nonce` gives, once.
+pub const DPOP_NONCE_CHALLENGE: &str = "DPoP error=\"use_dpop_nonce\"";
+
+/// The challenge of a DPoP proof that does not verify, or was replayed (RFC 9449, section 7.1).
+pub const DPOP_PROOF_CHALLENGE: &str = "DPoP error=\"invalid_dpop_proof\"";
+
+/// The challenge a `401` adds when a token presented under the `DPoP` scheme was refused: RFC
+/// 9449's `DPoP` scheme with `error="invalid_token"`, as the `Bearer` one is for a bearer.
+pub const DPOP_TOKEN_CHALLENGE: &str = "DPoP error=\"invalid_token\"";
+
+/// The challenge a `403` adds when the caller acted by a `DPoP` token: `insufficient_scope` under
+/// RFC 9449's scheme, as [`SCOPE_CHALLENGE`] is under the `Bearer` one.
+pub const DPOP_SCOPE_CHALLENGE: &str = "DPoP error=\"insufficient_scope\"";
+
+/// The response header that gives a replica's DPoP nonce (RFC 9449, section 8); `dpop-nonce`
+/// metadata on gRPC.
+pub const DPOP_NONCE_HEADER: &str = "dpop-nonce";
+
 /// A caller turned away before any domain question was asked.
 ///
 /// Not an [`ApiError`]: it has no class, because the five classes describe a request the service
@@ -452,10 +471,29 @@ impl AccessDenial {
         }
     }
 
-    /// The `WWW-Authenticate` challenge this denial carries over HTTP: the `Mutual-TLS` scheme for a
-    /// caller that showed no certificate, none for a known caller without standing.
+    /// A DPoP proof refused with `code`, one of `use_dpop_nonce`, `invalid_dpop_proof` and
+    /// `dpop_proof_replayed`: `401`, with the `DPoP` challenge that names it.
+    pub fn dpop(code: &'static str, message: impl Into<String>) -> Self {
+        Self::Unauthenticated {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// The `WWW-Authenticate` challenge this denial carries over HTTP: the `DPoP` scheme with its
+    /// error for a DPoP proof refused, the `Mutual-TLS` scheme for any other caller that showed no
+    /// certificate, none for a known caller without standing.
     pub fn challenge(&self) -> Option<&'static str> {
         match self {
+            Self::Unauthenticated { code, .. } if *code == codes::iam::USE_DPOP_NONCE => {
+                Some(DPOP_NONCE_CHALLENGE)
+            }
+            Self::Unauthenticated { code, .. }
+                if *code == codes::iam::INVALID_DPOP_PROOF
+                    || *code == codes::iam::DPOP_PROOF_REPLAYED =>
+            {
+                Some(DPOP_PROOF_CHALLENGE)
+            }
             Self::Unauthenticated { .. } => Some(MUTUAL_TLS_CHALLENGE),
             Self::Forbidden { .. } | Self::Unavailable { .. } => None,
         }
