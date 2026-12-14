@@ -143,7 +143,7 @@ fn an_audit_trail_is_imported_as_it_was_on_postgresql() {
     let cases = Cases::new(server);
     let trails = PostgresTrails::new(cases.next());
     let imported = trails
-        .import(Class::Security, HOST, source.as_ref())
+        .import(Class::Security, HOST, None, source.as_ref())
         .expect("imported");
     assert!(imported > 0);
     let target = trails

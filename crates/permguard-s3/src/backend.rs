@@ -723,68 +723,70 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             Arc::new(consumer_runs(connected)),
             Arc::new(zone_stores(connected)),
             Arc::new(evidence(&database)),
+            // The Authority Plane's state, each store opened for its space by its plane id.
             Arc::new(permguard_authority_plane::plane::AuthorityStores {
-                accounts: Arc::new(
-                    permguard_authority_plane::accounts::postgres::PostgresAccounts::new(
-                        database.clone(),
-                    ),
-                ),
-                tokens: Arc::new(
-                    permguard_authority_plane::tokens::postgres::PostgresTokens::new(
-                        database.clone(),
-                    ),
-                ),
-                marks: Arc::new(
-                    permguard_authority_plane::tokens::postgres::PostgresMarks::new(
-                        database.clone(),
-                    ),
-                ),
-                rights: Arc::new(
-                    permguard_authority_plane::state::postgres::PostgresTable::new(
-                        database.clone(),
-                        permguard_authority_plane::rights::STORE,
-                    ),
-                ),
-                moves: Arc::new(
-                    permguard_authority_plane::state::postgres::PostgresTable::new(
-                        database.clone(),
-                        permguard_authority_plane::rights::MOVES,
-                    ),
-                ),
-                authorities: Arc::new(
-                    permguard_authority_plane::state::postgres::PostgresTable::new(
-                        database.clone(),
-                        permguard_authority_plane::authorities::STORE,
-                    ),
-                ),
-                published: Arc::new(
-                    permguard_authority_plane::state::postgres::PostgresTable::new(
-                        database.clone(),
-                        permguard_authority_plane::authority::PUBLISHED_STORE,
-                    ),
-                ),
-                plans: Arc::new(
-                    permguard_authority_plane::state::postgres::PostgresTable::new(
-                        database.clone(),
-                        permguard_authority_plane::authority::PLANS_STORE,
-                    ),
-                ),
-                revocations: Arc::new(
-                    permguard_authority_plane::state::postgres::PostgresTable::new(
-                        database.clone(),
-                        permguard_authority_plane::revocations::STORE,
-                    ),
-                ),
-                successions: Arc::new(
-                    permguard_authority_plane::state::postgres::PostgresTable::new(
-                        database.clone(),
-                        permguard_authority_plane::successions::STORE,
-                    ),
-                ),
+                space: {
+                    let database = database.clone();
+                    Box::new(move |plane| authority_space(&database, plane))
+                },
                 database: database.clone(),
                 outage: outage.clone(),
             }),
         ],
+    })
+}
+
+/// The stores of the Authority Plane's space `plane` in `database`, each keyed by its plane id,
+/// its revision rows made where it has none yet.
+fn authority_space(
+    database: &Database,
+    plane: permguard_host::spaces::PlaneId,
+) -> std::result::Result<permguard_authority_plane::plane::SpaceStores, String> {
+    use permguard_authority_plane::state::postgres::{PostgresTable, open_space};
+    use permguard_authority_plane::{accounts, authorities, authority, revocations, rights};
+    use permguard_authority_plane::{successions, tokens};
+
+    open_space(database, &plane).map_err(|error| error.to_string())?;
+    Ok(permguard_authority_plane::plane::SpaceStores {
+        accounts: Arc::new(accounts::postgres::PostgresAccounts::new(
+            database.clone(),
+            plane,
+        )),
+        tokens: Arc::new(tokens::postgres::PostgresTokens::new(
+            database.clone(),
+            plane,
+        )),
+        marks: Arc::new(tokens::postgres::PostgresMarks::new(
+            database.clone(),
+            plane,
+        )),
+        rights: Arc::new(PostgresTable::new(database.clone(), plane, rights::STORE)),
+        moves: Arc::new(PostgresTable::new(database.clone(), plane, rights::MOVES)),
+        authorities: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            authorities::STORE,
+        )),
+        published: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            authority::PUBLISHED_STORE,
+        )),
+        plans: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            authority::PLANS_STORE,
+        )),
+        revocations: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            revocations::STORE,
+        )),
+        successions: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            successions::STORE,
+        )),
     })
 }
 

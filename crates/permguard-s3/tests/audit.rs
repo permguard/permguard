@@ -211,3 +211,126 @@ fn sealed_days_settle_to_s3_and_the_trail_verifies_offline() {
     assert_eq!(trail::anchor(view.as_ref()).expect("read"), Some(anchor));
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A space's trails are kept under its plane id, as a volume keeps them under
+/// `spaces/<plane_id>/audit/` (`req1-iam-community.md` Host Space Capabilities, Tenants on the
+/// volume): a record of the Plane a space runs names its space, its rows carry the space's plane
+/// id and its settled days rest below it in the bucket; the Host's own stay apart, under the nil
+/// plane id, and one space's trail is never read as the Host's.
+#[test]
+fn a_space_s_trails_are_kept_and_settled_under_its_plane_id() {
+    let test = "a_space_s_trails_are_kept_and_settled_under_its_plane_id";
+    let (Some(server), Some(bucket)) = (server(test), permguard_s3::testing::scratch(test)) else {
+        return;
+    };
+    let database = scratch(&server);
+    let root =
+        std::env::temp_dir().join(format!("permguard-s3-space-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (ring, _) = ring(&root.join("volume"));
+    let space = [7u8; 16];
+    database
+        .database
+        .write(|unit| {
+            unit.execute(
+                "INSERT INTO permguard_spaces (plane_id, kind, identifier) VALUES ($1, $2, $3)",
+                &[
+                    &space.as_slice(),
+                    &"authority-plane",
+                    &"permguard://acme.com/global/eu-west-1/authority-plane",
+                ],
+            )
+        })
+        .expect("a space");
+    let trails =
+        PostgresTrails::new((*database.database).clone()).with_objects(Arc::new(bucket.clone()));
+    let resource = "plane/authority";
+    assert_eq!(trails.space_of(resource), Some(space));
+    assert_eq!(trails.space_of(HOST), None, "the Host's own names no space");
+
+    let in_space = |at: u64, target: &str| AuditRecord {
+        trail: format!("security:{resource}"),
+        plane_id: Some(space),
+        component: "authority-plane".to_owned(),
+        resource: resource.to_owned(),
+        ..record(at, target)
+    };
+    for day in 0..2u64 {
+        trails
+            .hold(Class::Security, resource, None, &mut |trail| {
+                let new_day = trail
+                    .append(in_space(DAY_1 + day * DAY, &format!("s{day}")))
+                    .expect("appended");
+                if new_day {
+                    let today = trail.last_day().expect("a day").to_owned();
+                    trail
+                        .seal_before(&today, ring.as_ref(), [1; 16], DAY_1 + day * DAY)
+                        .expect("sealed");
+                }
+                true
+            })
+            .expect("held");
+    }
+    trails
+        .hold(Class::Security, HOST, None, &mut |trail| {
+            trail.append(record(DAY_1, "h")).expect("appended");
+            true
+        })
+        .expect("held");
+    let kept: Vec<(Vec<u8>, String)> = database
+        .database
+        .write(|unit| {
+            Ok(unit
+                .query(
+                    "SELECT plane_id, resource FROM permguard_audit_trails ORDER BY resource",
+                    &[],
+                )?
+                .into_iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect())
+        })
+        .expect("read");
+    assert_eq!(
+        kept,
+        [
+            (vec![0; 16], HOST.to_owned()),
+            (space.to_vec(), resource.to_owned()),
+        ]
+    );
+    let records: i64 = database
+        .database
+        .write(|unit| {
+            Ok(unit
+                .query_one(
+                    "SELECT count(*) FROM permguard_audit_records WHERE plane_id = $1",
+                    &[&space.as_slice()],
+                )?
+                .get(0))
+        })
+        .expect("counted");
+    assert_eq!(records, 2, "the space's records carry its plane id");
+
+    // The sealed day settles below the space's plane id, apart from the Host's keys.
+    assert_eq!(trails.settle().expect("settled"), 1);
+    let view = trails
+        .view(Class::Security, resource)
+        .expect("answered")
+        .expect("held");
+    let days = view.days().expect("days");
+    let digest = trail::resource_digest(resource);
+    assert_eq!(
+        bucket
+            .list("")
+            .expect("listed")
+            .into_iter()
+            .map(|object| object.key)
+            .collect::<Vec<_>>(),
+        [format!(
+            "{}/audit/trails/security/{digest}/{}",
+            permguard_host::spaces::PlaneId::from_bytes(space),
+            days[0]
+        )]
+    );
+    assert!(trail::verify(view.as_ref()).expect("one chain") > 0);
+    let _ = std::fs::remove_dir_all(root);
+}

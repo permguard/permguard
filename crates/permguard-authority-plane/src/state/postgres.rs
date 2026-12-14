@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A table on PostgreSQL: a row an item, a row a term it is found by, the table's revision a row
-//! of `permguard_authority_revisions`, and a row per owner.
+//! of `permguard_authority_revisions`, and a row per owner, every row keyed by the Authority
+//! Plane's space, as a volume keeps the tables at the root of `spaces/<plane_id>/data/`
+//! (`req1-iam-community.md` Tenants on the volume, A space's own state).
 //!
 //! | Rule of the contract                          | Kept by                                          |
 //! | --------------------------------------------- | ------------------------------------------------ |
@@ -18,6 +20,7 @@ use std::marker::PhantomData;
 
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
+use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, DbError, Failure, Unit};
 
 use super::{Item, Revised, StateError, Table, Written, named, owners};
@@ -28,10 +31,52 @@ impl From<DbError> for StateError {
     }
 }
 
-/// A table of one database: `store` names it among the Authority Plane's.
+/// Every store of the Authority Plane's space that keeps a revision row: its accounts, its tokens,
+/// the issuing row every token takes, and each table of its state.
+const REVISED: [&str; 10] = [
+    "accounts",
+    "tokens",
+    "issuing",
+    crate::rights::STORE,
+    crate::rights::MOVES,
+    crate::authorities::STORE,
+    crate::authority::PUBLISHED_STORE,
+    crate::authority::PLANS_STORE,
+    crate::revocations::STORE,
+    crate::successions::STORE,
+];
+
+/// Makes the revision rows of the Authority Plane's space `plane`, each at nothing, where the
+/// space has none yet: what its stores raise, and what every token and every change of what
+/// `/token` issues meet on. Run before any store of the space is used; run again, it changes
+/// nothing.
+pub fn open_space(database: &Database, plane: &PlaneId) -> Result<(), DbError> {
+    let stores: Vec<&str> = REVISED.to_vec();
+    database.write(|unit| {
+        unit.execute(
+            "INSERT INTO permguard_authority_revisions (plane_id, store, revision)
+             SELECT $1, store, 0 FROM unnest($2::text[]) AS store
+             ON CONFLICT (plane_id, store) DO NOTHING",
+            &[&plane.as_bytes().as_slice(), &stores],
+        )
+        .map(|_| ())
+    })
+}
+
+/// The space the tests keep the Authority Plane's state in, its rows made in `database`.
+#[cfg(test)]
+pub(crate) fn space(database: &Database) -> PlaneId {
+    let plane = PlaneId::from_bytes([0xa5; 16]);
+    open_space(database, &plane).unwrap_or_else(|error| panic!("the space's rows: {error}"));
+    plane
+}
+
+/// A table of the Authority Plane's space `plane` of one database: `store` names it among the
+/// Authority Plane's.
 #[derive(Debug, Clone)]
 pub struct PostgresTable<T> {
     database: Database,
+    plane: PlaneId,
     store: &'static str,
     item: PhantomData<fn() -> T>,
 }
@@ -43,13 +88,19 @@ fn unreadable(error: impl std::fmt::Display) -> Failure<StateError> {
 }
 
 impl<T: Item> PostgresTable<T> {
-    /// The table `store` of `database`, whose schema is this build's.
-    pub fn new(database: Database, store: &'static str) -> Self {
+    /// The table `store` of the space `plane` of `database`, whose schema is this build's and
+    /// whose rows of the space are made ([`open_space`]).
+    pub fn new(database: Database, plane: PlaneId, store: &'static str) -> Self {
         Self {
             database,
+            plane,
             store,
             item: PhantomData,
         }
+    }
+
+    fn plane(&self) -> &[u8] {
+        self.plane.as_bytes()
     }
 
     fn within<R>(
@@ -67,7 +118,8 @@ impl<T: Item> PostgresTable<T> {
     ) -> Result<Vec<T>, Failure<StateError>> {
         unit.query(
             &format!(
-                "SELECT value FROM permguard_authority_state s WHERE s.store = $1 AND {condition}
+                "SELECT value FROM permguard_authority_state s
+                 WHERE s.plane_id = $1 AND s.store = $2 AND {condition}
                  ORDER BY s.key"
             ),
             parameters,
@@ -87,11 +139,12 @@ impl<T: Item> PostgresTable<T> {
             i64::try_from(value)
                 .map_err(|_| Failure::Refused(StateError::Invalid("a revision past range".into())))
         };
+        let plane = self.plane();
         self.within(|unit| {
             let raised = unit.execute(
                 "UPDATE permguard_authority_revisions SET revision = $2
-                 WHERE store = $1 AND revision = 0",
-                &[&self.store, &kept(exported.revision)?],
+                 WHERE plane_id = $3 AND store = $1 AND revision = 0",
+                &[&self.store, &kept(exported.revision)?, &plane],
             )?;
             if raised != 1 {
                 return Err(Failure::Refused(StateError::Invalid(
@@ -100,9 +153,10 @@ impl<T: Item> PostgresTable<T> {
             }
             for (owner, revision) in &exported.owners {
                 unit.execute(
-                    "INSERT INTO permguard_authority_owner_revisions (store, owner, revision)
-                     VALUES ($1, $2, $3)",
-                    &[&self.store, owner, &kept(*revision)?],
+                    "INSERT INTO permguard_authority_owner_revisions
+                         (store, owner, revision, plane_id)
+                     VALUES ($1, $2, $3, $4)",
+                    &[&self.store, owner, &kept(*revision)?, &plane],
                 )?;
             }
             for item in &exported.items {
@@ -110,28 +164,29 @@ impl<T: Item> PostgresTable<T> {
                     .map_err(|error| Failure::Refused(StateError::Invalid(error.to_string())))?;
                 unit.execute(
                     "INSERT INTO permguard_authority_state
-                         (store, key, owner, value, updated_by, updated_at)
-                     VALUES ($1, $2, $3, $4, 'import', 0)",
-                    &[&self.store, &item.key(), &item.owner(), &value],
+                         (store, key, owner, value, updated_by, updated_at, plane_id)
+                     VALUES ($1, $2, $3, $4, 'import', 0, $5)",
+                    &[&self.store, &item.key(), &item.owner(), &value, &plane],
                 )?;
                 for term in item.terms() {
                     unit.execute(
-                        "INSERT INTO permguard_authority_state_terms (store, term, key)
-                         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-                        &[&self.store, &term, &item.key()],
+                        "INSERT INTO permguard_authority_state_terms (store, term, key, plane_id)
+                         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                        &[&self.store, &term, &item.key(), &plane],
                     )?;
                 }
             }
             for (operation, revision, named) in &exported.operations {
                 unit.execute(
                     "INSERT INTO permguard_authority_state_operations
-                         (store, operation_id, revision, named)
-                     VALUES ($1, $2, $3, $4)",
+                         (store, operation_id, revision, named, plane_id)
+                     VALUES ($1, $2, $3, $4, $5)",
                     &[
                         &self.store,
                         &operation.as_bytes().as_slice(),
                         &kept(*revision)?,
                         named,
+                        &plane,
                     ],
                 )?;
             }
@@ -145,8 +200,9 @@ impl<T: Item> Table<T> for PostgresTable<T> {
         self.within(|unit| {
             let revision: i64 = unit
                 .query_one(
-                    "SELECT revision FROM permguard_authority_revisions WHERE store = $1",
-                    &[&self.store],
+                    "SELECT revision FROM permguard_authority_revisions
+                     WHERE plane_id = $2 AND store = $1",
+                    &[&self.store, &self.plane()],
                 )?
                 .get(0);
             Ok(revision.unsigned_abs())
@@ -158,19 +214,23 @@ impl<T: Item> Table<T> for PostgresTable<T> {
             Ok(unit
                 .query_opt(
                     "SELECT revision FROM permguard_authority_owner_revisions
-                     WHERE store = $1 AND owner = $2",
-                    &[&self.store, &owner],
+                     WHERE plane_id = $3 AND store = $1 AND owner = $2",
+                    &[&self.store, &owner, &self.plane()],
                 )?
                 .map_or(0, |row| row.get::<_, i64>(0).unsigned_abs()))
         })
     }
 
     fn all(&self) -> Result<Vec<T>, StateError> {
-        self.within(|unit| self.items(unit, "true", &[&self.store]))
+        self.within(|unit| self.items(unit, "true", &[&self.plane(), &self.store]))
     }
 
     fn get(&self, key: &str) -> Result<Option<T>, StateError> {
-        self.within(|unit| Ok(self.items(unit, "s.key = $2", &[&self.store, &key])?.pop()))
+        self.within(|unit| {
+            Ok(self
+                .items(unit, "s.key = $3", &[&self.plane(), &self.store, &key])?
+                .pop())
+        })
     }
 
     fn matching(&self, terms: &[String]) -> Result<Vec<T>, StateError> {
@@ -179,8 +239,8 @@ impl<T: Item> Table<T> for PostgresTable<T> {
             self.items(
                 unit,
                 "s.key IN (SELECT t.key FROM permguard_authority_state_terms t
-                           WHERE t.store = $1 AND t.term = ANY($2))",
-                &[&self.store, &terms],
+                           WHERE t.plane_id = $1 AND t.store = $2 AND t.term = ANY($3))",
+                &[&self.plane(), &self.store, &terms],
             )
         })
     }
@@ -209,54 +269,58 @@ impl<T: Item> Table<T> for PostgresTable<T> {
             encoded.push((written.key.clone(), written.owner.clone(), value, terms));
         }
         let at = i64::try_from(now).map_err(|_| StateError::Invalid("a time past range".into()))?;
+        let plane = self.plane();
         self.within(|unit| {
             let revision: i64 = unit
                 .query_one(
                     "UPDATE permguard_authority_revisions SET revision = revision + 1
-                     WHERE store = $1 RETURNING revision",
-                    &[&self.store],
+                     WHERE plane_id = $2 AND store = $1 RETURNING revision",
+                    &[&self.store, &plane],
                 )?
                 .get(0);
             for owner in owners(&items) {
                 unit.execute(
-                    "INSERT INTO permguard_authority_owner_revisions AS held (store, owner, revision)
-                     VALUES ($1, $2, 1)
-                     ON CONFLICT (store, owner) DO UPDATE SET revision = held.revision + 1",
-                    &[&self.store, &owner],
+                    "INSERT INTO permguard_authority_owner_revisions AS held
+                         (store, owner, revision, plane_id)
+                     VALUES ($1, $2, 1, $3)
+                     ON CONFLICT (plane_id, store, owner) DO UPDATE SET revision = held.revision + 1",
+                    &[&self.store, &owner, &plane],
                 )?;
             }
             for (key, owner, value, terms) in &encoded {
                 unit.execute(
-                    "DELETE FROM permguard_authority_state WHERE store = $1 AND key = $2",
-                    &[&self.store, key],
+                    "DELETE FROM permguard_authority_state
+                     WHERE plane_id = $3 AND store = $1 AND key = $2",
+                    &[&self.store, key, &plane],
                 )?;
                 let Some(value) = value else {
                     continue;
                 };
                 unit.execute(
                     "INSERT INTO permguard_authority_state
-                         (store, key, owner, value, updated_by, updated_at)
-                     VALUES ($1, $2, $3, $4, $5, $6)",
-                    &[&self.store, key, owner, value, &by, &at],
+                         (store, key, owner, value, updated_by, updated_at, plane_id)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                    &[&self.store, key, owner, value, &by, &at, &plane],
                 )?;
                 for term in terms {
                     unit.execute(
-                        "INSERT INTO permguard_authority_state_terms (store, term, key)
-                         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-                        &[&self.store, term, key],
+                        "INSERT INTO permguard_authority_state_terms (store, term, key, plane_id)
+                         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                        &[&self.store, term, key, &plane],
                     )?;
                 }
             }
             if let Some(applying) = applying {
                 unit.execute(
                     "INSERT INTO permguard_authority_state_operations
-                         (store, operation_id, revision, named)
-                     VALUES ($1, $2, $3, $4)",
+                         (store, operation_id, revision, named, plane_id)
+                     VALUES ($1, $2, $3, $4, $5)",
                     &[
                         &self.store,
                         &applying.operation_id().as_bytes().as_slice(),
                         &revision,
                         &named(&items),
+                        &plane,
                     ],
                 )?;
             }
@@ -271,8 +335,12 @@ impl<T: Item> Table<T> for PostgresTable<T> {
             Ok(unit
                 .query_opt(
                     "SELECT revision, named FROM permguard_authority_state_operations
-                     WHERE store = $1 AND operation_id = $2",
-                    &[&self.store, &operation_id.as_bytes().as_slice()],
+                     WHERE plane_id = $3 AND store = $1 AND operation_id = $2",
+                    &[
+                        &self.store,
+                        &operation_id.as_bytes().as_slice(),
+                        &self.plane(),
+                    ],
                 )?
                 .map(|row| (row.get::<_, i64>(0).unsigned_abs(), row.get(1))))
         })
@@ -296,7 +364,11 @@ mod tests {
         };
         let cases = Cases::new(server);
         for store in ["rights", "authorities"] {
-            run(&|| Arc::new(PostgresTable::<Thing>::new(cases.next(), store)) as _);
+            run(&|| {
+                let database = cases.next();
+                let plane = space(&database);
+                Arc::new(PostgresTable::<Thing>::new(database, plane, store)) as _
+            });
         }
     }
 
@@ -337,7 +409,8 @@ mod tests {
             )
             .expect("written");
         let cases = Cases::new(server);
-        let target = PostgresTable::<Thing>::new(cases.next(), "rights");
+        let database = cases.next();
+        let target = PostgresTable::<Thing>::new(database.clone(), space(&database), "rights");
         target.import(&files.export()).expect("imported");
         assert_eq!(target.revision().expect("read"), 2);
         assert_eq!(target.owner_revision("application").expect("read"), 1);

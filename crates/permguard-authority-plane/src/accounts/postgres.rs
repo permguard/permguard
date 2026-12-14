@@ -1,8 +1,10 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The PostgreSQL backend of [`AccountStore`]: a row an account, keyed by its tenant and its
-//! name, its access keys in a table beside it.
+//! The PostgreSQL backend of [`AccountStore`]: a row an account, keyed by the Authority Plane's
+//! space and the account's tenant and name, its access keys in a table beside it, as a volume
+//! keeps them under `spaces/<plane_id>/data/tenants/<tenant>/accounts/` (`req1-iam-community.md`
+//! Tenants on the volume): one tenant's listing reads that tenant's rows only.
 //!
 //! | Rule of the contract                        | Kept by                                               |
 //! | ------------------------------------------- | ----------------------------------------------------- |
@@ -12,23 +14,28 @@
 //! | the revision rises by one with every change | one row, raised in the transaction of the change      |
 //! | a deleted account's keys name nothing       | the keys' foreign key                                 |
 //!
-//! Every change of an account raises the same row, so two changes that meet are applied one
-//! after the other: it is what the contract's revision asks, a count of every change.
+//! Every change of an account raises the same row, the space's revision of its accounts, so two
+//! changes that meet are applied one after the other: it is what the contract's revision asks, a
+//! count of every change. A change made alone therefore takes that row first and waits its turn
+//! under the accounts' scope, rather than race every other change of the row and run again until
+//! it gives up; one made inside an operation is part of the operation's transaction, which the
+//! mutation engine runs again or queues.
 //!
-//! Nothing is kept in memory. Inside an operation of the mutation engine every call is made in
-//! the operation's transaction; outside one, a change is a transaction of its own.
+//! Nothing is kept in memory.
 
 use permguard_core::identifier::Tenant;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
+use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, DbError, Failure, SqlError, Unit};
 
 use super::{AccessKey, Account, AccountStore, AccountsError, MAX_ACCOUNTS, Status, validate};
 
-/// The accounts of one database.
+/// The accounts of the Authority Plane's space `plane` of one database.
 #[derive(Debug, Clone)]
 pub struct PostgresAccounts {
     database: Database,
+    plane: PlaneId,
 }
 
 impl From<DbError> for AccountsError {
@@ -67,13 +74,13 @@ fn split(key: &str) -> Result<(Tenant, &str), Failure<AccountsError>> {
 }
 
 /// The account `key` names as the unit sees it, its keys in their order.
-fn read(unit: &Unit, key: &str) -> Result<Option<Account>, Failure<AccountsError>> {
+fn read(unit: &Unit, plane: &[u8], key: &str) -> Result<Option<Account>, Failure<AccountsError>> {
     let (tenant, name) = split(key)?;
     let tenant_text = tenant.to_string();
     let Some(row) = unit.query_opt(
         "SELECT description, status, created_at, updated_at, revision
-         FROM permguard_authority_accounts WHERE tenant = $1 AND name = $2",
-        &[&tenant_text, &name],
+         FROM permguard_authority_accounts WHERE plane_id = $3 AND tenant = $1 AND name = $2",
+        &[&tenant_text, &name, &plane],
     )?
     else {
         return Ok(None);
@@ -86,9 +93,10 @@ fn read(unit: &Unit, key: &str) -> Result<Option<Account>, Failure<AccountsError
     let mut keys = Vec::new();
     for key in unit.query(
         "SELECT access_key, secret_hash, created_at, expires_at
-         FROM permguard_authority_access_keys WHERE tenant = $1 AND account = $2
+         FROM permguard_authority_access_keys
+         WHERE plane_id = $3 AND tenant = $1 AND account = $2
          ORDER BY position",
-        &[&tenant_text, &name],
+        &[&tenant_text, &name, &plane],
     )? {
         keys.push(AccessKey {
             access_key: key.get(0),
@@ -115,6 +123,7 @@ fn read(unit: &Unit, key: &str) -> Result<Option<Account>, Failure<AccountsError
 /// Writes the account's row and its keys, replacing what it held.
 fn insert(
     unit: &Unit,
+    plane: &[u8],
     account: &Account,
     revision: i64,
     by: &str,
@@ -122,9 +131,10 @@ fn insert(
     let tenant = account.tenant.to_string();
     unit.execute(
         "INSERT INTO permguard_authority_accounts AS held
-             (tenant, name, description, status, created_at, updated_at, revision, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (tenant, name) DO UPDATE SET
+             (tenant, name, description, status, created_at, updated_at, revision, updated_by,
+              plane_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (plane_id, tenant, name) DO UPDATE SET
              description = EXCLUDED.description, status = EXCLUDED.status,
              updated_at = EXCLUDED.updated_at, revision = EXCLUDED.revision,
              updated_by = EXCLUDED.updated_by",
@@ -137,17 +147,20 @@ fn insert(
             &kept(account.updated_at)?,
             &revision,
             &by,
+            &plane,
         ],
     )?;
     unit.execute(
-        "DELETE FROM permguard_authority_access_keys WHERE tenant = $1 AND account = $2",
-        &[&tenant, &account.name],
+        "DELETE FROM permguard_authority_access_keys
+         WHERE plane_id = $3 AND tenant = $1 AND account = $2",
+        &[&tenant, &account.name, &plane],
     )?;
     for (position, key) in account.keys.iter().enumerate() {
         unit.execute(
             "INSERT INTO permguard_authority_access_keys
-                 (access_key, tenant, account, position, secret_hash, created_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                 (access_key, tenant, account, position, secret_hash, created_at, expires_at,
+                  plane_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             &[
                 &key.access_key,
                 &tenant,
@@ -156,6 +169,7 @@ fn insert(
                 &key.secret_hash,
                 &kept(key.created_at)?,
                 &key.expires_at.map(kept).transpose()?,
+                &plane,
             ],
         )?;
     }
@@ -163,13 +177,22 @@ fn insert(
 }
 
 /// Refuses `account` an access key another account holds.
-fn key_of_another(unit: &Unit, account: &Account) -> Result<(), Failure<AccountsError>> {
+fn key_of_another(
+    unit: &Unit,
+    plane: &[u8],
+    account: &Account,
+) -> Result<(), Failure<AccountsError>> {
     for key in &account.keys {
         if unit
             .query_opt(
                 "SELECT 1 FROM permguard_authority_access_keys
-                 WHERE access_key = $1 AND (tenant <> $2 OR account <> $3)",
-                &[&key.access_key, &account.tenant.to_string(), &account.name],
+                 WHERE plane_id = $4 AND access_key = $1 AND (tenant <> $2 OR account <> $3)",
+                &[
+                    &key.access_key,
+                    &account.tenant.to_string(),
+                    &account.name,
+                    &plane,
+                ],
             )?
             .is_some()
         {
@@ -186,6 +209,7 @@ fn key_of_another(unit: &Unit, account: &Account) -> Result<(), Failure<Accounts
 /// revision.
 fn write(
     unit: &Unit,
+    plane: &[u8],
     applying: Option<&Applying<'_>>,
     key: &str,
     account: Option<Account>,
@@ -196,8 +220,9 @@ fn write(
     if let Some(operation) = &operation
         && unit
             .query_opt(
-                "SELECT 1 FROM permguard_authority_account_operations WHERE operation_id = $1",
-                &[&operation.as_bytes().as_slice()],
+                "SELECT 1 FROM permguard_authority_account_operations
+                 WHERE plane_id = $2 AND operation_id = $1",
+                &[&operation.as_bytes().as_slice(), &plane],
             )?
             .is_some()
     {
@@ -208,8 +233,8 @@ fn write(
     let revision: i64 = unit
         .query_one(
             "UPDATE permguard_authority_revisions SET revision = revision + 1
-             WHERE store = 'accounts' RETURNING revision",
-            &[],
+             WHERE plane_id = $1 AND store = 'accounts' RETURNING revision",
+            &[&plane],
         )?
         .get(0);
     let account = account.map(|account| Account {
@@ -218,29 +243,36 @@ fn write(
         ..account
     });
     match &account {
-        Some(account) => insert(unit, account, revision, by)?,
+        Some(account) => insert(unit, plane, account, revision, by)?,
         None => {
             let (tenant, name) = split(key)?;
             unit.execute(
-                "DELETE FROM permguard_authority_accounts WHERE tenant = $1 AND name = $2",
-                &[&tenant.to_string(), &name],
+                "DELETE FROM permguard_authority_accounts
+                 WHERE plane_id = $3 AND tenant = $1 AND name = $2",
+                &[&tenant.to_string(), &name, &plane],
             )?;
         }
     }
     if let Some(operation) = &operation {
         unit.execute(
-            "INSERT INTO permguard_authority_account_operations (operation_id, revision, account)
-             VALUES ($1, $2, $3)",
-            &[&operation.as_bytes().as_slice(), &revision, &key],
+            "INSERT INTO permguard_authority_account_operations
+                 (operation_id, revision, account, plane_id)
+             VALUES ($1, $2, $3, $4)",
+            &[&operation.as_bytes().as_slice(), &revision, &key, &plane],
         )?;
     }
     Ok(account)
 }
 
 impl PostgresAccounts {
-    /// The accounts of `database`, whose schema is this build's.
-    pub fn new(database: Database) -> Self {
-        Self { database }
+    /// The accounts of the space `plane` of `database`, whose schema is this build's and whose
+    /// rows of the space are made ([`crate::state::postgres::open_space`]).
+    pub fn new(database: Database, plane: PlaneId) -> Self {
+        Self { database, plane }
+    }
+
+    fn plane(&self) -> &[u8] {
+        self.plane.as_bytes()
     }
 
     /// Runs `work` in the operation's transaction when this thread is inside one, and in a
@@ -250,6 +282,30 @@ impl PostgresAccounts {
         work: impl Fn(&Unit) -> Result<T, Failure<AccountsError>>,
     ) -> Result<T, AccountsError> {
         self.database.transaction(work)?
+    }
+
+    /// Runs the change `work`: in the operation's transaction when this thread is inside one;
+    /// alone, in its turn under the accounts' scope, the space's revision row of the accounts
+    /// taken first. Every change of an account raises that one row, so changes made alone that
+    /// raced each other as serializable transactions would lose to one another again and again
+    /// under load; taken in turn, each reads, at `READ COMMITTED` and once it holds the row, what
+    /// every change before it committed, an operation's included, which raises the same row.
+    fn changing<T>(
+        &self,
+        work: impl Fn(&Unit) -> Result<T, Failure<AccountsError>>,
+    ) -> Result<T, AccountsError> {
+        if self.database.inside() {
+            return self.database.transaction(work)?;
+        }
+        self.database
+            .under_scope(&format!("authority-accounts/{}", self.plane), |unit| {
+                unit.execute(
+                    "SELECT revision FROM permguard_authority_revisions
+                     WHERE plane_id = $1 AND store = 'accounts' FOR UPDATE",
+                    &[&self.plane()],
+                )?;
+                work(unit)
+            })?
     }
 
     fn asked<T>(&self, ask: impl Fn(&Unit) -> Result<T, SqlError>) -> Result<T, AccountsError> {
@@ -262,23 +318,30 @@ impl PostgresAccounts {
     /// (iteration 03, WP-27.6), into a database no server is using. Every account keeps its
     /// revision and its times, and the store its revision; an account already held refuses.
     pub fn import(&self, exported: &super::Exported) -> Result<(), AccountsError> {
+        let plane = self.plane();
         self.within(|unit| {
             for (account, by) in &exported.accounts {
-                insert(unit, account, kept(account.revision)?, by)?;
+                insert(unit, plane, account, kept(account.revision)?, by)?;
             }
             for (operation, revision, name) in &exported.operations {
                 unit.execute(
                     "INSERT INTO permguard_authority_account_operations
-                         (operation_id, revision, account)
-                     VALUES ($1, $2, $3)",
-                    &[&operation.as_bytes().as_slice(), &kept(*revision)?, name],
+                         (operation_id, revision, account, plane_id)
+                     VALUES ($1, $2, $3, $4)",
+                    &[
+                        &operation.as_bytes().as_slice(),
+                        &kept(*revision)?,
+                        name,
+                        &plane,
+                    ],
                 )?;
             }
-            // The revision row is the migration's: an import raises it from nothing only.
+            // The revision row is the space's, made at nothing: an import raises it from nothing
+            // only.
             let raised = unit.execute(
                 "UPDATE permguard_authority_revisions SET revision = $1
-                 WHERE store = 'accounts' AND revision = 0",
-                &[&kept(exported.revision)?],
+                 WHERE plane_id = $2 AND store = 'accounts' AND revision = 0",
+                &[&kept(exported.revision)?, &plane],
             )?;
             if raised != 1 {
                 return Err(Failure::Refused(AccountsError::Conflict(
@@ -295,8 +358,9 @@ impl AccountStore for PostgresAccounts {
         let revision: i64 = self.asked(|unit| {
             Ok(unit
                 .query_one(
-                    "SELECT revision FROM permguard_authority_revisions WHERE store = 'accounts'",
-                    &[],
+                    "SELECT revision FROM permguard_authority_revisions
+                     WHERE plane_id = $1 AND store = 'accounts'",
+                    &[&self.plane()],
                 )?
                 .get(0))
         })?;
@@ -304,15 +368,16 @@ impl AccountStore for PostgresAccounts {
     }
 
     fn get(&self, tenant: Tenant, name: &str) -> Result<Option<Account>, AccountsError> {
-        self.within(|unit| read(unit, &super::key_of(tenant, name)))
+        self.within(|unit| read(unit, self.plane(), &super::key_of(tenant, name)))
     }
 
     fn tenants(&self) -> Result<Vec<Tenant>, AccountsError> {
         self.within(|unit| {
             let mut tenants = Vec::new();
             for row in unit.query(
-                "SELECT DISTINCT tenant FROM permguard_authority_accounts ORDER BY tenant",
-                &[],
+                "SELECT DISTINCT tenant FROM permguard_authority_accounts WHERE plane_id = $1
+                 ORDER BY tenant",
+                &[&self.plane()],
             )? {
                 let tenant: String = row.get(0);
                 tenants.push(Tenant::parse(&tenant).ok_or_else(|| {
@@ -330,12 +395,13 @@ impl AccountStore for PostgresAccounts {
         self.within(|unit| {
             let mut accounts = Vec::new();
             for row in unit.query(
-                "SELECT tenant, name FROM permguard_authority_accounts WHERE tenant = $1
+                "SELECT tenant, name FROM permguard_authority_accounts
+                 WHERE plane_id = $2 AND tenant = $1
                  ORDER BY name",
-                &[&tenant.to_string()],
+                &[&tenant.to_string(), &self.plane()],
             )? {
                 let key = format!("{}/{}", row.get::<_, String>(0), row.get::<_, String>(1));
-                accounts.extend(read(unit, &key)?);
+                accounts.extend(read(unit, self.plane(), &key)?);
             }
             Ok(accounts)
         })
@@ -344,7 +410,10 @@ impl AccountStore for PostgresAccounts {
     fn count(&self) -> Result<usize, AccountsError> {
         let count: i64 = self.asked(|unit| {
             Ok(unit
-                .query_one("SELECT count(*) FROM permguard_authority_accounts", &[])?
+                .query_one(
+                    "SELECT count(*) FROM permguard_authority_accounts WHERE plane_id = $1",
+                    &[&self.plane()],
+                )?
                 .get(0))
         })?;
         Ok(usize::try_from(count).unwrap_or(usize::MAX))
@@ -356,14 +425,15 @@ impl AccountStore for PostgresAccounts {
     ) -> Result<Option<(Account, AccessKey)>, AccountsError> {
         self.within(|unit| {
             let Some(row) = unit.query_opt(
-                "SELECT tenant, account FROM permguard_authority_access_keys WHERE access_key = $1",
-                &[&access_key],
+                "SELECT tenant, account FROM permguard_authority_access_keys
+                 WHERE plane_id = $2 AND access_key = $1",
+                &[&access_key, &self.plane()],
             )?
             else {
                 return Ok(None);
             };
             let key = format!("{}/{}", row.get::<_, String>(0), row.get::<_, String>(1));
-            Ok(read(unit, &key)?.and_then(|account| {
+            Ok(read(unit, self.plane(), &key)?.and_then(|account| {
                 let key = account.key(access_key).cloned()?;
                 Some((account, key))
             }))
@@ -377,8 +447,8 @@ impl AccountStore for PostgresAccounts {
         let held = self.asked(|unit| {
             unit.query_opt(
                 "SELECT revision, account FROM permguard_authority_account_operations
-                 WHERE operation_id = $1",
-                &[&operation_id.as_bytes().as_slice()],
+                 WHERE plane_id = $2 AND operation_id = $1",
+                &[&operation_id.as_bytes().as_slice(), &self.plane()],
             )
         })?;
         Ok(held.map(|row| (row.get::<_, i64>(0).unsigned_abs(), row.get(1))))
@@ -392,24 +462,29 @@ impl AccountStore for PostgresAccounts {
         now: u64,
     ) -> Result<Account, AccountsError> {
         validate(&account, now)?;
-        self.within(|unit| {
-            if read(unit, &account.held_as())?.is_some() {
+        let plane = self.plane();
+        self.changing(|unit| {
+            if read(unit, plane, &account.held_as())?.is_some() {
                 return Err(Failure::Refused(AccountsError::Conflict(format!(
                     "the service account `{}` of the tenant `{}` exists",
                     account.name, account.tenant
                 ))));
             }
             let held: i64 = unit
-                .query_one("SELECT count(*) FROM permguard_authority_accounts", &[])?
+                .query_one(
+                    "SELECT count(*) FROM permguard_authority_accounts WHERE plane_id = $1",
+                    &[&plane],
+                )?
                 .get(0);
             if usize::try_from(held).unwrap_or(usize::MAX) >= MAX_ACCOUNTS {
                 return Err(Failure::Refused(AccountsError::Conflict(format!(
                     "the Authority Plane holds at most {MAX_ACCOUNTS} service accounts"
                 ))));
             }
-            key_of_another(unit, &account)?;
+            key_of_another(unit, plane, &account)?;
             write(
                 unit,
+                plane,
                 applying,
                 &account.held_as(),
                 Some(account.clone()),
@@ -432,8 +507,9 @@ impl AccountStore for PostgresAccounts {
         let key = &super::key_of(tenant, name);
         // The account `change` is given and the one its answer replaces are read and written in
         // one serializable transaction: nothing changes the account between the two.
-        self.within(|unit| {
-            let held = read(unit, key)?.ok_or_else(|| {
+        let plane = self.plane();
+        self.changing(|unit| {
+            let held = read(unit, plane, key)?.ok_or_else(|| {
                 Failure::Refused(AccountsError::NotFound(format!(
                     "no service account `{key}`"
                 )))
@@ -445,8 +521,8 @@ impl AccountStore for PostgresAccounts {
                 ..change(&held).map_err(Failure::Refused)?
             };
             validate(&changed, now).map_err(Failure::Refused)?;
-            key_of_another(unit, &changed)?;
-            write(unit, applying, key, Some(changed), by, now)?
+            key_of_another(unit, plane, &changed)?;
+            write(unit, plane, applying, key, Some(changed), by, now)?
                 .ok_or_else(|| Failure::Refused(AccountsError::NotFound(key.to_owned())))
         })
     }
@@ -461,8 +537,9 @@ impl AccountStore for PostgresAccounts {
         now: u64,
     ) -> Result<(), AccountsError> {
         let key = &super::key_of(tenant, name);
-        self.within(|unit| {
-            let account = read(unit, key)?.ok_or_else(|| {
+        let plane = self.plane();
+        self.changing(|unit| {
+            let account = read(unit, plane, key)?.ok_or_else(|| {
                 Failure::Refused(AccountsError::NotFound(format!(
                     "no service account `{key}`"
                 )))
@@ -475,7 +552,7 @@ impl AccountStore for PostgresAccounts {
                 )));
             }
             allow(&account).map_err(Failure::Refused)?;
-            write(unit, applying, key, None, by, now).map(|_| ())
+            write(unit, plane, applying, key, None, by, now).map(|_| ())
         })
     }
 }
@@ -499,9 +576,12 @@ mod tests {
             return;
         };
         let cases = Cases::new(server);
-        crate::accounts::suite::run(&|| Arc::new(PostgresAccounts::new(cases.next())), &|work| {
-            cases.operate(crate::accounts::DOMAIN, work)
-        });
+        let fresh = || {
+            let database = cases.next();
+            let plane = crate::state::postgres::space(&database);
+            Arc::new(PostgresAccounts::new(database, plane))
+        };
+        crate::accounts::suite::run(&fresh, &|work| cases.operate(crate::accounts::DOMAIN, work));
     }
 
     /// The accounts a volume held, read back on PostgreSQL as they were: every account, its
@@ -569,7 +649,9 @@ mod tests {
             .expect("deleted");
 
         let cases = Cases::new(server);
-        let target = PostgresAccounts::new(cases.next());
+        let database = cases.next();
+        let target =
+            PostgresAccounts::new(database.clone(), crate::state::postgres::space(&database));
         target
             .import(&files.export().expect("exported"))
             .expect("imported");

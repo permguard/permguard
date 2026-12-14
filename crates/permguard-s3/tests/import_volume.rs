@@ -408,12 +408,39 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     .roots()
     .expect("read");
     assert_eq!(roots.issuing, decisions.issuing);
+    // The Authority Plane's state, kept under the plane id of its space, as on the volume.
     let authority = shared
         .handle::<permguard_authority_plane::plane::AuthorityStores>()
         .expect("the Authority Plane's stores");
+    let authority = (authority.space)(opened.spaces.of(&identifier).expect("its space").plane_id())
+        .expect("its space's stores");
     assert_eq!(
         authority.tokens.token(&issued.jti).expect("read"),
         tokens.token(&issued.jti).expect("read")
+    );
+    let kept: (Vec<u8>, String) = connected
+        .database
+        .write(|unit| {
+            let row = unit.query_one(
+                "SELECT plane_id, tenant FROM permguard_authority_tokens WHERE jti = $1",
+                &[&issued.jti.as_slice()],
+            )?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .expect("read");
+    assert_eq!(
+        kept,
+        (
+            opened
+                .spaces
+                .of(&identifier)
+                .expect("its space")
+                .plane_id()
+                .as_bytes()
+                .to_vec(),
+            "application".to_owned()
+        ),
+        "the token is kept under its space and the tenant its sub names"
     );
     let mut read_runs = export(&permguard_s3::streams::PostgresRuns::new(
         connected.database.clone(),

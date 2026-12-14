@@ -86,6 +86,7 @@ fn phase_event<'a>(
         Initiator::System(name) => Subject::System(name),
     };
     let event = AuditEvent::new(action, subject)
+        .issued_by(initiator.issuer())
         .in_operation(operation_id.as_bytes(), phase)
         .with_outcome(match phase {
             AuditPhase::Failed => AuditOutcome::Failed,
@@ -276,8 +277,8 @@ impl PostgresMutations {
         unit.execute(
             "INSERT INTO permguard_mutations
                  (operation_id, domain, operation, action, initiator_kind, initiator,
-                  request_id, request_digest, target, state)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'applied')",
+                  initiator_issuer, request_id, request_digest, target, state)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'applied')",
             &[
                 &operation_id.as_bytes().as_slice(),
                 &begin.domain,
@@ -285,6 +286,7 @@ impl PostgresMutations {
                 &begin.action,
                 &initiator_kind,
                 &initiator,
+                &begin.initiator.issuer(),
                 &request_id,
                 &digest,
                 &begin.target,

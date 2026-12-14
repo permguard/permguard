@@ -88,9 +88,28 @@ fn listening(config: &permguard_core::Config) -> bool {
             .is_some_and(|address| !address.trim().is_empty())
 }
 
-/// The stores of the Authority Plane on a backend that is not a volume (iteration 03, WP-28.1):
-/// what the composition hands it, found among the context's extensions.
+/// What opens a space's stores on the shared backend, by its plane id: built by the composition
+/// root, which names the concrete stores.
+pub type OpenSpace =
+    Box<dyn Fn(permguard_host::spaces::PlaneId) -> Result<SpaceStores, String> + Send + Sync>;
+
+/// The Authority Plane's state on a backend that is not a volume (iteration 03, WP-28.1): what
+/// the composition hands it among the context's extensions, each store opened for the space the
+/// Plane runs in, by its plane id, as a volume keeps them under `spaces/<plane_id>/data/`
+/// (`req1-iam-community.md` Tenants on the volume).
 pub struct AuthorityStores {
+    /// Opens the stores of a space, its revision rows made where it has none yet.
+    pub space: OpenSpace,
+    /// The database the stores are kept in: what a start completes of the tokens reads the
+    /// accounts and writes the tokens in one of its units, so an instance that changes them
+    /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
+    pub database: permguard_postgres::Database,
+    /// Whether the backend does not answer: no token is issued while it does not (BUG-0383).
+    pub outage: permguard_host::backend::Outage,
+}
+
+/// The stores of one Authority Plane's space.
+pub struct SpaceStores {
     pub accounts: Arc<dyn accounts::AccountStore>,
     pub tokens: Arc<dyn tokens::TokenStore>,
     pub marks: Arc<dyn crate::marks::MarkStore>,
@@ -104,12 +123,6 @@ pub struct AuthorityStores {
     pub revocations: Arc<dyn Table<crate::revocations::Revoked>>,
     /// The partition's Audit and Inventory Planes as this Authority Plane recorded them.
     pub successions: Arc<dyn Table<crate::successions::Held>>,
-    /// The database the three are kept in: what a start completes of the tokens reads the
-    /// accounts and writes the tokens in one of its units, so an instance that changes them
-    /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
-    pub database: permguard_postgres::Database,
-    /// Whether the backend does not answer: no token is issued while it does not (BUG-0383).
-    pub outage: permguard_host::backend::Outage,
 }
 
 fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
@@ -151,7 +164,28 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     // On a shared backend the composition hands the stores over; on files they are this Plane's
     // directory of the volume. Either way the administrator's first secret and an offline mark
     // are files of this instance, beside its configuration (decision X105).
-    let shared = context.extension::<AuthorityStores>();
+    let backend = context.extension::<AuthorityStores>();
+    // On the shared backend every store is the space's, by the plane id the Host registered it
+    // with: a Plane the Host gives no space keeps nothing there.
+    let space = registration
+        .space()
+        .map(permguard_host::spaces::Space::plane_id);
+    let shared = match &backend {
+        None => None,
+        Some(stores) => match space {
+            None => {
+                fail("the Host gives it no space", &"no space");
+                return None;
+            }
+            Some(space) => match (stores.space)(space) {
+                Ok(opened) => Some(opened),
+                Err(error) => {
+                    fail("its state does not open", &error);
+                    return None;
+                }
+            },
+        },
+    };
     let (dir, options) = match (&shared, registration.state_dir()) {
         (None, Ok(Some(found))) => found,
         (Some(_), _) => match permguard_host::storage::Dir::create_root(
@@ -413,7 +447,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             crate::completion::complete_revocations(&*registry, &*trusted, &*revocations, now)?;
         Ok::<_, String>(completed)
     };
-    let completion = match &shared {
+    let completion = match &backend {
         Some(stores) => stores
             .database
             // A statement the database failed, one it could not serialize among them, is the
@@ -526,9 +560,10 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         }
     };
     let audit = registration.audit::<AuthorityAudit>().ok().flatten();
-    let issuing = match &shared {
-        Some(stores) => Issuing::Database(stores.database.clone()),
-        None => Issuing::volume(),
+    // The space's row of the issuing revision on the shared backend.
+    let issuing = match (&backend, space) {
+        (Some(stores), Some(space)) => Issuing::Database(stores.database.clone(), space),
+        _ => Issuing::volume(),
     };
     let authority = match Authority::new(Parts {
         own,
@@ -585,7 +620,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             .assurance()
             .requires(permguard_core::assurance::Control::OperationsDualControl),
     }) {
-        Ok(authority) => Arc::new(match &shared {
+        Ok(authority) => Arc::new(match &backend {
             Some(stores) => authority.with_outage(stores.outage.clone()),
             None => authority,
         }),

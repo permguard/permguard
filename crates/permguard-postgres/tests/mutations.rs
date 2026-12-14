@@ -238,6 +238,70 @@ fn an_operation_is_kept_whole_and_a_retry_learns_its_answer() {
     assert_eq!(count(database, "SELECT count(*) FROM grants"), 2);
 }
 
+/// A principal is the pair (`iss`, `sub`) (`req1-iam-community.md` Every caller has an identifier,
+/// CL Host "Keep the issuer beside every stored identifier"; D-289): an operation's row keeps the
+/// Authority Plane that vouched for its principal beside it, and so do its audit records, as the
+/// file engine's journal and records do; a Host process's operation names none.
+#[test]
+fn an_operation_keeps_the_issuer_beside_its_principal() {
+    let Some(server) = server("an_operation_keeps_the_issuer_beside_its_principal") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    domain(database);
+    let engine = permguard_postgres::testing::engine(Database::clone(database));
+    let issuer = "permguard://acme.com/global/eu-west-1/authority-plane";
+    run_checked_on(
+        &engine,
+        Begin {
+            initiator: Initiator::Principal {
+                name: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario".to_owned(),
+                issuer: Some(issuer.to_owned()),
+            },
+            ..begin("unused", "request-1", "d1")
+        },
+        || Ok::<(), String>(()),
+        |applying| grant(applying, "read"),
+    )
+    .expect("applied");
+    run_checked_on(
+        &engine,
+        Begin {
+            initiator: Initiator::System("expiry".to_owned()),
+            request: None,
+            ..begin("unused", "request-2", "d2")
+        },
+        || Ok::<(), String>(()),
+        |applying| grant(applying, "write"),
+    )
+    .expect("applied");
+    let kept: Vec<(String, Option<String>)> = database
+        .write(|unit| {
+            Ok(unit
+                .query(
+                    "SELECT initiator_kind, initiator_issuer FROM permguard_mutations
+                     ORDER BY initiator_kind",
+                    &[],
+                )?
+                .into_iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect())
+        })
+        .expect("read");
+    assert_eq!(
+        kept,
+        [
+            ("principal".to_owned(), Some(issuer.to_owned())),
+            ("system".to_owned(), None),
+        ]
+    );
+    let recorded = audited(database);
+    assert_eq!(recorded[0].issuer.as_deref(), Some(issuer));
+    assert_eq!(recorded[1].issuer.as_deref(), Some(issuer));
+    assert_eq!(recorded[2].issuer, None);
+}
+
 /// A domain write reads what it wrote: what a store does on the thread of an operation it does
 /// inside the operation's transaction, while another thread, and this one once the operation
 /// ended, read what is committed.

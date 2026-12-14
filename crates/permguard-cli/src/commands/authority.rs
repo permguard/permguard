@@ -1243,6 +1243,12 @@ fn bootstrap(
                     backend.backend
                 ))
             })?;
+        // Every store of the space, by its plane id, and its row of the issuing revision.
+        let issuing = permguard_authority_plane::issuing::Issuing::Database(
+            stores.database.clone(),
+            space.plane_id(),
+        );
+        let stores = (stores.space)(space.plane_id()).map_err(Failure::unavailable)?;
         let engine = backend
             .offline_engine(permguard_core::build::VERSION)
             .map_err(Failure::unavailable)?;
@@ -1259,17 +1265,15 @@ fn bootstrap(
         );
         bootstrap::run(
             Stores {
-                accounts: std::sync::Arc::clone(&stores.accounts),
-                tokens: std::sync::Arc::clone(&stores.tokens),
-                rights: std::sync::Arc::clone(&stores.rights),
-                moves: std::sync::Arc::clone(&stores.moves),
-                authorities: std::sync::Arc::clone(&stores.authorities),
+                accounts: stores.accounts,
+                tokens: stores.tokens,
+                rights: stores.rights,
+                moves: stores.moves,
+                authorities: stores.authorities,
                 security,
-                plans: std::sync::Arc::clone(&stores.plans),
-                revocations: std::sync::Arc::clone(&stores.revocations),
-                issuing: permguard_authority_plane::issuing::Issuing::Database(
-                    stores.database.clone(),
-                ),
+                plans: stores.plans,
+                revocations: stores.revocations,
+                issuing,
             },
             mutations,
             own,

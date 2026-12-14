@@ -366,7 +366,7 @@ fn trails(volume: &Volume, connected: &Connected) -> Result<usize> {
             continue;
         };
         target
-            .import(class, &resource, held.as_ref())
+            .import(class, &resource, files.space_of(&resource), held.as_ref())
             .map_err(said)
             .with_context(|| format!("importing the {} trail of `{resource}`", class.as_str()))?;
         carried += 1;
@@ -515,6 +515,26 @@ fn authority_plane(
         imported.carried("authorities", 0);
         return Ok(());
     }
+    // The space the volume's registry gives the Authority Plane: its stores are kept under its
+    // plane id here as under `spaces/<plane_id>/` there.
+    let space = {
+        use permguard_host::spaces::SpaceStore as _;
+        permguard_host::spaces::VolumeSpaces::new(volume)
+            .load()
+            .map_err(anyhow::Error::msg)
+            .context("reading the space registry")?
+            .and_then(|spaces| {
+                spaces
+                    .iter()
+                    .find(|space| space.kind() == permguard_core::identifier::Kind::AuthorityPlane)
+                    .map(permguard_host::spaces::Space::plane_id)
+            })
+            .context(
+                "the volume keeps an Authority Plane's state and its registry no space of it",
+            )?
+    };
+    permguard_authority_plane::state::postgres::open_space(database, &space)
+        .context("making the revision rows of the Authority Plane's space")?;
     let dir = Dir::open(&directory)?;
     let options = volume.journal_options(permguard_host::storage::journal::Options::default());
     let (accounts, _) =
@@ -522,7 +542,7 @@ fn authority_plane(
             .map_err(said)
             .context("opening the service accounts")?;
     let accounts = accounts.export().map_err(said)?;
-    permguard_authority_plane::accounts::postgres::PostgresAccounts::new(database.clone())
+    permguard_authority_plane::accounts::postgres::PostgresAccounts::new(database.clone(), space)
         .import(&accounts)
         .map_err(said)
         .context("importing the service accounts")?;
@@ -531,81 +551,98 @@ fn authority_plane(
         .map_err(said)
         .context("opening the tokens")?;
     let tokens = tokens.export();
-    permguard_authority_plane::tokens::postgres::PostgresTokens::new(database.clone())
+    permguard_authority_plane::tokens::postgres::PostgresTokens::new(database.clone(), space)
         .import(&tokens)
         .map_err(said)
         .context("importing the tokens")?;
     imported.carried("tokens", tokens.tokens.len());
     let marks = permguard_authority_plane::marks::files::FileMarks::new(dir).held();
-    permguard_authority_plane::tokens::postgres::PostgresMarks::new(database.clone())
+    permguard_authority_plane::tokens::postgres::PostgresMarks::new(database.clone(), space)
         .keep(&marks)
         .map_err(said)
         .context("importing the status lists' marks")?;
     imported.carried("status list marks", marks.len());
+    let dir = Dir::open(&directory)?;
+    table::<permguard_authority_plane::rights::Entry>(
+        &dir,
+        options,
+        database,
+        space,
+        (
+            permguard_authority_plane::rights::DIRECTORY,
+            permguard_authority_plane::rights::STORE,
+        ),
+        ("rights entries", imported),
+    )?;
+    table::<permguard_authority_plane::authorities::Trusted>(
+        &dir,
+        options,
+        database,
+        space,
+        (
+            permguard_authority_plane::authorities::DIRECTORY,
+            permguard_authority_plane::authorities::STORE,
+        ),
+        ("authorities", imported),
+    )?;
+    table::<permguard_authority_plane::rights::Move>(
+        &dir,
+        options,
+        database,
+        space,
+        (
+            permguard_authority_plane::rights::MOVES_DIRECTORY,
+            permguard_authority_plane::rights::MOVES,
+        ),
+        ("moves", imported),
+    )?;
+    table::<permguard_authority_plane::successions::Held>(
+        &dir,
+        options,
+        database,
+        space,
+        (
+            permguard_authority_plane::successions::DIRECTORY,
+            permguard_authority_plane::successions::STORE,
+        ),
+        ("successions", imported),
+    )?;
+    table::<permguard_authority_plane::revocations::Revoked>(
+        &dir,
+        options,
+        database,
+        space,
+        (
+            permguard_authority_plane::revocations::DIRECTORY,
+            permguard_authority_plane::revocations::STORE,
+        ),
+        ("revocations", imported),
+    )?;
+    Ok(())
+}
+
+/// One table of the Authority Plane's state, from its directory `names.0` of the volume into its
+/// store `names.1` of the space `space`, counted as `counted.0`.
+fn table<T: permguard_authority_plane::state::Item>(
+    dir: &Dir,
+    options: permguard_host::storage::journal::Options,
+    database: &pg::Database,
+    space: permguard_host::spaces::PlaneId,
+    names: (&str, &'static str),
+    counted: (&'static str, &mut Imported),
+) -> Result<()> {
     use permguard_authority_plane::state::files::FileTable;
     use permguard_authority_plane::state::postgres::PostgresTable;
-    use permguard_authority_plane::{authorities, rights};
-    let dir = Dir::open(&directory)?;
-    let (entries, _) = FileTable::<rights::Entry>::open(&dir, rights::DIRECTORY, options)
+
+    let (held, _) = FileTable::<T>::open(dir, names.0, options)
         .map_err(said)
-        .context("opening the rights table")?;
-    let entries = entries.export();
-    PostgresTable::<rights::Entry>::new(database.clone(), rights::STORE)
-        .import(&entries)
+        .with_context(|| format!("opening the {}", counted.0))?;
+    let held = held.export();
+    PostgresTable::<T>::new(database.clone(), space, names.1)
+        .import(&held)
         .map_err(said)
-        .context("importing the rights table")?;
-    imported.carried("rights entries", entries.items.len());
-    let (trusted, _) =
-        FileTable::<authorities::Trusted>::open(&dir, authorities::DIRECTORY, options)
-            .map_err(said)
-            .context("opening the authorities")?;
-    let trusted = trusted.export();
-    PostgresTable::<authorities::Trusted>::new(database.clone(), authorities::STORE)
-        .import(&trusted)
-        .map_err(said)
-        .context("importing the authorities")?;
-    imported.carried("authorities", trusted.items.len());
-    let (moves, _) = FileTable::<rights::Move>::open(&dir, rights::MOVES_DIRECTORY, options)
-        .map_err(said)
-        .context("opening the moves")?;
-    let moves = moves.export();
-    PostgresTable::<rights::Move>::new(database.clone(), rights::MOVES)
-        .import(&moves)
-        .map_err(said)
-        .context("importing the moves")?;
-    imported.carried("moves", moves.items.len());
-    let (successions, _) = FileTable::<permguard_authority_plane::successions::Held>::open(
-        &dir,
-        permguard_authority_plane::successions::DIRECTORY,
-        options,
-    )
-    .map_err(said)
-    .context("opening the successions")?;
-    let successions = successions.export();
-    PostgresTable::<permguard_authority_plane::successions::Held>::new(
-        database.clone(),
-        permguard_authority_plane::successions::STORE,
-    )
-    .import(&successions)
-    .map_err(said)
-    .context("importing the successions")?;
-    imported.carried("successions", successions.items.len());
-    let (revoked, _) = FileTable::<permguard_authority_plane::revocations::Revoked>::open(
-        &dir,
-        permguard_authority_plane::revocations::DIRECTORY,
-        options,
-    )
-    .map_err(said)
-    .context("opening the revocations")?;
-    let revoked = revoked.export();
-    PostgresTable::<permguard_authority_plane::revocations::Revoked>::new(
-        database.clone(),
-        permguard_authority_plane::revocations::STORE,
-    )
-    .import(&revoked)
-    .map_err(said)
-    .context("importing the revocations")?;
-    imported.carried("revocations", revoked.items.len());
+        .with_context(|| format!("importing the {}", counted.0))?;
+    counted.1.carried(counted.0, held.items.len());
     Ok(())
 }
 

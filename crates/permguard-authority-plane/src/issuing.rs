@@ -14,21 +14,23 @@
 
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
+use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure};
 
 /// The row every issue and every change of what `/token` issues meet on.
 pub enum Issuing {
     /// A volume: one writer, so a lock of the process orders them.
     Volume(RwLock<()>),
-    /// A shared database: the row `issuing` of `permguard_authority_revisions`.
-    Database(Database),
+    /// A shared database: the row `issuing` of `permguard_authority_revisions` of the Authority
+    /// Plane's space.
+    Database(Database, PlaneId),
 }
 
 impl std::fmt::Debug for Issuing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Volume(_) => "Issuing::Volume",
-            Self::Database(_) => "Issuing::Database",
+            Self::Database(..) => "Issuing::Database",
         })
     }
 }
@@ -55,12 +57,12 @@ impl Issuing {
                 let _shared = lock.read().unwrap_or_else(PoisonError::into_inner);
                 Ok(issue())
             }
-            Self::Database(database) => database
+            Self::Database(database, plane) => database
                 .transaction(|unit| {
                     unit.execute(
                         "SELECT revision FROM permguard_authority_revisions
-                         WHERE store = 'issuing' FOR SHARE",
-                        &[],
+                         WHERE plane_id = $1 AND store = 'issuing' FOR SHARE",
+                        &[&plane.as_bytes().as_slice()],
                     )?;
                     issue().map_err(Failure::Refused)
                 })
@@ -75,7 +77,7 @@ impl Issuing {
             Self::Volume(lock) => Exclusive {
                 _held: Some(lock.write().unwrap_or_else(PoisonError::into_inner)),
             },
-            Self::Database(_) => Exclusive { _held: None },
+            Self::Database(..) => Exclusive { _held: None },
         }
     }
 
@@ -87,12 +89,12 @@ impl Issuing {
     pub fn alone<T, E>(&self, publish: impl Fn() -> Result<T, E>) -> Result<Result<T, E>, String> {
         match self {
             Self::Volume(_) => Ok(publish()),
-            Self::Database(database) => database
+            Self::Database(database, plane) => database
                 .transaction(|unit| {
                     unit.execute(
                         "SELECT revision FROM permguard_authority_revisions
-                         WHERE store = 'published' FOR UPDATE",
-                        &[],
+                         WHERE plane_id = $1 AND store = 'published' FOR UPDATE",
+                        &[&plane.as_bytes().as_slice()],
                     )?;
                     publish().map_err(Failure::Refused)
                 })
@@ -106,12 +108,12 @@ impl Issuing {
     pub fn raise(&self) -> Result<(), String> {
         match self {
             Self::Volume(_) => Ok(()),
-            Self::Database(database) => database
+            Self::Database(database, plane) => database
                 .write(|unit| {
                     unit.execute(
                         "UPDATE permguard_authority_revisions SET revision = revision + 1
-                         WHERE store = 'issuing'",
-                        &[],
+                         WHERE plane_id = $1 AND store = 'issuing'",
+                        &[&plane.as_bytes().as_slice()],
                     )
                     .map(|_| ())
                 })

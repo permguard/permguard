@@ -27,8 +27,15 @@
 //! A record is the canonical bytes the file backend writes, and a day read from here is the
 //! bytes of the day file it would be.
 //!
+//! Every row names the space its trail is kept in, as a volume keeps each space's trails under
+//! `spaces/<plane_id>/audit/`: the plane id of the Plane its resource names, as the Host's space
+//! registry holds it, and the nil plane id for the Host's own (`req1-iam-community.md` Host Space
+//! Capabilities, Tenants on the volume).
+//!
 //! A sealed day takes no record again, and is settled: its bytes are published to the object
-//! store under `audit/trails/<class>/<resource digest>/<day>`, the bytes of its day file, and
+//! store under `audit/trails/<class>/<resource digest>/<day>` for the Host's own trails and
+//! `<plane_id>/audit/trails/<class>/<resource digest>/<day>` for a space's, the bytes of its day
+//! file, and
 //! only then are its rows removed and the day marked kept there. The object is the confirmation's
 //! precondition, so a settlement that stops anywhere leaves the day readable, from its rows or
 //! from its object. A day retention deletes once it is settled is removed with its trail's hold,
@@ -36,7 +43,8 @@
 //! loses one. Settling runs at the engine's sweeps, outside every trail's hold and every
 //! mutation's transaction.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use permguard_host::audit::Class;
@@ -60,17 +68,39 @@ pub trait Objects: Send + Sync + std::fmt::Debug {
     fn delete(&self, key: &str) -> Result<(), String>;
 }
 
-/// The audit trails of the Host of one database.
+/// The plane id of the Host's own trails: the nil UUID, which no space is.
+const HOST: [u8; 16] = [0; 16];
+
+/// The audit trails of the Host of one database, each in the space whose record it holds, as on
+/// a volume (`req1-iam-community.md` Host Space Capabilities, Tenants on the volume): a record's
+/// resource names the Plane that acted, `plane/<plane>/…`, and its trail is kept under that
+/// Plane's plane id, as the Host's space registry names it; a resource of no space the Host runs
+/// is the Host's own, under the nil plane id.
 #[derive(Debug, Clone)]
 pub struct PostgresTrails {
     database: Database,
     /// Where the sealed days are settled; none, and they stay in their rows.
     objects: Option<Arc<dyn Objects>>,
+    /// The spaces of the registry, by the Plane their resources name, as last read: the
+    /// registry only grows, so a Plane found once keeps its space.
+    spaces: Arc<Mutex<BTreeMap<String, [u8; 16]>>>,
 }
 
-/// The key a settled day is kept under.
-fn day_key(class: &str, digest: &str, day: &str) -> String {
-    format!("audit/trails/{class}/{digest}/{day}")
+/// The key a settled day is kept under: the Host's below `audit/`, a space's below its plane id.
+fn day_key(plane_id: &[u8; 16], class: &str, digest: &str, day: &str) -> String {
+    if *plane_id == HOST {
+        format!("audit/trails/{class}/{digest}/{day}")
+    } else {
+        format!(
+            "{}/audit/trails/{class}/{digest}/{day}",
+            permguard_host::spaces::PlaneId::from_bytes(*plane_id)
+        )
+    }
+}
+
+/// The Plane a resource names, `plane/<plane>/…`.
+fn plane_of(resource: &str) -> Option<&str> {
+    resource.strip_prefix("plane/")?.split('/').next()
 }
 
 fn failed(what: &str, error: impl std::fmt::Display) -> StorageError {
@@ -104,6 +134,7 @@ impl PostgresTrails {
         Self {
             database,
             objects: None,
+            spaces: Arc::default(),
         }
     }
 
@@ -114,20 +145,63 @@ impl PostgresTrails {
         self
     }
 
-    fn of(&self, class: Class, resource: &str) -> PostgresTrail {
-        PostgresTrail {
-            database: self.database.clone(),
-            objects: self.objects.clone(),
-            class: class.as_str(),
-            digest: trail::resource_digest(resource),
+    /// The plane id the trails of `resource` are kept under: its Plane's space, or the Host's.
+    /// Two spaces of one kind refuse, as on a volume: a record names its Plane by its resource,
+    /// so one kind is one space.
+    fn space(&self, resource: &str) -> Result<[u8; 16], String> {
+        let Some(plane) = plane_of(resource) else {
+            return Ok(HOST);
+        };
+        if let Some(found) = self
+            .spaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(plane)
+        {
+            return Ok(*found);
         }
+        let rows = self
+            .database
+            .write(|unit| unit.query("SELECT plane_id, kind FROM permguard_spaces", &[]))
+            .map_err(|error| error.to_string())?;
+        let mut spaces = BTreeMap::new();
+        for row in &rows {
+            let kind: &str = row.get(1);
+            let Some(named) = kind.strip_suffix("-plane") else {
+                continue;
+            };
+            let plane_id: [u8; 16] = row
+                .get::<_, Vec<u8>>(0)
+                .try_into()
+                .map_err(|_| "the space registry holds a plane id of another length".to_owned())?;
+            if spaces.insert(named.to_owned(), plane_id).is_some() {
+                return Err(format!(
+                    "two spaces of the kind `{kind}`: a record names its Plane by its resource, \
+                     `plane/{named}`, so one kind is one space"
+                ));
+            }
+        }
+        let found = spaces.get(plane).copied().unwrap_or(HOST);
+        *self.spaces.lock().unwrap_or_else(PoisonError::into_inner) = spaces;
+        Ok(found)
     }
 
-    /// Settles the sealed day `day` of the trail `(class, digest)`: its bytes published, then
-    /// its rows removed and the day marked settled.
+    fn of(&self, class: Class, resource: &str) -> Result<PostgresTrail, String> {
+        Ok(PostgresTrail {
+            database: self.database.clone(),
+            objects: self.objects.clone(),
+            plane_id: self.space(resource)?,
+            class: class.as_str(),
+            digest: trail::resource_digest(resource),
+        })
+    }
+
+    /// Settles the sealed day `day` of the trail `(class, digest)` of the space `plane_id`: its
+    /// bytes published, then its rows removed and the day marked settled.
     fn settle_day(
         &self,
         objects: &dyn Objects,
+        plane_id: [u8; 16],
         class: &str,
         digest: &str,
         day: &str,
@@ -135,13 +209,14 @@ impl PostgresTrails {
         let trail = PostgresTrail {
             database: self.database.clone(),
             objects: None,
+            plane_id,
             class: Class::parse(class)
                 .ok_or_else(|| format!("`{class}` names no class"))?
                 .as_str(),
             digest: digest.to_owned(),
         };
         let bytes = trail.day(day).map_err(|error| error.to_string())?;
-        let key = day_key(class, digest, day);
+        let key = day_key(&plane_id, class, digest, day);
         if !objects.put_new(&key, &bytes)? {
             // A settlement that stopped before its rows went: the object must be these bytes.
             if objects.get(&key)?.as_deref() != Some(bytes.as_slice()) {
@@ -150,18 +225,20 @@ impl PostgresTrails {
                 ));
             }
         }
+        let plane = plane_id.as_slice();
         self.database
             .write(|unit| {
                 let marked = unit.execute(
                     "UPDATE permguard_audit_days SET archived = true
-                     WHERE class = $1 AND digest = $2 AND day = $3 AND NOT archived",
-                    &[&class, &digest, &day],
+                     WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3
+                       AND NOT archived",
+                    &[&class, &digest, &day, &plane],
                 )?;
                 if marked == 1 {
                     unit.execute(
                         "DELETE FROM permguard_audit_records
-                         WHERE class = $1 AND digest = $2 AND day = $3",
-                        &[&class, &digest, &day],
+                         WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3",
+                        &[&class, &digest, &day, &plane],
                     )?;
                 }
                 Ok(())
@@ -199,13 +276,17 @@ impl PostgresTrails {
     /// Writes the trail of `(class, resource)` that `from` holds, as it is: its records, their
     /// sequences and chain, its days, its checkpoints and their co-signatures, its anchor, and
     /// where it continues. What the import of a volume does, into a database that holds no such
-    /// trail; `from` is only read.
+    /// trail; `from` is only read. `space` is the plane id of the space the volume keeps it in,
+    /// none for the Host's own, as [`Trails::space_of`] of the volume's trails answers.
     pub fn import(
         &self,
         class: Class,
         resource: &str,
+        space: Option<[u8; 16]>,
         from: &dyn TrailStore,
     ) -> Result<usize, String> {
+        let plane_id = space.unwrap_or(HOST);
+        let plane = plane_id.as_slice();
         let state = trail::state_of(from).map_err(|error| error.to_string())?;
         let meta = TrailMeta {
             class: class.as_str().to_owned(),
@@ -243,8 +324,8 @@ impl PostgresTrails {
                     "INSERT INTO permguard_audit_trails
                          (class, digest, resource, meta, next_seq, previous, last_day, sealed,
                           checkpoint_name, checkpoint_digest, checkpoint_last_seq, checkpoint_head,
-                          anchor)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                          anchor, plane_id)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
                     &[
                         &class,
                         &digest,
@@ -259,26 +340,30 @@ impl PostgresTrails {
                         &sealed.map(|sealed| sequence(sealed.last_seq)).transpose()?,
                         &sealed.map(|sealed| sealed.head.raw().as_slice()),
                         &anchor,
+                        &plane,
                     ],
                 )?;
                 for day in &days {
                     unit.execute(
-                        "INSERT INTO permguard_audit_days (class, digest, day) VALUES ($1, $2, $3)",
-                        &[&class, &digest, day],
+                        "INSERT INTO permguard_audit_days (class, digest, day, plane_id)
+                         VALUES ($1, $2, $3, $4)",
+                        &[&class, &digest, day, &plane],
                     )?;
                 }
                 for (day, seq, bytes) in &held {
                     unit.execute(
-                        "INSERT INTO permguard_audit_records (class, digest, seq, day, record)
-                         VALUES ($1, $2, $3, $4, $5)",
-                        &[&class, &digest, &sequence(*seq)?, day, bytes],
+                        "INSERT INTO permguard_audit_records
+                             (class, digest, seq, day, record, plane_id)
+                         VALUES ($1, $2, $3, $4, $5, $6)",
+                        &[&class, &digest, &sequence(*seq)?, day, bytes, &plane],
                     )?;
                 }
                 for (name, envelope) in &checkpoints {
                     unit.execute(
-                        "INSERT INTO permguard_audit_checkpoints (class, digest, name, envelope)
-                         VALUES ($1, $2, $3, $4)",
-                        &[&class, &digest, name, envelope],
+                        "INSERT INTO permguard_audit_checkpoints
+                             (class, digest, name, envelope, plane_id)
+                         VALUES ($1, $2, $3, $4, $5)",
+                        &[&class, &digest, name, envelope, &plane],
                     )?;
                 }
                 Ok(held.len())
@@ -296,7 +381,8 @@ impl Trails for PostgresTrails {
         retention: Option<Duration>,
         work: &mut dyn FnMut(&mut Trail) -> bool,
     ) -> Result<(), String> {
-        let store = self.of(class, resource);
+        let store = self.of(class, resource)?;
+        let plane = store.plane_id;
         let meta = TrailMeta {
             class: class.as_str().to_owned(),
             resource: resource.to_owned(),
@@ -312,15 +398,16 @@ impl Trails for PostgresTrails {
             // The trail's row is its name in the listing, written before any record of it.
             unit.execute(
                 "INSERT INTO permguard_audit_trails
-                     (class, digest, resource, meta, next_seq, previous)
-                 VALUES ($1, $2, $3, $4, 0, $5)
-                 ON CONFLICT (class, digest) DO NOTHING",
+                     (class, digest, resource, meta, next_seq, previous, plane_id)
+                 VALUES ($1, $2, $3, $4, 0, $5, $6)
+                 ON CONFLICT (plane_id, class, digest) DO NOTHING",
                 &[
                     &store.class,
                     &store.digest,
                     &resource,
                     &meta,
                     &genesis().raw().as_slice(),
+                    &plane.as_slice(),
                 ],
             )?;
             // Locked until the holder's transaction ends: the next holder, on any instance,
@@ -328,8 +415,9 @@ impl Trails for PostgresTrails {
             let row = unit.query_one(
                 "SELECT next_seq, previous, last_day, sealed, checkpoint_name,
                         checkpoint_digest, checkpoint_last_seq, checkpoint_head, resource
-                 FROM permguard_audit_trails WHERE class = $1 AND digest = $2 FOR UPDATE",
-                &[&store.class, &store.digest],
+                 FROM permguard_audit_trails
+                 WHERE plane_id = $3 AND class = $1 AND digest = $2 FOR UPDATE",
+                &[&store.class, &store.digest, &plane.as_slice()],
             )?;
             if row.get::<_, &str>(8) != resource {
                 return Err(corrupt(
@@ -356,7 +444,7 @@ impl Trails for PostgresTrails {
                      SET next_seq = $3, previous = $4, last_day = $5, sealed = $6,
                          checkpoint_name = $7, checkpoint_digest = $8,
                          checkpoint_last_seq = $9, checkpoint_head = $10
-                     WHERE class = $1 AND digest = $2",
+                     WHERE plane_id = $11 AND class = $1 AND digest = $2",
                     &[
                         &store.class,
                         &store.digest,
@@ -368,6 +456,7 @@ impl Trails for PostgresTrails {
                         &sealed.map(|sealed| sealed.digest.raw().as_slice()),
                         &sealed.map(|sealed| sequence(sealed.last_seq)).transpose()?,
                         &sealed.map(|sealed| sealed.head.raw().as_slice()),
+                        &plane.as_slice(),
                     ],
                 )?;
             }
@@ -377,7 +466,12 @@ impl Trails for PostgresTrails {
             self.database.transaction(hold)
         } else {
             self.database.under_scope(
-                &format!("audit-trail/{}/{}", store.class, store.digest),
+                &format!(
+                    "audit-trail/{}/{}/{}",
+                    permguard_host::spaces::PlaneId::from_bytes(plane),
+                    store.class,
+                    store.digest
+                ),
                 hold,
             )
         };
@@ -391,13 +485,14 @@ impl Trails for PostgresTrails {
     }
 
     fn view(&self, class: Class, resource: &str) -> Result<Option<Box<dyn TrailStore>>, String> {
-        let store = self.of(class, resource);
+        let store = self.of(class, resource)?;
         let held = self
             .database
             .write(|unit| {
                 unit.query_opt(
-                    "SELECT 1 FROM permguard_audit_trails WHERE class = $1 AND digest = $2",
-                    &[&store.class, &store.digest],
+                    "SELECT 1 FROM permguard_audit_trails
+                     WHERE plane_id = $3 AND class = $1 AND digest = $2",
+                    &[&store.class, &store.digest, &store.plane_id.as_slice()],
                 )
             })
             .map_err(|error| error.to_string())?;
@@ -413,19 +508,23 @@ impl Trails for PostgresTrails {
             .database
             .write(|unit| {
                 unit.query(
-                    "SELECT day.class, day.digest, day.day
+                    "SELECT day.class, day.digest, day.day, day.plane_id
                      FROM permguard_audit_days AS day
-                     JOIN permguard_audit_trails AS trail USING (class, digest)
+                     JOIN permguard_audit_trails AS trail USING (plane_id, class, digest)
                      WHERE NOT day.archived AND trail.sealed IS NOT NULL
                        AND day.day COLLATE \"C\" <= (trail.sealed || '.cborseq') COLLATE \"C\"
-                     ORDER BY day.class, day.digest, day.day",
+                     ORDER BY day.plane_id, day.class, day.digest, day.day",
                     &[],
                 )
             })
             .map_err(|error| error.to_string())?;
         let mut settled = 0;
         for row in &sealed {
-            self.settle_day(objects, row.get(0), row.get(1), row.get(2))?;
+            let plane_id: [u8; 16] = row
+                .get::<_, Vec<u8>>(3)
+                .try_into()
+                .map_err(|_| "a day held names a plane id of another length".to_owned())?;
+            self.settle_day(objects, plane_id, row.get(0), row.get(1), row.get(2))?;
             settled += 1;
         }
         // The objects of the days retention deleted, now that no hold keeps their rows.
@@ -452,7 +551,7 @@ impl Trails for PostgresTrails {
             .write(|unit| {
                 unit.query(
                     "SELECT class, digest, resource FROM permguard_audit_trails
-                     ORDER BY class, digest",
+                     ORDER BY plane_id, class, digest",
                     &[],
                 )
             })
@@ -473,6 +572,12 @@ impl Trails for PostgresTrails {
             })
             .collect())
     }
+
+    fn space_of(&self, resource: &str) -> Option<[u8; 16]> {
+        self.space(resource)
+            .ok()
+            .filter(|plane_id| *plane_id != HOST)
+    }
 }
 
 /// One trail: its records, its days, its checkpoints and its anchor, as rows; its settled days
@@ -481,6 +586,8 @@ impl Trails for PostgresTrails {
 struct PostgresTrail {
     database: Database,
     objects: Option<Arc<dyn Objects>>,
+    /// The space it is kept in, the nil plane id for the Host's own.
+    plane_id: [u8; 16],
     class: &'static str,
     digest: String,
 }
@@ -517,8 +624,9 @@ impl TrailStore for PostgresTrail {
             Ok(unit
                 .query(
                     "SELECT day FROM permguard_audit_days
-                     WHERE class = $1 AND digest = $2 ORDER BY day COLLATE \"C\"",
-                    &[&self.class, &self.digest],
+                     WHERE plane_id = $3 AND class = $1 AND digest = $2
+                     ORDER BY day COLLATE \"C\"",
+                    &[&self.class, &self.digest, &self.plane_id.as_slice()],
                 )?
                 .into_iter()
                 .map(|row| row.get(0))
@@ -531,13 +639,13 @@ impl TrailStore for PostgresTrail {
             Ok(unit
                 .query_opt(
                     "SELECT archived FROM permguard_audit_days
-                     WHERE class = $1 AND digest = $2 AND day = $3",
-                    &[&self.class, &self.digest, &name],
+                     WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3",
+                    &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
                 )?
                 .is_some_and(|row| row.get::<_, bool>(0)))
         })?;
         if settled {
-            let key = day_key(self.class, &self.digest, name);
+            let key = day_key(&self.plane_id, self.class, &self.digest, name);
             let objects = self.objects.as_deref().ok_or_else(|| {
                 failed(
                     "reading a settled day",
@@ -555,8 +663,8 @@ impl TrailStore for PostgresTrail {
             let mut bytes = Vec::new();
             for row in unit.query(
                 "SELECT record FROM permguard_audit_records
-                 WHERE class = $1 AND digest = $2 AND day = $3 ORDER BY seq",
-                &[&self.class, &self.digest, &name],
+                 WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3 ORDER BY seq",
+                &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
             )? {
                 bytes.extend_from_slice(row.get(0));
             }
@@ -567,15 +675,23 @@ impl TrailStore for PostgresTrail {
     fn append(&self, name: &str, seq: u64, record: &[u8]) -> StorageResult<()> {
         self.unit("appending a record", |unit| {
             unit.execute(
-                "INSERT INTO permguard_audit_days (class, digest, day) VALUES ($1, $2, $3)
-                 ON CONFLICT (class, digest, day) DO NOTHING",
-                &[&self.class, &self.digest, &name],
+                "INSERT INTO permguard_audit_days (class, digest, day, plane_id)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (plane_id, class, digest, day) DO NOTHING",
+                &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
             )?;
             // A sequence is given once: a second record under it is refused by the key.
             unit.execute(
-                "INSERT INTO permguard_audit_records (class, digest, seq, day, record)
-                 VALUES ($1, $2, $3, $4, $5)",
-                &[&self.class, &self.digest, &sequence(seq)?, &name, &record],
+                "INSERT INTO permguard_audit_records (class, digest, seq, day, record, plane_id)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+                &[
+                    &self.class,
+                    &self.digest,
+                    &sequence(seq)?,
+                    &name,
+                    &record,
+                    &self.plane_id.as_slice(),
+                ],
             )?;
             Ok(())
         })
@@ -592,23 +708,25 @@ impl TrailStore for PostgresTrail {
             unit.execute(
                 "INSERT INTO permguard_audit_doomed (key)
                  SELECT $4 FROM permguard_audit_days
-                 WHERE class = $1 AND digest = $2 AND day = $3 AND archived
+                 WHERE plane_id = $5 AND class = $1 AND digest = $2 AND day = $3 AND archived
                  ON CONFLICT (key) DO NOTHING",
                 &[
                     &self.class,
                     &self.digest,
                     &name,
-                    &day_key(self.class, &self.digest, name),
+                    &day_key(&self.plane_id, self.class, &self.digest, name),
+                    &self.plane_id.as_slice(),
                 ],
             )?;
             unit.execute(
                 "DELETE FROM permguard_audit_records
-                 WHERE class = $1 AND digest = $2 AND day = $3",
-                &[&self.class, &self.digest, &name],
+                 WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3",
+                &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
             )?;
             unit.execute(
-                "DELETE FROM permguard_audit_days WHERE class = $1 AND digest = $2 AND day = $3",
-                &[&self.class, &self.digest, &name],
+                "DELETE FROM permguard_audit_days
+                 WHERE plane_id = $4 AND class = $1 AND digest = $2 AND day = $3",
+                &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
             )?;
             Ok(())
         })
@@ -619,8 +737,9 @@ impl TrailStore for PostgresTrail {
             Ok(unit
                 .query(
                     "SELECT name FROM permguard_audit_checkpoints
-                     WHERE class = $1 AND digest = $2 ORDER BY name COLLATE \"C\"",
-                    &[&self.class, &self.digest],
+                     WHERE plane_id = $3 AND class = $1 AND digest = $2
+                     ORDER BY name COLLATE \"C\"",
+                    &[&self.class, &self.digest, &self.plane_id.as_slice()],
                 )?
                 .into_iter()
                 .map(|row| row.get(0))
@@ -633,8 +752,8 @@ impl TrailStore for PostgresTrail {
             Ok(unit
                 .query_opt(
                     "SELECT envelope FROM permguard_audit_checkpoints
-                     WHERE class = $1 AND digest = $2 AND name = $3",
-                    &[&self.class, &self.digest, &name],
+                     WHERE plane_id = $4 AND class = $1 AND digest = $2 AND name = $3",
+                    &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
                 )?
                 .map(|row| row.get(0)))
         })
@@ -645,15 +764,21 @@ impl TrailStore for PostgresTrail {
             // Published once: of the envelopes that arrive together under a name one is kept,
             // and every other caller is judged against it.
             unit.execute(
-                "INSERT INTO permguard_audit_checkpoints (class, digest, name, envelope)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT (class, digest, name) DO NOTHING",
-                &[&self.class, &self.digest, &name, &envelope],
+                "INSERT INTO permguard_audit_checkpoints (class, digest, name, envelope, plane_id)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (plane_id, class, digest, name) DO NOTHING",
+                &[
+                    &self.class,
+                    &self.digest,
+                    &name,
+                    &envelope,
+                    &self.plane_id.as_slice(),
+                ],
             )?;
             let held: Vec<u8> = unit
                 .query_one(
                     "SELECT envelope FROM permguard_audit_checkpoints
-                     WHERE class = $1 AND digest = $2 AND name = $3",
-                    &[&self.class, &self.digest, &name],
+                     WHERE plane_id = $4 AND class = $1 AND digest = $2 AND name = $3",
+                    &[&self.class, &self.digest, &name, &self.plane_id.as_slice()],
                 )?
                 .get(0);
             if held == envelope {
@@ -671,8 +796,9 @@ impl TrailStore for PostgresTrail {
         self.unit("reading the anchor", |unit| {
             Ok(unit
                 .query_opt(
-                    "SELECT anchor FROM permguard_audit_trails WHERE class = $1 AND digest = $2",
-                    &[&self.class, &self.digest],
+                    "SELECT anchor FROM permguard_audit_trails
+                     WHERE plane_id = $3 AND class = $1 AND digest = $2",
+                    &[&self.class, &self.digest, &self.plane_id.as_slice()],
                 )?
                 .and_then(|row| row.get(0)))
         })
@@ -681,8 +807,14 @@ impl TrailStore for PostgresTrail {
     fn replace_anchor(&self, anchor: &[u8]) -> StorageResult<()> {
         self.unit("replacing the anchor", |unit| {
             unit.execute(
-                "UPDATE permguard_audit_trails SET anchor = $3 WHERE class = $1 AND digest = $2",
-                &[&self.class, &self.digest, &anchor],
+                "UPDATE permguard_audit_trails SET anchor = $3
+                 WHERE plane_id = $4 AND class = $1 AND digest = $2",
+                &[
+                    &self.class,
+                    &self.digest,
+                    &anchor,
+                    &self.plane_id.as_slice(),
+                ],
             )?;
             Ok(())
         })
