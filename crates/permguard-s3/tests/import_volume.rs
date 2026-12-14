@@ -270,17 +270,23 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         )
         .expect("issued");
 
-    let consumer = volume
-        .host()
-        .subdir(permguard_stream::engine::STREAMS, true)
-        .and_then(|streams| streams.subdir("control-plane", true))
-        .and_then(|plane| plane.subdir("decisions", true))
-        .and_then(|stream| stream.subdir("1", true))
-        .and_then(|version| version.subdir("consumer", true))
-        .expect("a directory");
+    // The Control Plane's consumer, in its space, a run filed under its tenant.
+    let control_space = opened.spaces.of(&control).expect("its space").plane_id();
+    let consumer =
+        permguard_host::storage::Dir::create_root(&root.join(format!("spaces/{control_space}")))
+            .and_then(|space| space.subdir(permguard_stream::engine::STREAMS, true))
+            .and_then(|plane| plane.subdir("decisions", true))
+            .and_then(|stream| stream.subdir("1", true))
+            .and_then(|version| version.subdir("consumer", true))
+            .expect("a directory");
     let runs = FileRuns::new(consumer, volume.generation(), 64 * 1024);
     let mut held = runs
-        .open(&"a1".repeat(32), &"b2".repeat(16), &"c3".repeat(16), true)
+        .open(
+            &format!("tenants/application/{}", "a1".repeat(32)),
+            &"b2".repeat(16),
+            &"c3".repeat(16),
+            true,
+        )
         .expect("opened")
         .expect("created");
     held.append(1, &[7; 40]).expect("appended");
@@ -367,17 +373,17 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         3
     );
     assert_eq!(
-        shared
-            .catalog
+        (shared.catalog)(control_space)
             .list_zones(permguard_core::identifier::Tenant::Application)
             .expect("listed"),
         catalog
             .list_zones(permguard_core::identifier::Tenant::Application)
             .expect("listed")
     );
-    let zones = shared
-        .handle::<permguard_control_plane::plane::ZoneStores>()
-        .expect("the zones' stores");
+    let zones = (shared
+        .handle::<permguard_control_plane::plane::SharedZoneStores>()
+        .expect("the zones' stores")
+        .0)(control_space);
     let served = zones.ledgers.ledger(
         permguard_core::identifier::Tenant::Application,
         &zone.id,
@@ -396,6 +402,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         .expect("the evidence");
     let roots = (evidence.cursor_roots)(
         permguard_postgres::testing::sealer(),
+        control_space,
         permguard_control_plane::plane::DECISIONS_API,
     )
     .roots()
@@ -411,7 +418,8 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     let mut read_runs = export(&permguard_s3::streams::PostgresRuns::new(
         connected.database.clone(),
         connected.bucket.clone(),
-        "control-plane/decisions/1",
+        control_space,
+        "decisions/1",
     ))
     .expect("read back");
     // A frame's claim is the writer's on files; the database keeps none.

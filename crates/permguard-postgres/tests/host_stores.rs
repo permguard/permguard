@@ -169,7 +169,100 @@ fn the_catalog_keeps_its_contract_on_postgresql() {
         return;
     };
     let cases = Cases::new(server);
-    permguard_core::catalog::suite::run(&|| Arc::new(PostgresCatalog::new(cases.next())));
+    permguard_core::catalog::suite::run(&|| Arc::new(PostgresCatalog::new(cases.next(), SPACE)));
+}
+
+/// The Control Plane's space the stores of these tests are of.
+const SPACE: permguard_host::spaces::PlaneId =
+    permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
+
+/// SEC-023 and SEC-042: the catalog's rows name their space and their tenant beside it, as a
+/// volume keeps them under `spaces/<plane_id>/data/tenants/<tenant>/`. Two Control Planes' spaces
+/// in one database hold zones of one name apart, and neither reads, lists or deletes the other's;
+/// a tenant's listing opens only its own rows, and its deletion removes only its own.
+#[test]
+fn sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql() {
+    use permguard_core::catalog::{Catalog, CatalogError, Selector, TenantTombstone, Write};
+    use permguard_core::identifier::Tenant;
+
+    let Some(server) =
+        server("sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let ours = PostgresCatalog::new(database.clone(), SPACE);
+    let theirs = PostgresCatalog::new(
+        database.clone(),
+        permguard_host::spaces::PlaneId::from_bytes([0x6d; 16]),
+    );
+    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000009").expect("a tenant");
+
+    let mine = ours
+        .create_zone("billing", Tenant::Application)
+        .expect("created");
+    let yours = theirs
+        .create_zone("billing", Tenant::Application)
+        .expect("a name is one in its space");
+    assert_ne!(mine.id, yours.id);
+    ours.create_ledger(Tenant::Application, &Selector::Id(mine.id.clone()), "main")
+        .expect("a ledger");
+    assert!(matches!(
+        theirs.get_zone(Tenant::Application, &Selector::Id(mine.id.clone())),
+        Err(CatalogError::NotFound { .. })
+    ));
+    assert_eq!(
+        theirs.list_zones(Tenant::Application).expect("listed"),
+        vec![yours.clone()]
+    );
+    assert_eq!(ours.holdings().expect("counted"), (1, 1));
+    assert_eq!(theirs.holdings().expect("counted"), (1, 0));
+
+    // A tenant's rows are its own: a listing of one opens no other's, and another space holds
+    // none of them.
+    let apart = ours
+        .create_zone("billing", other)
+        .expect("a name is one in its tenant");
+    assert_eq!(
+        ours.list_zones(Tenant::Application).expect("listed"),
+        vec![mine.clone()]
+    );
+    assert_eq!(ours.list_zones(other).expect("listed"), vec![apart.clone()]);
+    assert_eq!(
+        ours.tenants().expect("listed"),
+        vec![Tenant::Application, other]
+    );
+    assert_eq!(theirs.tenants().expect("listed"), vec![Tenant::Application]);
+
+    // The tenant deleted in one space: its rows there go, its tombstone stays, and nothing of
+    // the other space or of the other tenant moves.
+    ours.delete_zone(other, &Selector::Id(apart.id.clone()))
+        .expect("deleted");
+    let tombstone = TenantTombstone {
+        tenant: other,
+        deleted_at: 1,
+        generation: 3,
+        participants: "[]".to_owned(),
+        operation: None,
+    };
+    ours.delete_tenant_with(&tombstone, &Write::default())
+        .expect("the tenant's tombstone");
+    ours.remove_tenant(other).expect("removed");
+    assert!(ours.zone_tombstones(other).expect("listed").is_empty());
+    assert!(ours.tenant_tombstone(other).expect("read").is_some());
+    assert!(theirs.tenant_tombstone(other).expect("read").is_none());
+    assert!(matches!(
+        ours.create_zone("billing", other),
+        Err(CatalogError::TenantDeleted { .. })
+    ));
+    theirs
+        .create_zone("billing", other)
+        .expect("the tombstone is the space's own");
+    assert_eq!(
+        ours.list_zones(Tenant::Application).expect("listed"),
+        vec![mine]
+    );
 }
 
 #[test]

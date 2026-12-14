@@ -188,7 +188,10 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
         return;
     };
     let scratch = scratch(&server);
-    let catalogs = instances(&server, &scratch.schema, PostgresCatalog::new);
+    let space = permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
+    let catalogs = instances(&server, &scratch.schema, |database| {
+        PostgresCatalog::new(database, space)
+    });
 
     let created = together(&catalogs, |_, catalog| {
         catalog.create_zone("delivery", permguard_core::identifier::Tenant::Application)

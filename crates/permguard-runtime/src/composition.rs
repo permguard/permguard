@@ -2408,14 +2408,14 @@ impl Composition {
             Arc::clone(&audit_engine),
             also,
         ));
-        // On a volume the catalog is the Control Plane's, in its space: a Host running none keeps
-        // no catalog.
+        // The catalog is the Control Plane's, in its space, on a volume and in the shared state
+        // alike: a Host running none keeps no catalog.
         let catalog = match (
             &shared,
             &volume,
             spaces.as_ref().and_then(|spaces| spaces.get("control")),
         ) {
-            (Some(shared), _, _) => Some(Arc::clone(&shared.catalog)),
+            (Some(shared), _, Some(control)) => Some((shared.catalog)(control.plane_id())),
             (None, Some(volume), Some(control)) => self.catalog_for(
                 config,
                 &volume
@@ -2423,7 +2423,10 @@ impl Composition {
                     .join(control.directory())
                     .join(permguard_host::spaces::DATA),
             )?,
-            (None, _, _) => None,
+            (None, None, Some(_)) => {
+                unreachable!("a process is on a volume or on a shared backend")
+            }
+            (_, _, None) => None,
         };
         // Beside other Control Planes, each keeps its catalog in its own space.
         let mut catalogs: std::collections::BTreeMap<&'static str, Arc<dyn Catalog>> =
@@ -2559,7 +2562,9 @@ impl Composition {
                 .map(permguard_host::spaces::Space::plane_id);
             Some((data.or(control)?, control.or(data)?))
         });
-        let keeps_streams = volume.is_none() || stream_spaces.is_some();
+        // Streams live in a Plane's space, on a volume and in the shared state alike: a Host
+        // running neither a Control Plane nor a Data Plane keeps none.
+        let keeps_streams = stream_spaces.is_some();
         let (streams, ingests) = match keys.as_ref().filter(|_| keeps_streams) {
             Some(operations) => {
                 let (served, decisions, events) = match (&volume, &shared, stream_spaces) {
@@ -2578,14 +2583,15 @@ impl Composition {
                         )
                         .map_err(|error| anyhow::anyhow!("{error}"))
                         .context("opening the stream engine")?,
-                    (None, Some(shared), _) => shared_stream_parts(
+                    (None, Some(shared), Some((_, consuming))) => shared_stream_parts(
                         shared,
+                        consuming,
                         &time,
                         &retention_members,
                         config.decision_ceiling(),
                     )
                     .context("opening the stream consumers")?,
-                    (Some(_), _, None) => unreachable!("a volume keeps streams only in a space"),
+                    (_, _, None) => unreachable!("streams are kept only in a space"),
                     (None, None, _) => {
                         unreachable!("a process is on a volume or on a shared backend")
                     }
@@ -4288,10 +4294,12 @@ fn configured_consumers(
 }
 
 /// The consumers of a coordinator on a backend that is not a volume (iteration 03, WP-28.1):
-/// their runs where the backend keeps them. No producer: a Data Plane, the only producer, keeps
-/// its state on files (E6).
+/// their runs where the backend keeps them, under the plane id of the space that consumes them,
+/// the Control Plane's. No producer: a Data Plane, the only producer, keeps its state on files
+/// (E6).
 fn shared_stream_parts(
     shared: &permguard_host::backend::Shared,
+    space: permguard_host::spaces::PlaneId,
     time: &Arc<permguard_host::time::TimeGuard>,
     members: &Arc<std::sync::OnceLock<Arc<permguard_host::membership::Store>>>,
     ceiling: Option<permguard_core::decisions::IncludeSection>,
@@ -4303,13 +4311,13 @@ fn shared_stream_parts(
     let events = permguard_events::stream::descriptor();
     let (decision_consumer, event_consumer) = configured_consumers(
         permguard_stream::engine::Consumer::over(
-            (runs.0)(&decisions),
+            (runs.0)(space, &decisions),
             decisions,
             permguard_decisions::stream::Codec,
             Arc::clone(time),
         )?,
         permguard_stream::engine::Consumer::over(
-            (runs.0)(&events),
+            (runs.0)(space, &events),
             events,
             permguard_events::stream::Codec,
             Arc::clone(time),

@@ -375,7 +375,8 @@ fn trails(volume: &Volume, connected: &Connected) -> Result<usize> {
 }
 
 /// The Control Plane's stores: the catalog, each live ledger with its objects, each live zone's
-/// archives, and the cursor roots of its evidence stores.
+/// archives, and the cursor roots of its evidence stores, each under the plane id of the space the
+/// Host's registry gives it and, but the cursor roots, its tenant.
 fn control_plane(
     config: &Config,
     connected: &Connected,
@@ -388,7 +389,7 @@ fn control_plane(
     let database = &connected.database;
     // The Control Plane's data in its space, as the Host's registry holds it: nothing to carry
     // from a volume whose Host never ran one.
-    let Some(zones_root) = permguard_host::spaces::state_at(
+    let Some(space) = permguard_host::spaces::space_at(
         config.working_dir(),
         permguard_core::identifier::Kind::ControlPlane,
     )
@@ -405,8 +406,13 @@ fn control_plane(
         }
         return Ok(());
     };
+    let zones_root = config
+        .working_dir()
+        .join(space.directory())
+        .join(permguard_host::spaces::DATA);
+    let plane_id = space.plane_id();
     let catalog = permguard_std::catalog::FileCatalog::new(&zones_root);
-    pg::catalog::PostgresCatalog::new(database.clone())
+    pg::catalog::PostgresCatalog::new(database.clone(), plane_id)
         .import(&catalog.export().context("reading the catalog")?)
         .map_err(said)
         .context("importing the catalog")?;
@@ -414,11 +420,17 @@ fn control_plane(
     imported.carried("zones", zones.len());
 
     let files = FileLedgers::new(zones_root.clone());
-    let ledgers =
-        crate::control_plane::PostgresLedgers::new(database.clone(), connected.bucket.clone());
+    let ledgers = crate::control_plane::PostgresLedgers::new(
+        database.clone(),
+        connected.bucket.clone(),
+        plane_id,
+    );
     let archives = FileArchives::new(&zones_root);
-    let kept =
-        crate::control_plane::PostgresArchives::new(database.clone(), connected.bucket.clone());
+    let kept = crate::control_plane::PostgresArchives::new(
+        database.clone(),
+        connected.bucket.clone(),
+        plane_id,
+    );
     let (mut carried, mut objects, mut archived) = (0, 0, 0);
     for zone in &zones {
         for ledger in catalog
@@ -431,7 +443,7 @@ fn control_plane(
             objects += copy_objects(from.as_ref(), to.as_ref())
                 .with_context(|| format!("publishing the objects of the ledger {}", ledger.id))?;
             ledgers
-                .import(&zone.id, &ledger.id, &from.export()?)
+                .import(zone.tenant, &zone.id, &ledger.id, &from.export()?)
                 .with_context(|| format!("importing the ledger {}", ledger.id))?;
             carried += 1;
         }
@@ -467,6 +479,7 @@ fn control_plane(
             permguard_control_plane::decisions::cursorkey::postgres::PostgresCursorRoots::new(
                 database.clone(),
                 Arc::clone(sealer),
+                plane_id,
                 store,
             )
             .import(&held)
@@ -596,40 +609,57 @@ fn authority_plane(
     Ok(())
 }
 
-/// Every stream consumer's runs, below `host/streams/<plane>/<type>/<version>/consumer`, each
-/// under the name the backend keeps its consumer's runs under. A producer is the Data Plane's,
-/// and stays on files (decision X103).
+/// Every stream consumer's runs, below `spaces/<plane_id>/streams/<type>/<version>/consumer` of
+/// each space the Host's registry holds, each under its space's plane id and the name the backend
+/// keeps its consumer's runs under. A producer is the Data Plane's, and stays on files (decision
+/// X103).
 fn streams(volume: &Volume, connected: &Connected, imported: &mut Imported) -> Result<()> {
+    use permguard_host::spaces::SpaceStore as _;
     use permguard_stream::engine::consumer::export;
     use permguard_stream::engine::consumer::store::FileRuns;
 
+    let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
+        .load()
+        .map_err(anyhow::Error::msg)
+        .context("reading the space registry")?
+        .unwrap_or_default();
     let mut consumers = 0;
-    if let Some(streams) = existing(volume.host(), permguard_stream::engine::STREAMS)? {
-        for plane in streams.subdirs()? {
-            let plane_dir = streams.subdir(&plane, false)?;
-            for stream_type in plane_dir.subdirs()? {
-                let type_dir = plane_dir.subdir(&stream_type, false)?;
-                for version in type_dir.subdirs()? {
-                    let Some(consumer) = existing(&type_dir.subdir(&version, false)?, CONSUMER)?
-                    else {
-                        continue;
-                    };
-                    let files = FileRuns::new(
-                        consumer,
-                        volume.generation(),
-                        permguard_host::storage::journal::DEFAULT_SEGMENT_BYTES,
-                    );
-                    let name = crate::backend::consumer(&plane, &stream_type, &version);
-                    crate::streams::PostgresRuns::new(
-                        connected.database.clone(),
-                        connected.bucket.clone(),
-                        &name,
+    for space in spaces.iter() {
+        let directory = volume.root().join(space.directory());
+        if !directory.is_dir() {
+            continue;
+        }
+        let Some(streams) = existing(&Dir::open(&directory)?, permguard_stream::engine::STREAMS)?
+        else {
+            continue;
+        };
+        for stream_type in streams.subdirs()? {
+            let type_dir = streams.subdir(&stream_type, false)?;
+            for version in type_dir.subdirs()? {
+                let Some(consumer) = existing(&type_dir.subdir(&version, false)?, CONSUMER)? else {
+                    continue;
+                };
+                let files = FileRuns::new(
+                    consumer,
+                    volume.generation(),
+                    permguard_host::storage::journal::DEFAULT_SEGMENT_BYTES,
+                );
+                let name = crate::backend::consumer(&stream_type, &version);
+                crate::streams::PostgresRuns::new(
+                    connected.database.clone(),
+                    connected.bucket.clone(),
+                    space.plane_id(),
+                    &name,
+                )
+                .import(&export(&files).map_err(said)?)
+                .map_err(said)
+                .with_context(|| {
+                    format!(
+                        "importing the runs of the consumer `{name}` of the space {}",
+                        space.plane_id()
                     )
-                    .import(&export(&files).map_err(said)?)
-                    .map_err(said)
-                    .with_context(|| format!("importing the runs of the consumer `{name}`"))?;
-                    consumers += 1;
-                }
+                })?;
+                consumers += 1;
             }
         }
     }

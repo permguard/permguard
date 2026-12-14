@@ -35,9 +35,10 @@ const BUCKET_TIMEOUT: Duration = Duration::from_secs(30);
 /// The scope the Host's clock mark is kept under.
 pub(crate) const CLOCK_MARK: &str = "host";
 
-/// The name a stream consumer's runs are kept under: its descriptor's `plane/type/version`.
-pub(crate) fn consumer(plane: &str, stream_type: &str, version: &str) -> String {
-    format!("{plane}/{stream_type}/{version}")
+/// The name a stream consumer's runs are kept under in its space: its descriptor's
+/// `type/version`, the space keyed by its plane id, never by its kind.
+pub(crate) fn consumer(stream_type: &str, version: &str) -> String {
+    format!("{stream_type}/{version}")
 }
 
 /// The one database and the one bucket of a process.
@@ -641,9 +642,11 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             let database = database.clone();
             Box::new(move |sealer| {
                 use permguard_control_plane::decisions::cursorkey::CursorRoots as _;
+                // The Host's own, under its plane id: no Plane's space.
                 permguard_control_plane::decisions::cursorkey::postgres::PostgresCursorRoots::new(
                     database.clone(),
                     sealer,
+                    permguard_host::spaces::PlaneId::HOST,
                     permguard_host::audit::QUERY_CURSORS,
                 )
                 .roots()
@@ -661,12 +664,21 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             })
         },
         outage: outage.clone(),
-        // Every catalog write held to its tenant's fence in its own transaction (Tenants).
-        catalog: Arc::new(
-            pg::catalog::PostgresCatalog::new(database.clone()).with_fences(Arc::new(
-                crate::control_plane::PostgresFences::new(database.clone()),
-            )),
-        ),
+        // A Control Plane's catalog in its space, every write held to its tenant's fence in its own
+        // transaction (Tenants).
+        catalog: {
+            let database = database.clone();
+            Box::new(move |space| {
+                Arc::new(
+                    pg::catalog::PostgresCatalog::new(database.clone(), space).with_fences(
+                        Arc::new(crate::control_plane::PostgresFences::new(
+                            database.clone(),
+                            space,
+                        )),
+                    ),
+                )
+            })
+        },
         mutations: Box::new(move |projection| {
             Arc::new(
                 pg::mutations::PostgresMutations::new(mutations.clone(), projection)
@@ -709,23 +721,7 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                 pg::jobs::PostgresJobs::new(database.clone(), holder()?),
             ))),
             Arc::new(consumer_runs(connected)),
-            Arc::new(permguard_control_plane::plane::ZoneStores {
-                // Every ref update held to its tenant's fence in its own transaction (Tenants).
-                ledgers: Arc::new(
-                    crate::control_plane::PostgresLedgers::new(
-                        database.clone(),
-                        connected.bucket.clone(),
-                    )
-                    .with_fences(Arc::new(
-                        crate::control_plane::PostgresFences::new(database.clone()),
-                    )),
-                ),
-                archives: Arc::new(crate::control_plane::PostgresArchives::new(
-                    database.clone(),
-                    connected.bucket.clone(),
-                )),
-                fences: Arc::new(crate::control_plane::PostgresFences::new(database.clone())),
-            }),
+            Arc::new(zone_stores(connected)),
             Arc::new(evidence(&database)),
             Arc::new(permguard_authority_plane::plane::AuthorityStores {
                 accounts: Arc::new(
@@ -824,21 +820,58 @@ pub fn rotate_cursor_root(connected: &Connected, store: &str) -> Result<bool> {
     if store != DECISIONS_API && store != EVENTS_API {
         bail!("`{store}` is no evidence store: `{DECISIONS_API}` or `{EVENTS_API}`");
     }
-    permguard_control_plane::decisions::cursorkey::postgres::rotate(&connected.database, store)
+    // Every Control Plane space the Host's registry holds keeps its own.
+    let spaces = permguard_postgres::host_state::SharedSpaces::read(&connected.database)
+        .map_err(anyhow::Error::msg)
+        .context("reading the Host's spaces")?;
+    let mut rotated = false;
+    for space in spaces
+        .iter()
+        .filter(|space| space.kind() == permguard_core::identifier::Kind::ControlPlane)
+    {
+        rotated |= permguard_control_plane::decisions::cursorkey::postgres::rotate(
+            &connected.database,
+            space.plane_id(),
+            store,
+        )?;
+    }
+    Ok(rotated)
 }
 
-/// The runs of each stream consumer, kept under its descriptor's `plane/type/version`.
+/// The Control Plane's zone stores of each space it runs in: its ledgers and their archives in
+/// the bucket and the database, every ref update held to its tenant's fence in its own transaction
+/// (Tenants), and the fences, each under the space's plane id.
+fn zone_stores(connected: &Connected) -> permguard_control_plane::plane::SharedZoneStores {
+    let connected = connected.clone();
+    permguard_control_plane::plane::SharedZoneStores(Box::new(move |space| {
+        let (database, bucket) = (connected.database.clone(), connected.bucket.clone());
+        let fences = Arc::new(crate::control_plane::PostgresFences::new(
+            database.clone(),
+            space,
+        ));
+        permguard_control_plane::plane::ZoneStores {
+            ledgers: Arc::new(
+                crate::control_plane::PostgresLedgers::new(database.clone(), bucket.clone(), space)
+                    .with_fences(fences.clone()),
+            ),
+            archives: Arc::new(crate::control_plane::PostgresArchives::new(
+                database, bucket, space,
+            )),
+            fences,
+        }
+    }))
+}
+
+/// The runs of each stream consumer, kept under the plane id of the space it lives in and its
+/// descriptor's `type/version`.
 fn consumer_runs(connected: &Connected) -> permguard_stream::engine::consumer::store::ConsumerRuns {
     let connected = connected.clone();
-    permguard_stream::engine::consumer::store::ConsumerRuns(Box::new(move |descriptor| {
+    permguard_stream::engine::consumer::store::ConsumerRuns(Box::new(move |space, descriptor| {
         Arc::new(crate::streams::PostgresRuns::new(
             connected.database.clone(),
             connected.bucket.clone(),
-            &consumer(
-                &descriptor.plane,
-                &descriptor.stream_type,
-                &descriptor.version.to_string(),
-            ),
+            space,
+            &consumer(&descriptor.stream_type, &descriptor.version.to_string()),
         ))
     }))
 }
@@ -888,16 +921,17 @@ impl permguard_host::keys::registry::Home for PostgresRings {
     }
 }
 
-/// The Control Plane's evidence over `database`: the cursor roots of each evidence store, a row
-/// each, sealed.
+/// The Control Plane's evidence over `database`: the cursor roots of each evidence store of its
+/// space, a row each, sealed.
 fn evidence(database: &Database) -> permguard_control_plane::plane::SharedEvidence {
     let database = database.clone();
     permguard_control_plane::plane::SharedEvidence {
-        cursor_roots: Box::new(move |sealer, store| {
+        cursor_roots: Box::new(move |sealer, space, store| {
             Arc::new(
                 permguard_control_plane::decisions::cursorkey::postgres::PostgresCursorRoots::new(
                     database.clone(),
                     sealer,
+                    space,
                     store,
                 ),
             )

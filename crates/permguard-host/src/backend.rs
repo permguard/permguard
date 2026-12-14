@@ -21,7 +21,7 @@
 //! | the bootstrap commitment      | [`BootstrapStore`]                               |
 //! | the holds, the plans          | [`HoldStore`], [`ReplayStore`]                   |
 //! | the audit trails              | [`Trails`]                                       |
-//! | the catalog                   | [`Catalog`](permguard_core::catalog::Catalog)    |
+//! | the catalog, by space         | [`Catalog`](permguard_core::catalog::Catalog)    |
 //! | the mutation engine           | [`Engine`], made over the audit's [`Projection`] |
 //! | the space registry            | [`SpaceStore`], under the Host's lease           |
 //! | the platform record           | [`PlatformStore`], under the Host's lease        |
@@ -49,6 +49,11 @@ use crate::time::ClockMark;
 /// The space registry of a backend, opened for one start: the lease it takes to add a space is
 /// held until the store is dropped.
 pub type Spaces = Box<dyn Fn() -> Box<dyn SpaceStore> + Send + Sync>;
+
+/// The catalog of a backend, made for the Control Plane's space it is of: every row it keeps names
+/// that space's plane id.
+pub type Catalogs =
+    Box<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn permguard_core::catalog::Catalog> + Send + Sync>;
 
 /// The mutation engine of a backend, made once the audit engine it projects through exists.
 pub type Mutations = Box<dyn Fn(Arc<dyn Projection>) -> Arc<dyn Engine> + Send + Sync>;
@@ -126,8 +131,8 @@ pub struct Shared {
     /// Whether the backend does not answer now: held by the check that asks [`Shared::ready`],
     /// read by the mutation engine and the token endpoint.
     pub outage: Outage,
-    /// The catalog of zones and ledgers the Control Plane serves.
-    pub catalog: Arc<dyn permguard_core::catalog::Catalog>,
+    /// The catalog of zones and ledgers a Control Plane serves, made for its space.
+    pub catalog: Catalogs,
     pub mutations: Mutations,
     /// The space registry, a table of the Host's shared state written under its lease.
     pub spaces: Spaces,

@@ -58,6 +58,19 @@ pub struct ZoneStores {
     pub fences: std::sync::Arc<dyn crate::fences::FenceStore>,
 }
 
+/// The zone stores of a backend that is not a volume (iteration 03, WP-28.1), made for the
+/// Control Plane's space they are of: every row and object they keep names its plane id.
+pub struct SharedZoneStores(
+    pub Box<dyn Fn(permguard_host::spaces::PlaneId) -> ZoneStores + Send + Sync>,
+);
+
+/// The zone stores the composition handed over for this plane's space; `None` on a volume, or
+/// for a plane registered with no space.
+pub fn shared_zone_stores(context: &PlaneContext<'_>) -> Option<ZoneStores> {
+    let make = context.extension::<SharedZoneStores>()?;
+    Some((make.0)(space_of(context)?))
+}
+
 /// The zone stores this plane composed, once per data directory, for every surface and every
 /// service: a store carries the holds of what it keeps, a ledger's compare-and-swap and its
 /// transfer sessions among them, and two stores over one ledger are two holds that do not see
@@ -93,10 +106,11 @@ pub fn data_directory(context: &PlaneContext<'_>) -> Option<std::path::PathBuf> 
 
 impl ComposedStores {
     /// The stores of this plane's data in its space; on a backend that is not a volume, those the
-    /// composition handed over (iteration 03, WP-28.1); `None` with neither.
+    /// composition makes for its space, which hold nothing in the process (iteration 03,
+    /// WP-28.1); `None` with neither.
     pub fn under(&self, context: &PlaneContext<'_>) -> Option<ZoneStores> {
-        if let Some(shared) = context.extension::<ZoneStores>() {
-            return Some(ZoneStores::clone(&shared));
+        if let Some(shared) = shared_zone_stores(context) {
+            return Some(shared);
         }
         let directory = data_directory(context)?;
         let mut held = match self.0.lock() {
@@ -119,10 +133,10 @@ impl ComposedStores {
     }
 
     /// The key the stores of `context` are composed once under: its data directory, or, on a
-    /// backend that is not a volume, the one set the composition handed over.
+    /// backend that is not a volume, its space's plane id.
     fn key(context: &PlaneContext<'_>) -> Option<std::path::PathBuf> {
-        if context.extension::<ZoneStores>().is_some() {
-            return Some(std::path::PathBuf::new());
+        if context.extension::<SharedZoneStores>().is_some() {
+            return space_of(context).map(|space| std::path::PathBuf::from(space.to_string()));
         }
         data_directory(context)
     }
@@ -438,10 +452,12 @@ fn decisions_startup_check(config: &permguard_core::Config) -> anyhow::Result<()
     Ok(())
 }
 
-/// The cursor roots of one evidence store on a backend that is not a volume, sealed by `Sealer`.
+/// The cursor roots of one evidence store of a space on a backend that is not a volume, sealed by
+/// `Sealer`.
 pub type SharedCursorRoots = Box<
     dyn Fn(
             std::sync::Arc<permguard_host::secrets::sealed::Sealer>,
+            permguard_host::spaces::PlaneId,
             &str,
         ) -> std::sync::Arc<dyn crate::decisions::cursorkey::CursorRoots>
         + Send
@@ -462,17 +478,27 @@ pub struct SharedEvidence {
     pub cursor_roots: SharedCursorRoots,
 }
 
-/// The evidence the composition handed over, with what seals its cursor roots; `None` on files.
+/// The evidence the composition handed over, with what seals its cursor roots and the space
+/// they are kept for; `None` on files.
 fn shared_evidence(
     context: &PlaneContext<'_>,
 ) -> Option<(
     std::sync::Arc<SharedEvidence>,
     std::sync::Arc<permguard_host::secrets::sealed::Sealer>,
+    permguard_host::spaces::PlaneId,
 )> {
     Some((
         context.extension::<SharedEvidence>()?,
         context.extension::<permguard_host::secrets::sealed::Sealer>()?,
+        space_of(context)?,
     ))
+}
+
+/// The plane id of this plane's space, as the Host's registry holds it.
+fn space_of(context: &PlaneContext<'_>) -> Option<permguard_host::spaces::PlaneId> {
+    crate::handles::registration(context)?
+        .space()
+        .map(permguard_host::spaces::Space::plane_id)
 }
 
 /// Where a volume keeps the cursor root of the evidence API `api`: `cursors/<api>/` at the root
@@ -491,8 +517,8 @@ fn cursor_keys(
         anyhow::anyhow!("no Host identity is composed: read offsets are keyed per Host")
     })?;
     let keys = match shared_evidence(context) {
-        Some((evidence, sealer)) => crate::decisions::cursorkey::CursorKeys::open(
-            (evidence.cursor_roots)(sealer, api).as_ref(),
+        Some((evidence, sealer, space)) => crate::decisions::cursorkey::CursorKeys::open(
+            (evidence.cursor_roots)(sealer, space, api).as_ref(),
             host_id,
             api,
         )?,

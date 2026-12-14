@@ -96,9 +96,14 @@ pub struct Exported {
     pub resource_views: Vec<(String, String, Vec<u8>)>,
 }
 
-/// The runs of the consumer of one descriptor, made by a backend that is not a volume.
-pub type MakeRuns =
-    Box<dyn Fn(&super::super::Descriptor) -> std::sync::Arc<dyn Runs> + Send + Sync>;
+/// The runs of the consumer of one descriptor in the space it lives in, made by a backend that is
+/// not a volume: every run is kept under that space's plane id, as a volume keeps it under
+/// `spaces/<plane_id>/streams/` (`req1-iam-community.md`, Files on the volume).
+pub type MakeRuns = Box<
+    dyn Fn(permguard_host::spaces::PlaneId, &super::super::Descriptor) -> std::sync::Arc<dyn Runs>
+        + Send
+        + Sync,
+>;
 
 /// What makes the runs of each consumer on a backend that is not a volume (iteration 03,
 /// WP-28.1): a composition root finds it among the backend's handles and composes every

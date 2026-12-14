@@ -638,7 +638,10 @@ fn the_catalog_is_imported_as_it_was() {
         .expect("created");
 
     let cases = Cases::new(server);
-    let target = PostgresCatalog::new(cases.next());
+    let target = PostgresCatalog::new(
+        cases.next(),
+        permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+    );
     target
         .import(&files.export().expect("exported"))
         .expect("imported");

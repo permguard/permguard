@@ -1044,3 +1044,77 @@ fn sec_023_a_typed_read_keeps_its_index_in_its_own_tenants_directory() {
         "nothing of the other tenant is opened or written"
     );
 }
+
+/// SEC-023 and SEC-042 on `postgresql-s3`, where no type index is kept (D-392): a typed read walks
+/// its ledger's runs in the consumer, which files them by tenant, and is bounded as a read with the
+/// index is. A page examines at most `MAX_EXAMINED` records, answers `scan_bounded` with `more`
+/// and its cursor where it stopped, and the next page goes on from there; the runs of another
+/// tenant's ledger of the same zone and name are never read.
+#[test]
+fn sec_042_a_typed_read_without_an_index_is_bounded_and_reads_only_its_tenants_runs() {
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    );
+    let other = permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000009")
+        .expect("a tenant");
+    let bound = permguard_stream::window::MAX_EXAMINED;
+    // The one record of the type asked comes after more records than a page examines.
+    let mut types: Vec<&str> = vec![LOGIN; bound + 2];
+    types.push("other.v1");
+    let held = Arc::new(Held {
+        runs: Mutex::new(vec![
+            run(&resource, 1, 7, &types),
+            run(
+                &Resource::ledger("data", other, ZONE, LEDGER),
+                3,
+                3,
+                &["other.v1"],
+            ),
+        ]),
+    });
+    let consumer = StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>);
+    let keys = CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key");
+    let sources = Sources {
+        host: Some(&consumer),
+        catalog: None,
+        index: None,
+        reaches: &|_| true,
+    };
+    let filters = Filters {
+        event_types: vec!["other.v1".to_owned()],
+        ..Filters::default()
+    };
+
+    let first = read_with(&sources, &tenant(), &filters, &keys, &Window::default()).expect("read");
+    assert!(
+        first.records.is_empty(),
+        "nothing of the type within the bound"
+    );
+    assert!(first.coverage.scan_bounded && first.more);
+    assert!(
+        first.coverage.examined <= bound,
+        "a page examines at most the bound: {}",
+        first.coverage.examined
+    );
+    let second = read_with(
+        &sources,
+        &tenant(),
+        &filters,
+        &keys,
+        &Window {
+            from: Some(first.next),
+            until: Some(first.high_watermark.clone()),
+            ..Window::default()
+        },
+    )
+    .expect("read");
+    assert_eq!(
+        ids(&second),
+        [format!("h-1-7-{}", bound + 3)],
+        "the next page goes on from the bound, and the other tenant's run is never read"
+    );
+    assert!(second.coverage.examined <= bound);
+}

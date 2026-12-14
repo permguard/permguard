@@ -401,11 +401,10 @@ pub struct Database {
 
 struct Pool {
     config: Config,
-    /// The connections that are open and free.
-    free: Mutex<Vec<Client>>,
-    /// How many connections are open, free or in use.
-    open: Mutex<usize>,
-    /// Told when a connection comes back or is closed.
+    /// The connections, free and open, and who waits for one: one lock, so a connection given
+    /// back is never missed by a taker about to wait.
+    slots: Mutex<Slots>,
+    /// Told when a connection comes back, is closed, or a taker gives up its turn.
     returned: Condvar,
     /// Where the numbers go; a handle that may hold nothing.
     metrics: Mutex<Metrics>,
@@ -415,6 +414,45 @@ struct Pool {
     /// The connection readiness asks the database on, apart from the work's: a pool every
     /// connection of which is busy is a database that answers (WP-29.1).
     health: Mutex<Option<Client>>,
+}
+
+/// The pool's connections and its takers' turns.
+#[derive(Default)]
+struct Slots {
+    /// The connections that are open and free.
+    free: Vec<Client>,
+    /// How many connections are open, free or in use.
+    open: usize,
+    /// The takers that wait, by turn, oldest first: a connection given back goes to the oldest,
+    /// never to a taker that came after it, so no taker is starved by others that give back and
+    /// take again at once.
+    waiting: std::collections::VecDeque<u64>,
+    /// The turn the next taker gets.
+    next: u64,
+}
+
+impl Pool {
+    fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives `client` back: a closed one is closed apart and its place freed.
+    fn give_back(&self, client: Client) {
+        if client.is_closed() {
+            self.forget(client);
+            return;
+        }
+        self.slots().free.push(client);
+        self.returned.notify_all();
+    }
+
+    /// Closes `client` apart and frees its place in the pool.
+    fn forget(&self, client: Client) {
+        // Closing a connection is the client's work too.
+        let _ = apart(move || drop(client));
+        self.slots().open -= 1;
+        self.returned.notify_all();
+    }
 }
 
 impl std::fmt::Debug for Database {
@@ -435,25 +473,9 @@ struct Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let Some(client) = self.client.take() else {
-            return;
-        };
-        if client.is_closed() {
-            // Closing a connection is the client's work too.
-            let _ = apart(move || drop(client));
-            *self
-                .pool
-                .open
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) -= 1;
-        } else {
-            self.pool
-                .free
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(client);
+        if let Some(client) = self.client.take() {
+            self.pool.give_back(client);
         }
-        self.pool.returned.notify_one();
     }
 }
 
@@ -462,7 +484,13 @@ impl Drop for Pool {
         // Every client closed apart, the readiness one too: a client blocks on its runtime as it
         // closes, which panics inside an asynchronous task, as a start refused after its backend
         // was opened drops it (BUG-0368).
-        let free = std::mem::take(self.free.get_mut().unwrap_or_else(PoisonError::into_inner));
+        let free = std::mem::take(
+            &mut self
+                .slots
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .free,
+        );
         let health = self
             .health
             .get_mut()
@@ -658,13 +686,7 @@ impl Drop for Unit {
         });
         if !rolled && let Some(client) = held.client.take() {
             // Closed apart, and its place in the pool given back.
-            let _ = apart(move || drop(client));
-            *held
-                .pool
-                .open
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) -= 1;
-            held.pool.returned.notify_one();
+            held.pool.forget(client);
         }
     }
 }
@@ -826,13 +848,7 @@ impl Drop for Hold {
             .unwrap_or(false)
         });
         if !released && let Some(client) = held.client.take() {
-            let _ = apart(move || drop(client));
-            *held
-                .pool
-                .open
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) -= 1;
-            held.pool.returned.notify_one();
+            held.pool.forget(client);
         }
     }
 }
@@ -859,8 +875,7 @@ impl Database {
         let database = Self {
             pool: Arc::new(Pool {
                 config,
-                free: Mutex::new(Vec::new()),
-                open: Mutex::new(0),
+                slots: Mutex::new(Slots::default()),
                 returned: Condvar::new(),
                 metrics: Mutex::new(Metrics::none()),
                 queued: Mutex::new(()),
@@ -1003,51 +1018,67 @@ impl Database {
         })
     }
 
+    /// A connection, free or newly opened, taken in turn: a taker waits behind every taker that
+    /// came before it, so one that gives a connection back and takes one again at once never
+    /// starves the others of the pool past their wait, and a connection given back between a
+    /// taker's look and its wait is never missed, the slots and the turns being one lock.
     fn take(&self) -> Result<Held, DbError> {
         let pool = &self.pool;
         let deadline = Instant::now() + pool.config.wait;
-        let held = |client| Held {
-            pool: Arc::clone(pool),
-            client: Some(client),
-        };
+        let mut slots = pool.slots();
+        let turn = slots.next;
+        slots.next += 1;
+        slots.waiting.push_back(turn);
         loop {
-            if let Some(client) = pool
-                .free
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop()
-            {
-                if client.is_closed() {
-                    let _ = apart(move || drop(client));
-                    *pool.open.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-                    continue;
-                }
-                return Ok(held(client));
-            }
-            let mut open = pool.open.lock().unwrap_or_else(PoisonError::into_inner);
-            if *open < pool.config.pool {
-                *open += 1;
-                drop(open);
-                return match self.open() {
-                    Ok(client) => Ok(held(client)),
-                    Err(error) => {
-                        *pool.open.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-                        pool.returned.notify_one();
-                        Err(error)
+            if slots.waiting.front() == Some(&turn) {
+                if let Some(client) = slots.free.pop() {
+                    slots.waiting.pop_front();
+                    drop(slots);
+                    pool.returned.notify_all();
+                    if client.is_closed() {
+                        pool.forget(client);
+                        slots = pool.slots();
+                        slots.waiting.push_front(turn);
+                        continue;
                     }
-                };
+                    return Ok(Held {
+                        pool: Arc::clone(pool),
+                        client: Some(client),
+                    });
+                }
+                if slots.open < pool.config.pool {
+                    slots.open += 1;
+                    slots.waiting.pop_front();
+                    drop(slots);
+                    pool.returned.notify_all();
+                    return match self.open() {
+                        Ok(client) => Ok(Held {
+                            pool: Arc::clone(pool),
+                            client: Some(client),
+                        }),
+                        Err(error) => {
+                            pool.slots().open -= 1;
+                            pool.returned.notify_all();
+                            Err(error)
+                        }
+                    };
+                }
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                slots.waiting.retain(|waiting| *waiting != turn);
+                drop(slots);
+                pool.returned.notify_all();
                 return Err(DbError::Unavailable(format!(
                     "every one of the {} connections stayed in use for {:?}",
                     pool.config.pool, pool.config.wait
                 )));
             }
-            let _ = blocking(|| {
+            slots = blocking(|| {
                 pool.returned
-                    .wait_timeout(open, left)
+                    .wait_timeout(slots, left)
                     .unwrap_or_else(PoisonError::into_inner)
+                    .0
             });
         }
     }

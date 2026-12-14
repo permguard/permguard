@@ -127,12 +127,16 @@ impl Fixture {
         let database = (*scratch.database).clone();
         let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         Some(Self {
-            store: permguard_s3::control_plane::PostgresLedgers::new(database.clone(), bucket)
-                .ledger(
-                    permguard_core::identifier::Tenant::Application,
-                    "zone-1",
-                    "ledger-1",
-                ),
+            store: permguard_s3::control_plane::PostgresLedgers::new(
+                database.clone(),
+                bucket,
+                permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+            )
+            .ledger(
+                permguard_core::identifier::Tenant::Application,
+                "zone-1",
+                "ledger-1",
+            ),
             root: PathBuf::new(),
             _backend: Some(Box::new(scratch)),
             key: Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap(),
@@ -168,6 +172,7 @@ impl Fixture {
                         store: permguard_s3::control_plane::PostgresLedgers::new(
                             database.clone(),
                             bucket.clone(),
+                            permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
                         )
                         .ledger(
                             permguard_core::identifier::Tenant::Application,

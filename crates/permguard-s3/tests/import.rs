@@ -97,7 +97,11 @@ fn a_ledger_is_imported_as_it_was() {
     .expect("written");
 
     let cases = Cases::new(server);
-    let ledgers = PostgresLedgers::new(cases.next(), bucket);
+    let ledgers = PostgresLedgers::new(
+        cases.next(),
+        bucket,
+        permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+    );
     let target = ledgers.ledger(
         permguard_core::identifier::Tenant::Application,
         ZONE,
@@ -105,7 +109,12 @@ fn a_ledger_is_imported_as_it_was() {
     );
     assert_eq!(copy_objects(&files, target.as_ref()).expect("copied"), 3);
     ledgers
-        .import(ZONE, LEDGER, &files.export().expect("exported"))
+        .import(
+            permguard_core::identifier::Tenant::Application,
+            ZONE,
+            LEDGER,
+            &files.export().expect("exported"),
+        )
         .expect("imported");
     for digest in &digests {
         assert_eq!(
@@ -216,7 +225,11 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
         );
     }
     let cases = Cases::new(server);
-    let target = PostgresArchives::new(cases.next(), bucket.clone());
+    let target = PostgresArchives::new(
+        cases.next(),
+        bucket.clone(),
+        permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+    );
     for (record, asked, archive) in files
         .export(permguard_core::identifier::Tenant::Application, ZONE)
         .expect("exported")
@@ -235,7 +248,14 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
         );
         assert_eq!(
             bucket
-                .get(&format!("zones/{ZONE}/archives/{}", record.id), 1024)
+                .get(
+                    &format!(
+                        "{}/tenants/application/zones/{ZONE}/archives/{}",
+                        permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+                        record.id
+                    ),
+                    1024
+                )
                 .expect("read"),
             Some(archive)
         );
@@ -278,7 +298,10 @@ fn a_consumers_runs_are_imported_as_they_were() {
     };
     let root = temporary("runs");
     let files = FileRuns::new(Dir::create_root(&root).expect("a directory"), 1, 64);
-    let (component, producer) = ("a1".repeat(32), "b2".repeat(16));
+    let (component, producer) = (
+        format!("tenants/application/{}", "a1".repeat(32)),
+        "b2".repeat(16),
+    );
     for run in ["c3".repeat(16), "d4".repeat(16)] {
         let mut held = files
             .open(&component, &producer, &run, true)
@@ -306,7 +329,12 @@ fn a_consumers_runs_are_imported_as_they_were() {
     assert!(exported.runs.iter().all(|run| run.first_index > 0));
 
     let cases = Cases::new(server);
-    let target = PostgresRuns::new(cases.next(), bucket, "data/decisions/1");
+    let target = PostgresRuns::new(
+        cases.next(),
+        bucket,
+        permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+        "decisions/1",
+    );
     target.import(&exported).expect("imported");
     let mut read = export(&target).expect("read back");
     // A frame's claim is the writer's on files; the database keeps none.

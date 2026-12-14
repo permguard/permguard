@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The PostgreSQL backend of [`FenceStore`]: a tenant's fence one row of `permguard_fences`, a
-//! replica's last mirror round one row of `permguard_fence_rounds`.
+//! replica's last mirror round one row of `permguard_fence_rounds`, each under the plane id of the
+//! Control Plane's space that keeps it, as a volume keeps them under `spaces/<plane_id>/data/fences/`
+//! (`req1-iam-community.md`, Tenants on the volume, Every backend).
 //!
 //! | Rule of the contract                                | Kept by                                                  |
 //! | --------------------------------------------------- | -------------------------------------------------------- |
@@ -27,19 +29,25 @@ use permguard_control_plane::fences::{
 };
 use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::identifier::Tenant;
+use permguard_host::spaces::PlaneId;
 use permguard_postgres::catalog::{FenceGuard, Step};
 use permguard_postgres::{Database, Failure, Unit};
 
-/// The fences of one database.
+/// The fences of one Control Plane's space in one database.
 #[derive(Debug, Clone)]
 pub struct PostgresFences {
     database: Database,
+    space: PlaneId,
 }
 
 impl PostgresFences {
-    /// The fences kept in `database`, whose schema is this build's.
-    pub fn new(database: Database) -> Self {
-        Self { database }
+    /// The fences of the space `space` kept in `database`, whose schema is this build's.
+    pub fn new(database: Database, space: PlaneId) -> Self {
+        Self { database, space }
+    }
+
+    fn space(&self) -> &[u8] {
+        self.space.as_bytes()
     }
 }
 
@@ -47,10 +55,14 @@ fn decoded<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|error| format!("a fence record does not read: {error}"))
 }
 
-fn fence_of(unit: &Unit, tenant: Tenant) -> Result<Option<FenceRecord>, Failure<String>> {
+fn fence_of(
+    unit: &Unit,
+    space: &[u8],
+    tenant: Tenant,
+) -> Result<Option<FenceRecord>, Failure<String>> {
     unit.query_opt(
-        "SELECT record FROM permguard_fences WHERE tenant = $1",
-        &[&tenant.to_string()],
+        "SELECT record FROM permguard_fences WHERE plane_id = $1 AND tenant = $2",
+        &[&space, &tenant.to_string()],
     )?
     .map(|row| decoded(row.get(0)).map_err(Failure::Refused))
     .transpose()
@@ -58,10 +70,14 @@ fn fence_of(unit: &Unit, tenant: Tenant) -> Result<Option<FenceRecord>, Failure<
 
 /// The fence of `tenant` for its update: the row taken `FOR UPDATE`, so the update waits for
 /// every write that holds it.
-fn fence_for_update(unit: &Unit, tenant: Tenant) -> Result<Option<FenceRecord>, Failure<String>> {
+fn fence_for_update(
+    unit: &Unit,
+    space: &[u8],
+    tenant: Tenant,
+) -> Result<Option<FenceRecord>, Failure<String>> {
     unit.query_opt(
-        "SELECT record FROM permguard_fences WHERE tenant = $1 FOR UPDATE",
-        &[&tenant.to_string()],
+        "SELECT record FROM permguard_fences WHERE plane_id = $1 AND tenant = $2 FOR UPDATE",
+        &[&space, &tenant.to_string()],
     )?
     .map(|row| decoded(row.get(0)).map_err(Failure::Refused))
     .transpose()
@@ -69,27 +85,29 @@ fn fence_for_update(unit: &Unit, tenant: Tenant) -> Result<Option<FenceRecord>, 
 
 /// The fence of `tenant` as a write in `unit` is held to: the row made to exist, an open fence
 /// when none was kept, and read `FOR SHARE`, held until `unit` ends.
-fn fence_held(unit: &Unit, tenant: Tenant) -> Result<FenceRecord, Failure<String>> {
+fn fence_held(unit: &Unit, space: &[u8], tenant: Tenant) -> Result<FenceRecord, Failure<String>> {
     let open = serde_json::to_string(&FenceRecord::open(tenant))
         .map_err(|error| Failure::Refused(format!("a fence record does not encode: {error}")))?;
     unit.execute(
-        "INSERT INTO permguard_fences (tenant, generation, record) VALUES ($1, 0, $2)
-         ON CONFLICT (tenant) DO NOTHING",
-        &[&tenant.to_string(), &open],
+        "INSERT INTO permguard_fences (plane_id, tenant, generation, record)
+         VALUES ($1, $2, 0, $3)
+         ON CONFLICT (plane_id, tenant) DO NOTHING",
+        &[&space, &tenant.to_string(), &open],
     )?;
     let row = unit.query_one(
-        "SELECT record FROM permguard_fences WHERE tenant = $1 FOR SHARE",
-        &[&tenant.to_string()],
+        "SELECT record FROM permguard_fences WHERE plane_id = $1 AND tenant = $2 FOR SHARE",
+        &[&space, &tenant.to_string()],
     )?;
     decoded(row.get(0)).map_err(Failure::Refused)
 }
 
 impl FenceGuard for PostgresFences {
     fn hold(&self, unit: &Unit, fence: WriteFence) -> Step<()> {
-        let held = fence_held(unit, fence.tenant).map_err(|failure| match failure {
-            Failure::Db(error) => Failure::Db(error),
-            Failure::Refused(detail) => Failure::Refused(CatalogError::backend(detail)),
-        })?;
+        let held =
+            fence_held(unit, self.space(), fence.tenant).map_err(|failure| match failure {
+                Failure::Db(error) => Failure::Db(error),
+                Failure::Refused(detail) => Failure::Refused(CatalogError::backend(detail)),
+            })?;
         if held.state.serves(fence.call) {
             Ok(())
         } else {
@@ -108,17 +126,20 @@ impl FenceStore for PostgresFences {
 
     fn get(&self, tenant: Tenant) -> Result<Option<FenceRecord>, String> {
         self.database
-            .transaction(|unit| fence_of(unit, tenant))
+            .transaction(|unit| fence_of(unit, self.space(), tenant))
             .map_err(|error| error.to_string())?
     }
 
     fn list(&self) -> Result<Vec<FenceRecord>, String> {
         self.database
             .transaction(|unit| {
-                unit.query("SELECT record FROM permguard_fences ORDER BY tenant", &[])?
-                    .iter()
-                    .map(|row| decoded(row.get(0)).map_err(Failure::Refused))
-                    .collect::<Result<Vec<FenceRecord>, _>>()
+                unit.query(
+                    "SELECT record FROM permguard_fences WHERE plane_id = $1 ORDER BY tenant",
+                    &[&self.space()],
+                )?
+                .iter()
+                .map(|row| decoded(row.get(0)).map_err(Failure::Refused))
+                .collect::<Result<Vec<FenceRecord>, _>>()
             })
             .map_err(|error| error.to_string())?
     }
@@ -132,7 +153,7 @@ impl FenceStore for PostgresFences {
         // the second run reads.
         let change = RefCell::new(change);
         let outcome = self.database.transaction(|unit| {
-            let mut record = fence_for_update(unit, tenant)
+            let mut record = fence_for_update(unit, self.space(), tenant)
                 .map_err(|failure| match failure {
                     Failure::Db(error) => Failure::Db(error),
                     Failure::Refused(detail) => Failure::Refused(Failed::Store(detail)),
@@ -152,11 +173,11 @@ impl FenceStore for PostgresFences {
                     ))
                 })?;
                 unit.execute(
-                    "INSERT INTO permguard_fences (tenant, generation, record)
-                     VALUES ($1, $2, $3)
-                     ON CONFLICT (tenant) DO UPDATE
+                    "INSERT INTO permguard_fences (plane_id, tenant, generation, record)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (plane_id, tenant) DO UPDATE
                          SET generation = EXCLUDED.generation, record = EXCLUDED.record",
-                    &[&tenant.to_string(), &generation, &text],
+                    &[&self.space(), &tenant.to_string(), &generation, &text],
                 )?;
             }
             Ok(Updated { record, changed })
@@ -171,8 +192,9 @@ impl FenceStore for PostgresFences {
         self.database
             .transaction(|unit| {
                 unit.query_opt(
-                    "SELECT record FROM permguard_fence_rounds WHERE host_id = $1 AND plane_id = $2",
-                    &[&host_id, &plane_id],
+                    "SELECT record FROM permguard_fence_rounds
+                     WHERE plane_id = $1 AND host_id = $2 AND replica = $3",
+                    &[&self.space(), &host_id, &plane_id],
                 )?
                 .map(|row| decoded(row.get(0)).map_err(Failure::Refused))
                 .transpose()
@@ -186,10 +208,10 @@ impl FenceStore for PostgresFences {
         self.database
             .transaction::<(), String>(|unit| {
                 unit.execute(
-                    "INSERT INTO permguard_fence_rounds (host_id, plane_id, record)
-                     VALUES ($1, $2, $3)
-                     ON CONFLICT (host_id, plane_id) DO UPDATE SET record = EXCLUDED.record",
-                    &[&round.host_id, &round.plane_id, &text],
+                    "INSERT INTO permguard_fence_rounds (plane_id, host_id, replica, record)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (plane_id, host_id, replica) DO UPDATE SET record = EXCLUDED.record",
+                    &[&self.space(), &round.host_id, &round.plane_id, &text],
                 )?;
                 Ok(())
             })

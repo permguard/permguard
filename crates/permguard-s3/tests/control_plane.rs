@@ -21,6 +21,15 @@ use permguard_postgres::testing::{Cases, server};
 use permguard_s3::control_plane::{PostgresArchives, PostgresLedgers};
 use permguard_s3::testing::scratch;
 
+/// The Control Plane's space the stores of these tests are of.
+const SPACE: permguard_host::spaces::PlaneId =
+    permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
+
+/// Where the bucket keeps the application tenant's zone `zone` of [`SPACE`].
+fn zone_objects(zone: &str) -> String {
+    format!("{SPACE}/tenants/application/zones/{zone}/")
+}
+
 /// The ledger store passes the contract's suite, each case on a ledger of its own, every ref
 /// update inside an operation of the mutation engine.
 #[test]
@@ -34,7 +43,7 @@ fn the_ledgers_keep_their_contract_on_postgresql_and_s3() {
     permguard_control_plane::store::suite::run(
         &|| {
             let ledger = made.fetch_add(1, Ordering::Relaxed);
-            PostgresLedgers::new(cases.next(), bucket.clone()).ledger(
+            PostgresLedgers::new(cases.next(), bucket.clone(), SPACE).ledger(
                 permguard_core::identifier::Tenant::Application,
                 "zone",
                 &format!("ledger-{ledger}"),
@@ -56,6 +65,7 @@ fn the_fences_keep_their_contract_on_postgresql() {
     permguard_control_plane::fences::suite::run(&|| {
         Arc::new(permguard_s3::control_plane::PostgresFences::new(
             cases.next(),
+            SPACE,
         ))
     });
 }
@@ -87,7 +97,7 @@ fn a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable() {
 
     let cases = Cases::new(server);
     let database = cases.next();
-    let held = PostgresLedgers::new(database.clone(), bucket)
+    let held = PostgresLedgers::new(database.clone(), bucket, SPACE)
         .ledger(
             permguard_core::identifier::Tenant::Application,
             "zone",
@@ -103,7 +113,7 @@ fn a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable() {
         )
         .expect("landed")
         .0;
-    let store = PostgresLedgers::new(database, unanswering).ledger(
+    let store = PostgresLedgers::new(database, unanswering, SPACE).ledger(
         permguard_core::identifier::Tenant::Application,
         "zone",
         "ledger",
@@ -150,7 +160,7 @@ fn the_archives_keep_their_contract_on_postgresql_and_s3() {
         made.lock()
             .expect("the stores")
             .push((database.clone(), bucket.clone()));
-        Arc::new(PostgresArchives::new(database, bucket))
+        Arc::new(PostgresArchives::new(database, bucket, SPACE))
     });
     let made = made.into_inner().expect("the stores");
     assert!(made.len() > 4, "every case made a store");
@@ -165,13 +175,14 @@ fn the_archives_keep_their_contract_on_postgresql_and_s3() {
         let mut rows: Vec<String> = database
             .write(|unit| {
                 Ok(unit
-                    .query("SELECT zone, id FROM permguard_archives", &[])?
+                    .query("SELECT tenant, zone, id FROM permguard_archives", &[])?
                     .iter()
                     .map(|row| {
                         format!(
-                            "zones/{}/archives/{}",
+                            "{SPACE}/tenants/{}/zones/{}/archives/{}",
                             row.get::<_, String>(0),
-                            row.get::<_, String>(1)
+                            row.get::<_, String>(1),
+                            row.get::<_, String>(2)
                         )
                     })
                     .collect())
@@ -191,7 +202,7 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
         return;
     };
     let cases = Cases::new(server);
-    let store = PostgresArchives::new(cases.next(), bucket.clone());
+    let store = PostgresArchives::new(cases.next(), bucket.clone(), SPACE);
     let record = |name: &str| ArchiveRecord {
         id: "0190a000-0000-7000-8000-000000000001".to_owned(),
         name: name.to_owned(),
@@ -207,7 +218,10 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
         name: name.to_owned(),
         manifest_digest: "sha256:00".to_owned(),
     };
-    let key = "zones/z1/archives/0190a000-0000-7000-8000-000000000001";
+    let key = &format!(
+        "{}archives/0190a000-0000-7000-8000-000000000001",
+        zone_objects("z1")
+    );
     bucket
         .put_new(key, b"left by a keeping that stopped")
         .expect("published");
@@ -264,7 +278,7 @@ fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
     };
     let cases = Cases::new(server);
     let database = cases.next();
-    let catalog = permguard_postgres::catalog::PostgresCatalog::new(database.clone());
+    let catalog = permguard_postgres::catalog::PostgresCatalog::new(database.clone(), SPACE);
     let zone = catalog
         .create_zone("payments", permguard_core::identifier::Tenant::Application)
         .expect("created");
@@ -275,7 +289,7 @@ fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
             "orders",
         )
         .expect("created");
-    let ledgers = PostgresLedgers::new(database, bucket.clone());
+    let ledgers = PostgresLedgers::new(database, bucket.clone(), SPACE);
     let store = ledgers.ledger(
         permguard_core::identifier::Tenant::Application,
         &zone.id,
@@ -304,8 +318,9 @@ fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
         .to_owned();
     let (fan, rest) = hex.split_at(2);
     let key = format!(
-        "zones/{}/ledgers/{}/objects/{fan}/{rest}",
-        zone.id, ledger.id
+        "{}ledgers/{}/objects/{fan}/{rest}",
+        zone_objects(&zone.id),
+        ledger.id
     );
     bucket.delete(&key).expect("removed");
     bucket
@@ -342,7 +357,7 @@ fn the_bytes_no_archive_record_names_are_swept() {
         return;
     };
     let cases = Cases::new(server);
-    let archives = PostgresArchives::new(cases.next(), bucket.clone());
+    let archives = PostgresArchives::new(cases.next(), bucket.clone(), SPACE);
     let zone = "01a00000-0000-7000-8000-00000000000a";
     let record = ArchiveRecord {
         id: "01c00000-0000-7000-8000-000000000001".to_owned(),
@@ -371,7 +386,10 @@ fn the_bytes_no_archive_record_names_are_swept() {
             .expect("kept"),
         Keeping::Kept
     );
-    let orphan = format!("zones/{zone}/archives/01c00000-0000-7000-8000-000000000002");
+    let orphan = format!(
+        "{}archives/01c00000-0000-7000-8000-000000000002",
+        zone_objects(zone)
+    );
     bucket
         .put_new(&orphan, b"left by a keeping that stopped")
         .expect("put");
@@ -400,7 +418,10 @@ fn the_bytes_no_archive_record_names_are_swept() {
     assert_eq!(bucket.get(&orphan, 1024).expect("read"), None);
     assert_eq!(
         bucket
-            .get(&format!("zones/{zone}/archives/{}", record.id), 1024)
+            .get(
+                &format!("{}archives/{}", zone_objects(zone), record.id),
+                1024
+            )
             .expect("read"),
         Some(b"a kept archive".to_vec())
     );
@@ -427,8 +448,9 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
     let database = cases.next();
     let fences = Arc::new(permguard_s3::control_plane::PostgresFences::new(
         database.clone(),
+        SPACE,
     ));
-    let catalog = permguard_postgres::catalog::PostgresCatalog::new(database.clone())
+    let catalog = permguard_postgres::catalog::PostgresCatalog::new(database.clone(), SPACE)
         .with_fences(fences.clone());
     let held = |call| Write {
         fence: Some(WriteFence {
@@ -567,13 +589,14 @@ fn sec_038_a_push_reads_its_fence_in_the_ref_updates_own_transaction_on_postgres
     let database = cases.next();
     let fences = Arc::new(permguard_s3::control_plane::PostgresFences::new(
         database.clone(),
+        SPACE,
     ));
-    let zone = permguard_postgres::catalog::PostgresCatalog::new(database.clone())
+    let zone = permguard_postgres::catalog::PostgresCatalog::new(database.clone(), SPACE)
         .create_zone_with("payments", Tenant::Application, &Write::default())
         .expect("a zone of `application`");
     // Two instances of the Control Plane over the same database.
     let instance = || {
-        PostgresLedgers::new(database.clone(), bucket.clone())
+        PostgresLedgers::new(database.clone(), bucket.clone(), SPACE)
             .with_fences(fences.clone())
             .ledger(zone.tenant, &zone.id, "orders")
     };
@@ -621,4 +644,147 @@ fn sec_038_a_push_reads_its_fence_in_the_ref_updates_own_transaction_on_postgres
         update(&two, b"head").expect("served again"),
         RefUpdate::Updated(_)
     ));
+}
+
+/// SEC-023, SEC-042, Tenants on the volume (Every backend): the Control Plane's ledgers, their
+/// archives and its fences name their space and their tenant in every row, and every object is
+/// under `<plane_id>/tenants/<tenant>/`. One zone id in two tenants and in two spaces is four
+/// apart stores: what one holds the others never read, and removing one tenant's zone removes its
+/// rows, its archives and its objects whole, and nothing of the others'.
+#[test]
+fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_postgresql_and_s3()
+{
+    use permguard_control_plane::fences::FenceStore as _;
+    use permguard_core::fence::FenceState;
+    use permguard_core::identifier::Tenant;
+
+    let test = "sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_postgresql_and_s3";
+    let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let elsewhere = permguard_host::spaces::PlaneId::from_bytes([0x6d; 16]);
+    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000009").expect("a tenant");
+    let zone = "01a00000-0000-7000-8000-00000000000a";
+    let blob = permguard_objects::object::Blob {
+        media_type: permguard_core::domains::media::POLICY_CEDAR.to_owned(),
+        data: b"permit".to_vec(),
+    }
+    .encode()
+    .expect("a blob");
+    let record = ArchiveRecord {
+        id: "01c00000-0000-7000-8000-000000000001".to_owned(),
+        name: "kept".to_owned(),
+        imported_at: 1_800_000_000,
+        manifest_digest: format!("sha256:{}", "ab".repeat(32)),
+        source_host_id: "11".repeat(16),
+        source_zone_id: "01d00000-0000-7000-8000-00000000000a".to_owned(),
+        source_zone_name: "delivery".to_owned(),
+        ledgers: Vec::new(),
+    };
+    let asked = Requested {
+        request_id: "request-1".to_owned(),
+        name: record.name.clone(),
+        manifest_digest: record.manifest_digest.clone(),
+    };
+    let stores = [
+        (SPACE, Tenant::Application),
+        (SPACE, other),
+        (elsewhere, Tenant::Application),
+    ];
+    let mut digest = None;
+    for (space, tenant) in stores {
+        let ledgers = PostgresLedgers::new(database.clone(), bucket.clone(), space);
+        let (landed, _) = ledgers
+            .ledger(tenant, zone, "ledger")
+            .put_object(&blob)
+            .expect("landed");
+        digest = Some(landed);
+        assert_eq!(
+            PostgresArchives::new(database.clone(), bucket.clone(), space)
+                .keep(tenant, zone, b"an archive", &asked, &record)
+                .expect("kept"),
+            Keeping::Kept,
+            "each tenant of each space keeps its own"
+        );
+    }
+    let digest = digest.expect("a digest");
+    let mut keys: Vec<String> = bucket
+        .list("")
+        .expect("listed")
+        .into_iter()
+        .map(|object| object.key)
+        .filter(|key| key.contains("/zones/"))
+        .collect();
+    keys.sort();
+    assert_eq!(keys.len(), 6, "{keys:?}");
+    for (space, tenant) in stores {
+        let prefix = format!("{space}/tenants/{tenant}/zones/{zone}/");
+        assert_eq!(
+            keys.iter().filter(|key| key.starts_with(&prefix)).count(),
+            2,
+            "an object and an archive under {prefix}"
+        );
+    }
+
+    // The other tenant's zone removed in one space: its rows and objects go, archives included.
+    assert!(
+        PostgresLedgers::new(database.clone(), bucket.clone(), SPACE)
+            .remove_zone(other, zone)
+            .expect("removed")
+    );
+    let ledger_of = |space, tenant| {
+        PostgresLedgers::new(database.clone(), bucket.clone(), space).ledger(tenant, zone, "ledger")
+    };
+    assert!(!ledger_of(SPACE, other).has_object(&digest));
+    assert!(
+        PostgresArchives::new(database.clone(), bucket.clone(), SPACE)
+            .archived(other, zone)
+            .expect("listed")
+            .is_empty()
+    );
+    assert!(
+        bucket
+            .list(&format!("{SPACE}/tenants/{other}/"))
+            .expect("listed")
+            .is_empty()
+    );
+    for (space, tenant) in [
+        (SPACE, Tenant::Application),
+        (elsewhere, Tenant::Application),
+    ] {
+        assert!(ledger_of(space, tenant).has_object(&digest));
+        assert_eq!(
+            PostgresArchives::new(database.clone(), bucket.clone(), space)
+                .archived(tenant, zone)
+                .expect("listed"),
+            vec![record.clone()]
+        );
+    }
+
+    // A fence is its space's: one suspended in one space leaves the other's open.
+    let fences = |space| permguard_s3::control_plane::PostgresFences::new(database.clone(), space);
+    fences(SPACE)
+        .update(Tenant::Application, &mut |held| {
+            held.state = FenceState::Suspended;
+            held.generation += 1;
+            Ok(true)
+        })
+        .map_err(|failed| format!("{failed:?}"))
+        .expect("suspended");
+    assert_eq!(
+        fences(SPACE)
+            .get(Tenant::Application)
+            .expect("read")
+            .map(|held| held.state),
+        Some(FenceState::Suspended)
+    );
+    assert!(
+        fences(elsewhere)
+            .get(Tenant::Application)
+            .expect("read")
+            .is_none()
+    );
+    assert_eq!(fences(elsewhere).list().expect("listed"), Vec::new());
 }
