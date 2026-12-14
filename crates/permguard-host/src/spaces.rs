@@ -544,5 +544,47 @@ pub fn open(
     Ok(reconciled)
 }
 
+/// The spaces a test lays out before its Host's first start (`test-support` only), so it knows
+/// where a Plane's state is before the Plane opens it.
+#[cfg(feature = "test-support")]
+pub mod testing {
+    use super::*;
+
+    /// The space of the Plane attested as `identifier` on the volume at `root`, recorded in the
+    /// Host's registry as a start reconciles it, a plane id minted for it when the registry holds
+    /// none; the volume is claimed and released, as an offline command does. Answers the space and
+    /// its data, `spaces/<plane_id>/data/`, created.
+    pub fn registered(
+        root: &std::path::Path,
+        identifier: &str,
+    ) -> Result<(Space, std::path::PathBuf), String> {
+        let identifier = Identifier::parse(identifier).map_err(|error| error.to_string())?;
+        let volume = Volume::claim(
+            root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .map_err(|error| error.to_string())?;
+        let store = VolumeSpaces::new(&volume);
+        let mut configured: Vec<Identifier> = store
+            .load()?
+            .unwrap_or_default()
+            .iter()
+            .map(|space| space.identifier().clone())
+            .collect();
+        if !configured.contains(&identifier) {
+            configured.push(identifier.clone());
+        }
+        let reconciled = open(&store, &configured, permguard_core::time::unix_now() * 1000)
+            .map_err(|error| error.to_string())?;
+        let space = reconciled
+            .spaces
+            .of(&identifier)
+            .cloned()
+            .ok_or("the space is recorded")?;
+        let data = state_dir(root, &space).map_err(|error| error.to_string())?;
+        Ok((space, data.path().to_path_buf()))
+    }
+}
+
 #[cfg(test)]
 mod tests;

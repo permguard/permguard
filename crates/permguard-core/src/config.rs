@@ -5052,24 +5052,14 @@ produce: use `EdDSA` or `ES256`"
     /// second plane to it, which is exactly when a flat root stops being readable.
     ///
     /// ```text
-    /// <volume>/data/mirrors/<zone>/<ledger>/  verified copies      (data plane)
     /// <volume>/data/decisions/spool/          records not yet shipped (data plane)
     /// ```
     ///
-    /// The Control Plane's catalog, ledgers and the indexes of what it received are not here:
-    /// they are in its space, `spaces/<plane_id>/data/tenants/<tenant>/zones/`, which the Host's
-    /// registry names.
+    /// The Control Plane's catalog, ledgers and the indexes of what it received, and the Data
+    /// Plane's mirrors and zone key witnesses, are not here: they are in each Plane's space,
+    /// `spaces/<plane_id>/data/tenants/<tenant>/`, which the Host's registry names.
     pub fn data_directory(&self) -> PathBuf {
         self.working_dir().join("data")
-    }
-
-    /// Returns where a data plane keeps its verified copies of ledgers:
-    /// `<volume>/data/mirrors`.
-    ///
-    /// A mirror **is** a ledger — the same objects, the same refs, verified before the checkpoint
-    /// moved — kept in the shape the Control Plane keeps its own in.
-    pub fn mirrors_directory(&self) -> PathBuf {
-        self.data_directory().join("mirrors")
     }
 
     /// Returns where the **operations** ring lives — the ring that seals the audit trail:

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What an application composes to embed the Data Plane, for the suites that start it: the Host
-//! with a stream engine that keeps what it is handed, the Data Plane's ring, its zone keys, and
-//! the configuration the repository's examples are written for.
+//! on its volume, the Data Plane's space in it, a stream engine that keeps what it is handed, the
+//! Data Plane's ring, its zone keys, and the configuration the repository's examples are written
+//! for.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -159,16 +160,48 @@ pub fn config(working: &std::path::Path, extra: &[(&str, &str)]) -> Config {
     .expect("the configuration builds")
 }
 
-/// The Host the application composes: its id, its stream engine, the Data Plane's ring, the zone
-/// keys its decision log commits and pseudonymizes with, and an authorization that admits the
-/// application's own caller, who is the subject of this suite rather than its authorization.
-pub fn host(streams: Arc<Recording>) -> Host {
+/// The Data Plane's space in the Host the application composes: a plane id of the suite's own.
+pub fn space() -> permguard_host::spaces::Space {
+    permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0xd0; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/data-plane/embedded",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a Data Plane's space")
+}
+
+/// Where the Data Plane keeps its mirrors on the volume at `working`: its data in its space,
+/// `spaces/<plane_id>/data/`.
+pub fn mirrors(working: &std::path::Path) -> PathBuf {
+    working
+        .join(space().directory())
+        .join(permguard_host::spaces::DATA)
+}
+
+/// The Host the application composes on its volume at `working`: its id, the Data Plane's space,
+/// its stream engine, the Data Plane's ring, the zone keys its decision log commits and
+/// pseudonymizes with, and an authorization that admits the application's own caller, who is the
+/// subject of this suite rather than its authorization.
+pub fn host(working: &std::path::Path, streams: Arc<Recording>) -> Host {
+    // The application claims its volume, and holds it for as long as the Data Plane runs: here,
+    // for the life of the suite's process.
+    let volume: &'static permguard_host::storage::volume::Volume = Box::leak(Box::new(
+        permguard_host::storage::volume::Volume::claim(
+            working,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("the volume is claimed"),
+    ));
     let coordinator = Coordinator::new(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
         [1; 16],
     );
     Host::builder()
         .host_id([1; 16])
+        .volume(volume)
+        .space(permguard_data_plane::PLANE, space())
         .streams(Arc::new(Engine {
             recording: streams,
             events: Arc::default(),
@@ -195,8 +228,8 @@ pub fn capabilities(config: Config, streams: Arc<Recording>) -> Capabilities {
             "",
             "",
         ),
+        host: host(config.working_dir(), streams),
         config,
-        host: host(streams),
         storage: Arc::new(permguard_std::storage::MemoryStorage::new()),
         audit: Arc::new(permguard_std::audit::RecordingAuditSink::new()),
         metrics: Metrics::none(),

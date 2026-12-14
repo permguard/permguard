@@ -52,7 +52,6 @@ pub mod snapshot;
 pub use permguard_mirror::held as store;
 pub mod wire;
 
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use permguard_core::PlaneContext;
@@ -156,23 +155,26 @@ fn decision_budget(config: &permguard_core::Config) -> std::time::Duration {
 }
 
 pub fn decider(context: &PlaneContext<'_>) -> Arc<Decider> {
-    // The aliases every lookup under the configured root resolves through (WP-7.2d, F-17),
-    // assigned on every call rather than once, so the configuration asked about is the one in force.
-    store::assign_aliases(
-        &context.config().mirrors_directory(),
-        context
-            .config()
-            .mirror_aliases()
-            .iter()
-            .map(store::Alias::from_config)
-            .collect(),
-    );
+    // The mirrors live in this Plane's space, by tenant: none where the Host gives it no space.
+    let root = crate::handles::data_dir(context);
+    // The aliases every lookup under that root resolves through (WP-7.2d, F-17), assigned on every
+    // call rather than once, so the configuration asked about is the one in force.
+    if let Some(root) = &root {
+        store::assign_aliases(
+            root,
+            context
+                .config()
+                .mirror_aliases()
+                .iter()
+                .map(store::Alias::from_config)
+                .collect(),
+        );
+    }
     Arc::clone(DECIDER.get_or_init(|| {
         // Where the decision path's refused network calls are counted (TS-4): published at zero,
         // read by the serving gate off the release candidate.
         permguard_core::egress::install(context.metrics().clone());
         let config = context.config();
-        let root: PathBuf = config.mirrors_directory();
         let cache = Arc::new(
             Cache::new(config.authz_cache_partitions(), config.authz_cache_bytes())
                 .with_zone_bounds(

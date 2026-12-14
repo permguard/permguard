@@ -123,7 +123,19 @@ impl PlaneTask for MirrorService {
                      Host listener and enroll it, or turn mirroring off"
                 );
             }
-            if !config.mirrors_enabled() || tasks.is_none() {
+            // The mirrors live in this Plane's space, by tenant: a Host that gives it no space on a
+            // volume gives it nowhere to keep one.
+            let root = crate::handles::data_dir(context);
+            if config.mirrors_enabled() && tasks.is_some() && root.is_none() {
+                warn!(
+                    event.name = "sync.no_space",
+                    component = COMPONENT,
+                    "mirrors are on and the Host gives this Plane no space on a volume: it mirrors \
+                     nothing"
+                );
+            }
+            let (Some(tasks), Some(root)) = (tasks.filter(|_| config.mirrors_enabled()), root)
+            else {
                 info!(
                     event.name = "sync.disabled",
                     component = COMPONENT,
@@ -138,7 +150,7 @@ impl PlaneTask for MirrorService {
                 );
 
                 return Ok(());
-            }
+            };
 
             // Patterns compile here, at startup, where a typo is somebody's problem to fix now
             // rather than a mirror that follows nothing.
@@ -146,11 +158,10 @@ impl PlaneTask for MirrorService {
                 config.mirror_task_selections(),
                 config.mirror_local(),
             )?;
-            if let Some(tasks) = &tasks
-                && tasks
-                    .mirror_tasks()
-                    .iter()
-                    .any(permguard_host::membership::local::is_local)
+            if tasks
+                .mirror_tasks()
+                .iter()
+                .any(permguard_host::membership::local::is_local)
             {
                 let (zones, ledgers) = selections.local_patterns();
                 info!(
@@ -163,13 +174,9 @@ impl PlaneTask for MirrorService {
                 );
             }
 
-            let root = config.mirrors_directory();
-            std::fs::create_dir_all(&root)
-                .map_err(|error| anyhow!("preparing {}: {error}", root.display()))?;
-
             let interval = self.tick.unwrap_or_else(|| config.mirrors_interval());
             let context_for_round = Arc::new(round::Context {
-                tasks,
+                tasks: Some(tasks),
                 selections,
                 root,
                 // The same decider both surfaces answer from: a ledger that
@@ -767,6 +774,132 @@ mod tests {
                 ("mirror.reaped", "a/z/l3"),
             ]
         );
+    }
+
+    /// SEC-039, step 3 of deleting a tenant (Tenants on the volume): once its spool holds no run of
+    /// the tenant, a replica's cleanup removes every `tenants/<tenant>/` directory of its space,
+    /// under `data/` (its mirrors and `ZONE_KEYS`), `streams/…/consumer/` (the runs it received)
+    /// and `secrets/`, through the Host's stream engine and the space's data on the volume; another
+    /// tenant's directories stay.
+    #[cfg(feature = "event-evidence")]
+    #[test]
+    fn sec_039_a_replica_removes_every_directory_of_a_deleted_tenant_and_keeps_anothers() {
+        use permguard_core::identifier::Tenant;
+        use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+        use permguard_sync::fenced::Cleanup as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "permguard-data-plane-cleanup-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the volume's root");
+        let volume = permguard_host::storage::volume::Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let time = Arc::new(permguard_host::time::TimeGuard::system(
+            Duration::from_secs(30),
+        ));
+        let identity = Arc::new(
+            permguard_host::identity::Identity::provision(
+                &volume,
+                Arc::new(permguard_host::keys::FileKeyProvider::new(
+                    permguard_host::identity::directories(&volume)
+                        .expect("the identity directory")
+                        .1,
+                )),
+                permguard_host::identity::Suite::Ed25519Sha256V1,
+                permguard_core::time::unix_now(),
+                permguard_core::time::unix_now() * 1000,
+            )
+            .expect("provisioned"),
+        );
+        let operations = Arc::new(
+            Ring::open(
+                &volume,
+                HOST_OPERATIONS,
+                permguard_host::identity::Suite::Ed25519Sha256V1,
+                Policy {
+                    publish_ahead: Duration::from_secs(600),
+                    rotate_every: Duration::from_secs(3600),
+                    retain: Duration::from_secs(7200),
+                },
+                Arc::clone(&time),
+            )
+            .expect("the ring opens")
+            .with_binder(identity.clone()),
+        );
+        permguard_core::KeyManager::maintain(operations.as_ref()).expect("maintained");
+        let space = permguard_host::spaces::Space::new(
+            permguard_host::spaces::PlaneId::from_bytes([2; 16]),
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/data-plane/dp-01",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
+        // The runs the replica's event consumer received, filed by tenant.
+        let consumer =
+            permguard_stream::engine::Streams::open(&volume, &identity, operations, time)
+                .expect("the engine opens")
+                .register_consumer(
+                    space.plane_id(),
+                    permguard_events::stream::descriptor(),
+                    permguard_events::stream::Codec,
+                )
+                .expect("registered");
+        let cleanup = Cleanup {
+            producers: Vec::new(),
+            consumers: vec![permguard_host::composition::StreamConsumer::over(Arc::new(
+                consumer,
+            ))],
+            tenant_data: Some(permguard_host::composition::TenantData::new(
+                root.clone(),
+                space.clone(),
+            )),
+        };
+
+        let deleted = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        let space_dir = root.join(space.directory());
+        let held_by = |tenant: Tenant| {
+            let data = space_dir.join(format!("data/tenants/{tenant}"));
+            [
+                data.join("zones/z1/ledgers/l1"),
+                data.join("ZONE_KEYS"),
+                space_dir.join(format!("streams/events/1/consumer/tenants/{tenant}/run")),
+                space_dir.join(format!("secrets/tenants/{tenant}/zone-root")),
+            ]
+        };
+        for tenant in [deleted, Tenant::Application] {
+            for held in held_by(tenant) {
+                if held.ends_with("l1") || held.ends_with("run") {
+                    std::fs::create_dir_all(&held).expect("a directory");
+                } else {
+                    std::fs::create_dir_all(held.parent().expect("a parent")).expect("made");
+                    std::fs::write(&held, b"held").expect("a file");
+                }
+            }
+        }
+
+        assert_eq!(
+            cleanup.clean(deleted),
+            Ok(true),
+            "nothing of it in the spool"
+        );
+        for gone in [
+            space_dir.join(format!("data/tenants/{deleted}")),
+            space_dir.join(format!("streams/events/1/consumer/tenants/{deleted}")),
+            space_dir.join(format!("secrets/tenants/{deleted}")),
+        ] {
+            assert!(!gone.exists(), "{} removed whole", gone.display());
+        }
+        for kept in held_by(Tenant::Application) {
+            assert!(kept.exists(), "another tenant's {} stays", kept.display());
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The skipped ticks are the ones a round outlasted: none within the interval, one per whole

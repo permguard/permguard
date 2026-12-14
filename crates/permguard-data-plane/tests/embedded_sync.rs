@@ -41,7 +41,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 /// Owner's plan, RD-5: the application's Host serves a `policy.mirror` task of a coordinator
 /// whose Control Plane lists two ledgers; the embedded Data Plane mirrors both over the task's
-/// session, under the coordinator's authority, with no listener of its own.
+/// session, under each zone's tenant in its space, with no listener of its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
     let volume = scratch("mirrors");
@@ -65,10 +65,18 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
         ),
     )
     .expect("the configuration builds");
-    let root = config.mirrors_directory();
+    // The mirrors live in the Data Plane's space on the application's volume.
+    let root = support::embedded::mirrors(&working);
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &working,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume is claimed");
     let coordinator = [0x11; 16];
     let host = Host::builder()
         .host_id([2; 16])
+        .volume(&volume)
+        .space(permguard_data_plane::PLANE, support::embedded::space())
         .authorization(Arc::new(Authorization::permissive()))
         .mirror_tasks(Arc::new(tasks::Held {
             tasks: vec![tasks::task(coordinator, 1, "mirror", true)],
@@ -105,7 +113,7 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut held = Vec::new();
     while std::time::Instant::now() < deadline {
-        held = layout::on_disk(&root).unwrap_or_default();
+        held = permguard_data_plane::authz::store::mirrors(&root);
         if held.len() == 2 {
             break;
         }
@@ -115,9 +123,18 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
     let authority = layout::authority_name(&coordinator);
     for mirror in &held {
         assert_eq!(
-            mirror.authority.as_deref(),
+            mirror.identity.authority.as_deref(),
             Some(authority.as_str()),
-            "mirrored under the coordinator's authority"
+            "mirrored from the coordinator"
+        );
+        assert!(
+            mirror.path.starts_with(
+                root.join("tenants")
+                    .join(mirror.identity.tenant.to_string())
+                    .join("zones")
+            ),
+            "under its tenant in the Data Plane's space: {}",
+            mirror.path.display()
         );
     }
 

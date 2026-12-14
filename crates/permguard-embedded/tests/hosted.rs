@@ -30,6 +30,8 @@ const ZONE_ID: &str = "01a1a166-5743-7014-b7bf-197ed0437363";
 const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";
 /// A second ledger of the same example, which the configuration grants nobody.
 const CLOSED_LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a38";
+/// The Data Plane the configuration runs, attested as.
+const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
 
 /// A configuration file and the volume it names, each the test's own: the server's contract,
 /// with no listener asked for and one public grant, the evaluations of one ledger.
@@ -73,7 +75,7 @@ fn fixture() -> (PathBuf, PathBuf) {
     permguard_host::attestation::testing::write_attestation(
         &dir.join("data-plane.pem"),
         &dir.join("data-plane.key"),
-        "permguard://localhost/global/local/data-plane/local",
+        DATA_PLANE,
     )
     .expect("the Data Plane's attestation");
     (file, volume)
@@ -97,10 +99,13 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
         })
     });
     let config = embedded.config(&file).expect("the server's configuration");
-    examples::provision_as(&config.mirrors_directory(), "basics", ZONE_ID, LEDGER_ID);
+    // The mirrors live in the Data Plane's space: recorded before the Host's first start.
+    let (_, mirrors) = permguard_host::spaces::testing::registered(&volume, DATA_PLANE)
+        .expect("the Data Plane's space");
+    examples::provision_as(&mirrors, "basics", ZONE_ID, LEDGER_ID);
     // The same example again, as a ledger the configuration grants nobody.
     examples::provision_named(
-        &config.mirrors_directory(),
+        &mirrors,
         "basics",
         examples::manifest("basics"),
         (ZONE_ID, examples::ZONE),

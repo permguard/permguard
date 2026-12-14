@@ -44,7 +44,7 @@ async fn an_embedded_data_plane_decides_each_occurrence_against_the_history_befo
         ],
     );
     examples::provision_named(
-        &config.mirrors_directory(),
+        &support::embedded::mirrors(config.working_dir()),
         EXAMPLE,
         examples::manifest(EXAMPLE),
         ("01a3185c-5000-7000-8000-000000000a01", "acme"),

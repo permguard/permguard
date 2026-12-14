@@ -449,8 +449,9 @@ impl Submitter {
         &self.decider
     }
 
-    /// Where the mirrors this plane decides against are, for the gate's resolution of names.
-    pub fn root(&self) -> &std::path::Path {
+    /// Where the mirrors this plane decides against are, for the gate's resolution of names: `None`
+    /// when the Host gives this Plane no space.
+    pub fn root(&self) -> Option<&std::path::Path> {
         self.decider.root()
     }
 
@@ -3516,18 +3517,21 @@ fn reason_of(outcome: &permguard_languages::evaluate::Outcome) -> temporal::Reas
 /// found without compiling the profile it was settled under — which is the point: that profile may
 /// have been updated or removed since.
 fn permguard_data_plane_mirror_of(
-    root: &std::path::Path,
+    root: Option<&std::path::Path>,
     zone: &str,
     ledger: &str,
 ) -> Result<crate::authz::store::Mirror, ApiError> {
-    if !crate::authz::store::contested(root, zone, ledger).is_empty() {
+    if let Some(root) = root
+        && !crate::authz::store::contested(root, zone, ledger).is_empty()
+    {
         return Err(crate::authz::decide::contested_ledger(root, zone, ledger));
     }
-    crate::authz::store::find(root, zone, ledger).ok_or_else(|| {
-        ApiError::new(
-            ErrorClass::NotFound,
-            permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
-            format!("this plane does not serve `{zone}/{ledger}`"),
-        )
-    })
+    root.and_then(|root| crate::authz::store::find(root, zone, ledger))
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorClass::NotFound,
+                permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
+                format!("this plane does not serve `{zone}/{ledger}`"),
+            )
+        })
 }

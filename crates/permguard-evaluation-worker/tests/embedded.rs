@@ -59,7 +59,7 @@ async fn test_an_embedded_data_plane_under_production_decides_rego_in_the_dedica
         }];
     }
     examples::provision_with_artifacts(
-        &config.mirrors_directory(),
+        &composed::mirrors(config.working_dir()),
         "basics",
         manifest,
         ("01a1a166-5743-7014-b7bf-197ed0437363", examples::ZONE),

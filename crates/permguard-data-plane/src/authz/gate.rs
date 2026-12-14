@@ -38,7 +38,7 @@ use crate::PLANE;
 pub(crate) fn evaluation(
     authorization: &Authorization,
     actor: &Actor,
-    root: &Path,
+    root: Option<&Path>,
     ack_timeout: std::time::Duration,
     zone: Option<&str>,
     ledger: Option<&str>,
@@ -60,7 +60,7 @@ pub(crate) fn evaluation(
 pub(crate) fn submission(
     authorization: &Authorization,
     actor: &Actor,
-    root: &Path,
+    root: Option<&Path>,
     ack_timeout: std::time::Duration,
     zone: Option<&str>,
     ledger: Option<&str>,
@@ -89,7 +89,7 @@ fn gated(
     authorization: &Authorization,
     operation: &str,
     actor: &Actor,
-    root: &Path,
+    root: Option<&Path>,
     ack_timeout: std::time::Duration,
     zone: Option<&str>,
     ledger: Option<&str>,
@@ -101,7 +101,9 @@ fn gated(
         // which is not a lookup and discloses nothing.
         return Ok(None);
     };
-    let Some(found) = located(root, zone, ledger) else {
+    let Some((root, found)) =
+        root.and_then(|root| located(root, zone, ledger).map(|found| (root, found)))
+    else {
         return authorization
             .not_found_or_forbidden(actor, operation, &plane)
             .map(|()| None);
@@ -147,14 +149,14 @@ fn gated(
 /// `expire_after`: every call that reads a zone's mirrors or keys, not only a decision, past
 /// the bound of a partitioned Data Plane (Revocation bounds, Tenants), `ledger_expired`.
 pub(crate) fn unexpired(
-    root: &Path,
+    root: Option<&Path>,
     ids: &(String, String),
     expire_after: Option<std::time::Duration>,
 ) -> Result<(), ApiError> {
     let Some(bound) = expire_after else {
         return Ok(());
     };
-    let Some(mirror) = store::find(root, &ids.0, &ids.1) else {
+    let Some(mirror) = root.and_then(|root| store::find(root, &ids.0, &ids.1)) else {
         return Ok(());
     };
     match expiry(&mirror, bound) {
@@ -265,12 +267,23 @@ mod tests {
         dir
     }
 
+    /// Where the mirror of `zone_id`/`ledger_id` of `tenant` lives under `root`.
+    fn at(root: &Path, tenant: Tenant, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
+        permguard_mirror::layout::Mirror {
+            tenant,
+            zone_id: zone_id.to_owned(),
+            ledger_id: ledger_id.to_owned(),
+        }
+        .path(root)
+    }
+
     fn mirror(root: &Path, zone: &str, ledger: &str) {
-        // A mirror lives under its authority (WP-7.2a); one in the URL shape is never served.
-        let path = root
-            .join("11111111111111111111111111111111")
-            .join(format!("{zone}-id"))
-            .join(format!("{ledger}-id"));
+        let path = at(
+            root,
+            Tenant::Application,
+            &format!("{zone}-id"),
+            &format!("{ledger}-id"),
+        );
         std::fs::create_dir_all(&path).expect("created");
         store::record(
             &path,
@@ -317,7 +330,7 @@ mod tests {
         ))
     }
 
-    /// The authority every mirror of these tests lives under.
+    /// The coordinator every mirror of these tests comes from.
     const AUTHORITY: &str = "11111111111111111111111111111111";
 
     /// `tenants.fence.ack_timeout`, its default.
@@ -330,7 +343,7 @@ mod tests {
         zone: Option<&str>,
         ledger: Option<&str>,
     ) -> Result<Option<(String, String)>, AccessDenial> {
-        evaluation(authorization, actor, root, TIMEOUT, zone, ledger)
+        evaluation(authorization, actor, Some(root), TIMEOUT, zone, ledger)
     }
 
     #[cfg(feature = "event-evidence")]
@@ -341,7 +354,7 @@ mod tests {
         zone: Option<&str>,
         ledger: Option<&str>,
     ) -> Result<Option<(String, String)>, AccessDenial> {
-        submission(authorization, actor, root, TIMEOUT, zone, ledger)
+        submission(authorization, actor, Some(root), TIMEOUT, zone, ledger)
     }
 
     /// What [`located_at`] answers at the held instant `at`.
@@ -414,10 +427,12 @@ mod tests {
             let root = scratch(tag);
             for authority in ["a", "b"] {
                 let hex = authority.repeat(32);
-                let path = root
-                    .join(&hex)
-                    .join(format!("{authority}-zone"))
-                    .join(format!("{authority}-ledger"));
+                let path = at(
+                    &root,
+                    Tenant::Application,
+                    &format!("{authority}-zone"),
+                    &format!("{authority}-ledger"),
+                );
                 std::fs::create_dir_all(&path).expect("created");
                 store::record(
                     &path,
@@ -496,7 +511,7 @@ mod tests {
         const LEDGER: &str = "0198f2aa-0000-7000-8000-000000000020";
         let tenant = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
         let root = scratch("ids");
-        let path = root.join(AUTHORITY).join(ZONE).join(LEDGER);
+        let path = at(&root, tenant, ZONE, LEDGER);
         std::fs::create_dir_all(&path).expect("created");
         store::record(
             &path,
@@ -614,7 +629,7 @@ mod tests {
     fn sec_038_a_partitioned_data_plane_serves_until_its_mirrors_expire() {
         let root = scratch("partitioned");
         mirror(&root, "acme", "main");
-        let path = root.join(AUTHORITY).join("acme-id").join("main-id");
+        let path = at(&root, Tenant::Application, "acme-id", "main-id");
         let ids = ("acme-id".to_owned(), "main-id".to_owned());
         let hour = std::time::Duration::from_secs(3_600);
         let an_hour_ago = std::time::SystemTime::now() - hour;
@@ -641,10 +656,10 @@ mod tests {
             Some(ids.clone())
         );
         assert!(
-            unexpired(&root, &ids, Some(2 * hour)).is_ok(),
+            unexpired(Some(&root), &ids, Some(2 * hour)).is_ok(),
             "within expire_after"
         );
-        let refused = unexpired(&root, &ids, Some(hour / 2)).expect_err("past expire_after");
+        let refused = unexpired(Some(&root), &ids, Some(hour / 2)).expect_err("past expire_after");
         assert_eq!(
             (refused.code(), refused.http_status()),
             (permguard_core::codes::pdp_native::LEDGER_EXPIRED, 503)
@@ -659,18 +674,18 @@ mod tests {
         mirror(&root, "acme", "main");
         let ids = ("acme-id".to_owned(), "main-id".to_owned());
         let bound = Some(std::time::Duration::from_secs(86_400));
-        let refused = unexpired(&root, &ids, bound).expect_err("no marker");
+        let refused = unexpired(Some(&root), &ids, bound).expect_err("no marker");
         assert_eq!(
             refused.code(),
             permguard_core::codes::pdp_native::LEDGER_EXPIRED
         );
         assert!(
-            unexpired(&root, &ids, None).is_ok(),
+            unexpired(Some(&root), &ids, None).is_ok(),
             "no bound set: nothing to date"
         );
-        let path = root.join(AUTHORITY).join("acme-id").join("main-id");
+        let path = at(&root, Tenant::Application, "acme-id", "main-id");
         store::touch_synced(&path, std::time::SystemTime::now());
-        assert!(unexpired(&root, &ids, bound).is_ok(), "dated now");
+        assert!(unexpired(Some(&root), &ids, bound).is_ok(), "dated now");
     }
 
     /// SEC-038: past `expire_after` every call that reads the zone's mirrors or keys is refused
@@ -680,21 +695,24 @@ mod tests {
     fn sec_038_past_expire_after_every_call_on_the_zone_is_refused() {
         let root = scratch("expired");
         mirror(&root, "acme", "main");
-        let path = root.join(AUTHORITY).join("acme-id").join("main-id");
+        let path = at(&root, Tenant::Application, "acme-id", "main-id");
         let ids = ("acme-id".to_owned(), "main-id".to_owned());
         let bound = Some(std::time::Duration::from_secs(60));
         let started = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
         store::touch_synced(&path, started);
-        assert!(unexpired(&root, &ids, bound).is_ok(), "30s old, within 60s");
+        assert!(
+            unexpired(Some(&root), &ids, bound).is_ok(),
+            "30s old, within 60s"
+        );
         // The answer came late, the round started long ago: its age is the round's.
         let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
         store::touch_synced(&path, long_ago);
-        let refused = unexpired(&root, &ids, bound).expect_err("expired");
+        let refused = unexpired(Some(&root), &ids, bound).expect_err("expired");
         assert_eq!(
             refused.code(),
             permguard_core::codes::pdp_native::LEDGER_EXPIRED
         );
-        assert!(unexpired(&root, &ids, None).is_ok(), "no bound set");
+        assert!(unexpired(Some(&root), &ids, None).is_ok(), "no bound set");
     }
 
     #[test]

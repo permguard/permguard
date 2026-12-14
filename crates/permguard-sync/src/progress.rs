@@ -67,12 +67,12 @@ pub fn resources(
     };
     let mut resources: Vec<ProgressResource> = held
         .into_iter()
-        .filter(|mirror| mirror.authority.as_deref() == Some(authority.as_str()))
         .filter_map(|mirror| {
             let path = mirror.path(root);
             let identity = permguard_mirror::held::identity_of(&path)?;
-            (identity.task.as_deref() == Some(label.as_str()))
-                .then(|| one(&path, &mirror, &plane, stale_after))
+            (identity.authority.as_deref() == Some(authority.as_str())
+                && identity.task.as_deref() == Some(label.as_str()))
+            .then(|| one(&path, &mirror, &plane, stale_after))
         })
         .collect();
     resources.sort_by(|left, right| {
@@ -95,7 +95,7 @@ fn one(
 ) -> ProgressResource {
     let resource = permguard_core::authz::Resource::ledger(
         plane,
-        permguard_core::identifier::Tenant::Application,
+        mirror.tenant,
         &mirror.zone_id,
         &mirror.ledger_id,
     )
@@ -223,7 +223,7 @@ mod tests {
         }
     }
 
-    /// A mirror of `ledger` under `coordinator`, listed by `label`, verified at `verified_at` when
+    /// A mirror of `ledger` of `coordinator`, listed by `label`, verified at `verified_at` when
     /// given; its path.
     fn mirror(
         root: &Path,
@@ -233,7 +233,12 @@ mod tests {
         verified_at: Option<u64>,
     ) -> std::path::PathBuf {
         let authority = layout::authority_name(&coordinator);
-        let path = root.join(&authority).join("zone").join(ledger);
+        let path = layout::Mirror {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone_id: "zone".to_owned(),
+            ledger_id: ledger.to_owned(),
+        }
+        .path(root);
         std::fs::create_dir_all(&path).expect("the mirror");
         record(
             &path,
@@ -351,11 +356,13 @@ mod tests {
         assert_eq!(reported[0].frontier, None, "nothing verified");
 
         // Past the staleness bound, a verified mirror is stale, and says how old.
-        let aged = root
-            .join(layout::authority_name(&[0x11; 16]))
-            .join("zone")
-            .join("verified-new")
-            .join(permguard_mirror::held::SYNCED_FILE);
+        let aged = layout::Mirror {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone_id: "zone".to_owned(),
+            ledger_id: "verified-new".to_owned(),
+        }
+        .path(&root)
+        .join(permguard_mirror::held::SYNCED_FILE);
         std::fs::File::options()
             .write(true)
             .open(&aged)

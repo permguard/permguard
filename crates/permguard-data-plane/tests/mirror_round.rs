@@ -44,11 +44,11 @@ fn a_mirror_of_an_empty_ledger_is_not_a_failure() {
     // A mirror of it holds nothing and must not read as a failure — otherwise
     // every freshly created ledger would page somebody.
     let mirror = Mirror {
-        authority: None,
+        tenant: permguard_core::identifier::Tenant::Application,
         zone_id: "z-1".to_owned(),
         ledger_id: "l-1".to_owned(),
     };
-    assert_eq!(mirror.label(), "z-1/l-1");
+    assert_eq!(mirror.label(), "application/z-1/l-1");
 }
 
 fn over_tasks(root: &std::path::Path, held: tasks::Held) -> Arc<round::Context> {
@@ -136,8 +136,12 @@ async fn a_membership_task_is_mirrored_under_its_authority_over_its_session() {
     let held = layout::on_disk(&root).expect("the mirrors list");
     assert_eq!(held.len(), 2, "{held:?}");
     for mirror in &held {
-        assert_eq!(mirror.authority.as_deref(), Some(authority.as_str()));
-        assert!(mirror.path(&root).starts_with(root.join(&authority)));
+        assert!(
+            mirror
+                .path(&root)
+                .starts_with(root.join("tenants").join(mirror.tenant.to_string())),
+            "under its zone's tenant, no coordinator in its path"
+        );
         let identity = permguard_data_plane::authz::store::identity_of(&mirror.path(&root))
             .expect("the identity is recorded");
         assert_eq!(identity.authority.as_deref(), Some(authority.as_str()));
@@ -230,41 +234,45 @@ fn held_from(url: &str, coordinators: &[[u8; 16]], silent: Vec<[u8; 16]>) -> tas
     }
 }
 
-/// WP-7.2a: two coordinators listing a ledger of the same names land in two directories under
-/// their authorities, and a request naming it is answered from neither: no list order picks whose
-/// policy is served; each stays reachable by its ids.
+/// Memberships (Zone provenance): a Data Plane mirrors the one Control Plane it follows, and a
+/// mirror's path names no coordinator: ids two coordinators list are mirrored from one of them
+/// only, the other's listing a failure of its round, never a second mirror nor a pull into the
+/// first; the mirror is served by its names.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_ledger_two_coordinators_list_is_served_from_neither_by_its_names() {
+async fn a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only() {
     let volume = scratch("two-coordinators");
     let plane = plane::start(&volume).await;
     let url = plane.url.clone();
     provision(&url, "acme", &["main-ledger"]);
     let root = volume.join("mirrors");
+    let (first, second) = ([0x11; 16], [0x22; 16]);
 
     let outcome = round::run(over_tasks(
         &root,
-        held_from(&url, &[[0x11; 16], [0x22; 16]], Vec::new()),
+        held_from(&url, &[first, second], Vec::new()),
     ))
     .await;
-    let held = layout::on_disk(&root).expect("lists");
-    assert_eq!(held.len(), 2, "one mirror under each authority");
-    assert_eq!(outcome.contested, 1, "every round says so");
-    assert!(
-        permguard_data_plane::authz::store::find(&root, "acme", "main-ledger").is_none(),
-        "two mirrors answer to one name: neither is chosen"
+    let held = permguard_data_plane::authz::store::mirrors(&root);
+    assert_eq!(held.len(), 1, "one mirror of the ids: {held:?}");
+    assert_eq!(
+        held[0].identity.authority.as_deref(),
+        Some(layout::authority_name(&first).as_str()),
+        "from one coordinator"
     );
     assert_eq!(
-        permguard_data_plane::authz::store::contested(&root, "acme", "main-ledger").len(),
-        2,
-        "and the refusal can say why"
+        outcome.failed, 1,
+        "the other coordinator's listing of it fails"
     );
+    assert_eq!(
+        outcome
+            .failed_by_server
+            .get(&round::source_key(&layout::authority_name(&second))),
+        Some(&1)
+    );
+    assert_eq!(outcome.contested, 0, "nothing answers to the names twice");
     assert!(
-        !permguard_data_plane::authz::store::contested_within_one_authority(
-            &root,
-            "acme",
-            "main-ledger"
-        ),
-        "two authorities: the refusal names an alias, which settles it (BUG-0192)"
+        permguard_data_plane::authz::store::find(&root, "acme", "main-ledger").is_some(),
+        "served by its names"
     );
 }
 
@@ -281,7 +289,7 @@ async fn one_silent_coordinator_does_not_cost_another_its_mirrors() {
 
     round::run(over_tasks(&root, held_from(&url, &both, Vec::new()))).await;
     let before = layout::on_disk(&root).expect("lists");
-    assert_eq!(before.len(), 2);
+    assert_eq!(before.len(), 1, "the ids are mirrored from one coordinator");
 
     let outcome = round::run(over_tasks(&root, held_from(&url, &both, vec![both[1]]))).await;
     assert_eq!(outcome.unreachable, 1, "one coordinator is silent");
@@ -318,11 +326,11 @@ async fn a_second_round_is_idempotent() {
     assert_eq!(layout::on_disk(&root).expect("lists").len(), 1);
 }
 
-/// WP-7.7: a mirror of a configured URL, in the first shape a release up to v0.1.6 left on the
-/// volume, is never served, and the first round removes it, recorded, whatever the coordinators
-/// answered; one a hold names stays.
+/// S-001: a mirror of a configured URL, in the first shape a release up to v0.1.6 left on a volume,
+/// is no mirror of this release: never listed, never served, by its names or its ids, and no round
+/// reads or removes it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mirror_of_a_configured_url_is_never_served_and_the_first_round_removes_it() {
+async fn a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it() {
     let volume = scratch("retired-url");
     let root = volume.join("mirrors");
     let legacy = root.join("zone-id").join("ledger-id");
@@ -343,30 +351,28 @@ async fn a_mirror_of_a_configured_url_is_never_served_and_the_first_round_remove
     .expect("its identity");
     assert!(
         permguard_data_plane::authz::store::find(&root, "acme", "main-ledger").is_none(),
-        "never served, even before a round"
+        "never served"
     );
     assert!(
         permguard_data_plane::authz::store::find(&root, "zone-id", "ledger-id").is_none(),
         "by its ids neither"
     );
-    assert_eq!(layout::on_disk(&root).expect("lists").len(), 1);
+    assert!(
+        layout::on_disk(&root).expect("lists").is_empty(),
+        "never listed"
+    );
 
-    // The only coordinator does not answer: the URL mirror goes all the same.
     let outcome = round::run(over_tasks(
         &root,
         held_from("http://127.0.0.1:1", &[[0x11; 16]], vec![[0x11; 16]]),
     ))
     .await;
-    assert_eq!(outcome.reaped, 1);
-    assert_eq!(
-        outcome.candidacy,
-        vec![("mirror.reaped", "zone-id/ledger-id".to_owned())],
-        "recorded for the audit trail"
-    );
-    assert!(layout::on_disk(&root).expect("lists").is_empty());
+    assert_eq!((outcome.reaped, outcome.candidacy), (0, Vec::new()));
     assert!(
-        !root.join("zone-id").exists(),
-        "its zone directory goes with it"
+        legacy
+            .join(permguard_data_plane::authz::store::IDENTITY_FILE)
+            .is_file(),
+        "nothing of it read or removed"
     );
 }
 

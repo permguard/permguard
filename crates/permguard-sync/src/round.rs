@@ -227,10 +227,10 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     // The `control` memberships this Host ignores (iteration 05, decision C6).
     let mut ignored: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // The mirrored ledgers their coordinator says it deleted (BUG-0192).
-    let mut deleted: Vec<Mirror> = Vec::new();
+    let mut deleted: Vec<Deleted> = Vec::new();
 
     // The coordinators of this Host's `policy.mirror` tasks (WP-7.2a): each its own source, its
-    // ledgers under its authority.
+    // ledgers of its authority.
     if let Some(tasks) = &context.tasks {
         let held = tasks.mirror_tasks();
         held_tasks.clone_from(&held);
@@ -374,10 +374,31 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         }
     }
 
-    // A mirror is named by its authority (WP-7.2a): two coordinators listing one pair of ids land
-    // in two mirrors, and a pair listed twice by one coordinator is one mirror.
+    // A mirror is named by its tenant and its ids, never by its coordinator: a pair listed twice is
+    // one mirror, and of a pair two coordinators list only the first coordinator's is mirrored, a
+    // Data Plane following one Control Plane; the other's is a failure of its round, said so.
     served.sort_by(|left, right| left.mirror.cmp(&right.mirror));
-    served.dedup_by(|left, right| left.mirror == right.mirror);
+    served.dedup_by(|later, kept| {
+        if later.mirror != kept.mirror {
+            return false;
+        }
+        if later.identity.authority != kept.identity.authority {
+            warn!(
+                event.name = "sync.mirror_claimed",
+                component = COMPONENT,
+                server = later.server.as_str(),
+                ledger = later.mirror.label().as_str(),
+                "another coordinator lists these ids too: they are mirrored from one coordinator \
+                 only, never from this one"
+            );
+            outcome.failed += 1;
+            *outcome
+                .failed_by_server
+                .entry(later.server.clone())
+                .or_default() += 1;
+        }
+        true
+    });
     let mut wanted: Vec<Mirror> = served.iter().map(|held| held.mirror.clone()).collect();
     wanted.sort();
     wanted.dedup();
@@ -404,8 +425,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     }
     outcome.absorb(join(&mut running).await);
 
-    // Reap, but only what a coordinator that *answered this round* no longer wants, and the
-    // mirrors of a configured URL whatever answered (WP-7.7).
+    // Reap, but only what a coordinator that *answered this round* no longer wants.
     let known = Known {
         held: &held_tasks,
         ended: &ended,
@@ -650,7 +670,7 @@ pub(super) fn by_coordinator(
 }
 
 /// What `coordinator`'s tasks list, and whether every listing was complete: a session per task,
-/// its ledgers under the coordinator's authority. A task that cannot be opened or listed fails
+/// its ledgers of the coordinator's authority. A task that cannot be opened or listed fails
 /// the coordinator for this round.
 async fn listed(
     tasks: &dyn permguard_host::composition::MirrorTasks,
@@ -706,8 +726,8 @@ async fn listed(
                 .deleted
                 .unwrap_or_default()
                 .into_iter()
-                .map(|ids| Mirror {
-                    authority: Some(coordinator.authority.clone()),
+                .map(|ids| Deleted {
+                    authority: coordinator.authority.clone(),
                     zone_id: ids.zone_id,
                     ledger_id: ids.ledger_id,
                 }),
@@ -727,7 +747,7 @@ async fn listed(
             found.push(Served {
                 round_started,
                 mirror: Mirror {
-                    authority: Some(coordinator.authority.clone()),
+                    tenant: ledger.tenant,
                     zone_id: ledger.zone_id.clone(),
                     ledger_id: ledger.ledger_id.clone(),
                 },
@@ -770,9 +790,17 @@ struct Listed {
     whole: Vec<(String, u64)>,
     sessions: Vec<(permguard_host::composition::MirrorTask, super::task::Shared)>,
     /// The mirrored ledgers the coordinator said it deleted (BUG-0192).
-    deleted: Vec<Mirror>,
+    deleted: Vec<Deleted>,
     /// The fences its tasks' listings carried; `None` when a listing carried none.
     fences: Option<Vec<permguard_notp::MirroredFence>>,
+}
+
+/// A ledger a coordinator said it deleted (BUG-0192): its ids, and that coordinator.
+#[derive(Debug, Clone)]
+struct Deleted {
+    authority: String,
+    zone_id: String,
+    ledger_id: String,
 }
 
 /// The ledgers each task mirrors on this Host, by the task's label, from the mirrors' identity
@@ -783,19 +811,14 @@ fn mirrored_by_task(
 ) -> std::collections::BTreeMap<String, Vec<permguard_notp::LedgerIds>> {
     let mut by_task: std::collections::BTreeMap<String, Vec<permguard_notp::LedgerIds>> =
         std::collections::BTreeMap::new();
-    for mirror in layout::on_disk(root).unwrap_or_default() {
-        if mirror.authority.is_none() {
-            continue;
-        }
-        if let Some(task) = permguard_mirror::held::identity_of(&mirror.path(root))
-            .and_then(|identity| identity.task)
-        {
+    for mirror in permguard_mirror::held::mirrors(root) {
+        if let Some(task) = mirror.identity.task {
             by_task
                 .entry(task)
                 .or_default()
                 .push(permguard_notp::LedgerIds {
-                    zone_id: mirror.zone_id,
-                    ledger_id: mirror.ledger_id,
+                    zone_id: mirror.identity.zone_id,
+                    ledger_id: mirror.identity.ledger_id,
                 });
         }
     }
@@ -875,6 +898,21 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         r#ref: "main".to_owned(),
     };
 
+    // A Data Plane mirrors the one Control Plane it follows, and a mirror's path names no
+    // coordinator: ids another coordinator's mirror already holds are never pulled into it from
+    // this one, and its own coordinator's round keeps or removes it (Memberships, Zone provenance).
+    if let Some(held) = permguard_mirror::held::identity_of(&path)
+        && held.authority != served.identity.authority
+    {
+        warn!(
+            event.name = "sync.mirror_claimed",
+            component = COMPONENT,
+            server = server,
+            ledger = mirror.label().as_str(),
+            "another coordinator's mirror holds these ids: it is not pulled from this one"
+        );
+        return Attempt::Failed;
+    }
     let identity = served.identity.clone();
     let via = served.via.clone();
     let label = mirror.label();
@@ -1301,7 +1339,7 @@ struct Known<'a> {
     /// What the coordinators listed this round.
     served: &'a [Served],
     /// The mirrored ledgers their coordinator deleted (BUG-0192).
-    deleted: &'a [Mirror],
+    deleted: &'a [Deleted],
 }
 
 /// Why a task mirror is no longer served on a decision this Host already holds, rather than on a
@@ -1330,7 +1368,7 @@ fn ended_by(context: &Context, known: &Known<'_>, identity: &Identity) -> Option
         return Some("not_followed");
     }
     if known.deleted.iter().any(|gone| {
-        gone.authority == identity.authority
+        identity.authority.as_deref() == Some(gone.authority.as_str())
             && gone.zone_id == identity.zone_id
             && gone.ledger_id == identity.ledger_id
     }) {
@@ -1363,15 +1401,6 @@ fn reap(
     let mut removed = 0;
     for mirror in present {
         let path = mirror.path(&context.root);
-        // A mirror of a configured URL, in the first shape (WP-7.7): a re-pullable cache whose
-        // authority a URL never proved, never served since, removed whatever answered — unless a
-        // hold names its ledger.
-        if mirror.authority.is_none() {
-            if !held_by_a_hold(context, &mirror, now) {
-                removed += remove_reaped(context, &mirror, "retired", &mut candidacy);
-            }
-            continue;
-        }
         if wanted.contains(&mirror) {
             // Listed again: a candidacy ends, and the mirror was never touched (WP-7.2d).
             match super::tombstone::clear(&path) {

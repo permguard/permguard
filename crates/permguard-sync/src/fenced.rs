@@ -265,19 +265,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// SEC-039: under `deleting` a replica acknowledges its cleanup of a tenant only once it
-    /// mirrors none of its zones and its spool holds no run of it, its directories removed then;
-    /// never while a run waits (Tenants on the volume, step 3).
+    /// SEC-039: under `deleting` a replica acknowledges its cleanup of a tenant only once its
+    /// catalog holds none of the tenant's zones and its spool holds no run of it, every
+    /// `tenants/<tenant>/` directory of its space removed then, its mirrors and `ZONE_KEYS` with
+    /// them; never while a zone is mirrored or a run waits, and another tenant's directories stay
+    /// (Tenants on the volume, step 3).
     #[test]
     fn sec_039_a_replica_acknowledges_its_cleanup_only_once_its_spool_is_drained() {
-        let root = std::env::temp_dir().join(format!(
+        let scratch = std::env::temp_dir().join(format!(
             "permguard-sync-cleanup-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("created");
+        let _ = std::fs::remove_dir_all(&scratch);
         let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        let space = permguard_host::spaces::Space::new(
+            permguard_host::spaces::PlaneId::from_bytes([2; 16]),
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/data-plane/dp-01",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
+        let volume = scratch.join("volume");
+        let space_dir = volume.join(space.directory());
+        // The round's root: the Data Plane's data in its space, the fences at its root.
+        let root = space_dir.join("data");
         permguard_mirror::fences::write(
             &root,
             AUTHORITY,
@@ -291,27 +304,48 @@ mod tests {
             ),
         )
         .expect("kept");
-        let space = permguard_host::spaces::Space::new(
-            permguard_host::spaces::PlaneId::from_bytes([2; 16]),
-            permguard_core::identifier::Identifier::parse(
-                "permguard://localhost/global/local/data-plane/dp-01",
+        let mirror = |tenant: Tenant| {
+            let mirror = permguard_mirror::layout::Mirror {
+                tenant,
+                zone_id: "z1".to_owned(),
+                ledger_id: "l1".to_owned(),
+            };
+            let path = mirror.path(&root);
+            std::fs::create_dir_all(&path).expect("made");
+            permguard_mirror::held::record(
+                &path,
+                &permguard_mirror::held::Identity {
+                    zone_id: "z1".to_owned(),
+                    zone_name: "z1".to_owned(),
+                    ledger_id: "l1".to_owned(),
+                    ledger_name: "l1".to_owned(),
+                    server: super::super::round::source_key(AUTHORITY),
+                    authority: Some(AUTHORITY.to_owned()),
+                    task: Some("m/t".to_owned()),
+                    tenant,
+                },
             )
-            .expect("an identifier"),
-        )
-        .expect("a space");
-        let volume = root.join("volume");
-        let space_dir = volume.join(space.directory());
+            .expect("recorded");
+            std::fs::write(root.join(format!("tenants/{tenant}/ZONE_KEYS")), b"v1\t-\n")
+                .expect("its zone keys witnessed");
+            mirror
+        };
+        let held = mirror(tenant);
+        mirror(Tenant::Application);
         let theirs = [
-            space_dir.join(format!("data/tenants/{tenant}")),
+            root.join(format!("tenants/{tenant}")),
             space_dir.join(format!("secrets/tenants/{tenant}")),
         ];
-        let kept = space_dir.join("data/tenants/application");
-        std::fs::create_dir_all(theirs[0].join("zones/z1/ledgers/l1")).expect("made");
-        std::fs::create_dir_all(&theirs[1]).expect("made");
-        std::fs::write(theirs[1].join("zone-root"), b"root").expect("written");
-        std::fs::create_dir_all(&kept).expect("made");
+        let kept = [
+            root.join("tenants/application"),
+            space_dir.join("secrets/tenants/application"),
+        ];
+        for dir in [&theirs[1], &kept[1]] {
+            std::fs::create_dir_all(dir).expect("made");
+            std::fs::write(dir.join("zone-root"), b"root").expect("written");
+        }
         let spool = Arc::new(Spool {
-            waiting: AtomicBool::new(true),
+            waiting: AtomicBool::new(false),
             removed: AtomicUsize::new(0),
             volume,
             space,
@@ -324,10 +358,18 @@ mod tests {
                 .find(|fence| fence.tenant == tenant)
                 .expect("the tenant's fence")
         };
-        let waiting = acknowledged(&context);
-        assert_eq!(waiting.generation, 3);
+        let mirrored = acknowledged(&context);
+        assert_eq!(mirrored.generation, 3);
         assert!(
-            !waiting.cleaned,
+            !mirrored.cleaned,
+            "a zone of the tenant is still in the replica's catalog"
+        );
+        assert_eq!(spool.removed.load(Ordering::SeqCst), 0);
+        // The round removes the mirror of the deleted ledger; a run of the tenant still waits.
+        permguard_mirror::layout::remove(&root, &held).expect("reaped");
+        spool.waiting.store(true, Ordering::SeqCst);
+        assert!(
+            !acknowledged(&context).cleaned,
             "a run of the tenant still waits in the spool"
         );
         assert_eq!(
@@ -346,7 +388,18 @@ mod tests {
         for dir in &theirs {
             assert!(!dir.exists(), "{} removed whole", dir.display());
         }
-        assert!(kept.is_dir(), "another tenant's data stays");
-        let _ = std::fs::remove_dir_all(root);
+        for dir in &kept {
+            assert!(dir.is_dir(), "another tenant's {} stays", dir.display());
+        }
+        assert!(
+            root.join("tenants/application/ZONE_KEYS").is_file()
+                && permguard_mirror::held::mirrors(&root).len() == 1,
+            "another tenant's mirror and zone keys stay"
+        );
+        assert!(
+            permguard_mirror::fences::read(&root, AUTHORITY).is_some(),
+            "the fence stays at the space's root, outside every tenant"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
     }
 }

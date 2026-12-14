@@ -197,8 +197,10 @@ dataPlane:
 
   # ── What this plane mirrors ──────────────────────────────────────────────────────────────────
   # Sync belongs to the data plane: it is the plane that answers decisions that needs the policies,
-  # and a control plane has nothing to mirror. Each followed ledger becomes its own directory under
-  # <working_dir>/mirrors/<authority>/<zone-id>/<ledger-id>, and they are all kept current at once.
+  # and a control plane has nothing to mirror. Each followed ledger becomes its own directory in the
+  # plane's space, under the tenant its zone belongs to,
+  # <working_dir>/spaces/<plane_id>/data/tenants/<tenant>/zones/<zone-id>/ledgers/<ledger-id>, and
+  # they are all kept current at once.
   #
   # A plane fed by other means — a sidecar running `permguard pull`, a baked image, a mounted
   # volume — leaves this out entirely and serves whatever its volume holds.

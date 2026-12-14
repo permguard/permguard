@@ -89,13 +89,15 @@ impl Loading {
     /// The blocking half of [`Decider::loaded`].
     fn load(
         &self,
-        root: &std::path::Path,
+        root: Option<&std::path::Path>,
         zone: &str,
         ledger: &str,
         profile: &str,
     ) -> Result<Loaded, ApiError> {
-        let contested = store::contested(root, zone, ledger);
-        if !contested.is_empty() {
+        let contested = root.map(|root| (root, store::contested(root, zone, ledger)));
+        if let Some((root, contested)) = contested
+            && !contested.is_empty()
+        {
             self.metrics.count(
                 &super::measure::REFUSALS,
                 &[(permguard_core::metrics::labels::REASON, "ledger_contested")],
@@ -108,26 +110,28 @@ impl Loading {
             );
             return Err(contested_ledger(root, zone, ledger));
         }
-        let mirror = store::find(root, zone, ledger).ok_or_else(|| {
-            self.metrics.count(
-                &super::measure::REFUSALS,
-                &[(
-                    permguard_core::metrics::labels::REASON,
-                    permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
-                )],
-            );
-            debug!(
-                event.name = "authz.ledger_not_served",
-                component = COMPONENT,
-                "a request named a ledger this plane does not mirror"
-            );
+        let mirror = root
+            .and_then(|root| store::find(root, zone, ledger))
+            .ok_or_else(|| {
+                self.metrics.count(
+                    &super::measure::REFUSALS,
+                    &[(
+                        permguard_core::metrics::labels::REASON,
+                        permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
+                    )],
+                );
+                debug!(
+                    event.name = "authz.ledger_not_served",
+                    component = COMPONENT,
+                    "a request named a ledger this plane does not mirror"
+                );
 
-            ApiError::new(
-                ErrorClass::NotFound,
-                permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
-                format!("this plane does not serve `{}/{}`", zone, ledger),
-            )
-        })?;
+                ApiError::new(
+                    ErrorClass::NotFound,
+                    permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
+                    format!("this plane does not serve `{}/{}`", zone, ledger),
+                )
+            })?;
 
         // A coordinator whose history this mirror no longer continues stands behind none of what
         // it holds: refused, never decided on, until a synchronization verifies again
@@ -540,8 +544,9 @@ pub struct Loaded {
 }
 
 pub struct Decider {
-    /// `<volume>/data/mirrors` — where the synchronization loop puts ledgers.
-    root: PathBuf,
+    /// The Data Plane's data in its space, where the synchronization loop puts ledgers by tenant:
+    /// `None` when the Host gives it no space, and then it serves no ledger.
+    root: Option<PathBuf>,
     cache: Arc<Cache>,
     metrics: Metrics,
     audit: Option<AuditTarget>,
@@ -614,7 +619,7 @@ impl Decider {
 
     /// Builds the decider from the plane's configuration.
     pub fn new(
-        root: PathBuf,
+        root: impl Into<Option<PathBuf>>,
         cache: Arc<Cache>,
         metrics: Metrics,
         recorder: Option<crate::handles::Audit>,
@@ -623,7 +628,7 @@ impl Decider {
         let metrics_for_pool = metrics.clone();
 
         Self {
-            root,
+            root: root.into(),
             cache,
             metrics,
             audit: recorder.map(AuditTarget::Direct),
@@ -867,9 +872,10 @@ impl Decider {
         self.response_signing.as_ref()
     }
 
-    /// The mirrors root, for the surfaces that report on what is held.
-    pub fn root(&self) -> &std::path::Path {
-        &self.root
+    /// The mirrors root, for the surfaces that report on what is held: `None` when the Host gives
+    /// this Plane no space.
+    pub fn root(&self) -> Option<&std::path::Path> {
+        self.root.as_deref()
     }
 
     /// The cache, for the gauges.
@@ -1618,7 +1624,9 @@ impl Decider {
         // ledger from disk — the same kind of waiting, on the same request path — and leaving it
         // unbounded meant the ceiling could be reached by work the pool was not counting.
         self.blocking
-            .run(&[], move || held.load(&root, &zone, &ledger, &profile))
+            .run(&[], move || {
+                held.load(root.as_deref(), &zone, &ledger, &profile)
+            })
             .await
             .unwrap_or_else(|refused| {
                 let (code, why) = match refused {

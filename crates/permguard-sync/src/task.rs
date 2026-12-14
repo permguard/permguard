@@ -1135,10 +1135,7 @@ mod tests {
 
         let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
         assert_eq!((outcome.failed, outcome.unreachable), (0, 0), "{outcome:?}");
-        let mirror = root
-            .join(super::super::layout::authority_name(&COORDINATOR))
-            .join("zone-id")
-            .join("ledger-id");
+        let mirror = task_mirror(&root).0;
         let state = super::super::state::recover(&mirror)
             .expect("reads")
             .expect("switched");
@@ -1249,10 +1246,7 @@ mod tests {
             permits: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             metrics: permguard_core::Metrics::none(),
         });
-        let mirror = root
-            .join(super::super::layout::authority_name(&COORDINATOR))
-            .join("zone-id")
-            .join("ledger-id");
+        let mirror = task_mirror(&root).0;
         let held = |mirror: &std::path::Path| {
             let state = super::super::state::recover(mirror)
                 .expect("reads")
@@ -1370,7 +1364,7 @@ mod tests {
     /// The task's mirror under `root`, and how a round's outcome names it.
     fn task_mirror(root: &std::path::Path) -> (std::path::PathBuf, String) {
         let mirror = super::super::layout::Mirror {
-            authority: Some(super::super::layout::authority_name(&COORDINATOR)),
+            tenant: permguard_core::identifier::Tenant::Application,
             zone_id: "zone-id".into(),
             ledger_id: "ledger-id".into(),
         };

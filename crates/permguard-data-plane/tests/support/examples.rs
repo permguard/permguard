@@ -19,8 +19,7 @@ use permguard_objects::manifest::Manifest;
 use permguard_objects::object::{Blob, Commit, Kind, Tree, TreeEntry};
 use permguard_objects::policy_id::{ANNOTATION_POLICY_ID, ANNOTATION_POLICY_KIND};
 
-/// The authority every mirror of these tests lives under (WP-7.2a): a mirror in a configured URL's
-/// shape is never served since WP-7.7.
+/// The coordinator every mirror of these tests comes from (WP-7.2a), as its identity names it.
 pub const MIRROR_AUTHORITY: &str = "11111111111111111111111111111111";
 /// The task the mirrors of these tests were listed by: the local task.
 pub const MIRROR_TASK: &str = "00000000-0000-0000-0000-000000000000/local";
@@ -328,7 +327,7 @@ pub fn provision_with_artifacts(
     (ledger_id, ledger_name): (&str, &str),
     supplied: &[(&str, &[u8])],
 ) -> Manifest {
-    let path = root.join(MIRROR_AUTHORITY).join(zone_id).join(ledger_id);
+    let path = mirror_path(root, zone_id, ledger_id);
     std::fs::create_dir_all(&path).expect("the mirror directory is created");
     let store = FsStore::new(&path);
 
@@ -677,13 +676,24 @@ pub fn timeline(name: &str, ends_before_now: i64) -> Vec<Occurrence> {
         .collect()
 }
 
+/// Where the mirror of `zone_id`/`ledger_id` of the tenant `application` lives under `root`, the
+/// Data Plane's data in its space: `tenants/application/zones/<zone>/ledgers/<ledger>`.
+pub fn mirror_path(root: &Path, zone_id: &str, ledger_id: &str) -> PathBuf {
+    permguard_mirror::layout::Mirror {
+        tenant: permguard_core::identifier::Tenant::Application,
+        zone_id: zone_id.to_owned(),
+        ledger_id: ledger_id.to_owned(),
+    }
+    .path(root)
+}
+
 /// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
 /// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
 fn confirm_fences(path: &std::path::Path, authority: &str) {
     let root = path
         .ancestors()
-        .nth(3)
-        .expect("a mirror lives at <root>/<authority>/<zone>/<ledger>");
+        .nth(6)
+        .expect("a mirror lives at <root>/tenants/<tenant>/zones/<zone>/ledgers/<ledger>");
     permguard_mirror::fences::write(
         root,
         authority,

@@ -1,16 +1,15 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A policy mirror of a configured URL, as releases up to v0.1.6 wrote it: the fixture of the
-//! retired path (WP-7.7).
+//! A policy mirror as this release lays it out in the Data Plane's space: the fixture that pins
+//! the layout (`req1-iam-community.md` Files on the volume).
 //!
-//! `tests/fixtures/legacy/v1/mirrors` is a mirrors root in the first shape: one `<zone>/<ledger>`
-//! directory with its `FORMAT` pin, one content-addressed object and the `refs/main` checkpoint,
-//! no authority above it. The current code still recognizes it — the layout lists it, the client
-//! reads its checkpoint — and that is the whole of the dual reader left: the decision path never
-//! serves it, and the first round removes it, a re-pullable cache whose authority a URL never
-//! proved. Setting `PERMGUARD_CAPTURE_LEGACY_FIXTURES=1` rewrites the fixture instead; that is
-//! done once per layout version and reviewed, never to make a failing test pass.
+//! `tests/fixtures/legacy/v1/mirrors` is a mirrors root, the Data Plane's data in its space: one
+//! `tenants/application/zones/<zone>/ledgers/<ledger>` directory with its `FORMAT` pin, one
+//! content-addressed object and the `refs/main` checkpoint. A directory in a shape of an earlier
+//! release is no mirror: nothing of it is listed, served or removed. Setting
+//! `PERMGUARD_CAPTURE_LEGACY_FIXTURES=1` rewrites the fixture instead; that is done once per
+//! layout version and reviewed, never to make a failing test pass.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -52,7 +51,7 @@ fn copy_dir(from: &Path, to: &Path) {
 
 fn mirror() -> Mirror {
     Mirror {
-        authority: None,
+        tenant: permguard_core::identifier::Tenant::Application,
         zone_id: "zone-a".to_owned(),
         ledger_id: "ledger-a".to_owned(),
     }
@@ -119,16 +118,18 @@ fn test_the_v1_mirror_fixture_is_read_by_the_current_code() {
     verify(&work);
 }
 
-/// WP-7.7: the retired path's fixture is never served, and the first round removes it, whatever
-/// task this Host follows, recorded.
+/// S-001: a mirror an earlier release left in the first shape, `<zone>/<ledger>` at the root, is
+/// no mirror of this release: never listed, never served, and no round reads or removes it.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_the_v1_mirror_fixture_is_never_served_and_the_first_round_removes_it() {
+async fn test_a_mirror_in_the_first_shape_is_no_mirror_and_no_round_reads_it() {
     let work = std::env::temp_dir().join(format!(
         "permguard-legacy-mirrors-retired-{}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&work);
-    copy_dir(Path::new(FIXTURE), &work);
+    let first_shape = work.join("zone-a").join("ledger-a");
+    copy_dir(&mirror().path(Path::new(FIXTURE)), &first_shape);
+    assert!(on_disk(&work).expect("listed").is_empty(), "never listed");
     assert!(
         permguard_data_plane::authz::store::mirrors(&work).is_empty(),
         "never served"
@@ -153,10 +154,6 @@ async fn test_the_v1_mirror_fixture_is_never_served_and_the_first_round_removes_
         },
     ))
     .await;
-    assert_eq!(outcome.reaped, 1);
-    assert_eq!(
-        outcome.candidacy,
-        vec![("mirror.reaped", "zone-a/ledger-a".to_owned())]
-    );
-    assert!(on_disk(&work).expect("listed").is_empty());
+    assert_eq!((outcome.reaped, outcome.candidacy), (0, Vec::new()));
+    assert!(first_shape.join("FORMAT").is_file(), "nothing of it read");
 }

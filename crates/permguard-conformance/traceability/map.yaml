@@ -2555,7 +2555,7 @@ sections:
     tests:
       - crates/permguard-data-plane-server/tests/composition.rs::the_data_plane_signs_its_evidence_and_nothing_else
       - crates/permguard-data-plane/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_mirror_of_a_configured_url_is_never_served_and_the_first_round_removes_it
+      - crates/permguard-data-plane/tests/mirror_round.rs::a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it
       - crates/permguard-data-plane-server/tests/authz_decision.rs::a_decision_names_the_host_and_its_run
       - crates/permguard-stream/src/engine/tests.rs::each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required
       - crates/permguard-data-plane-server/tests/temporal_host.rs::an_event_names_the_host_and_its_run_on_the_real_engine
@@ -2686,7 +2686,7 @@ sections:
       - crates/permguard-core/src/mirrors.rs
     tests:
       - crates/permguard-data-plane/tests/mirror_round.rs::a_membership_task_is_mirrored_under_its_authority_over_its_session
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_served_from_neither_by_its_names
+      - crates/permguard-data-plane/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only
       - crates/permguard-data-plane/tests/mirror_round.rs::the_file_narrows_the_tasks_followed_by_membership_task_and_pattern
       - crates/permguard-sync/src/source.rs::patterns_describe_whole_names
       - crates/permguard-conformance/tests/legacy_trust.rs::the_configuration_carries_no_server_list
@@ -2746,7 +2746,7 @@ sections:
       - crates/permguard-mirror/src/layout.rs
     tests:
       - crates/permguard-data-plane-server/tests/authz_decision.rs::two_coordinators_with_one_name_are_refused_until_an_alias_names_one
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_served_from_neither_by_its_names
+      - crates/permguard-data-plane/tests/mirror_round.rs::a_ledger_two_coordinators_list_is_mirrored_from_one_of_them_only
       - crates/permguard-data-plane/tests/mirror_round.rs::a_reap_candidate_waits_out_its_grace_and_a_listing_restores_it
       - crates/permguard-data-plane/tests/mirror_round.rs::a_held_ledger_keeps_its_mirror
       - crates/permguard-mirror/src/layout.rs::mirrors_sharing_an_object_hold_it_apart
@@ -5629,8 +5629,8 @@ legacy:
       - crates/permguard-sync/src/round.rs
       - crates/permguard-core/src/mirrors.rs
     tests:
-      - crates/permguard-data-plane/tests/legacy_fixtures.rs::test_the_v1_mirror_fixture_is_never_served_and_the_first_round_removes_it
-      - crates/permguard-data-plane/tests/mirror_round.rs::a_mirror_of_a_configured_url_is_never_served_and_the_first_round_removes_it
+      - crates/permguard-data-plane/tests/legacy_fixtures.rs::test_a_mirror_in_the_first_shape_is_no_mirror_and_no_round_reads_it
+      - crates/permguard-data-plane/tests/mirror_round.rs::a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it
       - crates/permguard-conformance/tests/legacy_trust.rs::no_plane_reaches_a_control_plane_over_a_url_to_mirror_it
       - crates/permguard-conformance/tests/legacy_trust.rs::the_configuration_carries_no_server_list
       - crates/permguard-all-in-one/tests/baseline_volume.rs::test_the_baseline_volume_recovers_through_every_migration

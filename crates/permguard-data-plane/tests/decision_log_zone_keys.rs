@@ -107,6 +107,30 @@ impl permguard_host::composition::StreamEngine for Engine {
     }
 }
 
+/// The Data Plane's space on the volume at `working`, claimed: where its decision log witnesses its
+/// zone keys, by tenant.
+fn on_volume(
+    working: &std::path::Path,
+) -> (
+    permguard_host::storage::volume::Volume,
+    permguard_host::spaces::Space,
+) {
+    let volume = permguard_host::storage::volume::Volume::claim(
+        working,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume is claimed");
+    let space = permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0xd0; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/data-plane/dp",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a space");
+    (volume, space)
+}
+
 /// BUG-0344: a Data Plane holding no coordinator root and no delivered key yet starts its decision
 /// log, which records nothing and holds the process's readiness, saying why; once the zone keys
 /// its coordinator delivered are in the Host's keyring the log takes them, names them by their
@@ -128,7 +152,10 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
         (SETTING_WORKING_DIR, working.to_str().expect("a path")),
     ]);
     let keyring = Arc::new(ZoneKeyring::default());
+    let (volume, space) = on_volume(&working);
     let registration = Host::builder()
+        .volume(&volume)
+        .space("data", space)
         .streams(Arc::new(Engine))
         .host_id([1; 16])
         .zone_keyring(Arc::clone(&keyring))

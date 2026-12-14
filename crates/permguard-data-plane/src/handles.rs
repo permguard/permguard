@@ -155,6 +155,26 @@ fn registration(context: &PlaneContext<'_>) -> Option<Arc<Registration>> {
     context.handles::<Registration>()
 }
 
+/// This Plane's data in its space, `spaces/<plane_id>/data/`, where its mirrors and its zone keys
+/// witnesses live by tenant (`req1-iam-community.md` Files on the volume, Tenants on the volume):
+/// `None` when the Host gives it no space on a volume, and then it holds no mirror.
+pub(crate) fn data_dir(context: &PlaneContext<'_>) -> Option<std::path::PathBuf> {
+    let registration = registration(context)?;
+    match registration.state_dir() {
+        Ok(Some((data, _))) => Some(data.path().to_path_buf()),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::error!(
+                event.name = "data_plane.space_unavailable",
+                component = crate::COMPONENT,
+                error = %error,
+                "this Plane's data in its space could not be opened: it holds no mirror"
+            );
+            None
+        }
+    }
+}
+
 #[cfg(feature = "sync")]
 /// The plane id of this Plane's space in the Host's registry: empty when the Host keeps none.
 pub(crate) fn plane_id(context: &PlaneContext<'_>) -> String {

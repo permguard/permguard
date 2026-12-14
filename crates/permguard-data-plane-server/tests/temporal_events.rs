@@ -227,7 +227,7 @@ fn provision_with(
     (policy_id, policy): (&str, &str),
     artifacts: &[(&str, &str)],
 ) -> Mirror {
-    let path = root.join(MIRROR_AUTHORITY).join(ZONE_ID).join(LEDGER_ID);
+    let path = mirror_at(root, ZONE_ID, LEDGER_ID);
     std::fs::create_dir_all(&path).expect("the mirror directory is created");
     let store = FsStore::new(&path);
 
@@ -1681,7 +1681,7 @@ mod shipped_example {
             permguard_languages::manifest_file::from_yaml(example("manifest.yml").as_bytes())
                 .expect("the example's manifest parses");
 
-        let path = root.join(MIRROR_AUTHORITY).join(ZONE_ID).join(LEDGER_ID);
+        let path = mirror_at(root, ZONE_ID, LEDGER_ID);
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
         let store = FsStore::new(&path);
         let put_blob = |media_type: &str, data: &[u8]| {
@@ -2287,21 +2287,19 @@ async fn a_settled_answer_is_returned_after_its_profile_is_gone() {
     // The profile is taken away, not the mirror: the plane still serves this ledger — its
     // identity file is what resolves the canonical key — but nothing here can compile a profile
     // any more, so an answer that needed one could not be produced a second time.
-    // A mirror lives at `<mirrors>/<authority>/<zone>/<ledger>`, and its identity file beside its
-    // policy state. Everything but that file goes.
-    for zone in std::fs::read_dir(plane.mirrors.join(MIRROR_AUTHORITY)).expect("the root reads") {
-        for ledger in std::fs::read_dir(zone.expect("a zone").path()).expect("the zone reads") {
-            for held in std::fs::read_dir(ledger.expect("a ledger").path()).expect("it reads") {
-                let held = held.expect("an entry").path();
-                if held.file_name().and_then(|name| name.to_str())
-                    == Some(permguard_data_plane::authz::store::IDENTITY_FILE)
-                {
-                    continue;
-                }
-                match held.is_dir() {
-                    true => std::fs::remove_dir_all(&held).expect("the policy state goes"),
-                    false => std::fs::remove_file(&held).expect("the policy state goes"),
-                }
+    // A mirror lives at `<mirrors>/tenants/<tenant>/zones/<zone>/ledgers/<ledger>`, and its
+    // identity file beside its policy state. Everything but that file goes.
+    for mirror in permguard_data_plane::authz::store::mirrors(&plane.mirrors) {
+        for held in std::fs::read_dir(&mirror.path).expect("it reads") {
+            let held = held.expect("an entry").path();
+            if held.file_name().and_then(|name| name.to_str())
+                == Some(permguard_data_plane::authz::store::IDENTITY_FILE)
+            {
+                continue;
+            }
+            match held.is_dir() {
+                true => std::fs::remove_dir_all(&held).expect("the policy state goes"),
+                false => std::fs::remove_file(&held).expect("the policy state goes"),
             }
         }
     }
@@ -2907,11 +2905,7 @@ mod adversarial_ids {
         // The names a caller addresses the ledger by are the spies; the ids storage is keyed by
         // stay the plane's own.
         permguard_data_plane::authz::store::record(
-            &plane
-                .mirrors
-                .join(MIRROR_AUTHORITY)
-                .join(ZONE_ID)
-                .join(LEDGER_ID),
+            &mirror_at(&plane.mirrors, ZONE_ID, LEDGER_ID),
             &Identity {
                 tenant: permguard_core::identifier::Tenant::Application,
                 task: Some(MIRROR_TASK.to_owned()),
@@ -5399,19 +5393,8 @@ mod tenant_isolation {
     #[tokio::test]
     async fn a_login_in_one_ledger_permits_nothing_in_another() {
         let plane = plane("tenant-isolation");
-        let other = plane
-            .mirrors
-            .join(MIRROR_AUTHORITY)
-            .join(ZONE_ID)
-            .join(OTHER_LEDGER_ID);
-        copy(
-            &plane
-                .mirrors
-                .join(MIRROR_AUTHORITY)
-                .join(ZONE_ID)
-                .join(LEDGER_ID),
-            &other,
-        );
+        let other = mirror_at(&plane.mirrors, ZONE_ID, OTHER_LEDGER_ID);
+        copy(&mirror_at(&plane.mirrors, ZONE_ID, LEDGER_ID), &other);
         permguard_data_plane::authz::store::record(
             &other,
             &Identity {
@@ -5849,11 +5832,22 @@ fn hex_of(bytes: &[u8]) -> String {
 
 /// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
 /// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
+/// Where the mirror of `zone_id`/`ledger_id` of the tenant `application` lives under `root`, the
+/// Data Plane's data in its space.
+fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
+    permguard_mirror::layout::Mirror {
+        tenant: permguard_core::identifier::Tenant::Application,
+        zone_id: zone_id.to_owned(),
+        ledger_id: ledger_id.to_owned(),
+    }
+    .path(root)
+}
+
 fn confirm_fences(path: &std::path::Path, authority: &str) {
     let root = path
         .ancestors()
-        .nth(3)
-        .expect("a mirror lives at <root>/<authority>/<zone>/<ledger>");
+        .nth(6)
+        .expect("a mirror lives at <root>/tenants/<tenant>/zones/<zone>/ledgers/<ledger>");
     permguard_mirror::fences::write(
         root,
         authority,

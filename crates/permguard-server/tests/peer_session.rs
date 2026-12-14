@@ -4833,7 +4833,13 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         });
     let config = embedded.config(&file).expect("the server's configuration");
     assert!(config.admin_addr().is_none(), "no listener is configured");
-    examples::provision_as(&config.mirrors_directory(), "basics", ZONE_ID, LEDGER_ID);
+    // The mirrors live in the Data Plane's space: recorded before the Host's first start.
+    let (_, mirrors) = permguard_host::spaces::testing::registered(
+        config.working_dir(),
+        "permguard://localhost/global/local/data-plane/local",
+    )
+    .expect("the Data Plane's space");
+    examples::provision_as(&mirrors, "basics", ZONE_ID, LEDGER_ID);
 
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let application = async {

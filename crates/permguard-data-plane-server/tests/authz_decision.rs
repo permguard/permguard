@@ -245,10 +245,7 @@ fn provision(
     manifest: &Manifest,
     contents: &[(&str, Vec<&Policy>, Option<&str>)],
 ) -> Mirror {
-    let path = root
-        .join(MIRROR_AUTHORITY)
-        .join(uuid_of(zone))
-        .join(uuid_of(ledger));
+    let path = mirror_at(root, &uuid_of(zone), &uuid_of(ledger));
     std::fs::create_dir_all(&path).expect("the mirror directory is created");
     let store = FsStore::new(&path);
 
@@ -356,6 +353,17 @@ fn provision(
 /// it again: zone keys are keyed by ids of 16 bytes (WP-3.3).
 /// The Host whose head statement every provisioned ledger carries.
 const AUTHORITY: &str = "01937000-0000-7000-8000-00000000a0a0";
+
+/// Where the mirror of `zone_id`/`ledger_id` of the tenant `application` lives under `root`, the
+/// Data Plane's data in its space.
+fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
+    permguard_mirror::layout::Mirror {
+        tenant: permguard_core::identifier::Tenant::Application,
+        zone_id: zone_id.to_owned(),
+        ledger_id: ledger_id.to_owned(),
+    }
+    .path(root)
+}
 
 fn uuid_of(name: &str) -> String {
     use std::hash::{Hash as _, Hasher as _};
@@ -1332,10 +1340,7 @@ async fn a_ledger_this_plane_does_not_mirror_is_not_found() {
 #[tokio::test]
 async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     let root = scratch("empty").join("mirrors");
-    let path = root
-        .join(MIRROR_AUTHORITY)
-        .join(uuid_of("acme"))
-        .join(uuid_of("main-ledger"));
+    let path = mirror_at(&root, &uuid_of("acme"), &uuid_of("main-ledger"));
     std::fs::create_dir_all(&path).expect("the directory exists");
     permguard_data_plane::authz::store::record(
         &path,
@@ -3716,7 +3721,9 @@ mod host_log {
                 },
                 permguard_data_plane::decisions::HostKeys {
                     held: Box::new(move |purpose| held.zone_key(purpose).ok().flatten()),
-                    witness: Box::new(|_| Ok(())),
+                    witness: Box::new(|_, _| Ok(())),
+                    tenants: Box::new(Vec::new),
+                    legacy: Box::new(|_| Ok(())),
                 },
                 LOOSE,
                 Metrics::none(),
@@ -5019,18 +5026,26 @@ async fn a_ledger_two_mirrors_answer_to_is_refused_as_contested() {
         .await
         .expect("one mirror answers");
 
-    // The same ledger under a second authority: two mirrors answer to one name.
+    // A ledger of the same names from a second authority, a zone of its own: two mirrors answer
+    // to one name.
     let authority = "22222222222222222222222222222222";
+    let elsewhere = mirror_at(&root, &uuid_of("acme-elsewhere"), &uuid_of("main-ledger"));
     copy(
-        &root
-            .join(MIRROR_AUTHORITY)
-            .join(uuid_of("acme"))
-            .join(uuid_of("main-ledger")),
-        &root
-            .join(authority)
-            .join(uuid_of("acme"))
-            .join(uuid_of("main-ledger")),
+        &mirror_at(&root, &uuid_of("acme"), &uuid_of("main-ledger")),
+        &elsewhere,
     );
+    let identity = permguard_data_plane::authz::store::identity_of(&elsewhere).expect("copied");
+    permguard_data_plane::authz::store::record(
+        &elsewhere,
+        &Identity {
+            authority: Some(authority.to_owned()),
+            server: format!("host:{authority}"),
+            zone_id: uuid_of("acme-elsewhere"),
+            ..identity
+        },
+    )
+    .expect("the identity");
+    confirm_fences(&elsewhere, authority);
     let refused = decider(&root)
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
@@ -5109,8 +5124,8 @@ async fn every_request_from_a_stale_mirror_is_answered_and_counted() {
     }
 }
 
-/// F-17 (WP-7.2d): two coordinators serve a ledger under one name; both are mirrored, each under
-/// its authority, and the name is refused until an alias says which authority it means — then
+/// F-17 (WP-7.2d): two coordinators serve a ledger under one name; both are mirrored, each zone its
+/// own, and the name is refused until an alias says which authority it means — then
 /// only that authority's policy decides, never the other's and never by order; an alias to an
 /// authority that holds nothing under the names serves nothing.
 #[tokio::test]
@@ -5131,15 +5146,15 @@ async fn two_coordinators_with_one_name_are_refused_until_an_alias_names_one() {
             &manifest(&[("app", "cedar", false)], ">=0.0.0"),
             &[("app", policies, None)],
         );
-        let target = root
-            .join(authority)
-            .join(uuid_of("acme"))
-            .join(uuid_of("main-ledger"));
+        // Each coordinator's zone has its own id, whatever its name.
+        let zone_id = uuid_of(&format!("acme-{authority}"));
+        let target = mirror_at(&root, &zone_id, &uuid_of("main-ledger"));
         std::fs::create_dir_all(target.parent().expect("a zone")).expect("the zone");
-        std::fs::rename(&held.path, &target).expect("moved under its authority");
+        std::fs::rename(&held.path, &target).expect("moved into the mirrors' root");
         store::record(
             &target,
             &Identity {
+                zone_id,
                 authority: Some(authority.to_owned()),
                 task: Some(format!("membership/{authority}")),
                 server: format!("host:{authority}"),
@@ -6891,8 +6906,8 @@ async fn an_empty_profile_over_grpc_is_refused_naming_the_ledgers_profiles() {
 fn confirm_fences(path: &std::path::Path, authority: &str) {
     let root = path
         .ancestors()
-        .nth(3)
-        .expect("a mirror lives at <root>/<authority>/<zone>/<ledger>");
+        .nth(6)
+        .expect("a mirror lives at <root>/tenants/<tenant>/zones/<zone>/ledgers/<ledger>");
     permguard_mirror::fences::write(
         root,
         authority,

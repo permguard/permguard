@@ -45,7 +45,7 @@ async fn an_embedded_data_plane_decides_with_one_worker_and_no_fan_out() {
     assert_eq!(config.evaluation_concurrency(), 1);
     assert_eq!(config.max_blocking(), 1);
     examples::provision_as(
-        &config.mirrors_directory(),
+        &support::embedded::mirrors(config.working_dir()),
         "basics",
         "01a1a166-5743-7014-b7bf-197ed0437363",
         "01a1a166-5747-7d8c-a96a-6e17f5281a37",

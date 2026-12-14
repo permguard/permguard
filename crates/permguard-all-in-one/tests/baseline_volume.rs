@@ -496,45 +496,42 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
     // The baseline mirrored its own Control Plane over a configured URL: its mirrors sit in the
     // first shape, `data/mirrors/<zone>/<ledger>` (WP-7.7).
     let mirrors = upgrade.volume.join("data/mirrors");
-    let url_shaped = |root: &Path| -> Vec<String> {
-        std::fs::read_dir(root)
+    let listed = |root: &Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
             .map(|entries| {
                 entries
                     .flatten()
                     .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                    .filter(|name| {
-                        // The fences each coordinator confirmed are kept beside the mirrors,
-                        // `permguard_mirror::fences::FENCES_DIRECTORY`.
-                        name != "fences"
-                            && !(name.len() == 32 && name.chars().all(|c| c.is_ascii_hexdigit()))
-                    })
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        names.sort();
+        names
     };
-    assert!(
-        !url_shaped(&mirrors).is_empty(),
-        "the baseline mirrored over a URL"
-    );
+    let baseline = listed(&mirrors);
+    assert!(!baseline.is_empty(), "the baseline mirrored over a URL");
 
-    // The first start migrates what it can itself and removes the URL mirrors; the baseline's
-    // catalog is not read (S-001), so none of its ledgers is served.
+    // The first start migrates what it can itself; nothing of the baseline's mirrors is read and
+    // the baseline's catalog is not read (S-001), so none of its ledgers is served or mirrored.
     let server = upgrade.start().expect("the upgraded server starts");
     serves_none_of_the_baselines_ledgers(&upgrade);
     server.stop();
-    assert!(
-        url_shaped(&mirrors).is_empty(),
-        "the URL mirrors are gone: {:?}",
-        url_shaped(&mirrors)
-    );
     assert_eq!(
-        std::fs::read_dir(&mirrors)
-            .expect("the mirrors root")
-            .flatten()
-            .filter(|entry| entry.file_name() != "fences")
-            .count(),
+        listed(&mirrors),
+        baseline,
+        "the baseline's mirrors are not read"
+    );
+    let space = permguard_host::spaces::state_at(
+        Path::new(upgrade.volume()),
+        permguard_core::identifier::Kind::DataPlane,
+    )
+    .expect("the registry reads")
+    .expect("the Data Plane's space");
+    assert_eq!(
+        listed(&space.join("tenants/application/zones")).len(),
         0,
-        "nothing mirrored: this Host's Control Plane holds none of the baseline's zones"
+        "nothing mirrored into the Data Plane's space: this Host's Control Plane holds none of \
+         the baseline's zones"
     );
 
     // The legacy event history is not archived: its shipper is gone with the configured link

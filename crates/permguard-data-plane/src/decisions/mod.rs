@@ -68,31 +68,45 @@ pub trait DecisionRecorder: Send + Sync {
 /// once and measures each stream once.
 static HOST_LOG: OnceLock<Option<Arc<HostLog>>> = OnceLock::new();
 
-/// The file naming every zone key version this plane has tagged under, with the witness of that
-/// version's key (WP-3.3): beside the spool directory since WP-6.1c, the spool being archived and
-/// its directory removed once its shipper sent it.
+/// The file naming every zone key version this plane has tagged a tenant's decisions under, with
+/// the witness of that version's key (WP-3.3): one per tenant, in the tenant's data in the Plane's
+/// space (`req1-iam-community.md` Files on the volume, Tenants on the volume).
 pub const ZONE_KEYS_FILE: &str = permguard_decisions::archive::ZONE_KEYS;
 
-/// Where the zone key witness of the spool at `spool` lives: beside it, in its parent directory.
-pub fn zone_keys_path(spool: &std::path::Path) -> std::path::PathBuf {
-    spool.parent().unwrap_or(spool).join(ZONE_KEYS_FILE)
+/// Where `tenant`'s zone key witness lives in the Plane's data `data`, `spaces/<plane_id>/data/`:
+/// `tenants/<tenant>/ZONE_KEYS`.
+pub fn zone_keys_path(
+    data: &std::path::Path,
+    tenant: permguard_core::identifier::Tenant,
+) -> std::path::PathBuf {
+    permguard_host::spaces::tenants::tenant_directory(data, tenant).join(ZONE_KEYS_FILE)
 }
 
-/// Refuses a zone key version that would name two keys in this plane's decision log: one the
-/// legacy records used with another scheme or another key, as their markers' `key_version` says,
-/// in the spool at `spool` or in its archive at `archive`, or one witnessed under another key.
-/// Records the version and its witness the first time (owner decision of 2026-10-08).
+/// The tenants whose zone key witness the Plane's data `data` holds.
+pub fn witnessed_tenants(data: &std::path::Path) -> Vec<permguard_core::identifier::Tenant> {
+    permguard_host::spaces::tenants::tenants_in(data)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|tenant| zone_keys_path(data, *tenant).is_file())
+        .collect()
+}
+
+/// Refuses a zone key version that would name two keys in this plane's decision log of `tenant`:
+/// one the legacy records used with another scheme or another key, as their markers' `key_version`
+/// says, in the spool at `spool` or in its archive at `archive`, or one witnessed under another
+/// key in the tenant's `ZONE_KEYS` in the Plane's data `data`. Records the version and its witness
+/// there the first time (owner decision of 2026-10-08).
 ///
 /// The witness is the tag of a fixed input under the key of the nil zone and ledger: it names the
 /// key without showing it. A Host holding only delivered keys cannot compute it and records `-`.
-/// It lives beside the spool, seeded once from the copy a release before WP-6.1c kept in the
-/// spool, or from the archive's when the spool went (owner decision of 2026-10-18).
 ///
 /// The witness is the Host's (BUG-0079): the zone keys derive from the `host_id`, so the Host an
 /// identity reset provisions witnesses its own key under the configured version, and the retired
 /// one's entries stay its own (`permguard_host::identity::witness`). With no `scope` entries are
 /// by version alone.
 pub fn check_zone_key_version(
+    data: &std::path::Path,
+    tenant: permguard_core::identifier::Tenant,
     spool: &std::path::Path,
     archive: &std::path::Path,
     keys: &permguard_host::secrets::ZoneHandle,
@@ -111,19 +125,9 @@ pub fn check_zone_key_version(
             || "-".to_owned(),
             |tag| tag.iter().map(|byte| format!("{byte:02x}")).collect(),
         );
-    let path = zone_keys_path(spool);
-    // A seed is written beside the spool only once the version passed: nothing is recorded on a
-    // refusal (after the review).
-    let (held, seeded) = match read_witness(&path)? {
-        Some(text) => (text, false),
-        None => match read_witness(&spool.join(ZONE_KEYS_FILE))?.map_or_else(
-            || read_witness(&archive.join(ZONE_KEYS_FILE)),
-            |seed| Ok(Some(seed)),
-        )? {
-            Some(seed) => (seed, true),
-            None => (String::new(), false),
-        },
-    };
+    let path = zone_keys_path(data, tenant);
+    // Nothing is recorded on a refusal (after the review).
+    let held = read_witness(&path)?.unwrap_or_default();
     let mut entries: Vec<(String, String)> = held
         .lines()
         .filter_map(|line| line.split_once('\t'))
@@ -139,23 +143,14 @@ pub fn check_zone_key_version(
         });
     match outcome {
         Witnessed::KeyChanged => anyhow::bail!(
-            "the zone key version `{version}` names another key than the one this spool \
-             recorded it with: a new key takes a new `operations.secrets.zone_key_version`"
+            "the zone key version `{version}` names another key than the one the decisions of \
+             the tenant `{tenant}` were recorded with: a new key takes a new \
+             `operations.secrets.zone_key_version`"
         ),
-        Witnessed::Recorded
-            if !known
-                && (marker_versions(spool)?.contains(&version)
-                    || marker_versions(archive)?.contains(&version)) =>
-        {
-            anyhow::bail!(
-                "this spool holds records whose markers name `{version}` under the commitment key \
-                 before zone keys (WP-3.3): raise `operations.secrets.zone_key_version` so one \
-                 version never names two keys"
-            )
-        }
+        Witnessed::Recorded if !known => check_legacy_markers(spool, archive, &version)?,
         _ => {}
     }
-    if changed || seeded {
+    if changed {
         let text: String = entries
             .iter()
             .map(|(version, witness)| format!("{version}\t{witness}\n"))
@@ -163,6 +158,42 @@ pub fn check_zone_key_version(
         write_witness(&path, &text)?;
     }
     Ok(())
+}
+
+/// Refuses `version` when the legacy records of the spool at `spool`, or of its archive at
+/// `archive`, name it in their markers: those were made under the commitment key before zone keys
+/// (WP-3.3), so the version would name two keys.
+pub fn check_legacy_markers(
+    spool: &std::path::Path,
+    archive: &std::path::Path,
+    version: &str,
+) -> anyhow::Result<()> {
+    if marker_versions(spool)?.iter().any(|held| held == version)
+        || marker_versions(archive)?.iter().any(|held| held == version)
+    {
+        anyhow::bail!(
+            "this spool holds records whose markers name `{version}` under the commitment key \
+             before zone keys (WP-3.3): raise `operations.secrets.zone_key_version` so one \
+             version never names two keys"
+        )
+    }
+    Ok(())
+}
+
+/// Whether a tenant's witness in the Plane's data `data` already names `version`.
+fn witnessed_anywhere(data: &std::path::Path, version: &str) -> anyhow::Result<bool> {
+    let scoped = format!("{version}@");
+    for tenant in witnessed_tenants(data) {
+        let held = read_witness(&zone_keys_path(data, tenant))?.unwrap_or_default();
+        if held
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .any(|(label, _)| label == version || label.starts_with(&scoped))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The witness file at `path`, when there is one.
@@ -294,9 +325,13 @@ pub fn host_log(context: &PlaneContext<'_>) -> Option<Arc<HostLog>> {
                 unavailable("the Host composes no zone keys for this plane");
                 return None;
             };
+            let Some(data) = crate::handles::data_dir(context) else {
+                unavailable("the Host gives this plane no space to witness its zone keys in");
+                return None;
+            };
             // The zone key version must never name two keys under this plane's decision log
-            // (WP-3.3, owner decision of 2026-10-08), witnessed beside the spool (WP-6.1c) the
-            // first time each version is used.
+            // (WP-3.3, owner decision of 2026-10-08), witnessed in each tenant's `ZONE_KEYS` in the
+            // Plane's space the first time each version is used for the tenant.
             let spool = config.working_dir().join(config.log_spool_directory());
             let archive = config
                 .working_dir()
@@ -305,9 +340,23 @@ pub fn host_log(context: &PlaneContext<'_>) -> Option<Arc<HostLog>> {
                 &host_id,
                 permguard_host::identity::files::was_reset_at(config.working_dir()),
             );
-            let witness = move |keys: &permguard_host::secrets::ZoneHandle| {
-                check_zone_key_version(&spool, &archive, keys, Some(&scope))
+            let witnessed = data.clone();
+            let (legacy_data, legacy_spool, legacy_archive) =
+                (data.clone(), spool.clone(), archive.clone());
+            let witness = move |tenant, keys: &permguard_host::secrets::ZoneHandle| {
+                check_zone_key_version(&data, tenant, &spool, &archive, keys, Some(&scope))
                     .map_err(|error| format!("{error:#}"))
+            };
+            // A version no tenant has witnessed yet is checked against the legacy records when it
+            // is first read, before any record, so the start refuses it as it did.
+            let legacy = move |keys: &permguard_host::secrets::ZoneHandle| {
+                let version = keys.version().to_string();
+                match witnessed_anywhere(&legacy_data, &version) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => check_legacy_markers(&legacy_spool, &legacy_archive, &version),
+                    Err(error) => Err(error),
+                }
+                .map_err(|error| format!("{error:#}"))
             };
             // The keys are the Host's at each use (iteration 05, decision C11): a member that
             // holds none yet starts, records nothing and is not ready until its coordinator
@@ -319,6 +368,8 @@ pub fn host_log(context: &PlaneContext<'_>) -> Option<Arc<HostLog>> {
                 HostKeys {
                     held,
                     witness: Box::new(witness),
+                    tenants: Box::new(move || witnessed_tenants(&witnessed)),
+                    legacy: Box::new(legacy),
                 },
                 host::Bounds {
                     max_bytes: config.log_spool_bytes(),
