@@ -529,7 +529,9 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         time,
         marks: match &shared {
             Some(stores) => Some(Arc::clone(&stores.marks)),
+            // Beside the lists they mark, at the space's root (Files on the volume).
             None => permguard_host::storage::Dir::open(dir.path())
+                .and_then(|dir| dir.subdir(crate::tokens::files::LISTS, true))
                 .ok()
                 .map(|dir| {
                     Arc::new(crate::marks::files::FileMarks::new(dir))

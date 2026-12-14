@@ -12,7 +12,7 @@
 //! |                                          | every participant replica is cleaned or excluded   |
 //! |                                          | the tenant holds no zone (read under the zones' lock) and no hold |
 //! | leaves the tenant's tombstone            | a security mutation: the fence's last generation and every participant's record |
-//! | then removes the tenant's data           | its deleted zones' ledgers, the runs it received, then `data/tenants/<tenant>/` whole |
+//! | then removes the tenant's data           | its deleted zones' ledgers, the runs it received, then every `tenants/<tenant>/` of its space, under `data/` and `secrets/`, whole; on the shared backend what its deleted zones held |
 //!
 //! The fixed tenants, `administration` and `application`, are never deleted (`invalid_argument`).
 //! The tombstone refuses every zone created under the tenant from then (`tenant_deleted`), and
@@ -49,6 +49,9 @@ pub struct TenantJob {
     pub consumers: Vec<permguard_host::composition::StreamConsumer>,
     /// Every ledger's store: what the tenant's deleted zones held goes, on every backend.
     pub ledgers: Arc<dyn crate::store::Ledgers>,
+    /// The tenant's directories in this Plane's space, `data/tenants/<tenant>/` and
+    /// `secrets/tenants/<tenant>/`, removed whole; `None` on a Host with no volume.
+    pub tenant_data: Option<permguard_host::composition::TenantData>,
     /// The catalog's mutation transaction; every run is refused `unavailable` without one.
     pub mutations: Option<permguard_host::composition::MutationHandle>,
 }
@@ -306,12 +309,23 @@ impl GcJob for TenantJob {
                 ..Entry::default()
             });
         }
-        // Last, every record the catalog keeps of the tenant but its tombstone: on a volume its
-        // directory, `data/tenants/<tenant>/`, whole. What a crash leaves before it, the next run
-        // removes, finding the tombstone held.
+        // Last, every record the catalog keeps of the tenant but its tombstone, on a volume its
+        // directory, `data/tenants/<tenant>/`, whole; then every other `tenants/<tenant>/` of the
+        // Plane's space, `secrets/tenants/<tenant>/`, whole. What a crash leaves before them, the
+        // next run removes, finding the tombstone held.
         self.catalog
             .remove_tenant(tenant)
             .map_err(|error| GcError::Failed(error.to_string()))?;
+        if let Some(tenant_data) = &self.tenant_data
+            && tenant_data.remove(tenant).map_err(GcError::Failed)?
+        {
+            entries.push(Entry {
+                resource: Resource::plane_tenant(crate::PLANE, tenant).to_string(),
+                candidates: 1,
+                removed: 1,
+                ..Entry::default()
+            });
+        }
         tracing::info!(
             event.name = "catalog.tenant_deleted",
             component = crate::COMPONENT,
@@ -385,7 +399,6 @@ mod tests {
         let root = scratch("run");
         let tenant = Tenant::parse(TENANT).expect("a tenant");
         let scope = Resource::plane_tenant(crate::PLANE, tenant);
-        let catalog = Arc::new(FileCatalog::new(root.join("zones")));
         let volume = permguard_host::storage::volume::Volume::claim(
             &root.join("volume"),
             permguard_core::assurance::AssuranceProfile::Development,
@@ -396,12 +409,38 @@ mod tests {
                 .expect("a mutation transaction"),
         );
         let fences = Fences::testing(root.join("fences"), Arc::new(Authorization::closed()), None);
+        // The tenant's directories in the Plane's space, and another tenant's beside them.
+        let space = permguard_host::spaces::Space::new(
+            permguard_host::spaces::PlaneId::from_bytes([1; 16]),
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/control-plane/billing",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
+        let space_dir = root.join("volume").join(space.directory());
+        // The Control Plane's data in its space, the catalog's and the ledgers' root.
+        let data = space_dir.join("data");
+        let catalog = Arc::new(FileCatalog::new(data.clone()));
+        let theirs = [
+            space_dir.join(format!("data/tenants/{tenant}")),
+            space_dir.join(format!("secrets/tenants/{tenant}")),
+        ];
+        let kept = space_dir.join("data/tenants/application/zones");
+        std::fs::create_dir_all(theirs[0].join("zones")).expect("made");
+        std::fs::create_dir_all(&theirs[1]).expect("made");
+        std::fs::create_dir_all(&kept).expect("made");
+        std::fs::write(theirs[1].join("zone-root"), b"root").expect("written");
         let job = TenantJob {
             catalog: Arc::clone(&catalog) as Arc<dyn Catalog>,
             fences: Arc::clone(&fences),
             holds: None,
             consumers: Vec::new(),
-            ledgers: Arc::new(crate::store::FileLedgers::new(root.join("zones"))),
+            ledgers: Arc::new(crate::store::FileLedgers::new(data.clone())),
+            tenant_data: Some(permguard_host::composition::TenantData::new(
+                root.join("volume"),
+                space,
+            )),
             mutations: Some(MutationHandle::new(engine, CATALOG_DOMAIN)),
         };
         // A zone of the tenant, its ledger, both deleted: the zone's directory stays.
@@ -450,7 +489,6 @@ mod tests {
             .expect("deleted");
         // What the tenant keeps on the volume: its directory under the Plane's data, the deleted
         // zones' directories and tombstones in it.
-        let data = root.join("zones");
         let directory = permguard_host::spaces::tenants::tenant_directory(&data, tenant);
         let zone_directory =
             permguard_host::spaces::tenants::zone_directory(&data, tenant, &zone.id);
@@ -469,13 +507,17 @@ mod tests {
                 .is_some()
         );
 
-        // Complete: planned, run, its tombstone left and what the zones left removed.
+        // Nothing of the tenant was removed while the deletion was incomplete.
+        assert!(theirs.iter().all(|dir| dir.is_dir()));
+
+        // Complete: planned, run, its tombstone left and what the zones left removed, then every
+        // `tenants/<tenant>/` of the space whole, and nothing of another tenant.
         let planned = job.plan(&scope).expect("planned");
         assert_eq!(planned.entries.len(), 2, "both deleted zones: {planned:?}");
         let ran = job.run(&scope, "plan").expect("ran");
         assert_eq!(
             ran.entries.iter().map(|entry| entry.removed).sum::<u64>(),
-            2
+            3
         );
         // `data/tenants/<tenant>/` is gone whole, its zones' tombstones with it; the tenant's
         // tombstone stays, at the catalog's root.
@@ -493,6 +535,10 @@ mod tests {
                 .join(format!("{tenant}.json"))
                 .is_file()
         );
+        for dir in &theirs {
+            assert!(!dir.exists(), "{} removed whole", dir.display());
+        }
+        assert!(kept.is_dir(), "another tenant's data stays");
         let tombstone = catalog
             .tenant_tombstone(tenant)
             .expect("read")

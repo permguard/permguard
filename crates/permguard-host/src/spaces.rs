@@ -43,6 +43,8 @@ pub const FILE: &str = "spaces.cbor";
 pub const DIRECTORY: &str = "spaces";
 /// The directory below a space every Plane keeps its own state in, `spaces/<plane_id>/data/`.
 pub const DATA: &str = "data";
+/// The directory below a space its zone key roots live in, `secrets/tenants/<tenant>/`.
+pub const SECRETS: &str = "secrets";
 /// The version of the registry's form this build writes and reads.
 const VERSION: u64 = 1;
 
@@ -429,6 +431,36 @@ pub fn state_dir(
         .subdir(DIRECTORY, true)?
         .subdir(&space.plane_id.to_string(), true)?
         .subdir(DATA, true)
+}
+
+/// Removes the directories of `tenant` the Plane of `space` keeps on the volume at `root`,
+/// `data/tenants/<tenant>/` and `secrets/tenants/<tenant>/`, each whole: what deleting a tenant
+/// removes of a space (`req1-iam-community.md` Tenants on the volume, steps 3 and 6); the runs its
+/// stream consumers received, `streams/…/consumer/tenants/<tenant>/`, are the stream engine's to
+/// remove. Answers whether anything was there.
+pub fn remove_tenant(
+    root: &std::path::Path,
+    space: &Space,
+    tenant: permguard_core::identifier::Tenant,
+) -> Result<bool, crate::storage::StorageError> {
+    let space_dir = crate::storage::Dir::open(root)?
+        .subdir(DIRECTORY, true)?
+        .subdir(&space.plane_id.to_string(), true)?;
+    let held = space_dir.subdirs()?;
+    let mut removed = false;
+    for area in [DATA, SECRETS] {
+        if !held.iter().any(|name| name == area) {
+            continue;
+        }
+        let area = space_dir.subdir(area, false)?;
+        if !area.subdirs()?.iter().any(|name| name == tenants::TENANTS) {
+            continue;
+        }
+        removed |= area
+            .subdir(tenants::TENANTS, false)?
+            .remove_tree(&tenant.to_string())?;
+    }
+    Ok(removed)
 }
 
 /// The space of the Plane of `kind` on the volume at `root`, as the Host's registry holds it:

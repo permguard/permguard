@@ -1566,7 +1566,7 @@ impl Authority {
 
     fn held(&self, tenant: Tenant, name: &str) -> Result<Account, Refusal> {
         self.accounts
-            .get(&accounts::key_of(tenant, name))
+            .get(tenant, name)
             .map_err(refusal_of)?
             .ok_or_else(|| {
                 not_found(format!(
@@ -1590,21 +1590,18 @@ impl Authority {
         page_size: Option<usize>,
         page_token: Option<&str>,
     ) -> Result<AccountList, Refusal> {
-        let reachable: Vec<Account> = self
-            .accounts
-            .list()
-            .map_err(refusal_of)?
-            .into_iter()
-            .filter(|account| {
-                self.authorization
-                    .authorize(
-                        actor,
-                        operations::ACCOUNTS_READ,
-                        &tenant_resource(account.tenant),
-                    )
-                    .is_ok()
-            })
-            .collect();
+        // One tenant at a time, only those the caller reads: a listing never opens a tenant the
+        // caller does not reach (Tenants on the volume).
+        let mut reachable: Vec<Account> = Vec::new();
+        for tenant in self.accounts.tenants().map_err(refusal_of)? {
+            if self
+                .authorization
+                .authorize(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))
+                .is_ok()
+            {
+                reachable.extend(self.accounts.list(tenant).map_err(refusal_of)?);
+            }
+        }
         if reachable.is_empty() {
             // A caller that reads no tenant's accounts is refused as it would be on the Plane.
             self.admit_on(actor, operations::ACCOUNTS_READ, &resource())?;
@@ -1625,13 +1622,7 @@ impl Authority {
         page_token: Option<&str>,
     ) -> Result<AccountList, Refusal> {
         self.admit_on(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))?;
-        let held: Vec<Account> = self
-            .accounts
-            .list()
-            .map_err(refusal_of)?
-            .into_iter()
-            .filter(|account| account.tenant == tenant)
-            .collect();
+        let held: Vec<Account> = self.accounts.list(tenant).map_err(refusal_of)?;
         let (accounts, next_page_token) = page(held, Account::held_as, page_size, page_token)?;
         Ok(AccountList {
             accounts: accounts.iter().map(|account| self.view(account)).collect(),
@@ -1823,7 +1814,7 @@ impl Authority {
             &key,
             || {
                 accounts::check_name(&name).map_err(AccountsError::Invalid)?;
-                if self.accounts.get(&key)?.is_some() {
+                if self.accounts.get(tenant, &name)?.is_some() {
                     return Err(AccountsError::Conflict(format!(
                         "the service account `{name}` of the tenant `{tenant}` exists"
                     )));
@@ -1933,7 +1924,7 @@ impl Authority {
                 )?;
                 let written = self
                     .accounts
-                    .update(Some(applying), &key, &changed, &principal, now)
+                    .update(Some(applying), tenant, name, &changed, &principal, now)
                     .map_err(failure)?;
                 self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
@@ -2030,7 +2021,7 @@ impl Authority {
                 let taken = self.account_recorded(applying, &principal, tenant, &change_made)?;
                 let written = self
                     .accounts
-                    .update(Some(applying), &key, &changed, &principal, now)
+                    .update(Some(applying), tenant, name, &changed, &principal, now)
                     .map_err(failure)?;
                 let revoked = self.revoke(
                     None,
@@ -2075,7 +2066,7 @@ impl Authority {
         let now = self.now();
         let key = accounts::key_of(tenant, name);
         let subject = self.account_subject(tenant, name);
-        let held = self.accounts.get(&key).map_err(refusal_of)?;
+        let held = self.accounts.get(tenant, name).map_err(refusal_of)?;
         self.transact(
             &principal,
             accounts::DOMAIN,
@@ -2113,7 +2104,8 @@ impl Authority {
                 self.accounts
                     .delete(
                         Some(applying),
-                        &key,
+                        tenant,
+                        name,
                         &|current| Self::expect_revision(current, change.expected_revision),
                         &principal,
                         now,
@@ -2232,7 +2224,7 @@ impl Authority {
                 )?;
                 let written = self
                     .accounts
-                    .update(Some(applying), &account_key, &with_key, &principal, now)
+                    .update(Some(applying), tenant, name, &with_key, &principal, now)
                     .map_err(failure)?;
                 self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
@@ -2333,7 +2325,7 @@ impl Authority {
                 )?;
                 let written = self
                     .accounts
-                    .update(Some(applying), &account_key, &without_key, &principal, now)
+                    .update(Some(applying), tenant, name, &without_key, &principal, now)
                     .map_err(failure)?;
                 let revoked = self.revoke(
                     None,

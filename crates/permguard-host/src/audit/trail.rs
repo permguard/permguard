@@ -1,7 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! One trail: `host/audit/trails/<class>/<resource digest>/`.
+//! One trail: `trails/<class>/<resource digest>/`, below `host/audit/` for the Host's own and
+//! below `spaces/<plane_id>/audit/` for a space's.
 //!
 //! | File                 | Content                                                               |
 //! | -------------------- | --------------------------------------------------------------------- |
@@ -65,9 +66,9 @@ pub fn resource_digest(resource: &str) -> String {
 /// anchor. Everything a trail is, where a record goes, what a seal covers and what retention
 /// may delete, is [`Trail`]'s and the same on every backend; this is only where the bytes rest.
 ///
-/// | Backend                  | Keeps a trail in                                             |
-/// | ------------------------ | ------------------------------------------------------------ |
-/// | [`Dir`], the file backend | `host/audit/trails/<class>/<resource digest>/`              |
+/// | Backend                   | Keeps a trail in                                                          |
+/// | ------------------------- | ------------------------------------------------------------------------- |
+/// | [`Dir`], the file backend | `trails/<class>/<resource digest>/` of `host/audit/` or a space's `audit/` |
 pub trait TrailStore: Send {
     /// How a message names the trail, or what it keeps under `name`; the trail itself when
     /// `name` is empty.

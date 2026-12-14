@@ -4,7 +4,7 @@
 //! The signed marks on the file backend: one JSON file, replaced whole.
 //!
 //! ```text
-//! spaces/<plane_id>/data/lists-signed.json     {"lists": {"<list id>": <highest iat signed>}}
+//! spaces/<plane_id>/data/lists/signed.json     {"lists": {"<list id>": <highest iat signed>}}
 //! ```
 
 use std::collections::BTreeMap;
@@ -15,8 +15,8 @@ use permguard_host::storage::Dir;
 use super::MarkStore;
 use crate::tokens::parse_id;
 
-/// The file the marks are kept in, below the plane's directory.
-pub const SIGNED_MARKS: &str = "lists-signed.json";
+/// The file the marks are kept in, below the lists' directory, `data/lists/`.
+pub const SIGNED_MARKS: &str = "signed.json";
 
 /// The marks, by list id in hex.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -179,20 +179,23 @@ mod tests {
 
     const AUTHORITY: &str = "0123456789abcdef0123456789abcdef";
 
-    /// A replica's spool and directories: whether a run of the tenant still waits, and how many
-    /// times its directories were removed.
-    #[derive(Default)]
+    /// A replica's spool and directories: whether a run of the tenant still waits, how many
+    /// times its directories were removed, and its space on the volume they are removed from.
     struct Spool {
         waiting: AtomicBool,
         removed: AtomicUsize,
+        volume: std::path::PathBuf,
+        space: permguard_host::spaces::Space,
     }
 
     impl Cleanup for Spool {
-        fn clean(&self, _: Tenant) -> Result<bool, String> {
+        fn clean(&self, tenant: Tenant) -> Result<bool, String> {
             if self.waiting.load(Ordering::SeqCst) {
                 return Ok(false);
             }
             self.removed.fetch_add(1, Ordering::SeqCst);
+            permguard_host::spaces::remove_tenant(&self.volume, &self.space, tenant)
+                .map_err(|error| error.to_string())?;
             Ok(true)
         }
     }
@@ -288,8 +291,31 @@ mod tests {
             ),
         )
         .expect("kept");
-        let spool = Arc::new(Spool::default());
-        spool.waiting.store(true, Ordering::SeqCst);
+        let space = permguard_host::spaces::Space::new(
+            permguard_host::spaces::PlaneId::from_bytes([2; 16]),
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/data-plane/dp-01",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
+        let volume = root.join("volume");
+        let space_dir = volume.join(space.directory());
+        let theirs = [
+            space_dir.join(format!("data/tenants/{tenant}")),
+            space_dir.join(format!("secrets/tenants/{tenant}")),
+        ];
+        let kept = space_dir.join("data/tenants/application");
+        std::fs::create_dir_all(theirs[0].join("zones/z1/ledgers/l1")).expect("made");
+        std::fs::create_dir_all(&theirs[1]).expect("made");
+        std::fs::write(theirs[1].join("zone-root"), b"root").expect("written");
+        std::fs::create_dir_all(&kept).expect("made");
+        let spool = Arc::new(Spool {
+            waiting: AtomicBool::new(true),
+            removed: AtomicUsize::new(0),
+            volume,
+            space,
+        });
         let context = context(&root, Arc::clone(&spool));
         let acknowledged = |context: &super::super::round::Context| {
             report(context, AUTHORITY)
@@ -309,6 +335,7 @@ mod tests {
             0,
             "nothing removed yet"
         );
+        assert!(theirs.iter().all(|dir| dir.is_dir()));
         spool.waiting.store(false, Ordering::SeqCst);
         assert!(acknowledged(&context).cleaned);
         assert_eq!(
@@ -316,6 +343,10 @@ mod tests {
             1,
             "removed, then acknowledged"
         );
+        for dir in &theirs {
+            assert!(!dir.exists(), "{} removed whole", dir.display());
+        }
+        assert!(kept.is_dir(), "another tenant's data stays");
         let _ = std::fs::remove_dir_all(root);
     }
 }

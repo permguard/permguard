@@ -1705,12 +1705,12 @@
     {
       "source": "crates/permguard-host/src/audit/store.rs",
       "item": "Engine::open",
-      "reason": "the audit trails directory on the Host's own volume, `host/audit/trails/` (WP-3.5): it only creates the directory, and each trail is read when it is first written, through `Trail::open`"
+      "reason": "the audit trails directories on the Host's own volume, `host/audit/trails/` and each space's `spaces/<plane_id>/audit/trails/` (WP-3.5): it only creates the directories, and each trail is read when it is first written, through `Trail::open`"
     },
     {
       "source": "crates/permguard-host/src/audit/store.rs",
       "item": "FileTrails::open",
-      "reason": "the audit trails directory and its index on the Host's own volume, `host/audit/trails/` and `host/audit/index/` (iteration 03, WP-27.4): it creates the directories and reconciles the index with them, reading each trail's `META.cbor` as this process or an earlier one wrote it; each trail is read when it is first written, through `Trail::open`"
+      "reason": "the audit trails directories and their indexes on the Host's own volume, `host/audit/{trails,index}/` and each space's `spaces/<plane_id>/audit/{trails,index}/` as the Host's registry `host/spaces.cbor` names the spaces (iteration 03, WP-27.4; req1-iam-community.md Host Space Capabilities): it creates the directories and reconciles each index with its trails, reading each trail's `META.cbor` as this process or an earlier one wrote it; each trail is read when it is first written, through `Trail::open`"
     },
     {
       "source": "crates/permguard-host/src/audit/record.rs",
@@ -1926,6 +1926,11 @@
       "source": "crates/permguard-authority-plane/src/tokens/files.rs",
       "item": "FileTokens::open",
       "reason": "the token registry's own journal on the Authority Plane's volume, written by this process; every frame is decoded by `TokenTransition::decode`, the registered boundary"
+    },
+    {
+      "source": "crates/permguard-authority-plane/src/tenants.rs",
+      "item": "TenantJournals::open",
+      "reason": "the tenants' directories below the Authority Plane's own data, `data/tenants/<tenant>/`, made by this process: each name is read with `Tenant::parse` and one that is not a tenant refused, and every frame of its journals is decoded by the store that keeps it"
     },
     {
       "source": "crates/permguard-authority-plane/src/state/files.rs",

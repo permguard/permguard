@@ -1661,6 +1661,19 @@ impl Registration {
         Ok(Some((data, *options)))
     }
 
+    /// This Plane's data by tenant in its space, what deleting a tenant removes whole
+    /// (`req1-iam-community.md` Tenants on the volume, steps 3 and 6): `None` when the Host
+    /// composes no volume, the shared backend's being keyed by tenant (WP-17).
+    pub fn tenant_data(&self) -> Option<TenantData> {
+        let (Some((root, _)), Some(space)) = (&self.volume, &self.space) else {
+            return None;
+        };
+        Some(TenantData {
+            root: root.clone(),
+            space: space.clone(),
+        })
+    }
+
     /// The key set and status lists every token verifies under, for the Authority Plane to feed:
     /// `None` when not declared, or when the Host built none.
     pub fn authority_trust(&self) -> Option<Arc<crate::authz::AuthorityTrust>> {
@@ -2602,6 +2615,31 @@ impl<T: AuditSchema> Clone for AuditHandle<T> {
 impl<T: AuditSchema> std::fmt::Debug for AuditHandle<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "AuditHandle<{}>", T::NAME)
+    }
+}
+
+/// A Plane's data by tenant in its space on the volume: `data/tenants/<tenant>/` and
+/// `secrets/tenants/<tenant>/`, which deleting a tenant removes whole (`req1-iam-community.md`
+/// Tenants on the volume, steps 3 and 6).
+#[derive(Debug, Clone)]
+pub struct TenantData {
+    root: std::path::PathBuf,
+    space: crate::spaces::Space,
+}
+
+impl TenantData {
+    /// The data of the space `space` on the volume at `root`: what a test of a Plane composes
+    /// without a Host.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(root: std::path::PathBuf, space: crate::spaces::Space) -> Self {
+        Self { root, space }
+    }
+
+    /// Removes every directory of `tenant` the Plane keeps in its space, each whole; answers
+    /// whether anything was there.
+    pub fn remove(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        crate::spaces::remove_tenant(&self.root, &self.space, tenant)
+            .map_err(|error| error.to_string())
     }
 }
 

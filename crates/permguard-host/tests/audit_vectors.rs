@@ -53,6 +53,7 @@ fn the_checkpoint_is_the_bytes_the_independent_generator_computed() {
         phase: None,
         host_id,
         boot_id: hex(&v["boot_id"]).try_into().expect("16 bytes"),
+        plane_id: None,
         component: "control-plane".to_owned(),
         action: "zone.created".to_owned(),
         principal: "catalog".to_owned(),

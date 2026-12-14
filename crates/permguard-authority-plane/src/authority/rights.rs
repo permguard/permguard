@@ -434,7 +434,7 @@ impl Authority {
 
     fn account_held(&self, tenant: Tenant, name: &str) -> Result<bool, String> {
         self.accounts
-            .get(&crate::accounts::key_of(tenant, name))
+            .get(tenant, name)
             .map(|held| held.is_some())
             .map_err(|error| error.to_string())
     }

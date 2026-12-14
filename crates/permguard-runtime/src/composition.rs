@@ -2079,9 +2079,11 @@ impl Composition {
 
         let destination = self.audit_for(config)?;
         // The audit engine (WP-3.5): every record of the process in a trail per (class,
-        // resource) under `host/audit/trails`, whatever `audit.destination` says; the sink the
-        // destination chose sees every record too, the log stream by default, nothing under
-        // `file` (owner decisions of 2026-10-07).
+        // resource), in the space that acted: the Host's own under `host/audit/trails`, each
+        // Plane's under `spaces/<plane_id>/audit/trails` as the registry opened above names the
+        // spaces, whatever `audit.destination` says; the sink the destination chose sees every
+        // record too, the log stream by default, nothing under `file` (owner decisions of
+        // 2026-10-07).
         // What releases before kept on the volume, taken over before anything opens it: on files
         // alone, where it is.
         if let Some(volume) = &volume {

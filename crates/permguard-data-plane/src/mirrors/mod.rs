@@ -526,11 +526,13 @@ async fn audited(recorder: &dyn Records, outcome: &round::Outcome) {
 }
 
 /// What this replica removes of a tenant being deleted (`req1-iam-community.md`, Tenants on the
-/// volume, step 3): once its spool holds no run of the tenant, the runs it received of it, every
-/// `tenants/<tenant>/` directory of the streams it consumes in its space.
+/// volume, step 3): once its spool holds no run of the tenant, every `tenants/<tenant>/`
+/// directory of its space, the runs it received of it under `streams/…/consumer/`, and its data
+/// and secrets under `data/` and `secrets/`.
 struct Cleanup {
     producers: Vec<permguard_host::composition::StreamProducer>,
     consumers: Vec<permguard_host::composition::StreamConsumer>,
+    tenant_data: Option<permguard_host::composition::TenantData>,
 }
 
 impl Cleanup {
@@ -539,6 +541,7 @@ impl Cleanup {
         let mut cleanup = Self {
             producers: Vec::new(),
             consumers: Vec::new(),
+            tenant_data: crate::handles::tenant_data(context),
         };
         #[cfg(feature = "decision-evidence")]
         cleanup
@@ -567,6 +570,9 @@ impl permguard_sync::fenced::Cleanup for Cleanup {
         }
         for consumer in &self.consumers {
             consumer.remove_tenant(tenant)?;
+        }
+        if let Some(tenant_data) = &self.tenant_data {
+            tenant_data.remove(tenant)?;
         }
         Ok(true)
     }

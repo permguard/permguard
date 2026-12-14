@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The audit engine (WP-3.5): every audit record the process writes, in a trail per
-//! `(class, resource)` under `host/audit/trails/`.
+//! `(class, resource)` in the space that acted: the Host's own under `host/audit/trails/`, each
+//! Plane's under `spaces/<plane_id>/audit/trails/`, every record naming its space's plane id.
 //!
 //! ```text
 //! caller capability ─▶ registered action schema ─▶ Host attribution and resource
@@ -71,7 +72,7 @@ use store::FileTrails;
 use store::{Listed, Trails};
 use trail::Trail;
 
-/// The directory below `host/` the trails live in.
+/// The directory below `host/`, and below each `spaces/<plane_id>/`, the trails live in.
 pub const DIRECTORY: &str = "audit";
 /// The directory below [`DIRECTORY`] holding one directory per class.
 pub const TRAILS: &str = "trails";
@@ -1200,7 +1201,7 @@ impl Engine {
         class: Class,
         resource: &str,
     ) -> Result<crate::storage::Dir, Refused> {
-        trail::directory(self.files().root(), class, resource, false)
+        trail::directory(self.files().root(resource), class, resource, false)
             .map_err(|error| Refused::Storage(error.to_string()))
     }
 
@@ -1704,6 +1705,7 @@ impl Inner {
             phase,
             host_id: self.stamp.host_id,
             boot_id: self.stamp.boot_id,
+            plane_id: self.trails.space_of(&resource),
             component: component.to_owned(),
             action: schema.action.to_owned(),
             principal,

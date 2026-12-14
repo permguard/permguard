@@ -543,15 +543,15 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
             b"list-signed-at-1".to_vec(),
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/lists-signed.json",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/lists/signed.json",
             b"{\"at\":1}".to_vec(),
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/accounts/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-0.pgj",
             segment(b"account-1"),
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tokens/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
             segment(b"token-1"),
         ),
         (
@@ -602,7 +602,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     append(&fine, "operations/streams/seg-x.pgj", b"record-2");
     append(
         &fine,
-        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tokens/journal/seg-0.pgj",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
         b"token-2",
     );
     std::fs::write(fine.join("host/state/CLOCK"), b"1800000060").expect("refreshed");
@@ -614,7 +614,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     )
     .expect("re-signed");
     std::fs::write(
-        fine.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/lists-signed.json"),
+        fine.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/lists/signed.json"),
         b"{\"at\":31}",
     )
     .expect("re-marked");
@@ -632,7 +632,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
         vec![
             "host/authority/lists/0a1b.jwt".to_owned(),
             "host/state/CLOCK".to_owned(),
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/lists-signed.json".to_owned(),
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/lists/signed.json".to_owned(),
         ]
     );
 
@@ -644,6 +644,8 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
         "host/audit/index/access-feed.cbor",
         "host/audit/trails/access-feed/META.cbor",
         "host/audit/trails/access-feed/2026-11-20.cborseq",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/audit/index/access-feed.cbor",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/audit/trails/access-feed/META.cbor",
         "operations/streams/seg-y.pgj",
     ];
     for path in started {
@@ -663,7 +665,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     // differences, each named.
     for path in [
         "host/authz/journal/seg-y.pgj",
-        "spaces/0198f2aa-0000-7000-8000-000000000004/data/accounts/journal/seg-1.pgj",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-1.pgj",
         "host/state/OTHER",
     ] {
         let added = scratch("backup-held-added");
@@ -700,10 +702,10 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     // The Authority Plane's state, changed, removed or missing (BUG-0335).
     for (what, change) in [
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/accounts/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
                 let path = at.join(
-                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/accounts/journal/seg-0.pgj",
+                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-0.pgj",
                 );
                 let mut bytes = std::fs::read(&path).expect("reads");
                 let last = bytes.len() - 1;
@@ -712,11 +714,11 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
             }) as Box<dyn Fn(&std::path::Path)>,
         ),
         (
-            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tokens/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
-                std::fs::remove_dir_all(
-                    at.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/tokens"),
-                )
+                std::fs::remove_dir_all(at.join(
+                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens",
+                ))
                 .expect("removed");
             }),
         ),

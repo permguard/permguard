@@ -1,7 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The trails a volume ever held, kept beside them in `host/audit/index` (BUG-0156).
+//! The trails a volume ever held, kept beside them in `index/`, the Host's `host/audit/index` and
+//! each space's `spaces/<plane_id>/audit/index` (BUG-0156).
 //!
 //! A trail's directory holds its records, its checkpoints and its `META.cbor`: removing it removed
 //! every trace that the trail existed, and `audit verify`, which walks the directories present,

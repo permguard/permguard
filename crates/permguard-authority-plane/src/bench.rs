@@ -130,12 +130,16 @@ impl AccountStore for Pausing {
         self.inner.revision()
     }
 
-    fn get(&self, key: &str) -> Result<Option<Account>, accounts::AccountsError> {
-        self.inner.get(key)
+    fn get(&self, tenant: Tenant, name: &str) -> Result<Option<Account>, accounts::AccountsError> {
+        self.inner.get(tenant, name)
     }
 
-    fn list(&self) -> Result<Vec<Account>, accounts::AccountsError> {
-        self.inner.list()
+    fn tenants(&self) -> Result<Vec<Tenant>, accounts::AccountsError> {
+        self.inner.tenants()
+    }
+
+    fn list(&self, tenant: Tenant) -> Result<Vec<Account>, accounts::AccountsError> {
+        self.inner.list(tenant)
     }
 
     fn count(&self) -> Result<usize, accounts::AccountsError> {
@@ -188,23 +192,25 @@ impl AccountStore for Pausing {
     fn update(
         &self,
         applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
-        key: &str,
+        tenant: Tenant,
+        name: &str,
         change: &dyn Fn(&Account) -> Result<Account, accounts::AccountsError>,
         by: &str,
         now: u64,
     ) -> Result<Account, accounts::AccountsError> {
-        self.inner.update(applying, key, change, by, now)
+        self.inner.update(applying, tenant, name, change, by, now)
     }
 
     fn delete(
         &self,
         applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
-        key: &str,
+        tenant: Tenant,
+        name: &str,
         allow: &dyn Fn(&Account) -> Result<(), accounts::AccountsError>,
         by: &str,
         now: u64,
     ) -> Result<(), accounts::AccountsError> {
-        self.inner.delete(applying, key, allow, by, now)
+        self.inner.delete(applying, tenant, name, allow, by, now)
     }
 }
 
@@ -1569,7 +1575,7 @@ fn sec_044_a_token_issued_across_a_suspension_does_not_stay_valid() {
 
     let held = bench
         .accounts
-        .get(&accounts::key_of(Tenant::Application, "billing"))
+        .get(Tenant::Application, "billing")
         .expect("read")
         .expect("held");
     assert_eq!(held.status, Status::Suspended);

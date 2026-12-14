@@ -33,6 +33,10 @@
       "reason": "the file implementation of `state::Table`: the rights and the trusted authorities"
     },
     {
+      "path": "crates/permguard-authority-plane/src/tenants.rs",
+      "reason": "the journals by tenant the file implementations of `accounts::AccountStore` and `tokens::TokenStore` keep under `data/tenants/<tenant>/`"
+    },
+    {
       "path": "crates/permguard-authority-plane/src/tokens/files.rs",
       "reason": "the file implementation of `tokens::TokenStore`"
     },
@@ -142,7 +146,7 @@
     },
     {
       "path": "crates/permguard-host/src/spaces/tenants.rs",
-      "reason": "the layout of a space's data by tenant on a volume, `tenants/<tenant>/`, which the file stores of the catalog, the ledgers and the archives open"
+      "reason": "the layout of a space's data by tenant on a volume, `tenants/<tenant>/`, which the file stores of the catalog, the ledgers and the archives open and the Authority Plane's journals by tenant are kept under"
     },
     {
       "path": "crates/permguard-host/src/holds/files.rs",

@@ -44,6 +44,9 @@ pub struct AuditRecord {
     pub phase: Option<String>,
     pub host_id: [u8; 16],
     pub boot_id: [u8; 16],
+    /// The space that acted, by its plane id; absent for the Host's own space
+    /// (`req1-iam-community.md` Host Space Capabilities: every record names the space).
+    pub plane_id: Option<[u8; 16]>,
     pub component: String,
     pub action: String,
     pub principal: String,
@@ -149,6 +152,9 @@ impl AuditRecord {
         if let Some(issuer) = &self.issuer {
             pairs.push((Value::Int(19), Value::Text(issuer.clone())));
         }
+        if let Some(plane_id) = &self.plane_id {
+            pairs.push((Value::Int(20), Value::Bytes(plane_id.to_vec())));
+        }
         let bytes =
             cbor::encode(&Value::Map(pairs)).map_err(|e| RecordError::Cbor(e.to_string()))?;
         if bytes.len() > MAX_RECORD_BYTES {
@@ -174,7 +180,7 @@ impl AuditRecord {
 
     /// Reads a decoded record.
     pub fn from_value(value: Value) -> Result<Self> {
-        let mut map = Labelled::new(value, 19)?;
+        let mut map = Labelled::new(value, 20)?;
         let record = Self {
             trail: map.text(1)?,
             seq: map.uint(2)?,
@@ -182,6 +188,7 @@ impl AuditRecord {
             phase: map.optional_text(4)?,
             host_id: id16(map.bytes(5)?)?,
             boot_id: id16(map.bytes(6)?)?,
+            plane_id: map.optional_bytes(20)?.map(id16).transpose()?,
             component: map.text(7)?,
             action: map.text(8)?,
             principal: map.text(9)?,

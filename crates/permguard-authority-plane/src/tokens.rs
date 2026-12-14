@@ -9,7 +9,7 @@
 //! | [`IssuedToken`]  | one token the store holds: its `jti`, its list entry, its status           |
 //! | [`ListView`]     | a list as it stands: what a status list token signs                        |
 //! | [`TokenStore`]   | the contract: every way the Authority Plane records and revokes its tokens |
-//! | [`files`]        | the file backend: one journal on the volume                                |
+//! | [`files`]        | the file backend: the lists at the space's root, each tenant's tokens apart |
 //! | [`postgres`]     | the PostgreSQL backend: a row a token and a row a list                     |
 //! | [`suite`]        | the conformance suite every backend of the contract passes                 |
 //!
@@ -24,6 +24,7 @@
 //! | the revision rises with every change, never otherwise  | [`TokenStore::revision`]             |
 
 use permguard_core::authz::AuthorizationDetail;
+use permguard_core::identifier::Tenant;
 use permguard_host::identity::record::uuid_text;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
@@ -68,6 +69,16 @@ pub mod status {
             _ => None,
         }
     }
+}
+
+/// The tenant a token is filed under (`req1-iam-community.md` Tenants on the volume, The
+/// platform's): the one its `sub` names, a tenant's principal or application; `administration`
+/// for any other workload, a Host or a Plane.
+pub fn tenant_of(subject: &str) -> Tenant {
+    permguard_core::identifier::Identifier::parse(subject)
+        .ok()
+        .and_then(|identifier| identifier.tenant())
+        .unwrap_or(Tenant::Administration)
 }
 
 /// The id `text` names, as a UUID's text.

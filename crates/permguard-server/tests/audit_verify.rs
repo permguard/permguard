@@ -56,8 +56,22 @@ fn operations(volume: &Volume, time: Arc<TimeGuard>) -> Arc<Ring> {
 /// A volume whose `security` and `operations` trails hold two days, the first sealed under the
 /// volume's `host.operations` key; answers the root and that key's export, written beside it.
 fn sealed_volume(tag: &str) -> (PathBuf, PathBuf) {
+    sealed_volume_with(tag, &[])
+}
+
+/// [`sealed_volume`] on a Host whose registry holds the spaces of `planes`.
+fn sealed_volume_with(
+    tag: &str,
+    planes: &[permguard_core::identifier::Identifier],
+) -> (PathBuf, PathBuf) {
     let root = scratch(tag);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&volume),
+        planes,
+        1_800_000_000_000,
+    )
+    .expect("the registry");
     let wall = Arc::new(ManualClock::at(START));
     let time = Arc::new(TimeGuard::new(
         wall.clone(),
@@ -153,6 +167,32 @@ async fn verify_with_independent_keys_reports_every_trail() {
         .await
         .expect("the trails verify");
     assert!(report.contains("not independent"), "{report}");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&keys);
+}
+
+/// Host Space Capabilities: a Plane's trails live in its space, `spaces/<plane_id>/audit/`, and a
+/// volume's verification covers them beside the Host's own, with the same keys.
+#[tokio::test]
+async fn verify_reports_every_spaces_trails_beside_the_hosts() {
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://localhost/global/local/control-plane/billing",
+    )
+    .expect("an identifier");
+    let (root, keys) = sealed_volume_with("spaces", std::slice::from_ref(&control));
+    assert!(
+        !root
+            .join("host/audit/trails/security")
+            .join(permguard_host::audit::trail::resource_digest(
+                "plane/control"
+            ))
+            .exists(),
+        "the Plane's trail is not the Host's"
+    );
+    let report = verify(&root, Some(&keys)).await.expect("the trails verify");
+    assert!(report.contains("security:plane/control ok"), "{report}");
+    assert!(report.contains("operations:host ok"), "{report}");
+    assert!(report.contains("2 trails verified, 0 failed"), "{report}");
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_file(&keys);
 }

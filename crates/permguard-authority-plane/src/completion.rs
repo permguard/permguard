@@ -67,10 +67,12 @@ pub fn complete_tokens(
     tokens: &dyn TokenStore,
     now: u64,
 ) -> Result<Completed, String> {
-    // Every access key, with the account that holds it.
-    let held: BTreeMap<String, Account> = accounts
-        .list()
-        .map_err(|error| error.to_string())?
+    // Every access key, with the account that holds it, tenant by tenant.
+    let mut every = Vec::new();
+    for tenant in accounts.tenants().map_err(|error| error.to_string())? {
+        every.extend(accounts.list(tenant).map_err(|error| error.to_string())?);
+    }
+    let held: BTreeMap<String, Account> = every
         .into_iter()
         .flat_map(|account| {
             account
@@ -224,7 +226,8 @@ mod tests {
         accounts
             .update(
                 None,
-                "application/billing",
+                Tenant::Application,
+                "billing",
                 &|held| {
                     let mut changed = held.clone();
                     change(&mut changed);
@@ -254,7 +257,14 @@ mod tests {
         let (accounts, tokens) = stores("deleted");
         let (first, second) = billing(&accounts, &tokens);
         accounts
-            .delete(None, "application/billing", &|_| Ok(()), "t", NOW + 1)
+            .delete(
+                None,
+                Tenant::Application,
+                "billing",
+                &|_| Ok(()),
+                "t",
+                NOW + 1,
+            )
             .expect("deleted");
         let completed = complete_tokens(&*accounts, &*tokens, NOW + 2).expect("completed");
         assert_eq!(
@@ -364,7 +374,7 @@ mod tests {
         crate::admin::offline_key(&*accounts, &root, &root.join("new.key"), NOW + 1)
             .expect("a key made offline");
         let held = accounts
-            .get(&crate::admin::admin_key())
+            .get(Tenant::Administration, crate::accounts::ADMIN)
             .expect("read")
             .expect("held");
         assert!(held.key(FIRST).is_none(), "the oldest key went");

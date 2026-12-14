@@ -3560,6 +3560,7 @@ fn audit_samples() -> Vec<Sample> {
         phase: Some("applied".to_owned()),
         host_id: HOST_ID,
         boot_id: ZONE_ID,
+        plane_id: Some([0x0A; 16]),
         component: "host".to_owned(),
         action: "host.grant.issued".to_owned(),
         principal: "v1:2dbdd0064034d27f36f3e44f4e8466b2".to_owned(),
@@ -3583,6 +3584,7 @@ fn audit_samples() -> Vec<Sample> {
         phase: None,
         issuer: None,
         target: None,
+        plane_id: None,
         facts: std::collections::BTreeMap::new(),
         ..full.clone()
     };
@@ -3598,6 +3600,7 @@ fn audit_samples() -> Vec<Sample> {
                 "audit_record.phase",
                 "audit_record.issuer",
                 "audit_record.target",
+                "audit_record.plane_id",
             ],
             records(),
         ),

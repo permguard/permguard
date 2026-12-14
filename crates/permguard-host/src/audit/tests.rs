@@ -420,7 +420,7 @@ fn access_records_are_queued_and_a_drop_is_counted_and_marked_in_its_trail() {
     let engine = Engine::with_queue(&volume, TEST_REGISTRY, stamp(), time, None, 1).expect("opens");
     {
         // The writer cannot reach any trail: at most one record in its hands and one queued.
-        let _held = engine.files().creating();
+        let _held = engine.files().creating("plane/data");
         for _ in 0..5 {
             engine
                 .append(
@@ -521,6 +521,7 @@ fn bare(at: u64) -> record::AuditRecord {
         phase: None,
         host_id: [1; 16],
         boot_id: [2; 16],
+        plane_id: None,
         component: "host".to_owned(),
         action: "server.start".to_owned(),
         principal: "host".to_owned(),
@@ -557,7 +558,7 @@ fn a_listing_waits_for_a_trail_being_created() {
     let trails = trails_of(&volume);
     std::thread::scope(|scope| {
         // What `Inner::trail` holds while it creates one: the directory first, then its META.
-        let creating = engine.files().creating();
+        let creating = engine.files().creating(CONTROL);
         trail::directory(&trails, Class::Security, CONTROL, true).expect("the directory");
         let listing = scope.spawn(|| engine.trails_held());
         std::thread::sleep(Duration::from_millis(300));
@@ -2200,5 +2201,91 @@ fn an_ended_last_day_without_its_seal_fails_verification() {
     }
     assert!(!on(&period(DAY)).problems.is_empty());
     drop(engine);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Host Space Capabilities, Files on the volume: each space keeps its own trails under
+/// `spaces/<plane_id>/audit/`, every record of a Plane naming its space's plane id, the Host's
+/// own under `host/audit/` naming none; reads, listings and checkpoints reach each where it is,
+/// and a space's trail deleted whole is found by that space's index.
+#[test]
+fn sec_023_each_space_keeps_its_own_trails_and_every_record_names_its_space() {
+    let root = scratch("spaces");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://localhost/global/local/control-plane/billing",
+    )
+    .expect("an identifier");
+    let opened = crate::spaces::open(
+        &crate::spaces::VolumeSpaces::new(&volume),
+        std::slice::from_ref(&control),
+        1_800_000_000_000,
+    )
+    .expect("the registry");
+    let space = opened.spaces.of(&control).expect("its space").clone();
+    let (_, time) = guard();
+    let engine = Engine::with_registry(&volume, TEST_REGISTRY, stamp(), Arc::clone(&time), None)
+        .expect("opens");
+    engine
+        .append(
+            &AuditEvent::new("zone.created", Subject::System("catalog")),
+            None,
+        )
+        .expect("a Plane's record");
+    engine
+        .append(
+            &AuditEvent::new("server.start", Subject::System("host")),
+            None,
+        )
+        .expect("the Host's record");
+    let in_space = root
+        .join(space.directory())
+        .join(DIRECTORY)
+        .join(TRAILS)
+        .join("security")
+        .join(trail::resource_digest(CONTROL));
+    assert!(in_space.is_dir(), "the Plane's trail is in its space");
+    assert!(
+        !root
+            .join("host/audit/trails/security")
+            .join(trail::resource_digest(CONTROL))
+            .exists(),
+        "and nowhere else"
+    );
+    assert!(
+        root.join("host/audit/trails/operations")
+            .join(trail::resource_digest(HOST))
+            .is_dir(),
+        "the Host's own trail stays the Host's"
+    );
+    let page = engine
+        .read(Class::Security, CONTROL, &query::Query::default())
+        .expect("read where it is");
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(
+        page.records[0].plane_id,
+        Some(*space.plane_id().as_bytes()),
+        "the record names its space"
+    );
+    let host = engine
+        .read(Class::Operations, HOST, &query::Query::default())
+        .expect("read");
+    assert_eq!(host.records[0].plane_id, None, "the Host's own names none");
+    let mut held = engine.trails_held().expect("listed");
+    held.sort();
+    assert_eq!(
+        held,
+        vec![
+            (Class::Security, CONTROL.to_owned()),
+            (Class::Operations, HOST.to_owned()),
+        ]
+    );
+    drop(engine);
+
+    // A space's trail deleted whole: its space's index says so at the next start.
+    std::fs::remove_dir_all(&in_space).expect("deleted");
+    let reopened =
+        Engine::with_registry(&volume, TEST_REGISTRY, stamp(), time, None).expect("reopens");
+    assert_eq!(reopened.found_lost, vec![format!("security:{CONTROL}")]);
     let _ = std::fs::remove_dir_all(root);
 }

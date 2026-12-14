@@ -39,6 +39,7 @@ pub mod revocations;
 pub mod rights;
 pub mod security;
 pub mod state;
+pub mod tenants;
 pub mod tokens;
 
 pub use plane::{Composition, issuer_of};

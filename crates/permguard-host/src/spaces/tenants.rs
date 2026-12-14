@@ -7,6 +7,8 @@
 //!
 //! ```text
 //! spaces/<plane_id>/data/tenants/<tenant>/zones/<zone>/…   a Control or Data Plane's zones
+//! spaces/<plane_id>/data/tenants/<tenant>/accounts/        the Authority Plane's service accounts
+//! spaces/<plane_id>/data/tenants/<tenant>/tokens/          the Authority Plane's tokens
 //! spaces/<plane_id>/secrets/tenants/<tenant>/              the tenant's secrets
 //! ```
 

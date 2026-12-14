@@ -137,6 +137,13 @@
           "type": "text",
           "occurs": "optional",
           "note": "who vouched for the principal: the issuer of the token that named it, never a credential or a token; absent for a subject no token named (req1-iam-community.md, CL Core: a principal is the pair (`iss`, `sub`))"
+        },
+        {
+          "label": 20,
+          "name": "plane_id",
+          "type": "bytes",
+          "occurs": "optional",
+          "note": "exactly 16 bytes: the space that acted, the plane id whose trails under `spaces/<plane_id>/audit/` keep the record; absent for the Host's own space (req1-iam-community.md, Host Space Capabilities)"
         }
       ]
     },

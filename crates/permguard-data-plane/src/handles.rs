@@ -168,6 +168,15 @@ pub(crate) fn plane_id(context: &PlaneContext<'_>) -> String {
 }
 
 #[cfg(feature = "sync")]
+/// This Plane's data by tenant in its space, which a replica's cleanup removes whole: none when
+/// the Host composes no volume.
+pub(crate) fn tenant_data(
+    context: &PlaneContext<'_>,
+) -> Option<permguard_host::composition::TenantData> {
+    registration(context).and_then(|registration| registration.tenant_data())
+}
+
+#[cfg(feature = "sync")]
 #[cfg(feature = "local-ledger")]
 /// The Host's holds (WP-7.3c), for the mirrors' reap: none for a plane no Host registered, which
 /// has no holds to keep; unavailable for a registered plane handed none, which then reaps nothing.

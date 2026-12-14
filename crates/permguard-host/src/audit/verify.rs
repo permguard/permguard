@@ -287,10 +287,11 @@ impl Report {
     }
 }
 
-/// Verifies the trails below `directory`, a Host volume or its `host/audit/trails`, with the
-/// key document at `keys` or, without it, the volume's `host.operations` keys; the trail the
-/// checkpoint envelope at `held` names is verified from it as well. A directory holding no
-/// trail is refused.
+/// Verifies the trails below `directory`, a Host volume or one of its `trails` directories, with
+/// the key document at `keys` or, without it, the volume's `host.operations` keys; the trail the
+/// checkpoint envelope at `held` names is verified from it as well. A volume's trails are the
+/// Host's own, `host/audit/trails`, and each space's, `spaces/<plane_id>/audit/trails`, every one
+/// sealed with the Host's keys. A directory holding no trail is refused.
 pub fn verify_directory(
     directory: &Path,
     keys: Option<&Path>,
@@ -328,24 +329,41 @@ pub fn verify_directory(
             }),
         });
     }
-    let volume_trails = directory.join("host").join(DIRECTORY).join(TRAILS);
-    let (trails, host) = if volume_trails.is_dir() {
-        (volume_trails, directory.join("host"))
+    let host_audit = directory.join("host").join(DIRECTORY);
+    let (audits, host) = if host_audit.join(TRAILS).is_dir() {
+        (volume_audits(directory)?, directory.join("host"))
     } else {
-        let host = directory
+        // A `trails` directory named alone: the Host's, or a space's below `spaces/<plane_id>/`.
+        let audit = directory
             .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        (directory.to_path_buf(), host)
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let host = host_above(directory).unwrap_or_else(|| {
+            audit
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        });
+        (vec![audit], host)
     };
     let (keys, independent) = match keys {
         Some(path) => (keys_from(path)?, true),
         None => (volume_keys(&host)?, false),
     };
-    let dir = Dir::open(&trails).map_err(|error| error.to_string())?;
-    let mut reports = verify_trails(&dir, &keys).map_err(|error| error.to_string())?;
-    let warnings = whole_trails(&host, &mut reports);
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    let mut roots = Vec::new();
+    for audit in &audits {
+        let trails = if audits.len() == 1 && !audit.join(TRAILS).is_dir() {
+            directory.to_path_buf()
+        } else {
+            audit.join(TRAILS)
+        };
+        let dir = Dir::open(&trails).map_err(|error| error.to_string())?;
+        let mut found = verify_trails(&dir, &keys).map_err(|error| error.to_string())?;
+        warnings.extend(indexed_trails(audit, &mut found));
+        reports.extend(found);
+        roots.push(dir);
+    }
+    provisioned_trail(&host, &mut reports);
     // The legacy chain the volume migrated, beside its trails.
     let migrated = host.join(DIRECTORY).join(super::jsonl::DIRECTORY);
     let legacy = super::jsonl::holds_chain(&migrated).then(|| LegacyReport {
@@ -377,10 +395,15 @@ pub fn verify_directory(
                     directory.display()
                 )
             })?;
-        let trail_dir = dir
-            .subdir(class, false)
-            .and_then(|class_dir| class_dir.subdir(&trail::resource_digest(resource), false))
-            .map_err(|error| error.to_string())?;
+        let digest = trail::resource_digest(resource);
+        let trail_dir = roots
+            .iter()
+            .find_map(|dir| {
+                dir.subdir(class, false)
+                    .and_then(|class_dir| class_dir.subdir(&digest, false))
+                    .ok()
+            })
+            .ok_or_else(|| format!("the trail `{}` is not found", checkpoint.trail))?;
         match verify_from(&trail_dir, &envelope) {
             Ok(last) => {
                 report.held = Some(format!(
@@ -399,13 +422,30 @@ pub fn verify_directory(
     })
 }
 
-/// Adds to `reports` what the trails present cannot say about themselves (BUG-0156): a trail the
-/// index of the volume whose `host/` directory is `host` names and the volume no longer holds, a
-/// trail a Host found deleted whole, and a `security:host` trail missing from a volume with a Host
-/// identity. Answers the warnings about the volume itself.
-fn whole_trails(host: &Path, reports: &mut Vec<TrailReport>) -> Vec<String> {
+/// The audit directories of the volume at `root`: the Host's own, `host/audit`, then each space's
+/// that holds trails, `spaces/<plane_id>/audit`, by plane id.
+fn volume_audits(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut audits = vec![root.join("host").join(DIRECTORY)];
+    let spaces = root.join(crate::spaces::DIRECTORY);
+    if spaces.is_dir() {
+        let mut held: Vec<PathBuf> = std::fs::read_dir(&spaces)
+            .map_err(|error| format!("reading {}: {error}", spaces.display()))?
+            .flatten()
+            .map(|entry| entry.path().join(DIRECTORY))
+            .filter(|audit| audit.join(TRAILS).is_dir())
+            .collect();
+        held.sort();
+        audits.extend(held);
+    }
+    Ok(audits)
+}
+
+/// Adds to `reports`, the trails of the audit directory `audit`, what the trails present cannot
+/// say about themselves (BUG-0156): a trail its index names and the volume no longer holds, and a
+/// trail a Host found deleted whole. Answers the warnings about the directory itself.
+fn indexed_trails(audit: &Path, reports: &mut Vec<TrailReport>) -> Vec<String> {
     let mut warnings = Vec::new();
-    let index_path = host.join(DIRECTORY).join(super::index::DIRECTORY);
+    let index_path = audit.join(super::index::DIRECTORY);
     let entries = if index_path.is_dir() {
         Dir::open(&index_path)
             .and_then(|dir| super::index::entries(&dir))
@@ -460,7 +500,12 @@ fn whole_trails(host: &Path, reports: &mut Vec<TrailReport>) -> Vec<String> {
             }
         }
     }
-    // The provisioning of a Host identity is the first record of its `security:host` trail.
+    warnings
+}
+
+/// Adds to `reports` the `security:host` trail missing from a volume, whose `host/` directory is
+/// `host`, with a Host identity: its provisioning is that trail's first record.
+fn provisioned_trail(host: &Path, reports: &mut Vec<TrailReport>) {
     let provisioned = host
         .join(crate::identity::DIRECTORY)
         .join(crate::identity::INIT)
@@ -480,7 +525,6 @@ fn whole_trails(host: &Path, reports: &mut Vec<TrailReport>) -> Vec<String> {
         );
         reports.push(report);
     }
-    warnings
 }
 
 /// The key document at `path`.

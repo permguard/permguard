@@ -71,6 +71,7 @@ fn record(class: Class, resource: &str, at: u64, target: &str) -> AuditRecord {
         phase: None,
         host_id: [1; 16],
         boot_id: [2; 16],
+        plane_id: None,
         component: "host".to_owned(),
         action: "suite.recorded".to_owned(),
         principal: "system:suite".to_owned(),

@@ -18,11 +18,6 @@ use permguard_core::identifier::Tenant;
 use crate::access_keys;
 use crate::accounts::{self, AccessKey, Account, AccountStore, AccountsError};
 
-/// The key `admin` is held under.
-pub fn admin_key() -> String {
-    accounts::key_of(Tenant::Administration, accounts::ADMIN)
-}
-
 /// The file the administrator's key is written to, below `spaces/<plane_id>/data/`.
 pub const KEY_FILE: &str = "admin.key";
 /// The mark an offline key leaves for the next start to record.
@@ -111,7 +106,7 @@ fn new_key(
         };
         let held = || {
             accounts
-                .get(&admin_key())
+                .get(Tenant::Administration, accounts::ADMIN)
                 .map(|held| held.is_some())
                 .map_err(|error| Unmade::Failed(error.to_string()))
         };
@@ -119,7 +114,14 @@ fn new_key(
             if first {
                 return Err(Unmade::Held);
             }
-            accounts.update(None, &admin_key(), &with_key, by, now)
+            accounts.update(
+                None,
+                Tenant::Administration,
+                accounts::ADMIN,
+                &with_key,
+                by,
+                now,
+            )
         } else {
             let admin = Account::new(
                 Tenant::Administration,
@@ -158,7 +160,7 @@ pub fn ensure(
     now: u64,
 ) -> Result<Option<String>, String> {
     if accounts
-        .get(&admin_key())
+        .get(Tenant::Administration, accounts::ADMIN)
         .map_err(|error| error.to_string())?
         .is_some()
     {
@@ -264,7 +266,10 @@ mod tests {
         let text = std::fs::read_to_string(root.join(KEY_FILE)).expect("written");
         assert_eq!(access_key_of(&text).as_deref(), Some(key.as_str()));
         let secret = secret_of(&text).expect("a secret");
-        let admin = accounts.get(&admin_key()).expect("read").expect("admin");
+        let admin = accounts
+            .get(Tenant::Administration, accounts::ADMIN)
+            .expect("read")
+            .expect("admin");
         assert!(access_keys::verify(
             &secret,
             &admin.key(&key).expect("held").secret_hash
@@ -295,7 +300,10 @@ mod tests {
             "never overwrites"
         );
         let third = offline_key(&*accounts, &root, &root.join("third.key"), 30).expect("made");
-        let admin = accounts.get(&admin_key()).expect("read").expect("admin");
+        let admin = accounts
+            .get(Tenant::Administration, accounts::ADMIN)
+            .expect("read")
+            .expect("admin");
         assert_eq!(admin.keys.len(), 2);
         assert!(admin.key(&key).is_none(), "the oldest went");
         assert!(admin.key(&third).is_some());
@@ -314,17 +322,20 @@ mod tests {
         fn revision(&self) -> Result<u64, AccountsError> {
             self.store.revision()
         }
-        fn get(&self, key: &str) -> Result<Option<Account>, AccountsError> {
+        fn get(&self, tenant: Tenant, name: &str) -> Result<Option<Account>, AccountsError> {
             let mut left = self.misses.lock().expect("held");
             if *left > 0 {
                 *left -= 1;
                 return Ok(None);
             }
             drop(left);
-            self.store.get(key)
+            self.store.get(tenant, name)
         }
-        fn list(&self) -> Result<Vec<Account>, AccountsError> {
-            self.store.list()
+        fn tenants(&self) -> Result<Vec<Tenant>, AccountsError> {
+            self.store.tenants()
+        }
+        fn list(&self, tenant: Tenant) -> Result<Vec<Account>, AccountsError> {
+            self.store.list(tenant)
         }
         fn count(&self) -> Result<usize, AccountsError> {
             self.store.count()
@@ -353,22 +364,24 @@ mod tests {
         fn update(
             &self,
             applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
-            key: &str,
+            tenant: Tenant,
+            name: &str,
             change: &dyn Fn(&Account) -> Result<Account, AccountsError>,
             by: &str,
             now: u64,
         ) -> Result<Account, AccountsError> {
-            self.store.update(applying, key, change, by, now)
+            self.store.update(applying, tenant, name, change, by, now)
         }
         fn delete(
             &self,
             applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
-            key: &str,
+            tenant: Tenant,
+            name: &str,
             allow: &dyn Fn(&Account) -> Result<(), AccountsError>,
             by: &str,
             now: u64,
         ) -> Result<(), AccountsError> {
-            self.store.delete(applying, key, allow, by, now)
+            self.store.delete(applying, tenant, name, allow, by, now)
         }
     }
 
@@ -403,7 +416,10 @@ mod tests {
                 !second.join(KEY_FILE).exists(),
                 "no key file on the late instance"
             );
-            let admin = accounts.get(&admin_key()).expect("read").expect("admin");
+            let admin = accounts
+                .get(Tenant::Administration, accounts::ADMIN)
+                .expect("read")
+                .expect("admin");
             assert_eq!(admin.keys.len(), 1, "the first key alone");
             assert!(admin.key(&key).is_some());
         }

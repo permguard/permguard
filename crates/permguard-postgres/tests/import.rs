@@ -87,6 +87,7 @@ fn record(at: u64, target: &str) -> AuditRecord {
         phase: None,
         host_id: [1; 16],
         boot_id: [2; 16],
+        plane_id: None,
         component: "host".to_owned(),
         action: "server.start".to_owned(),
         principal: "system:test".to_owned(),

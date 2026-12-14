@@ -230,6 +230,7 @@ impl Composition {
                 holds,
                 consumers,
                 ledgers,
+                tenant_data: registration.tenant_data(),
                 mutations: facade.mutations.clone(),
             });
             if let Err(error) = registration.provide_gc_job(permguard_host::gc::TENANT, job) {

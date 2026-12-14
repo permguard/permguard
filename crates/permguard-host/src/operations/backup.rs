@@ -105,14 +105,27 @@ const HELD_BY_THE_BARRIER: [&str; 5] = [
     "host/members/journal.cborseq",
 ];
 
-/// The stores of a space the barrier holds, below `spaces/<plane_id>/`: the Authority Plane's
-/// accounts, whose journal grows only inside the mutation transaction, and every tenant's data of
-/// a Control Plane, its catalog and ledgers, written only inside it too.
-const HELD_IN_A_SPACE: [&str; 2] = ["data/accounts/", "data/tenants/"];
+/// The stores of a tenant the barrier does not hold, below
+/// `spaces/<plane_id>/data/tenants/<tenant>/`: the Authority Plane's tokens, issued outside the
+/// mutation transaction. Every other store of a tenant, a Control Plane's catalog, ledgers and
+/// archives and the Authority Plane's accounts, is written only inside it, so the barrier holds it.
+const ISSUED_OUTSIDE_THE_BARRIER_IN_A_TENANT: [&str; 1] = ["tokens/"];
 
 /// The path below its space of a file at `path` below the volume, `spaces/<plane_id>/<rest>`.
 fn in_a_space(path: &str) -> Option<&str> {
     path.strip_prefix(crate::spaces::DIRECTORY)?
+        .strip_prefix('/')?
+        .split_once('/')
+        .map(|(_, rest)| rest)
+}
+
+/// The path below its tenant of a file at `path` below the volume,
+/// `spaces/<plane_id>/data/tenants/<tenant>/<rest>`.
+fn in_a_tenant(path: &str) -> Option<&str> {
+    in_a_space(path)?
+        .strip_prefix(crate::spaces::DATA)?
+        .strip_prefix('/')?
+        .strip_prefix(crate::spaces::tenants::TENANTS)?
         .strip_prefix('/')?
         .split_once('/')
         .map(|(_, rest)| rest)
@@ -124,13 +137,16 @@ fn in_a_space(path: &str) -> Option<&str> {
 /// information, never a difference.
 fn refreshes(path: &str) -> bool {
     path == "host/state/CLOCK"
-        || in_a_space(path) == Some("data/lists-signed.json")
+        || in_a_space(path) == Some("data/lists/signed.json")
         || (path.starts_with("host/authority/lists/") && path.ends_with(".jwt"))
 }
 
 /// The stores of a writer the barrier does not pause that may start a file past the prepare: the
-/// audit, whose writer opens a trail, its index entry and its day on a resource's first record.
+/// audit, the Host's and each space's, whose writer opens a trail, its index entry and its day on
+/// a resource's first record.
 const STARTED_OUTSIDE_THE_BARRIER: [&str; 1] = ["host/audit/"];
+/// The same, below `spaces/<plane_id>/`.
+const STARTED_OUTSIDE_THE_BARRIER_IN_A_SPACE: [&str; 1] = ["audit/"];
 
 /// Whether the file at `path` below the volume may grow past its inventory in a snapshot: an
 /// append-only file of a writer the barrier does not pause.
@@ -140,7 +156,8 @@ fn grows_outside_the_barrier(path: &str) -> bool {
             .any(|held| path == *held || (held.ends_with('/') && path.starts_with(held)))
     };
     !held_in(path, &HELD_BY_THE_BARRIER)
-        && !in_a_space(path).is_some_and(|rest| held_in(rest, &HELD_IN_A_SPACE))
+        && in_a_tenant(path)
+            .is_none_or(|rest| held_in(rest, &ISSUED_OUTSIDE_THE_BARRIER_IN_A_TENANT))
 }
 /// How long a barrier holds at most before it aborts and mutations resume.
 pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -505,9 +522,14 @@ fn appends(below: &str, path: &Path, name: &str) -> bool {
 fn started(below: &str, path: &Path, name: &str) -> bool {
     appends(below, path, name)
         || (grows_outside_the_barrier(below)
-            && STARTED_OUTSIDE_THE_BARRIER
+            && (STARTED_OUTSIDE_THE_BARRIER
                 .iter()
-                .any(|store| below.starts_with(store)))
+                .any(|store| below.starts_with(store))
+                || in_a_space(below).is_some_and(|rest| {
+                    STARTED_OUTSIDE_THE_BARRIER_IN_A_SPACE
+                        .iter()
+                        .any(|store| rest.starts_with(store))
+                })))
 }
 
 /// Every regular file below the roots of the volume at `root`, as `(path below the volume, where

@@ -11,7 +11,7 @@
 //! | [`Account`]        | one service account as it stands, its keys as Argon2id hashes only         |
 //! | [`validate`]       | what no store ever writes: a name, a description, more live keys           |
 //! | [`AccountStore`]   | the contract: every way the Authority Plane reads and changes its accounts |
-//! | [`files`]          | the file backend: one journal on the volume                                |
+//! | [`files`]          | the file backend: a journal for each tenant, under its directory           |
 //! | [`postgres`]       | the PostgreSQL backend: a row an account, its keys beside it               |
 //! | [`recorded`]       | a change as its security record carries it, whole, for `restore reconcile` |
 //! | [`suite`]          | the conformance suite every backend of the contract passes                 |
@@ -261,16 +261,20 @@ pub trait AccountStore: Send + Sync + std::fmt::Debug {
     /// never otherwise.
     fn revision(&self) -> Result<u64, AccountsError>;
 
-    /// The account held under `key`, [`key_of`], while held.
-    fn get(&self, key: &str) -> Result<Option<Account>, AccountsError>;
+    /// The account `name` of `tenant`, while held.
+    fn get(&self, tenant: Tenant, name: &str) -> Result<Option<Account>, AccountsError>;
 
-    /// Every account, by key.
-    fn list(&self) -> Result<Vec<Account>, AccountsError>;
+    /// The tenants holding an account: what a listing walks, one tenant at a time.
+    fn tenants(&self) -> Result<Vec<Tenant>, AccountsError>;
 
-    /// How many accounts are held.
+    /// Every account of `tenant`, by name: one tenant's listing never reads another's.
+    fn list(&self, tenant: Tenant) -> Result<Vec<Account>, AccountsError>;
+
+    /// How many accounts are held, of every tenant.
     fn count(&self) -> Result<usize, AccountsError>;
 
-    /// The account holding `access_key`, and the key.
+    /// The account holding `access_key`, and the key: an access key names no tenant, so it is
+    /// looked up among every tenant's.
     fn by_access_key(
         &self,
         access_key: &str,
@@ -294,7 +298,7 @@ pub trait AccountStore: Send + Sync + std::fmt::Debug {
         now: u64,
     ) -> Result<Account, AccountsError>;
 
-    /// Changes the account held under `key` at `now`: `change` is given the account as it
+    /// Changes the account `name` of `tenant` at `now`: `change` is given the account as it
     /// stands and answers it as it shall be, or why not. The account `change` reads is the one
     /// its answer replaces: nothing changes the account between the two, so a change never undoes
     /// one it did not see, and what `change` refuses is refused of the account as it is. The
@@ -306,19 +310,21 @@ pub trait AccountStore: Send + Sync + std::fmt::Debug {
     fn update(
         &self,
         applying: Option<&Applying<'_>>,
-        key: &str,
+        tenant: Tenant,
+        name: &str,
         change: &dyn Fn(&Account) -> Result<Account, AccountsError>,
         by: &str,
         now: u64,
     ) -> Result<Account, AccountsError>;
 
-    /// Deletes the account held under `key`, its keys with it, once `allow` has seen it as it
+    /// Deletes the account `name` of `tenant`, its keys with it, once `allow` has seen it as it
     /// stands and let it go; `admin` is never deleted. `allow` runs inside the store, as the change of
     /// [`AccountStore::update`] does, and never calls it.
     fn delete(
         &self,
         applying: Option<&Applying<'_>>,
-        key: &str,
+        tenant: Tenant,
+        name: &str,
         allow: &dyn Fn(&Account) -> Result<(), AccountsError>,
         by: &str,
         now: u64,

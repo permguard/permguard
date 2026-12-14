@@ -303,16 +303,36 @@ impl AccountStore for PostgresAccounts {
         Ok(revision.unsigned_abs())
     }
 
-    fn get(&self, name: &str) -> Result<Option<Account>, AccountsError> {
-        self.within(|unit| read(unit, name))
+    fn get(&self, tenant: Tenant, name: &str) -> Result<Option<Account>, AccountsError> {
+        self.within(|unit| read(unit, &super::key_of(tenant, name)))
     }
 
-    fn list(&self) -> Result<Vec<Account>, AccountsError> {
+    fn tenants(&self) -> Result<Vec<Tenant>, AccountsError> {
+        self.within(|unit| {
+            let mut tenants = Vec::new();
+            for row in unit.query(
+                "SELECT DISTINCT tenant FROM permguard_authority_accounts ORDER BY tenant",
+                &[],
+            )? {
+                let tenant: String = row.get(0);
+                tenants.push(Tenant::parse(&tenant).ok_or_else(|| {
+                    Failure::Refused(AccountsError::Unavailable(format!(
+                        "`{tenant}` is not a tenant"
+                    )))
+                })?);
+            }
+            tenants.sort();
+            Ok(tenants)
+        })
+    }
+
+    fn list(&self, tenant: Tenant) -> Result<Vec<Account>, AccountsError> {
         self.within(|unit| {
             let mut accounts = Vec::new();
             for row in unit.query(
-                "SELECT tenant, name FROM permguard_authority_accounts ORDER BY tenant, name",
-                &[],
+                "SELECT tenant, name FROM permguard_authority_accounts WHERE tenant = $1
+                 ORDER BY name",
+                &[&tenant.to_string()],
             )? {
                 let key = format!("{}/{}", row.get::<_, String>(0), row.get::<_, String>(1));
                 accounts.extend(read(unit, &key)?);
@@ -403,11 +423,13 @@ impl AccountStore for PostgresAccounts {
     fn update(
         &self,
         applying: Option<&Applying<'_>>,
-        key: &str,
+        tenant: Tenant,
+        name: &str,
         change: &dyn Fn(&Account) -> Result<Account, AccountsError>,
         by: &str,
         now: u64,
     ) -> Result<Account, AccountsError> {
+        let key = &super::key_of(tenant, name);
         // The account `change` is given and the one its answer replaces are read and written in
         // one serializable transaction: nothing changes the account between the two.
         self.within(|unit| {
@@ -432,11 +454,13 @@ impl AccountStore for PostgresAccounts {
     fn delete(
         &self,
         applying: Option<&Applying<'_>>,
-        key: &str,
+        tenant: Tenant,
+        name: &str,
         allow: &dyn Fn(&Account) -> Result<(), AccountsError>,
         by: &str,
         now: u64,
     ) -> Result<(), AccountsError> {
+        let key = &super::key_of(tenant, name);
         self.within(|unit| {
             let account = read(unit, key)?.ok_or_else(|| {
                 Failure::Refused(AccountsError::NotFound(format!(
@@ -515,7 +539,8 @@ mod tests {
         files
             .update(
                 None,
-                "application/billing",
+                Tenant::Application,
+                "billing",
                 &|held| {
                     Ok(Account {
                         status: Status::Suspended,
@@ -533,7 +558,14 @@ mod tests {
             )
             .expect("updated");
         files
-            .delete(None, "application/gone", &|_| Ok(()), "operator", 30)
+            .delete(
+                None,
+                Tenant::Application,
+                "gone",
+                &|_| Ok(()),
+                "operator",
+                30,
+            )
             .expect("deleted");
 
         let cases = Cases::new(server);
@@ -547,8 +579,12 @@ mod tests {
         );
         assert_eq!(target.revision().expect("read"), 5);
         assert_eq!(
-            target.list().expect("listed"),
-            files.list().expect("listed")
+            target.tenants().expect("listed"),
+            files.tenants().expect("listed")
+        );
+        assert_eq!(
+            target.list(Tenant::Application).expect("listed"),
+            files.list(Tenant::Application).expect("listed")
         );
         assert_eq!(
             target

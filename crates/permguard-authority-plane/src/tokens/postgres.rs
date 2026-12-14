@@ -611,7 +611,7 @@ mod tests {
         use permguard_postgres::testing::{config, scratch};
 
         use crate::accounts::postgres::PostgresAccounts;
-        use crate::accounts::{Account, AccountStore as _, Status, key_of};
+        use crate::accounts::{Account, AccountStore as _, Status};
         use crate::issuing::Issuing;
 
         let test = "sec_044_a_token_issued_while_its_account_is_suspended_is_never_left_valid_on_postgresql";
@@ -644,7 +644,6 @@ mod tests {
         const NOW: u64 = 1_800_000_000;
         for round in 0..ROUNDS {
             let name = format!("billing-{round}");
-            let key = key_of(Tenant::Application, &name);
             issuer
                 .0
                 .create(
@@ -662,7 +661,9 @@ mod tests {
                     barrier.wait();
                     let (accounts, tokens, _, issuing) = &issuer;
                     let _ = issuing.share(|| {
-                        let account = accounts.get(&key).map_err(|error| error.to_string())?;
+                        let account = accounts
+                            .get(Tenant::Application, &name)
+                            .map_err(|error| error.to_string())?;
                         let account = account.ok_or("gone")?;
                         // Long enough for the suspension to end between the read and the
                         // issue, were the row not held from the one to the other.
@@ -707,7 +708,8 @@ mod tests {
                                 accounts
                                     .update(
                                         Some(applying),
-                                        &key,
+                                        Tenant::Application,
+                                        &name,
                                         &|held| {
                                             Ok(Account {
                                                 status: Status::Suspended,
@@ -747,7 +749,11 @@ mod tests {
                     }
                 });
             });
-            let account = issuer.0.get(&key).expect("read").expect("held");
+            let account = issuer
+                .0
+                .get(Tenant::Application, &name)
+                .expect("read")
+                .expect("held");
             assert_eq!(account.status, Status::Suspended, "round {round}");
             let left: Vec<_> = issuer
                 .1
