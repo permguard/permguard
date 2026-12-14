@@ -4927,65 +4927,6 @@ fn config_resolve_names_where_a_plane_is_reached() {
     );
 }
 
-/// `req1-iam-community.md` CLI (`authority whoami`: "from its own entry, the roles that give
-/// them"): an entry that cannot be read fails the command, with why, its status the Authority
-/// Plane's absence; nothing is printed as if the answer were whole.
-#[test]
-fn whoami_fails_when_its_own_entry_cannot_be_read() {
-    use base64::Engine as _;
-    let dir = scratch("whoami-unread");
-    let encode = |value: serde_json::Value| {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
-    };
-    let subject = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing";
-    let token = format!(
-        "{}.{}.c2lnbmF0dXJl",
-        encode(serde_json::json!({ "alg": "EdDSA", "typ": "at+jwt" })),
-        encode(serde_json::json!({
-            "jti": "j-1",
-            "sub": subject,
-            "aud": "permguard://localhost/global/local/authority-plane",
-            "iss": "https://localhost:8443",
-            "exp": 4_000_000_000_u64,
-        }))
-    );
-    let file = dir.join("token");
-    std::fs::write(&file, &token).expect("written");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
-    }
-    // An Authority Plane that does not answer: nothing listens on the port.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-    let closed = listener.local_addr().expect("its address").port();
-    drop(listener);
-    let output = run(
-        &dir,
-        &[
-            "-o",
-            "json",
-            "--token-file",
-            "token",
-            "--authority-endpoint",
-            &format!("https://127.0.0.1:{closed}"),
-            "authority",
-            "whoami",
-        ],
-    );
-    assert_eq!(output.status.code(), Some(69), "{output:?}");
-    assert!(stdout(&output).is_empty(), "no partial answer: {output:?}");
-    let failure: serde_json::Value =
-        serde_json::from_slice(&output.stderr).expect("a JSON failure");
-    assert!(
-        failure["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains(&format!("the roles of {subject}")),
-        "{failure}"
-    );
-}
-
 /// `req1-iam-community.md` CLI (`status` "prints the tracked reference, its tenant included"):
 /// offline, a workspace tracking a ledger of a zone created under another tenant than
 /// `application` prints the full reference under its remote's identifier, the tenant in it and

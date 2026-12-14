@@ -209,10 +209,14 @@ type Located = std::collections::HashMap<(String, String), (std::time::Instant, 
 /// the ones authorized, so a stale answer within the window costs a retry, never a widened grant.
 /// The directory walk runs outside the lock.
 fn located(root: &Path, zone: &str, ledger: &str) -> Option<Found> {
+    located_at(root, zone, ledger, std::time::Instant::now())
+}
+
+/// [`located`] at the monotonic instant `now`, which a test holds.
+fn located_at(root: &Path, zone: &str, ledger: &str, now: std::time::Instant) -> Option<Found> {
     static LOCATED: std::sync::OnceLock<std::sync::Mutex<Located>> = std::sync::OnceLock::new();
     let memo = LOCATED.get_or_init(|| std::sync::Mutex::new(Located::new()));
     let key = (format!("{}\0{zone}", root.display()), ledger.to_owned());
-    let now = std::time::Instant::now();
     {
         let remembered = memo
             .lock()
@@ -340,8 +344,14 @@ mod tests {
         submission(authorization, actor, root, TIMEOUT, zone, ledger)
     }
 
-    fn located_ids(root: &Path, zone: &str, ledger: &str) -> Option<(String, String)> {
-        located(root, zone, ledger).map(|found| (found.zone_id, found.ledger_id))
+    /// What [`located_at`] answers at the held instant `at`.
+    fn located_ids(
+        root: &Path,
+        zone: &str,
+        ledger: &str,
+        at: std::time::Instant,
+    ) -> Option<(String, String)> {
+        located_at(root, zone, ledger, at).map(|found| (found.zone_id, found.ledger_id))
     }
 
     #[cfg(feature = "event-evidence")]
@@ -369,22 +379,27 @@ mod tests {
     fn the_memo_remembers_a_name_briefly_and_keeps_roots_apart() {
         let root = scratch("memo");
         let other = scratch("memo-other");
+        // The monotonic clock is held: however slow the machine, the window is the one asserted.
+        let at = std::time::Instant::now();
         mirror(&root, "acme", "main");
         assert_eq!(
-            located_ids(&root, "acme", "main"),
+            located_ids(&root, "acme", "main", at),
             Some(("acme-id".to_owned(), "main-id".to_owned()))
         );
         assert_eq!(
-            located_ids(&other, "acme", "main"),
+            located_ids(&other, "acme", "main", at),
             None,
             "another root, another answer"
         );
         // Within the window the volume is not asked again: a mirror added now is not yet seen.
         mirror(&other, "acme", "main");
-        assert_eq!(located_ids(&other, "acme", "main"), None);
-        std::thread::sleep(LOCATED_FOR + std::time::Duration::from_millis(50));
         assert_eq!(
-            located_ids(&other, "acme", "main"),
+            located_ids(&other, "acme", "main", at + LOCATED_FOR / 2),
+            None
+        );
+        // Once the window has passed, it is.
+        assert_eq!(
+            located_ids(&other, "acme", "main", at + LOCATED_FOR),
             Some(("acme-id".to_owned(), "main-id".to_owned()))
         );
     }
@@ -452,7 +467,12 @@ mod tests {
             |root: &Path| evaluation_at(&on_b, &Actor::Anonymous, root, Some("acme"), Some("main"));
 
         assert_eq!(
-            located_ids(&held("alias-none", None), "acme", "main"),
+            located_ids(
+                &held("alias-none", None),
+                "acme",
+                "main",
+                std::time::Instant::now()
+            ),
             None,
             "contested"
         );

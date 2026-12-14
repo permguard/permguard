@@ -1757,9 +1757,9 @@ fn acme_ca(dir: &Path) -> (PathBuf, PathBuf, PathBuf, Vec<u8>) {
 /// `--tls-key-file` alone, the CLI obtains its token from the Authority Plane with the certificate,
 /// bound to it by `cnf.x5t#S256` on a listener that asks for a certificate, and the call made with
 /// it succeeds: `authority whoami` prints the operator, attested by `acme-ca` with
-/// `tls_client_auth`, and his roles, over REST and over gRPC.
+/// `tls_client_auth`, and his roles, at the Authority Plane the Platform Plane names.
 #[test]
-fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds_on_both_transports() {
+fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
     use base64::Engine as _;
     let dir = scratch("certificate");
     let (ca, certificate, key) = pki(&dir);
@@ -1829,13 +1829,15 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds_on_
 
     let thumbprint = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(ring::digest::digest(&ring::digest::SHA256, &mario_der));
-    for scheme in ["https", "grpcs"] {
+    // The Authority Plane is reached over https alone, where the Platform Plane names it.
+    {
+        let scheme = "https";
         let endpoint = format!("{scheme}://localhost:{}", address.port());
         let as_mario = |args: &[&str]| {
             let mut full = vec![
                 "-o",
                 "json",
-                "--authority-endpoint",
+                "--platform-endpoint",
                 &endpoint,
                 "--tls-ca-file",
                 &ca,
@@ -1884,4 +1886,68 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds_on_
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `req1-iam-community.md` CLI (`authority whoami`: "from its own entry, the roles that give
+/// them"): an entry that cannot be read fails the command, with why, its status the Authority
+/// Plane's absence; nothing is printed as if the answer were whole. The Platform Plane answers,
+/// naming an Authority Plane that does not.
+#[test]
+fn whoami_fails_when_its_own_entry_cannot_be_read() {
+    use base64::Engine as _;
+    let dir = scratch("whoami-unread");
+    let encode = |value: serde_json::Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+    };
+    let subject = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing";
+    let token = format!(
+        "{}.{}.c2lnbmF0dXJl",
+        encode(serde_json::json!({ "alg": "EdDSA", "typ": "at+jwt" })),
+        encode(serde_json::json!({
+            "jti": "j-1",
+            "sub": subject,
+            "aud": "permguard://localhost/global/local/authority-plane",
+            "iss": ISSUER,
+            "exp": 4_000_000_000_u64,
+        }))
+    );
+    let file = dir.join("token");
+    std::fs::write(&file, &token).expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
+    }
+    // An Authority Plane that does not answer: nothing listens on the port.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let closed = listener.local_addr().expect("its address").port();
+    drop(listener);
+    let (ca, certificate, key) = pki(&dir);
+    let platform = serve_platform(&certificate, &key, closed);
+    let output = cli(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--token-file",
+            file.to_str().expect("a UTF-8 path"),
+            "--platform-endpoint",
+            &format!("https://localhost:{}", platform.port()),
+            "--tls-ca-file",
+            ca.to_str().expect("a UTF-8 path"),
+            "authority",
+            "whoami",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(69), "{output:?}");
+    assert!(output.stdout.is_empty(), "no partial answer: {output:?}");
+    let failure: serde_json::Value =
+        serde_json::from_slice(&output.stderr).expect("a JSON failure");
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&format!("the roles of {subject}")),
+        "{failure}"
+    );
 }

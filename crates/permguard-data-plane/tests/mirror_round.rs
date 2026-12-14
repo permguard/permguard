@@ -1345,12 +1345,8 @@ async fn a_ledger_no_round_mirrored_is_not_answered_empty() {
     let permits = Arc::clone(&context.permits);
     let outcome = round::run(Arc::new(context)).await;
     assert_eq!(outcome.failed, 1, "{outcome:?}");
-    let mirror = permguard_data_plane::authz::store::find(&root, "acme", "main-ledger")
-        .expect("the listed ledger is followed");
-    assert_eq!(
-        checkpoint_of(&mirror.path).expect_err("no ref"),
-        Refusal::NotMirrored
-    );
+    // The deadline abandons the work logically; the work itself, which records the mirror it
+    // follows, ends on its own: what it left is read once it has, however slow the machine.
     tokio::time::timeout(Duration::from_secs(20), async {
         while permits.available_permits() < 4 {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1358,6 +1354,8 @@ async fn a_ledger_no_round_mirrored_is_not_answered_empty() {
     })
     .await
     .expect("the abandoned work ends");
+    let mirror = permguard_data_plane::authz::store::find(&root, "acme", "main-ledger")
+        .expect("the listed ledger is followed");
     assert_eq!(
         checkpoint_of(&mirror.path).expect_err("no ref"),
         Refusal::NotMirrored,
