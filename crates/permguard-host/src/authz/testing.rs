@@ -608,6 +608,42 @@ impl TestAuthority {
         self.token_with_index(account, scopes).0
     }
 
+    /// A workload's token, as the Authority Plane issues a Host, a Plane or an application: for
+    /// `subject` toward `audience`, bound by `cnf` (`{"jkt": …}` or `{"x5t#S256": …}`), with no
+    /// tenant, holding `scopes`, each operations on a selector, and living `lifetime` seconds.
+    pub fn workload_token(
+        &self,
+        subject: &str,
+        audience: &str,
+        cnf: serde_json::Value,
+        scopes: &[(&[&str], &str)],
+        lifetime: u64,
+    ) -> String {
+        let index = self.next.fetch_add(1, Ordering::SeqCst);
+        let issued = permguard_core::time::unix_now();
+        let details: Vec<serde_json::Value> = scopes
+            .iter()
+            .map(|(operations, selector)| {
+                serde_json::json!({
+                    "type": permguard_core::authz::SCOPE_TYPE,
+                    "selector": selector,
+                    "actions": operations,
+                })
+            })
+            .collect();
+        self.sign(
+            permguard_core::domains::jwt::ACCESS_TOKEN,
+            &serde_json::json!({
+                "iss": ISSUER, "sub": subject, "client_id": subject,
+                "aud": audience, "scope": "", "authorization_details": details,
+                "iat": issued, "nbf": issued, "exp": issued + lifetime,
+                "jti": format!("test-{index}"),
+                "status": {"status_list": {"idx": index, "uri": Self::uri()}},
+                "cnf": cnf,
+            }),
+        )
+    }
+
     /// Revokes the token of `index`: `INVALID` in the list, the trust holding the new list.
     pub fn revoke(&self, index: u64) {
         self.list

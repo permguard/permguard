@@ -38,3 +38,5 @@ permguard-host = { workspace = true, features = ["test-support"] }
 # The collaborators a build hands a composition, in memory.
 permguard-std = { workspace = true, features = ["audit", "keys", "storage"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# The attestation certificates whose end the watch reads.
+rcgen.workspace = true

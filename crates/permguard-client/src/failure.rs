@@ -4,7 +4,7 @@
 //! What a call that did not produce what was asked for says: the shape every surface answers with.
 
 /// A call that did not produce what was asked for, and why.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Failure {
     /// The closed category, exactly as the server named it — or the transport's own.
     pub class: String,

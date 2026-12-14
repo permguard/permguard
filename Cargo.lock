@@ -2649,6 +2649,7 @@ dependencies = [
  "permguard-notp",
  "permguard-objects",
  "permguard-tls",
+ "permguard-transport",
  "prost",
  "prost-types",
  "rcgen",
@@ -2663,6 +2664,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "x509-parser",
  "zeroize",
 ]
 
@@ -3166,6 +3168,7 @@ dependencies = [
  "permguard-offline",
  "permguard-std",
  "permguard-stream",
+ "rcgen",
  "serde_json",
  "tokio",
  "tracing",

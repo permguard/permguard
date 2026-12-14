@@ -1618,6 +1618,30 @@ impl Composition {
         Ok(context)
     }
 
+    /// The attestation certificates of this Host and of each Plane it runs, configured or
+    /// provisioned, watched for their end (`req1-iam-community.md` Run a Plane with its
+    /// attestation).
+    fn attestations(&self, config: &Config) -> Result<crate::attestation::Attestations> {
+        use permguard_host::attestation::{HOST, Space, certificate_of};
+
+        let mut spaces = vec![HOST];
+        for plane in ["authority", "control", "data"] {
+            if let Some(space) = Space::of_plane(plane)
+                && self.runs_plane(config, plane)
+                && permguard_core::planes::discovery::plane_enabled(config, plane)
+            {
+                spaces.push(space);
+            }
+        }
+        let mut certificates = Vec::new();
+        for space in spaces {
+            if let Some(path) = certificate_of(config, &space).map_err(anyhow::Error::msg)? {
+                certificates.push((space.what, path));
+            }
+        }
+        Ok(crate::attestation::Attestations::new(certificates))
+    }
+
     /// Reads and parses the configuration file, rejecting sections nothing in this build accounts for.
     pub fn load(&self, config_file: &Path) -> Result<ConfigFile> {
         let file = ConfigFile::load(config_file)?;
@@ -3068,6 +3092,13 @@ impl Composition {
             Some(recorder.clone()),
         )));
         let _ticking = crate::time::tick(Arc::clone(&time));
+        // The Host's attestation and its spaces', warned of near their end and recorded, then
+        // recorded once expired.
+        let _attesting = crate::attestation::watch(
+            self.attestations(config)?,
+            recorder.clone(),
+            Arc::clone(&time),
+        );
         // The ended days a stopped process left unsealed, sealed now and every hour after.
         let _sweeping = crate::checkpoints::sweep(Arc::clone(&audit_engine), jobs.clone());
         // Readiness held while a measured lag or headroom is past its objective's margin (TS-5).

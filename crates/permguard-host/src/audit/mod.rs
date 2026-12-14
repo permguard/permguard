@@ -215,6 +215,18 @@ pub const REGISTRY: &[ActionSchema] = &[
     // The Host's time guard (WP-2.12).
     action("host.clock_anomaly", Class::Security, HOST),
     action("host.clock_restored", Class::Security, HOST),
+    // A space's attestation near its end, then past it (`req1-iam-community.md` Run a Plane with
+    // its attestation).
+    action(
+        crate::attestation::AUDIT_ATTESTATION_EXPIRING,
+        Class::Security,
+        HOST,
+    ),
+    action(
+        crate::attestation::AUDIT_ATTESTATION_EXPIRED,
+        Class::Security,
+        HOST,
+    ),
     // The recovery principal's commitment, offline (`2-security/8` Authorization).
     mutation("host.bootstrap.committed", HOST),
     // The Authority Plane's service accounts and access keys; a secret, its hash or a token is

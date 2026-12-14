@@ -34,6 +34,13 @@ use permguard_core::planes::settings::{
 };
 use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 
+/// A space's attestation warned of before it expires, a third of its validity left: recorded in
+/// the Host's trail (`req1-iam-community.md` Run a Plane with its attestation, near expiry).
+pub const AUDIT_ATTESTATION_EXPIRING: &str = "host.attestation_expiring";
+/// A space's attestation past its `notAfter`: no new token is asked with it, and the space stops
+/// once its last token has expired.
+pub const AUDIT_ATTESTATION_EXPIRED: &str = "host.attestation_expired";
+
 /// The trust domain, partition and region of every identifier provisioning gives in development.
 pub const DEVELOPMENT_PREFIX: &str = "permguard://localhost/global/local";
 
@@ -187,17 +194,36 @@ pub fn attested_identifier(config: &Config, space: &Space) -> Result<Option<Iden
     }
 }
 
-/// Where a development attestation is, below `working_dir`: the certificate and the key a
-/// space's or a person's `development` names.
-pub fn development_files(
-    working_dir: &Path,
-    (certificate, key): (&str, &str),
-) -> (PathBuf, PathBuf) {
-    (working_dir.join(certificate), working_dir.join(key))
+/// Where `space`'s attestation certificate is: the configured one, or, under `autogenerate`, the
+/// one provisioning wrote; `None` for a space without one, or whose attestation is an SVID, which
+/// its Host reads from the Workload API.
+pub fn certificate_of(config: &Config, space: &Space) -> Result<Option<PathBuf>, String> {
+    match Attestation::stated(space.keys, |key| config.setting(key))
+        .map_err(|error| format!("{error:#}"))?
+    {
+        Some(Attestation::Files { cert, .. }) => Ok(Some(config.resolve(&cert))),
+        Some(Attestation::Spiffe { .. }) => Ok(None),
+        None => {
+            let provisioned = development_files(config.working_dir(), space.development).0;
+            Ok((config.autogenerate() && provisioned.exists()).then_some(provisioned))
+        }
+    }
 }
 
-/// The identifier the certificate at `path` names: its one URI SAN, in canonical form.
-pub fn identifier_of(path: &Path) -> Result<Identifier, String> {
+/// When the certificate at `path` starts and stops being valid, in seconds since the epoch.
+pub fn validity_of(path: &Path) -> Result<(u64, u64), String> {
+    let der = certificate_der(path)?;
+    let (_, certificate) = X509Certificate::from_der(&der)
+        .map_err(|error| format!("{}: the certificate does not read: {error}", path.display()))?;
+    let seconds = |time: &x509_parser::time::ASN1Time| u64::try_from(time.timestamp()).unwrap_or(0);
+    Ok((
+        seconds(&certificate.validity().not_before),
+        seconds(&certificate.validity().not_after),
+    ))
+}
+
+/// The first certificate of the PEM file at `path`, in DER.
+fn certificate_der(path: &Path) -> Result<Vec<u8>, String> {
     let pem = std::fs::read_to_string(path)
         .map_err(|error| format!("reading {}: {error}", path.display()))?;
     let block = x509_parser::pem::Pem::iter_from_buffer(pem.as_bytes())
@@ -211,7 +237,22 @@ pub fn identifier_of(path: &Path) -> Result<Identifier, String> {
             block.label
         ));
     }
-    let (_, certificate) = X509Certificate::from_der(&block.contents)
+    Ok(block.contents)
+}
+
+/// Where a development attestation is, below `working_dir`: the certificate and the key a
+/// space's or a person's `development` names.
+pub fn development_files(
+    working_dir: &Path,
+    (certificate, key): (&str, &str),
+) -> (PathBuf, PathBuf) {
+    (working_dir.join(certificate), working_dir.join(key))
+}
+
+/// The identifier the certificate at `path` names: its one URI SAN, in canonical form.
+pub fn identifier_of(path: &Path) -> Result<Identifier, String> {
+    let der = certificate_der(path)?;
+    let (_, certificate) = X509Certificate::from_der(&der)
         .map_err(|error| format!("{}: the certificate does not read: {error}", path.display()))?;
     let uris: Vec<&str> = certificate
         .subject_alternative_name()

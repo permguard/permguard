@@ -83,6 +83,9 @@ pub enum Error {
     TlsToPlaintext { endpoint: String },
     /// Something answered, but not with HTTP.
     Malformed { endpoint: String, detail: String },
+    /// The client's credential gave nothing to send: no token, or no proof, with the code the
+    /// Authority Plane or the client's own check gave.
+    Credential { failure: crate::failure::Failure },
 }
 
 impl Error {
@@ -104,6 +107,7 @@ impl Error {
             Self::PlaintextToTls { .. } => permguard_core::codes::client::TLS_EXPECTED,
             Self::TlsToPlaintext { .. } => permguard_core::codes::client::PLAINTEXT_EXPECTED,
             Self::Malformed { .. } => permguard_core::codes::client::MALFORMED_RESPONSE,
+            Self::Credential { .. } => permguard_core::codes::common::UNAUTHENTICATED,
         }
     }
 
@@ -125,6 +129,9 @@ impl Error {
     /// This failure as every client reports a transport failure: `validation` when the operator
     /// has to fix it, `unavailable` otherwise.
     pub fn failure(&self) -> crate::failure::Failure {
+        if let Self::Credential { failure } = self {
+            return failure.clone();
+        }
         crate::failure::Failure {
             class: if self.usage() {
                 "validation"
@@ -207,6 +214,7 @@ impl fmt::Display for Error {
             Self::Malformed { endpoint, detail } => {
                 write!(f, "`{endpoint}` did not answer with HTTP: {detail}")
             }
+            Self::Credential { failure } => write!(f, "{}", failure.detail),
         }
     }
 }
@@ -350,23 +358,8 @@ impl Client {
         body: Option<&str>,
         idempotency_key: &str,
     ) -> Result<Response, Error> {
-        // One client may serve several endpoints (`inspect`): the token goes to none in the clear.
-        self.tls
-            .token_allowed(endpoint.is_tls())
-            .map_err(|detail| Error::Tls {
-                source: crate::tls::Error::Config { detail },
-            })?;
-        let address = endpoint.authority();
-        let tcp = connect(&address, self.timeout)?;
-
-        tcp.set_write_timeout(Some(self.timeout))
-            .map_err(|source| Error::Transport { source })?;
-        tcp.set_read_timeout(Some(self.timeout))
-            .map_err(|source| Error::Transport { source })?;
-
-        let mut stream = self.wrap(endpoint, &address, tcp)?;
         // A key is printable text, as the server bounds it: anything else is not sent as a header.
-        let keyed = if idempotency_key.is_empty()
+        let mut lines = if idempotency_key.is_empty()
             || !idempotency_key
                 .bytes()
                 .all(|byte| (0x20..0x7f).contains(&byte))
@@ -375,47 +368,11 @@ impl Client {
         } else {
             format!("Idempotency-Key: {idempotency_key}\r\n")
         };
-        let request = match body {
-            Some(body) => format!(
-                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}{keyed}Accept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                endpoint.host_header(),
-                self.authorization,
-                body.len()
-            ),
-            None => format!(
-                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}{keyed}Accept: application/json\r\nConnection: close\r\n\r\n",
-                endpoint.host_header(),
-                self.authorization
-            ),
-        };
-
-        send(
-            &mut stream,
-            request.as_bytes(),
-            &address,
-            self.timeout,
-            endpoint.is_tls(),
-        )?;
-
-        let mut response = Vec::new();
-
-        // Bounded, so a server that streams forever costs a refusal and not
-        // this process's memory: `Connection: close` means "read to the end",
-        // and the end is the server's to place — this is the ceiling on where.
-        stream
-            .take(crate::MAX_RESPONSE_BYTES + 1)
-            .read_to_end(&mut response)
-            .map_err(|source| read_error(&address, self.timeout, endpoint.is_tls(), source))?;
-
-        if response.len() as u64 > crate::MAX_RESPONSE_BYTES {
-            return Err(Error::Malformed {
-                endpoint: endpoint.to_string(),
-                detail: format!(
-                    "its answer exceeds {} bytes, which nothing this protocol carries does",
-                    crate::MAX_RESPONSE_BYTES
-                ),
-            });
+        lines.push_str("Accept: application/json\r\n");
+        if body.is_some() {
+            lines.push_str("Content-Type: application/json\r\n");
         }
+        let response = self.round_trip(endpoint, method, path, &lines, body.map(str::as_bytes))?;
         let parsed = parse(endpoint, &response)?;
         self.narrator.exchange(
             method,
@@ -440,12 +397,40 @@ impl Client {
         content_type: &str,
         body: Option<&[u8]>,
     ) -> Result<RawResponse, Error> {
+        let lines = if body.is_some() {
+            format!("Content-Type: {content_type}\r\n")
+        } else {
+            String::new()
+        };
+        let response = self.round_trip(endpoint, method, path, &lines, body)?;
+        parse_raw(endpoint, &response)
+    }
+
+    /// One request on one connection, and its answer's bytes: the client's credential, when it has
+    /// one, gives what the connection shows and what each request carries (`credentials.rs`). A
+    /// request with a DPoP proof and no nonce yet keeps the connection open for its answer: refused
+    /// `use_dpop_nonce`, it is signed again with the nonce the answer gives and sent once more on
+    /// the same connection, to the same replica; a second refusal is the answer, never a loop.
+    fn round_trip(
+        &self,
+        endpoint: &Endpoint,
+        method: &str,
+        path: &str,
+        lines: &str,
+        body: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Error> {
         // One client may serve several endpoints (`inspect`): the token goes to none in the clear.
         self.tls
             .token_allowed(endpoint.is_tls())
             .map_err(|detail| Error::Tls {
                 source: crate::tls::Error::Config { detail },
             })?;
+        let authorizer = self.tls.authorizer.as_ref();
+        let attested = authorizer
+            .map(|authorizer| authorizer.attested())
+            .transpose()
+            .map_err(|failure| Error::Credential { failure })?
+            .flatten();
         let address = endpoint.authority();
         let tcp = connect(&address, self.timeout)?;
         tcp.set_write_timeout(Some(self.timeout))
@@ -453,60 +438,99 @@ impl Client {
         tcp.set_read_timeout(Some(self.timeout))
             .map_err(|source| Error::Transport { source })?;
 
-        let mut stream = self.wrap(endpoint, &address, tcp)?;
-        let head = match body {
-            Some(body) => format!(
-                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}Content-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                endpoint.host_header(),
-                self.authorization,
-                body.len()
-            ),
-            None => format!(
-                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}Connection: close\r\n\r\n",
-                endpoint.host_header(),
-                self.authorization
-            ),
-        };
-        send(
-            &mut stream,
-            head.as_bytes(),
-            &address,
-            self.timeout,
-            endpoint.is_tls(),
-        )?;
-        if let Some(body) = body {
-            send(&mut stream, body, &address, self.timeout, endpoint.is_tls())?;
-        }
-        let mut response = Vec::new();
-        // Bounded, so a server that streams forever costs a refusal and not
-        // this process's memory: `Connection: close` means "read to the end",
-        // and the end is the server's to place — this is the ceiling on where.
-        stream
-            .take(crate::MAX_RESPONSE_BYTES + 1)
-            .read_to_end(&mut response)
-            .map_err(|source| read_error(&address, self.timeout, endpoint.is_tls(), source))?;
-        if response.len() as u64 > crate::MAX_RESPONSE_BYTES {
-            return Err(Error::Malformed {
-                endpoint: endpoint.to_string(),
-                detail: format!(
-                    "its answer exceeds {} bytes, which nothing this protocol carries does",
-                    crate::MAX_RESPONSE_BYTES
-                ),
+        let (mut stream, listener) = self.wrap(endpoint, &address, tcp, attested.as_ref())?;
+        // What a proof's `htu` names: the URL called, without query.
+        let url = format!(
+            "https://{}{}",
+            endpoint.authority(),
+            path.split(['?', '#']).next().unwrap_or(path)
+        );
+        let mut nonce: Option<String> = None;
+        loop {
+            let mut credential = self.authorization.clone();
+            let mut proving = false;
+            if let Some(authorizer) = authorizer {
+                for (name, value) in authorizer
+                    .headers(listener, attested.as_ref(), method, &url, nonce.as_deref())
+                    .map_err(|failure| Error::Credential { failure })?
+                {
+                    if value.is_empty() || !value.bytes().all(|byte| (0x20..0x7f).contains(&byte)) {
+                        return Err(Error::Tls {
+                            source: crate::tls::Error::Config {
+                                detail: format!("the {name} header is not one printable value"),
+                            },
+                        });
+                    }
+                    proving |= name.eq_ignore_ascii_case("dpop");
+                    credential.push_str(&format!("{name}: {value}\r\n"));
+                }
+            }
+            let retry = proving && nonce.is_none();
+            let length = body.map_or_else(String::new, |body| {
+                format!("Content-Length: {}\r\n", body.len())
             });
+            let head = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{credential}{lines}{length}Connection: {}\r\n\r\n",
+                endpoint.host_header(),
+                if retry { "keep-alive" } else { "close" }
+            );
+            send(
+                &mut stream,
+                head.as_bytes(),
+                &address,
+                self.timeout,
+                endpoint.is_tls(),
+            )?;
+            if let Some(body) = body {
+                send(&mut stream, body, &address, self.timeout, endpoint.is_tls())?;
+            }
+            let response = if retry {
+                read_message(&mut stream)
+            } else {
+                // Bounded, so a server that streams forever costs a refusal and not this
+                // process's memory: `Connection: close` means "read to the end", and the end is
+                // the server's to place — this is the ceiling on where.
+                let mut response = Vec::new();
+                (&mut stream)
+                    .take(crate::MAX_RESPONSE_BYTES + 1)
+                    .read_to_end(&mut response)
+                    .map(|_| response)
+            }
+            .map_err(|source| read_error(&address, self.timeout, endpoint.is_tls(), source))?;
+            if response.len() as u64 > crate::MAX_RESPONSE_BYTES {
+                return Err(Error::Malformed {
+                    endpoint: endpoint.to_string(),
+                    detail: format!(
+                        "its answer exceeds {} bytes, which nothing this protocol carries does",
+                        crate::MAX_RESPONSE_BYTES
+                    ),
+                });
+            }
+            if retry && let Some(given) = nonce_asked(&response) {
+                nonce = Some(given);
+                continue;
+            }
+            if let Some(authorizer) = authorizer
+                && status_of(&response) == Some(401)
+            {
+                authorizer.refused();
+            }
+            return Ok(response);
         }
-
-        parse_raw(endpoint, &response)
     }
 
-    /// Hands back the stream the request is written to: the socket, or TLS over it.
+    /// Hands back the stream the request is written to: the socket, or TLS over it, and the
+    /// listener's profile its handshake told: with the client's own credential the connection
+    /// shows its attestation, or no certificate, and tells whether the listener asked for one.
     fn wrap(
         &self,
         endpoint: &Endpoint,
         address: &str,
         mut tcp: TcpStream,
-    ) -> Result<Box<dyn ReadWrite>, Error> {
+        attested: Option<&Arc<crate::credentials::Attested>>,
+    ) -> Result<(Box<dyn ReadWrite>, crate::credentials::Listener), Error> {
         if !endpoint.is_tls() {
-            return Ok(Box::new(tcp));
+            return Ok((Box::new(tcp), crate::credentials::Listener::Tls));
         }
 
         let Some(config) = self.config.as_ref() else {
@@ -519,8 +543,20 @@ impl Client {
         };
         let name = tls::server_name(self.tls.name_for(endpoint.host()))
             .map_err(|source| Error::Tls { source })?;
+        // With the client's own credential, the connection shows its attestation, or nothing, and
+        // tells the listener's profile; otherwise the configured client certificate, if any.
+        let (config, showing) = match &self.tls.authorizer {
+            Some(_) => {
+                let (config, showing) =
+                    crate::credentials::showing(config, attested).map_err(|detail| Error::Tls {
+                        source: tls::Error::Config { detail },
+                    })?;
+                (config, Some(showing))
+            }
+            None => (Arc::clone(config), None),
+        };
         let mut connection =
-            ClientConnection::new(Arc::clone(config), name).map_err(|error| Error::Handshake {
+            ClientConnection::new(config, name).map_err(|error| Error::Handshake {
                 address: address.to_owned(),
                 detail: error.to_string(),
             })?;
@@ -531,7 +567,12 @@ impl Client {
             .complete_io(&mut tcp)
             .map_err(|error| handshake_error(endpoint, address, self.timeout, error))?;
 
-        Ok(Box::new(StreamOwned::new(connection, tcp)))
+        Ok((
+            Box::new(StreamOwned::new(connection, tcp)),
+            showing.map_or(crate::credentials::Listener::Tls, |showing| {
+                showing.listener()
+            }),
+        ))
     }
 }
 
@@ -744,6 +785,80 @@ fn is_timeout(error: &io::Error) -> bool {
     )
 }
 
+/// Reads one whole answer from a connection kept open: its head, then the body its
+/// `Content-Length` or its chunks delimit, or, with neither, to the end; bounded as every read is.
+fn read_message(stream: &mut Box<dyn ReadWrite>) -> io::Result<Vec<u8>> {
+    let mut message = Vec::new();
+    let mut buffer = [0u8; 8 * 1024];
+    loop {
+        if let Some(split) = message.windows(4).position(|window| window == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&message[..split]).to_ascii_lowercase();
+            let body = &message[split + 4..];
+            let length = head.lines().find_map(|line| {
+                line.strip_prefix("content-length:")
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+            });
+            let chunked = head
+                .lines()
+                .any(|line| line.starts_with("transfer-encoding:") && line.contains("chunked"));
+            let whole = match (length, chunked) {
+                (_, true) => body.ends_with(b"0\r\n\r\n") && dechunk(body).is_some(),
+                (Some(length), false) => body.len() >= length,
+                (None, false) => false,
+            };
+            if whole {
+                return Ok(message);
+            }
+        }
+        if message.len() as u64 > crate::MAX_RESPONSE_BYTES {
+            return Ok(message);
+        }
+        let read = stream.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(message);
+        }
+        message.extend_from_slice(&buffer[..read]);
+    }
+}
+
+/// The status of an answer's bytes, when its status line reads.
+fn status_of(response: &[u8]) -> Option<u16> {
+    let line = response.split(|byte| *byte == b'\n').next()?;
+    std::str::from_utf8(line)
+        .ok()?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The nonce an answer gives when it refuses a DPoP proof for want of it (RFC 9449, section 8):
+/// `401` with the `use_dpop_nonce` challenge from a Plane, `400` with the `use_dpop_nonce` error
+/// from a token endpoint, each with its `DPoP-Nonce`.
+fn nonce_asked(response: &[u8]) -> Option<String> {
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&response[..split]);
+    let header = |name: &str| {
+        head.lines().skip(1).find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
+    };
+    let asked = match status_of(response)? {
+        401 => header("www-authenticate").is_some_and(|value| crate::dpop::asks_nonce(&value)),
+        400 => crate::dpop::asks_nonce(&String::from_utf8_lossy(&response[split + 4..])),
+        _ => false,
+    };
+    asked
+        .then(|| header(permguard_core::api::DPOP_NONCE_HEADER))
+        .flatten()
+        .filter(|nonce| !nonce.is_empty())
+}
+
 /// Reads the status line and the body out of a response.
 ///
 /// The bytes are decoded leniently on purpose: what is needed from them is a status line and a JSON
@@ -874,6 +989,57 @@ fn parse(endpoint: &Endpoint, response: &[u8]) -> Result<Response, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RFC 9449, section 8: a Plane's `401` with the `use_dpop_nonce` challenge and a token
+    /// endpoint's `400` with the `use_dpop_nonce` error each give their `DPoP-Nonce`; another
+    /// refusal, or one without a nonce, gives none, so no retry follows.
+    #[test]
+    fn a_nonce_is_asked_only_by_a_use_dpop_nonce_refusal_that_gives_one() {
+        let plane = b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: DPoP error=\"use_dpop_nonce\"\r\nDPoP-Nonce: n-1\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(nonce_asked(plane).as_deref(), Some("n-1"));
+        let endpoint =
+            b"HTTP/1.1 400 Bad Request\r\ndpop-nonce: n-2\r\n\r\n{\"error\":\"use_dpop_nonce\"}";
+        assert_eq!(nonce_asked(endpoint).as_deref(), Some("n-2"));
+        let invalid = b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: DPoP error=\"invalid_dpop_proof\"\r\nDPoP-Nonce: n-3\r\n\r\n";
+        assert_eq!(nonce_asked(invalid), None);
+        let without =
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: DPoP error=\"use_dpop_nonce\"\r\n\r\n";
+        assert_eq!(nonce_asked(without), None);
+        assert_eq!(
+            nonce_asked(b"HTTP/1.1 200 OK\r\nDPoP-Nonce: n-4\r\n\r\n"),
+            None
+        );
+    }
+
+    /// An answer on a connection kept open is read by its framing, so the retry that follows on
+    /// the same connection starts at its own answer.
+    #[test]
+    fn an_answer_on_a_kept_connection_is_read_by_its_framing() {
+        struct Script(std::io::Cursor<Vec<u8>>);
+        impl Read for Script {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                // One byte at a time, as a slow peer delivers.
+                self.0.read(&mut buffer[..1])
+            }
+        }
+        impl Write for Script {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let first = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}".to_vec();
+        let chunked =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n".to_vec();
+        let next = b"HTTP/1.1 200 OK\r\n".to_vec();
+        let mut stream: Box<dyn ReadWrite> = Box::new(Script(std::io::Cursor::new(
+            [first.clone(), chunked.clone(), next].concat(),
+        )));
+        assert_eq!(read_message(&mut stream).expect("read"), first);
+        assert_eq!(read_message(&mut stream).expect("read"), chunked);
+    }
 
     /// A connection the server already closed: every write fails as the platform says, and a read
     /// answers what was left behind.

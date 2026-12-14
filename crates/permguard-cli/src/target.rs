@@ -249,6 +249,7 @@ pub fn base_tls(globals: &Globals, store: &Store, trace: &Trace) -> Result<TlsOp
         skip_verify: skip_verify(globals)?,
         key_pem: None,
         token: None,
+        authorizer: None,
     };
     // The client key, the most specific statement winning: a flag (or its variable), then a
     // reference in the environment, then the configuration file, where naming it twice is a

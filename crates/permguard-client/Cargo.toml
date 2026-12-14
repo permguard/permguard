@@ -27,6 +27,9 @@ grpc = [
     "dep:tokio",
     # The TCP connector the channel's connect bound wraps with the TLS handshake (BUG-0444).
     "dep:hyper-util",
+    # A call's body kept for its one retry after a DPoP nonce refusal, and the service that sends it.
+    "dep:http-body-util",
+    "dep:tower",
 ]
 # Surfaces.
 catalog = []
@@ -101,6 +104,8 @@ http.workspace = true
 ring.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
+# An attestation's certificate: its identifier, its end and its public key (`credentials.rs`).
+x509-parser.workspace = true
 # The algorithms and the material a peer session's connection is built on (`peer`).
 permguard-tls = { workspace = true, optional = true }
 # The frames of a peer channel, as a stream (`peer`).
@@ -140,3 +145,5 @@ rcgen.workspace = true
 axum.workspace = true
 axum-server.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# The Planes' listener the client's DPoP is tested against, with the Host's verifier.
+permguard-transport.workspace = true

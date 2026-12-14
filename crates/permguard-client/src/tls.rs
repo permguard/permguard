@@ -82,6 +82,9 @@ pub struct TlsOptions {
     pub key_pem: Option<Credential>,
     /// The operator's bearer token, sent on every request over either transport (TC-1).
     pub token: Option<Credential>,
+    /// The client's credential, when the client gets its own tokens: what each connection shows
+    /// and each request carries (`credentials.rs`). Never beside `token`.
+    pub authorizer: Option<std::sync::Arc<dyn crate::credentials::Authorizer>>,
 }
 
 impl TlsOptions {
@@ -181,7 +184,13 @@ impl TlsOptions {
     /// 2026-10-10): in the clear it could be read on the way, and with verification skipped it
     /// could be handed to whoever answered. A loopback is no exception.
     pub fn token_allowed(&self, tls: bool) -> Result<(), String> {
-        if self.token.is_none() {
+        if self.token.is_some() && self.authorizer.is_some() {
+            return Err(
+                "one credential at a time: a token given, or the client's own credential"
+                    .to_owned(),
+            );
+        }
+        if self.token.is_none() && self.authorizer.is_none() {
             return Ok(());
         }
         if !tls {

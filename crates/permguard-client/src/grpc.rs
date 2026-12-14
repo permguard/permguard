@@ -30,8 +30,7 @@ use permguard_notp::{
 use permguard_objects::digest::Digest;
 #[cfg(feature = "notp")]
 use permguard_objects::{compress, limits};
-use tonic::metadata::{AsciiMetadataValue, MetadataValue};
-use tonic::service::interceptor::InterceptedService;
+use tonic::metadata::AsciiMetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
 #[cfg(feature = "catalog")]
@@ -150,27 +149,176 @@ pub fn reason_of(status: &tonic::Status) -> &'static str {
     }
 }
 
-/// Adds the operator's bearer token to every call on a channel (TC-1): one interceptor, so no
-/// client generated from a contract can forget it.
+/// The channel every call of every client generated from a contract goes through (TC-1): one
+/// service, so no client can forget the credential.
+///
+/// With a token given, every call carries it. With the client's own credential
+/// (`credentials.rs`), every call carries what the credential gives for the connection's listener:
+/// the bearer bound to the certificate the connection shows, toward mTLS, or the `DPoP` token and
+/// its proof, toward TLS; the proof carries the nonce the connection was last given, and a call
+/// refused `use_dpop_nonce` is signed again with the new one and sent once more on the same
+/// connection, never more. A channel stays on one connection, so it pays that round trip once.
 #[derive(Clone)]
-pub struct Authorize(Option<AsciiMetadataValue>);
+pub struct AuthChannel(std::sync::Arc<Calls>);
 
-impl tonic::service::Interceptor for Authorize {
-    fn call(
-        &mut self,
-        mut request: tonic::Request<()>,
-    ) -> Result<tonic::Request<()>, tonic::Status> {
-        if let Some(value) = &self.0 {
-            request
-                .metadata_mut()
-                .insert("authorization", value.clone());
-        }
-        Ok(request)
-    }
+/// What every call of a channel shares.
+struct Calls {
+    /// The connection of a channel without a credential of its own.
+    fixed: Option<Channel>,
+    /// The token given, as its `authorization` value.
+    bearer: Option<http::HeaderValue>,
+    authorizer: Option<std::sync::Arc<dyn crate::credentials::Authorizer>>,
+    /// The endpoint's `host:port`, which a proof's URL names.
+    authority: String,
+    /// The connection showing the client's attestation now, with what it learnt.
+    session: std::sync::Mutex<Option<Session>>,
 }
 
-/// A channel every call on which carries the operator's token, when there is one.
-pub type AuthChannel = InterceptedService<Channel, Authorize>;
+/// One connection of a channel with the client's credential.
+struct Session {
+    channel: Channel,
+    listener: crate::credentials::Listener,
+    attested: Option<std::sync::Arc<crate::credentials::Attested>>,
+    /// The nonce this connection's replica gave last.
+    nonce: Option<String>,
+}
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A refusal of the client's own, as a call's status: what [`failure_of`] reads back.
+fn status_of_failure(failure: &crate::failure::Failure) -> tonic::Status {
+    let mut metadata = tonic::metadata::MetadataMap::new();
+    if let (Ok(class), Ok(code)) = (
+        AsciiMetadataValue::try_from(failure.class.as_str()),
+        AsciiMetadataValue::try_from(failure.reason.as_str()),
+    ) {
+        metadata.insert(GRPC_ERROR_CLASS, class);
+        metadata.insert(GRPC_ERROR_CODE, code);
+    }
+    let code = if failure.usage {
+        tonic::Code::FailedPrecondition
+    } else {
+        tonic::Code::Unauthenticated
+    };
+    tonic::Status::with_metadata(code, failure.detail.clone(), metadata)
+}
+
+impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
+    type Response = http::Response<tonic::body::Body>;
+    type Error = BoxError;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        // Each call readies the connection it goes on.
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+        let calls = std::sync::Arc::clone(&self.0);
+        Box::pin(async move {
+            use tower::ServiceExt as _;
+            let Some(authorizer) = calls.authorizer.clone() else {
+                let mut request = request;
+                if let Some(bearer) = &calls.bearer {
+                    request
+                        .headers_mut()
+                        .insert(http::header::AUTHORIZATION, bearer.clone());
+                }
+                let channel = calls
+                    .fixed
+                    .clone()
+                    .ok_or_else(|| BoxError::from(tonic::Status::internal("no connection")))?;
+                return channel.oneshot(request).await.map_err(BoxError::from);
+            };
+            let (channel, listener, attested, mut nonce) = {
+                let session = calls
+                    .session
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let session = session.as_ref().ok_or_else(|| {
+                    BoxError::from(tonic::Status::internal("the connection was not prepared"))
+                })?;
+                (
+                    session.channel.clone(),
+                    session.listener,
+                    session.attested.clone(),
+                    session.nonce.clone(),
+                )
+            };
+            // A call is sent again only after a nonce refusal: its body is kept for that.
+            let (parts, body) = request.into_parts();
+            let bytes = http_body_util::BodyExt::collect(body).await?.to_bytes();
+            let url = crate::dpop::grpc_url(&calls.authority, parts.uri.path());
+            let mut sent = 0;
+            loop {
+                sent += 1;
+                let headers = authorizer
+                    .headers(listener, attested.as_ref(), "POST", &url, nonce.as_deref())
+                    .map_err(|failure| BoxError::from(status_of_failure(&failure)))?;
+                let mut request = http::Request::builder()
+                    .method(parts.method.clone())
+                    .uri(parts.uri.clone())
+                    .version(parts.version)
+                    .body(tonic::body::Body::new(http_body_util::Full::new(
+                        bytes.clone(),
+                    )))?;
+                *request.headers_mut() = parts.headers.clone();
+                let mut proving = false;
+                for (name, value) in headers {
+                    proving |= name.eq_ignore_ascii_case("dpop");
+                    let name = http::HeaderName::from_bytes(name.to_ascii_lowercase().as_bytes())?;
+                    request
+                        .headers_mut()
+                        .insert(name, http::HeaderValue::from_str(&value)?);
+                }
+                let response = channel.clone().oneshot(request).await?;
+                let given = response
+                    .headers()
+                    .get(permguard_core::api::DPOP_NONCE_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned);
+                if let Some(given) = &given
+                    && let Some(session) = calls
+                        .session
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_mut()
+                        .filter(|session| match (&session.attested, &attested) {
+                            (Some(held), Some(sent)) => held.same_as(sent),
+                            (None, None) => true,
+                            _ => false,
+                        })
+                {
+                    session.nonce = Some(given.clone());
+                }
+                let code = response
+                    .headers()
+                    .get(GRPC_ERROR_CODE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default();
+                if proving && sent == 1 && crate::dpop::asks_nonce(code) && given.is_some() {
+                    nonce = given;
+                    continue;
+                }
+                if response
+                    .headers()
+                    .get("grpc-status")
+                    .and_then(|value| value.to_str().ok())
+                    == Some("16")
+                {
+                    authorizer.refused();
+                }
+                return Ok(response);
+            }
+        })
+    }
+}
 
 /// How long a gRPC endpoint waits: to connect, for one call, and for a peer to answer a ping.
 ///
@@ -206,10 +354,63 @@ pub struct GrpcChannel {
     runtime: tokio::runtime::Runtime,
     channel: AuthChannel,
     narrator: Box<dyn Narrator>,
-    /// The endpoint as written, and the TLS material without its token: what a transport failure
-    /// is diagnosed with (BUG-0050, BUG-0180, BUG-0253).
+    /// The endpoint as written, and the TLS material without its token or credential: what a
+    /// transport failure is diagnosed with (BUG-0050, BUG-0180, BUG-0253).
     endpoint: crate::Endpoint,
     tls: TlsOptions,
+    /// How a connection is made: one at first, and a new one whenever the client's attestation
+    /// changed.
+    dial: Box<Dial>,
+}
+
+/// What every connection of an endpoint is made with.
+struct Dial {
+    endpoint: tonic::transport::Endpoint,
+    secure: bool,
+    /// The authority the server's certificate is checked against; the platform store when none.
+    ca: Option<Vec<u8>>,
+    server_name: Option<String>,
+    limits: Limits,
+}
+
+impl Dial {
+    /// A connection showing `identity`, a certificate chain and its key in PEM, when given; lazy:
+    /// the first call dials, through a connector bounded whole by `connect`.
+    fn channel(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        identity: Option<(Vec<u8>, Vec<u8>)>,
+    ) -> Result<Channel, String> {
+        let mut endpoint = self.endpoint.clone();
+        if self.secure {
+            // The same trust rule as the HTTP client: a named authority
+            // replaces the platform store, it never widens it.
+            let mut config = match &self.ca {
+                Some(pem) => ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem)),
+                None => ClientTlsConfig::new().with_native_roots(),
+            };
+            if let Some((cert, key)) = identity {
+                config = config.identity(Identity::from_pem(cert, key));
+            }
+            if let Some(name) = &self.server_name {
+                config = config.domain_name(name.clone());
+            }
+            endpoint = endpoint
+                .tls_config(config)
+                .map_err(|error| error.to_string())?;
+        }
+        // The connection is made through a connector tonic bounds whole by `connect`, the TLS
+        // handshake included: `connect_lazy` bounds the TCP connect alone, and a listener that
+        // accepted the connection and never answered its handshake, a frozen plane, held the call
+        // for good (BUG-0444).
+        let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
+        connector.enforce_http(false);
+        connector.set_nodelay(true);
+        connector.set_keepalive(Some(self.limits.ping_every));
+        connector.set_connect_timeout(Some(self.limits.connect));
+        let _entered = runtime.enter();
+        Ok(endpoint.connect_with_connector_lazy(connector))
+    }
 }
 
 impl GrpcChannel {
@@ -259,7 +460,7 @@ impl GrpcChannel {
         }
 
         let uri = format!("{}://{rest}", if secure { "https" } else { "http" });
-        let mut endpoint = Channel::from_shared(uri)
+        let endpoint = Channel::from_shared(uri)
             .map_err(|error| error.to_string())?
             .connect_timeout(limits.connect)
             .timeout(limits.call)
@@ -267,68 +468,66 @@ impl GrpcChannel {
             .http2_keep_alive_interval(limits.ping_every)
             .keep_alive_timeout(limits.ping_within)
             .keep_alive_while_idle(true);
-
-        if secure {
-            // The same trust rule as the HTTP client: a named authority
-            // replaces the platform store, it never widens it.
-            let mut config = match &tls.ca_file {
-                Some(ca) => {
-                    let pem = std::fs::read(ca)
-                        .map_err(|error| format!("reading {}: {error}", ca.display()))?;
-                    ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem))
-                }
-                None => ClientTlsConfig::new().with_native_roots(),
-            };
-            // The identity is read and checked as the HTTP client reads it (BUG-0450): a file
-            // holding no certificate or no key, or a certificate and a key that do not belong
-            // together, is named here, rather than reported by tonic as a bare `transport error`.
-            if tls.is_mutual() {
-                tls.client_config().map_err(|error| error.to_string())?;
-            }
-            match (&tls.cert_file, tls.key_pem_bytes()?) {
-                (Some(cert), Some(key)) => {
-                    let cert = std::fs::read(cert)
-                        .map_err(|error| format!("reading {}: {error}", cert.display()))?;
-                    config = config.identity(Identity::from_pem(cert, key));
-                }
-                (None, None) => {}
-                // Half an identity is a typo, as over HTTP.
-                (Some(_), None) => return Err("a client certificate needs its key".to_owned()),
-                (None, Some(_)) => return Err("a client key needs its certificate".to_owned()),
-            }
-            if let Some(name) = &tls.server_name {
-                config = config.domain_name(name.clone());
-            }
-            endpoint = endpoint
-                .tls_config(config)
-                .map_err(|error| error.to_string())?;
-        }
+        let ca = tls
+            .ca_file
+            .as_ref()
+            .map(|ca| {
+                std::fs::read(ca).map_err(|error| format!("reading {}: {error}", ca.display()))
+            })
+            .transpose()?;
+        let dial = Box::new(Dial {
+            endpoint,
+            secure,
+            ca,
+            server_name: tls.server_name.clone(),
+            limits,
+        });
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| format!("starting the gRPC runtime: {error}"))?;
-        // Building the channel captures the runtime handle; every call runs
-        // on this same runtime, so enter it here too.
-        let authorize = Authorize(
-            tls.bearer()?
-                .map(|value| MetadataValue::try_from(value.as_str()))
-                .transpose()
-                .map_err(|_| "the token cannot travel as gRPC metadata".to_owned())?,
-        );
-        // The connection is made through a connector tonic bounds whole by `connect`, the TLS
-        // handshake included: `connect_lazy` bounds the TCP connect alone, and a listener that
-        // accepted the connection and never answered its handshake, a frozen plane, held the call
-        // for good (BUG-0444).
-        let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
-        connector.enforce_http(false);
-        connector.set_nodelay(true);
-        connector.set_keepalive(Some(limits.ping_every));
-        connector.set_connect_timeout(Some(limits.connect));
-        let channel = {
-            let _entered = runtime.enter();
-            InterceptedService::new(endpoint.connect_with_connector_lazy(connector), authorize)
+        let bearer = tls
+            .bearer()?
+            .map(|value| http::HeaderValue::try_from(value.as_str()))
+            .transpose()
+            .map_err(|_| "the token cannot travel as gRPC metadata".to_owned())?;
+        // Without a credential of the client's own, one connection, showing the configured client
+        // certificate; with one, a connection per attestation, made when a call needs it.
+        let fixed = if tls.authorizer.is_none() {
+            let identity = if secure {
+                // The identity is read and checked as the HTTP client reads it (BUG-0450): a file
+                // holding no certificate or no key, or a certificate and a key that do not belong
+                // together, is named here, rather than reported by tonic as a bare `transport
+                // error`.
+                if tls.is_mutual() {
+                    tls.client_config().map_err(|error| error.to_string())?;
+                }
+                match (&tls.cert_file, tls.key_pem_bytes()?) {
+                    (Some(cert), Some(key)) => Some((
+                        std::fs::read(cert)
+                            .map_err(|error| format!("reading {}: {error}", cert.display()))?,
+                        key,
+                    )),
+                    (None, None) => None,
+                    // Half an identity is a typo, as over HTTP.
+                    (Some(_), None) => return Err("a client certificate needs its key".to_owned()),
+                    (None, Some(_)) => return Err("a client key needs its certificate".to_owned()),
+                }
+            } else {
+                None
+            };
+            Some(dial.channel(&runtime, identity)?)
+        } else {
+            None
         };
+        let channel = AuthChannel(std::sync::Arc::new(Calls {
+            fixed,
+            bearer,
+            authorizer: tls.authorizer.clone(),
+            authority: parsed.authority(),
+            session: std::sync::Mutex::new(None),
+        }));
 
         Ok(Self {
             runtime,
@@ -337,8 +536,10 @@ impl GrpcChannel {
             endpoint: parsed,
             tls: TlsOptions {
                 token: None,
+                authorizer: None,
                 ..tls.clone()
             },
+            dial,
         })
     }
 
@@ -348,6 +549,100 @@ impl GrpcChannel {
     /// service on the same endpoint costs nothing extra.
     pub fn channel(&self) -> AuthChannel {
         self.channel.clone()
+    }
+
+    /// With the client's own credential, before a call and outside the runtime: the attestation
+    /// read again, a new connection when it changed, showing it, with the listener its handshake
+    /// tells, and the token that connection's calls carry. A certificate, its token and the
+    /// connection that shows them rotate together (SEC-020).
+    fn prepare(&self) -> Result<(), tonic::Status> {
+        let Some(authorizer) = &self.channel.0.authorizer else {
+            return Ok(());
+        };
+        let attested = authorizer
+            .attested()
+            .map_err(|failure| status_of_failure(&failure))?;
+        let mut session = self
+            .channel
+            .0
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current =
+            session
+                .as_ref()
+                .is_some_and(|session| match (&session.attested, &attested) {
+                    (Some(held), Some(read)) => held.same_as(read),
+                    (None, None) => true,
+                    _ => false,
+                });
+        if !current {
+            let unavailable = |detail: String| tonic::Status::unavailable(detail);
+            let identity = attested.as_ref().map(|attested| {
+                let (cert, key) = attested.pem();
+                (cert.to_vec(), key.to_vec())
+            });
+            let channel = self
+                .dial
+                .channel(&self.runtime, identity)
+                .map_err(unavailable)?;
+            let listener = self.listener(attested.as_ref())?;
+            *session = Some(Session {
+                channel,
+                listener,
+                attested,
+                nonce: None,
+            });
+        }
+        let (listener, attested) = session
+            .as_ref()
+            .map(|session| (session.listener, session.attested.clone()))
+            .unwrap_or((crate::credentials::Listener::Tls, None));
+        drop(session);
+        authorizer
+            .prepare(listener, attested.as_ref())
+            .map_err(|failure| status_of_failure(&failure))
+    }
+
+    /// The listener's profile, told by a handshake that shows `attested`: whether the server asks
+    /// for a client certificate.
+    fn listener(
+        &self,
+        attested: Option<&std::sync::Arc<crate::credentials::Attested>>,
+    ) -> Result<crate::credentials::Listener, tonic::Status> {
+        use std::net::ToSocketAddrs as _;
+        if !self.endpoint.is_tls() {
+            return Ok(crate::credentials::Listener::Tls);
+        }
+        let failed = |detail: String| {
+            connection_failed(
+                permguard_core::codes::client::CONNECT_FAILED,
+                format!("`{}`: {detail}", self.endpoint),
+            )
+        };
+        let base = self
+            .tls
+            .client_config()
+            .map_err(|error| failed(error.to_string()))?;
+        let (config, showing) = crate::credentials::showing(&base, attested).map_err(failed)?;
+        let name = crate::tls::server_name(self.tls.name_for(self.endpoint.host()))
+            .map_err(|error| failed(error.to_string()))?;
+        let address = self.endpoint.authority();
+        let mut tcp = address
+            .to_socket_addrs()
+            .map_err(|error| failed(error.to_string()))?
+            .find_map(|resolved| {
+                std::net::TcpStream::connect_timeout(&resolved, self.dial.limits.connect).ok()
+            })
+            .ok_or_else(|| failed("no address it resolves to accepted a connection".to_owned()))?;
+        let _ = tcp.set_read_timeout(Some(self.dial.limits.connect));
+        let _ = tcp.set_write_timeout(Some(self.dial.limits.connect));
+        let mut connection = rustls::ClientConnection::new(config, name)
+            .map_err(|error| failed(error.to_string()))?;
+        // A listener that requires a certificate this client cannot show ends the handshake: the
+        // call that follows names the refusal.
+        let _ = connection.complete_io(&mut tcp);
+        Ok(showing.listener())
     }
 
     /// Runs one RPC on this endpoint's runtime, narrating it.
@@ -379,6 +674,10 @@ impl GrpcChannel {
         {
             self.narrate(rpc, "refused on the decision path");
             return Err(tonic::Status::unavailable(refused.to_string()));
+        }
+        if let Err(status) = self.prepare() {
+            self.narrate(rpc, &format!("{:?}", status.code()));
+            return Err(status);
         }
         match self.runtime.block_on(future) {
             Ok(response) => {

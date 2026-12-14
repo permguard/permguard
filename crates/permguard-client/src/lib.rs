@@ -12,6 +12,7 @@
 //! | [`http`], [`grpc`] | the two transports, behaving identically: same framing, same negotiated compression, same discovery check, same error taxonomy |
 //! | [`remote`], [`catalog`] | what can be asked: the six NOTP verbs, and the zone/ledger catalog |
 //! | [`host`] | the Host listener over REST and gRPC: status and identity today (TC-1) |
+//! | [`credentials`], [`dpop`], `token_source` | what a connection shows and a request carries: the client's attestation, its key's DPoP proofs, and the tokens it gets per destination and listener profile |
 //! | [`store`], [`objects`], [`checkpoint`] | where the local half lives, and what it holds |
 //! | [`verify`], [`pull`] | the proof discipline, and the fetch cycle that respects it |
 //!
@@ -21,11 +22,10 @@
 //! moves a checkpoint. Nothing here knows about source files, a manifest or
 //! a workspace — that is the CLI's authoring layer, one level up.
 //!
-//! Authentication and authorization are deliberately **not** here yet: today
-//! a client presents TLS material (and mutual TLS where a deployment asks
-//! for it), and when tokens arrive they arrive for every consumer at once,
-//! in [`tls`]'s neighbour module — designed once, for the community and the
-//! enterprise editions together.
+//! Authentication is one rule for every consumer (`req1-iam-community.md` SDKs, Token profiles):
+//! a token given is sent as it is; a client with its own credential gets its tokens itself, for
+//! the one destination it names, of the profile the listener's handshake tells, bound to its
+//! certificate toward mTLS and to its key, with a DPoP proof, toward TLS.
 
 /// The most bytes this crate will accept in one answer, on either transport.
 ///
@@ -57,6 +57,8 @@ compile_error!(
     "permguard-client: a surface is selected and no transport; select `http`, `grpc` or both"
 );
 
+pub mod credentials;
+pub mod dpop;
 pub mod encode;
 pub mod endpoint;
 pub mod failure;
