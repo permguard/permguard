@@ -866,6 +866,36 @@ pub const MIGRATIONS: &[Migration] = &[
             WHERE mark.scope = 'paths';
     ",
     },
+    Migration {
+        version: 31,
+        name: "the host's shared state: its spaces, its platform record and each space's security_seq",
+        // What a volume keeps under `host/` a shared Host keeps here (`req1-iam-community.md`
+        // Configuration and runtime state, Platform Plane, Restore and clone, One semantics on
+        // both backends): the space registry, a row a space, and the platform record, one row,
+        // both written under the Host's lease; and each space's `security_seq`, a row raised in
+        // the transaction of every security mutation of the space, never a database sequence.
+        // The Authority Plane's interim counter, an item of its state, gives way to the row.
+        statements: "
+        CREATE TABLE permguard_spaces (
+            plane_id bytea PRIMARY KEY CHECK (octet_length(plane_id) = 16),
+            kind text NOT NULL,
+            identifier text NOT NULL UNIQUE
+        );
+        CREATE TABLE permguard_platform (
+            only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
+            document bytea NOT NULL
+        );
+        CREATE TABLE permguard_security_seq (
+            plane_id bytea PRIMARY KEY CHECK (octet_length(plane_id) = 16),
+            epoch bigint NOT NULL CHECK (epoch >= 0),
+            number bigint NOT NULL CHECK (number >= 1)
+        );
+        DELETE FROM permguard_authority_state WHERE store = 'security';
+        DELETE FROM permguard_authority_state_operations WHERE store = 'security';
+        DELETE FROM permguard_authority_owner_revisions WHERE store = 'security';
+        DELETE FROM permguard_authority_revisions WHERE store = 'security';
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

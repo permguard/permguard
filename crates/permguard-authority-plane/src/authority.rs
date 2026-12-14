@@ -80,7 +80,6 @@ use crate::rights::{Move, Rights};
 use crate::security::Counter;
 use crate::state::Table;
 use crate::tokens::{self, IssuedToken, TokenError, TokenStore, status};
-use permguard_core::security::SecuritySeq;
 
 /// The resource an operation of this plane on everything it holds is authorized on.
 pub fn resource() -> Resource {
@@ -1095,15 +1094,15 @@ impl Authority {
     }
 
     /// Records `change`, a security mutation under `accounts.write`, whole, with the space's next
-    /// `security_seq`, in the trail of the account's tenant, before the change writes anything:
-    /// answers the number, which the change keeps once it has written (Restore and clone).
+    /// `security_seq`, in the trail of the account's tenant, before the change writes anything
+    /// (Restore and clone).
     fn account_recorded(
         &self,
         applying: &Applying<'_>,
         principal: &str,
         tenant: Tenant,
         change: &AccountMutation,
-    ) -> Result<SecuritySeq, Failure<AccountsError>> {
+    ) -> Result<(), Failure<AccountsError>> {
         let taken = self
             .counter
             .next(applying)
@@ -1128,7 +1127,7 @@ impl Authority {
             &accounts::key_of(tenant, account),
             &facts,
         )?;
-        Ok(taken)
+        Ok(())
     }
 
     fn now(&self) -> u64 {
@@ -1845,7 +1844,7 @@ impl Authority {
                 Ok(())
             },
             |applying| {
-                let taken = self.account_recorded(
+                self.account_recorded(
                     applying,
                     &principal,
                     tenant,
@@ -1860,7 +1859,6 @@ impl Authority {
                     .accounts
                     .create(Some(applying), account.clone(), &principal, now)
                     .map_err(failure)?;
-                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -1935,7 +1933,7 @@ impl Authority {
             &key,
             || changed(&held).map(|_| ()),
             |applying| {
-                let taken = self.account_recorded(
+                self.account_recorded(
                     applying,
                     &principal,
                     tenant,
@@ -1949,7 +1947,6 @@ impl Authority {
                     .accounts
                     .update(Some(applying), tenant, name, &changed, &principal, now)
                     .map_err(failure)?;
-                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -2041,7 +2038,7 @@ impl Authority {
             &key,
             || changed(&held).map(|_| ()),
             |applying| {
-                let taken = self.account_recorded(applying, &principal, tenant, &change_made)?;
+                self.account_recorded(applying, &principal, tenant, &change_made)?;
                 let written = self
                     .accounts
                     .update(Some(applying), tenant, name, &changed, &principal, now)
@@ -2053,7 +2050,6 @@ impl Authority {
                     &principal,
                     now,
                 )?;
-                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -2114,7 +2110,7 @@ impl Authority {
                 Self::expect_revision(held, change.expected_revision)
             },
             |applying| {
-                let taken = self.account_recorded(
+                self.account_recorded(
                     applying,
                     &principal,
                     tenant,
@@ -2141,7 +2137,6 @@ impl Authority {
                     &principal,
                     now,
                 )?;
-                self.keep_seq(applying, taken, &principal, now)?;
                 let revision = self.accounts.revision().map_err(failure)?;
                 Ok(Applied {
                     revision,
@@ -2232,7 +2227,7 @@ impl Authority {
             &account_key,
             || with_key(&held).map(|_| ()),
             |applying| {
-                let taken = self.account_recorded(
+                self.account_recorded(
                     applying,
                     &principal,
                     tenant,
@@ -2249,7 +2244,6 @@ impl Authority {
                     .accounts
                     .update(Some(applying), tenant, name, &with_key, &principal, now)
                     .map_err(failure)?;
-                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -2336,7 +2330,7 @@ impl Authority {
             &account_key,
             || without_key(&held).map(|_| ()),
             |applying| {
-                let taken = self.account_recorded(
+                self.account_recorded(
                     applying,
                     &principal,
                     tenant,
@@ -2357,7 +2351,6 @@ impl Authority {
                     &principal,
                     now,
                 )?;
-                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -2459,7 +2452,7 @@ impl Authority {
                     .map_err(token_failure)?
                     .and_then(|token| token::tenant_of(&token.subject))
                     .unwrap_or(Tenant::Administration);
-                let taken = self.revocation_recorded(
+                self.revocation_recorded(
                     applying,
                     &principal,
                     tenant,
@@ -2480,7 +2473,6 @@ impl Authority {
                     .map_err(token_failure)?
                     .ok_or_else(|| failure(AccountsError::NotFound(format!("no token `{jti}`"))))?;
                 let revision = self.registry.revision().map_err(token_failure)?;
-                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision,
                     target: Some(jti.to_owned()),

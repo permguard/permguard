@@ -602,6 +602,8 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
     let mutations = database.clone();
     let outage = permguard_host::backend::Outage::default();
     let held_off = outage.clone();
+    // This instance, as the Host's lease names it while it writes the Host's shared state.
+    let instance = holder()?;
     Ok(Shared {
         backend: permguard_core::volume::Backend::PostgresqlS3.as_str(),
         home,
@@ -671,6 +673,19 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                     .with_outage(held_off.clone()),
             )
         }),
+        spaces: {
+            let (database, instance) = (database.clone(), instance.clone());
+            Box::new(move || {
+                Box::new(pg::host_state::SharedSpaces::new(
+                    database.clone(),
+                    instance.clone(),
+                ))
+            })
+        },
+        platform: Arc::new(pg::host_state::SharedPlatform::new(
+            database.clone(),
+            instance,
+        )),
         handles: vec![
             Arc::new(connected.clone()),
             // The task sessions every instance holds, for the clone alarm (WP-28.4).
@@ -744,12 +759,6 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                     permguard_authority_plane::state::postgres::PostgresTable::new(
                         database.clone(),
                         permguard_authority_plane::authorities::STORE,
-                    ),
-                ),
-                security: Arc::new(
-                    permguard_authority_plane::state::postgres::PostgresTable::new(
-                        database.clone(),
-                        permguard_authority_plane::security::STORE,
                     ),
                 ),
                 published: Arc::new(

@@ -2000,13 +2000,18 @@ impl Composition {
         // its attestation).
         let attested = self.attested(config, &host_identity.host_id_text())?;
         // The Host's spaces (`req1-iam-community.md` Host, Configuration and runtime state): the
-        // registry on the volume, reconciled with the Planes this configuration runs, the one
-        // record every component reads them from; a start whose configuration names other spaces
-        // is refused `spaces_mismatch`. On `postgresql-s3` the registry is a table of the Host's
-        // shared state, written under the lease (WP-17).
-        let spaces = match &volume {
-            Some(volume) => Some(opened_spaces(volume, &attested, &time)?),
-            None => None,
+        // registry, reconciled with the Planes this configuration runs, the one record every
+        // component reads them from: `host/spaces.cbor` on the volume, a table of the Host's
+        // shared state on `postgresql-s3`, written under the Host's lease; a start whose
+        // configuration names other spaces is refused `spaces_mismatch`.
+        let spaces = match (&volume, &shared) {
+            (Some(volume), _) => Some(opened_spaces(
+                &permguard_host::spaces::VolumeSpaces::new(volume),
+                &attested,
+                &time,
+            )?),
+            (None, Some(shared)) => Some(opened_spaces(&*(shared.spaces)(), &attested, &time)?),
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
         // Each space's attestation as the Host serves and shows it, a key the custody holds opened
         // and matched to its certificate now, so one the custody does not hold stops the start
@@ -2665,7 +2670,12 @@ impl Composition {
         context = context.with_authenticator(authenticator);
         // The platform record (`req1-iam-community.md` Platform Plane): every space reads the
         // partition's Authority, Audit and Inventory Plane there, never from the configuration.
-        let platform = Arc::new(self.platform_record(config, volume.as_ref(), &audit_engine)?);
+        let platform = Arc::new(self.platform_record(
+            config,
+            volume.as_ref(),
+            shared.as_ref(),
+            &audit_engine,
+        )?);
         {
             let trust = Arc::clone(&trust);
             platform.follow(Box::new(move |record| {
@@ -3694,8 +3704,8 @@ fn objectives_checked(
 }
 
 /// Each space's attestation, the Host's first: `attested` read again with its source and key, in
-/// the space the registry `spaces` holds for it (none on a Host whose shared state keeps the
-/// registry, WP-17), a key `custodian` holds opened and matched to its certificate.
+/// the space the registry `spaces` holds for it, a key `custodian` holds opened and matched to its
+/// certificate.
 fn space_attestations(
     config: &Config,
     attested: &[(&'static str, permguard_core::identifier::Identifier)],
@@ -3721,10 +3731,10 @@ fn space_attestations(
         .collect()
 }
 
-/// The Host's spaces on `volume`: its registry reconciled with the Planes `attested` names, each
-/// added space recorded in the log, and every Plane's space by the name it registers under.
+/// The Host's spaces kept in `registry`: reconciled with the Planes `attested` names, each added
+/// space recorded in the log, and every Plane's space by the name it registers under.
 fn opened_spaces(
-    volume: &permguard_host::storage::volume::Volume,
+    registry: &dyn permguard_host::spaces::SpaceStore,
     attested: &[(&'static str, permguard_core::identifier::Identifier)],
     time: &permguard_host::time::TimeGuard,
 ) -> Result<std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>> {
@@ -3736,12 +3746,9 @@ fn opened_spaces(
         .iter()
         .map(|(_, identifier)| identifier.clone())
         .collect();
-    let reconciled = permguard_host::spaces::open(
-        &permguard_host::spaces::VolumeSpaces::new(volume),
-        &configured,
-        time.now_secs().saturating_mul(1000),
-    )
-    .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let reconciled =
+        permguard_host::spaces::open(registry, &configured, time.now_secs().saturating_mul(1000))
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
     for space in &reconciled.added {
         tracing::info!(
             event.name = "host.space_added",
@@ -4247,26 +4254,26 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
 
 impl Composition {
     /// The platform record the Host holds (`req1-iam-community.md` Platform Plane, Held): on a
-    /// volume `host/platform.cbor`; on the shared backend, held in memory and read again at every
-    /// start until its row of the Host's shared state (WP-17). Each document it follows, and each
-    /// it refuses, is in the Host's trail.
+    /// volume `host/platform.cbor`; on the shared backend a row of the Host's shared state,
+    /// written under its lease. Each document it follows, and each it refuses, is in the Host's
+    /// trail.
     fn platform_record(
         &self,
         config: &Config,
         volume: Option<&permguard_host::storage::volume::Volume>,
+        shared: Option<&permguard_host::backend::Shared>,
         trail: &Arc<permguard_host::audit::Engine>,
     ) -> Result<permguard_host::platform::HeldPlatform> {
         use permguard_host::platform::{HeldPlatform, TrailRecorder, VolumePlatform};
         let named = config
             .platform()
             .context("`platform` names no Platform Plane")?;
-        let held = match volume {
-            Some(volume) => HeldPlatform::kept_in(
-                named.identifier().clone(),
-                Arc::new(VolumePlatform::new(volume.root())),
-            ),
-            None => HeldPlatform::in_memory(named.identifier().clone()),
+        let store: Arc<dyn permguard_host::platform::PlatformStore> = match (volume, shared) {
+            (Some(volume), _) => Arc::new(VolumePlatform::new(volume.root())),
+            (None, Some(shared)) => Arc::clone(&shared.platform),
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
+        let held = HeldPlatform::kept_in(named.identifier().clone(), store);
         Ok(held.recording(Arc::new(TrailRecorder(Arc::clone(trail)))))
     }
 }

@@ -81,6 +81,7 @@ pub fn volume(
         stores: Vec::new(),
     };
     host(volume, connected, &sealer, &mut imported)?;
+    host_state(volume, database, &mut imported)?;
     control_plane(config, connected, &sealer, &mut imported)?;
     authority_plane(volume, database, &mut imported)?;
     streams(volume, connected, &mut imported)?;
@@ -88,6 +89,45 @@ pub fn volume(
         bail!("the database keeps no import of this volume under way: another wrote to it");
     }
     Ok(imported)
+}
+
+/// The Host's state a volume keeps under `host/`: the space registry, each space's last
+/// `security_seq` and the platform record, into the Host's shared state.
+fn host_state(volume: &Volume, database: &pg::Database, imported: &mut Imported) -> Result<()> {
+    use permguard_host::platform::PlatformStore as _;
+    use permguard_host::spaces::SpaceStore as _;
+
+    let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
+        .load()
+        .map_err(anyhow::Error::msg)
+        .context("reading the space registry")?
+        .unwrap_or_default();
+    let platform = permguard_host::platform::VolumePlatform::new(volume.root())
+        .load()
+        .map_err(anyhow::Error::msg)
+        .context("reading the platform record")?;
+    let engine = permguard_host::operations::mutation::Mutations::open_offline(
+        volume,
+        permguard_core::build::VERSION,
+    )
+    .map_err(anyhow::Error::msg)
+    .context("opening the mutation journal")?;
+    let counters: Vec<_> = spaces
+        .iter()
+        .filter_map(|space| {
+            engine
+                .last_security_seq(&space.plane_id())
+                .map(|last| (space.plane_id(), last))
+        })
+        .collect();
+    drop(engine);
+    pg::host_state::import(database, &spaces, platform.as_ref(), &counters)
+        .map_err(anyhow::Error::msg)
+        .context("importing the Host's shared state")?;
+    imported.carried("spaces", spaces.iter().count());
+    imported.carried("security_seq", counters.len());
+    imported.carried("platform", usize::from(platform.is_some()));
+    Ok(())
 }
 
 /// Refuses a volume a start on files has something left to settle on: an operation the mutation
@@ -537,34 +577,6 @@ fn authority_plane(
     .map_err(said)
     .context("importing the successions")?;
     imported.carried("successions", successions.items.len());
-    // The space's `security_seq` is the Host's row on a volume: the shared backend's counter
-    // continues from the last number a committed mutation took.
-    let space = permguard_host::spaces::space_at(
-        volume.root(),
-        permguard_core::identifier::Kind::AuthorityPlane,
-    )
-    .map_err(anyhow::Error::msg)?
-    .context("the Authority Plane's space")?;
-    let engine = permguard_host::operations::mutation::Mutations::open_offline(
-        volume,
-        permguard_core::build::VERSION,
-    )
-    .map_err(anyhow::Error::msg)
-    .context("opening the mutation journal")?;
-    let last = engine.last_security_seq(&space.plane_id());
-    drop(engine);
-    if let Some(last) = last {
-        let table = PostgresTable::<permguard_authority_plane::security::Taken>::new(
-            database.clone(),
-            permguard_authority_plane::security::STORE,
-        );
-        let taken = permguard_authority_plane::security::Counter::Table(std::sync::Arc::new(table));
-        taken
-            .keep(None, last, "import", 0)
-            .map_err(said)
-            .context("importing the security_seq")?;
-    }
-    imported.carried("security_seq", usize::from(last.is_some()));
     let (revoked, _) = FileTable::<permguard_authority_plane::revocations::Revoked>::open(
         &dir,
         permguard_authority_plane::revocations::DIRECTORY,

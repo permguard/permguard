@@ -3183,6 +3183,7 @@ dependencies = [
  "postgres",
  "rustls",
  "serde_json",
+ "serde_norway",
  "tokio",
  "tokio-postgres-rustls",
  "zeroize",

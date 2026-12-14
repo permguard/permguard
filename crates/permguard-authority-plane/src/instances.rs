@@ -113,10 +113,11 @@ fn instance_feeding(
         registry: Arc::new(PostgresTokens::new(database.clone())),
         rights: Arc::new(PostgresTable::new(database.clone(), crate::rights::STORE)),
         moves: Arc::new(PostgresTable::new(database.clone(), crate::rights::MOVES)),
-        security: crate::security::Counter::Table(Arc::new(PostgresTable::new(
-            database.clone(),
-            crate::security::STORE,
-        ))),
+        // The space's row of the Host's shared state, raised by the database's mutation engine.
+        security: crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
+            Arc::new(permguard_postgres::testing::engine(database.clone())),
+            permguard_host::spaces::PlaneId::from_bytes([4; 16]),
+        )),
         plans: Arc::new(PostgresTable::new(
             database.clone(),
             crate::authority::PLANS_STORE,

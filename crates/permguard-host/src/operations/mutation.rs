@@ -530,8 +530,8 @@ pub trait Engine: Send + Sync {
 
     /// The next number of `space`'s `security_seq` for the operation `applying` names, raised in
     /// that operation (`req1-iam-community.md` Restore and clone): `None` from an engine that
-    /// keeps none. The engine of a volume keeps it; the shared backend's row is the Host's shared
-    /// state's (WP-17).
+    /// keeps none. The engine of a volume keeps it in its journal, the shared backend's in the
+    /// space's row of the Host's shared state.
     fn security_seq(
         &self,
         _applying: &Applying<'_>,

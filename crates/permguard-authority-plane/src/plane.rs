@@ -97,7 +97,6 @@ pub struct AuthorityStores {
     pub rights: Arc<dyn Table<Entry>>,
     pub moves: Arc<dyn Table<crate::rights::Move>>,
     pub authorities: Arc<dyn Table<Trusted>>,
-    pub security: Arc<dyn Table<crate::security::Taken>>,
     /// The authorities' document every replica serves.
     pub published: Arc<dyn Table<crate::authority::Published>>,
     /// The plans of the changes under `operations.dual_control`.
@@ -221,6 +220,14 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         Arc<dyn Table<crate::revocations::Revoked>>,
         Arc<dyn Table<crate::successions::Held>>,
     );
+    // The space's `security_seq` is the Host's row of the space, on either backend.
+    let Some(security) = registration.security_seq().map(crate::security::Counter) else {
+        fail(
+            "its state does not open",
+            &"its space keeps no security_seq",
+        );
+        return None;
+    };
     let (
         accounts,
         registry,
@@ -239,7 +246,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             Arc::clone(&stores.rights),
             Arc::clone(&stores.authorities),
             Arc::clone(&stores.moves),
-            crate::security::Counter::Table(Arc::clone(&stores.security)),
+            security.clone(),
             Arc::clone(&stores.published),
             Arc::clone(&stores.plans),
             Arc::clone(&stores.revocations),
@@ -268,11 +275,6 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                 )
                 .map_err(|error| format!("its moves do not open: {error}"))?
                 .0;
-                // The space's `security_seq` is the Host's row on a volume.
-                let security = registration
-                    .security_seq()
-                    .map(crate::security::Counter::Space)
-                    .ok_or("its space keeps no security_seq")?;
                 let published = state::files::FileTable::<crate::authority::Published>::open(
                     &dir,
                     crate::authority::PUBLISHED_DIRECTORY,
@@ -307,7 +309,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                     rights as _,
                     trusted as _,
                     moves as _,
-                    security,
+                    security.clone(),
                     published as _,
                     plans as _,
                     revocations as _,

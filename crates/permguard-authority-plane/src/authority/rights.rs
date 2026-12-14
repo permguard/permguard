@@ -1544,9 +1544,6 @@ impl Authority {
                 )
                 .map_err(state_failure)?;
         }
-        self.counter
-            .keep(Some(applying), taken, principal, now)
-            .map_err(state_failure)?;
         let revoked = self.revoke_changed(before, &plan.after, principal, now)?;
         Ok(Wrote { revision, revoked })
     }

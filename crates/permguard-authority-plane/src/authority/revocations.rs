@@ -147,31 +147,17 @@ impl Authority {
     }
 
     /// Records `revocation`, a security mutation of its own, with the space's next
-    /// `security_seq`: answers the number, which the change keeps once it has written
-    /// ([`Self::keep_seq`]).
+    /// `security_seq`, raised in the change's own operation.
     pub(super) fn revocation_recorded(
         &self,
         applying: &Applying<'_>,
         principal: &str,
         tenant: Tenant,
         revocation: &Revocation,
-    ) -> Result<SecuritySeq, Failure<AccountsError>> {
+    ) -> Result<(), Failure<AccountsError>> {
         let taken = self.counter.next(applying).map_err(state_failure)?;
         self.record_revocation(applying, principal, tenant, revocation, taken, 1, 1)?;
-        Ok(taken)
-    }
-
-    /// Keeps `taken` as the last `security_seq` taken, inside the change `applying` names.
-    pub(super) fn keep_seq(
-        &self,
-        applying: &Applying<'_>,
-        taken: SecuritySeq,
-        by: &str,
-        now: u64,
-    ) -> Result<(), Failure<AccountsError>> {
-        self.counter
-            .keep(Some(applying), taken, by, now)
-            .map_err(state_failure)
+        Ok(())
     }
 
     /// Whether `identifier` is a Host revoked, or one of `keys` denied: no token is issued to it.
@@ -266,7 +252,7 @@ impl Authority {
                 Ok(())
             },
             |applying| {
-                let taken = self.revocation_recorded(
+                self.revocation_recorded(
                     applying,
                     &principal,
                     Tenant::Administration,
@@ -281,7 +267,6 @@ impl Authority {
                         now,
                     )
                     .map_err(state_failure)?;
-                self.keep_seq(applying, taken, &principal, now)?;
                 let revoked = self.revoke(
                     None,
                     &|token: &IssuedToken| token.subject == subject,

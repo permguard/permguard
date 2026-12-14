@@ -4,12 +4,13 @@
 //! The PostgreSQL side of the second storage backend (`1-architecture/8` Storage backends):
 //! what every store contract implemented on PostgreSQL is built on.
 //!
-//! | Module       | What it is                                                                      |
-//! | ------------ | ------------------------------------------------------------------------------- |
-//! | [`database`] | the connections, their TLS, and the unit of work: one `SERIALIZABLE` transaction |
-//! | [`schema`]   | the versioned schema, forward only, checked at start                            |
-//! | [`lease`]    | a lease with a generation, checked inside the transaction that writes under it  |
-//! | [`time`]     | the clock's high-water mark, the first store contract kept here                 |
+//! | Module         | What it is                                                                          |
+//! | -------------- | ----------------------------------------------------------------------------------- |
+//! | [`database`]   | the connections, their TLS, and the unit of work: one `SERIALIZABLE` transaction    |
+//! | [`schema`]     | the versioned schema, forward only, checked at start                                |
+//! | [`lease`]      | a lease with a generation, checked inside the transaction that writes under it      |
+//! | [`host_state`] | the Host's shared state: its spaces and its platform record, under the Host's lease |
+//! | [`time`]       | the clock's high-water mark, the first store contract kept here                     |
 //!
 //! The store contracts are synchronous, as the file backend's calls are, and are called from
 //! threads that drive asynchronous tasks. So this crate uses the synchronous client, and a call
@@ -32,6 +33,7 @@ pub mod deployment;
 pub mod gate;
 pub mod held;
 pub mod holds;
+pub mod host_state;
 pub mod identity;
 pub mod jobs;
 pub mod lease;

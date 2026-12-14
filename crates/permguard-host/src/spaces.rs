@@ -278,17 +278,26 @@ impl Spaces {
             }
             let space = Space::new(plane_id, identifier)
                 .ok_or_else(|| format!("the space {plane_id} names `{text}`, no Plane"))?;
-            if spaces
-                .iter()
-                .any(|held| held.plane_id == plane_id || held.identifier == space.identifier)
-            {
-                return Err(format!(
-                    "the space registry holds {plane_id} or `{text}` twice"
-                ));
-            }
             spaces.push(space);
         }
         map.finish().map_err(corrupt)?;
+        Self::from_spaces(spaces)
+    }
+
+    /// The registry of `spaces`, as a store that keeps them one by one reads them back: refused
+    /// when it holds a plane id or an identifier twice.
+    pub fn from_spaces(mut spaces: Vec<Space>) -> Result<Self, String> {
+        for (at, space) in spaces.iter().enumerate() {
+            if spaces[..at]
+                .iter()
+                .any(|held| held.plane_id == space.plane_id || held.identifier == space.identifier)
+            {
+                return Err(format!(
+                    "the space registry holds {} or `{}` twice",
+                    space.plane_id, space.identifier
+                ));
+            }
+        }
         spaces.sort_by_key(Space::plane_id);
         Ok(Self { spaces })
     }
@@ -359,7 +368,7 @@ impl fmt::Display for Mismatch {
 impl std::error::Error for Mismatch {}
 
 /// Where the space registry is kept: what both backends implement, the volume's here and
-/// `postgresql-s3`'s with the Host's shared state.
+/// `postgresql-s3`'s with the Host's shared state (`permguard-postgres` `host_state`).
 pub trait SpaceStore: Send + Sync {
     /// The registry, or `None` before the Host's first start.
     fn load(&self) -> Result<Option<Spaces>, String>;
@@ -511,7 +520,7 @@ impl SecurityCounter {
     }
 
     /// The number the operation `applying` names takes, the same each time it asks: `None` on an
-    /// engine that keeps no counter, the shared backend's (WP-17).
+    /// engine that keeps no counter.
     pub fn next(
         &self,
         applying: &crate::operations::mutation::Applying<'_>,
@@ -534,9 +543,12 @@ pub fn open(
     configured: &[Identifier],
     unix_millis: u64,
 ) -> Result<Reconciled, OpenError> {
+    // The lease first, then the registry: an instance that holds it reads the registry no other
+    // instance is adding to.
+    let lease = store.lease();
     let held = store.load().map_err(OpenError::Store)?.unwrap_or_default();
     let reconciled = held
-        .reconcile(configured, store.lease(), || PlaneId::mint(unix_millis))
+        .reconcile(configured, lease, || PlaneId::mint(unix_millis))
         .map_err(OpenError::Mismatch)?;
     if !reconciled.added.is_empty() {
         store.store(&reconciled.spaces).map_err(OpenError::Store)?;

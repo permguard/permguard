@@ -1626,18 +1626,17 @@ impl Registration {
         }))
     }
 
-    /// The space this Plane runs in, its plane id and identifier, as the Host's registry holds it:
-    /// `None` on a Host with no volume until its shared state keeps the registry (WP-17).
+    /// The space this Plane runs in, its plane id and identifier, as the Host's registry holds it,
+    /// on a volume or in the Host's shared state: `None` for a Plane registered with no space.
     pub fn space(&self) -> Option<&crate::spaces::Space> {
         self.space.as_ref()
     }
 
     /// The `security_seq` of this Plane's space, which every security mutation it makes takes the
-    /// next number of in its own operation: `None` without a space, or on a Host whose engine keeps
-    /// none, the shared backend's being the Host's shared state's (WP-17).
+    /// next number of in its own operation: the journal's on a volume, the space's row of the
+    /// Host's shared state on `postgresql-s3`; `None` without a space or a mutation engine.
     pub fn security_seq(&self) -> Option<crate::spaces::SecurityCounter> {
-        let (Some(space), Some(engine), Some(_)) = (&self.space, &self.mutations, &self.volume)
-        else {
+        let (Some(space), Some(engine)) = (&self.space, &self.mutations) else {
             return None;
         };
         Some(crate::spaces::SecurityCounter::new(
@@ -2459,8 +2458,7 @@ impl MutationHandle {
 
     /// The number of the space's `security_seq` the operation `applying` names takes, a security
     /// mutation of a registered type (`req1-iam-community.md` Restore and clone): its outcome
-    /// record carries it. `None` on a Host that keeps no counter for the space, the shared
-    /// backend's row being the Host's shared state's (WP-17).
+    /// record carries it. `None` on a handle numbered by no space.
     pub fn security_seq(
         &self,
         applying: &crate::operations::mutation::Applying<'_>,

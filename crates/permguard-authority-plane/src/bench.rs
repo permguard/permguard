@@ -409,7 +409,7 @@ fn open_bench(
         FileTable::<rights::Move>::open(&dir, rights::MOVES_DIRECTORY, Options::default())
             .expect("moves");
     // The space's `security_seq`: the Host's row, raised by the engine in each operation.
-    let security = crate::security::Counter::Space(permguard_host::spaces::SecurityCounter::new(
+    let security = crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
         Arc::clone(&engine) as Arc<dyn permguard_host::operations::mutation::Engine>,
         permguard_host::spaces::PlaneId::from_bytes([4; 16]),
     ));

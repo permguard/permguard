@@ -10,6 +10,7 @@
 //!   the caller's validation
 //!   the operation's row
 //!   the domain write, inside this transaction: the token carries it
+//!     a security mutation's number, its space's `permguard_security_seq` row raised
 //!   the revision and the answer in the operation's row
 //!   its audit records `intent` and `applied`, one after the other
 //! COMMIT
@@ -41,6 +42,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use permguard_core::security::SecuritySeq;
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
 use permguard_host::operations::journal::{Initiator, OperationId};
 use permguard_host::operations::mutation::{
@@ -63,6 +65,8 @@ struct Running {
     operation_id: OperationId,
     /// Whether its intent is written already: by a record of its facts, which it precedes.
     intent: bool,
+    /// The number of each space's `security_seq` it took, so it asks again and gets the same.
+    numbered: Vec<([u8; 16], SecuritySeq)>,
 }
 
 thread_local! {
@@ -295,6 +299,7 @@ impl PostgresMutations {
                 target: begin.target.clone(),
                 operation_id,
                 intent: false,
+                numbered: Vec::new(),
             });
         });
         // What the domain write asks done when the attempt ends: told `true` after the commit,
@@ -539,5 +544,59 @@ impl Engine for PostgresMutations {
 
     fn subsystem(&self, name: &str) -> Subsystem {
         crate::gate::PostgresGate::subsystem(self.database.clone(), name)
+    }
+
+    /// The next number of `space`'s `security_seq`: its row of `permguard_security_seq` raised in
+    /// the operation's transaction, never a database sequence, so a mutation rolled back takes no
+    /// number. The row stays locked to the commit: the security mutations of one space take their
+    /// numbers one at a time, in the order they commit. An operation asks once per space and is
+    /// answered the same number again.
+    fn security_seq(
+        &self,
+        applying: &Applying<'_>,
+        space: &permguard_host::spaces::PlaneId,
+    ) -> Result<Option<SecuritySeq>, String> {
+        let space = *space.as_bytes();
+        let running = |numbered: Option<SecuritySeq>| {
+            RUNNING.with(|running| {
+                let mut running = running.borrow_mut();
+                let running = running
+                    .as_mut()
+                    .filter(|running| running.operation_id == applying.operation_id())
+                    .ok_or("no operation of this engine is being applied")?;
+                if let Some(taken) = numbered {
+                    running.numbered.push((space, taken));
+                }
+                Ok::<_, String>(
+                    running
+                        .numbered
+                        .iter()
+                        .find(|(held, _)| *held == space)
+                        .map(|(_, taken)| *taken),
+                )
+            })
+        };
+        if let Some(taken) = running(None)? {
+            return Ok(Some(taken));
+        }
+        let unit = applying
+            .unit::<Unit>()
+            .ok_or("the operation is not applied by this backend's engine")?;
+        let row = unit
+            .query_one(
+                "INSERT INTO permguard_security_seq AS held (plane_id, epoch, number)
+                 VALUES ($1, 0, 1)
+                 ON CONFLICT (plane_id) DO UPDATE SET number = held.number + 1
+                 RETURNING epoch, number",
+                &[&space.as_slice()],
+            )
+            .map_err(|error| format!("raising the space's security_seq: {error}"))?;
+        let (epoch, number): (i64, i64) = (row.get(0), row.get(1));
+        let taken = u64::try_from(epoch)
+            .ok()
+            .zip(u64::try_from(number).ok())
+            .and_then(|(epoch, number)| SecuritySeq::new(epoch, number))
+            .ok_or("the space's security_seq holds no place")?;
+        running(Some(taken)).map(|_| Some(taken))
     }
 }

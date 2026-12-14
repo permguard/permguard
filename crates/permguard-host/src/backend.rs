@@ -23,6 +23,8 @@
 //! | the audit trails              | [`Trails`]                                       |
 //! | the catalog                   | [`Catalog`](permguard_core::catalog::Catalog)    |
 //! | the mutation engine           | [`Engine`], made over the audit's [`Projection`] |
+//! | the space registry            | [`SpaceStore`], under the Host's lease           |
+//! | the platform record           | [`PlatformStore`], under the Host's lease        |
 
 use std::sync::Arc;
 
@@ -37,10 +39,16 @@ use crate::keys::registry::Home;
 use crate::keys::slots::SlotStore;
 use crate::membership::store::MemberStore;
 use crate::operations::mutation::{Engine, Projection};
+use crate::platform::PlatformStore;
 use crate::secrets::sealed::Sealer;
 use crate::secrets::{DeliveredKeys, WitnessStore};
 use crate::session::peers::SeenStore;
+use crate::spaces::SpaceStore;
 use crate::time::ClockMark;
+
+/// The space registry of a backend, opened for one start: the lease it takes to add a space is
+/// held until the store is dropped.
+pub type Spaces = Box<dyn Fn() -> Box<dyn SpaceStore> + Send + Sync>;
 
 /// The mutation engine of a backend, made once the audit engine it projects through exists.
 pub type Mutations = Box<dyn Fn(Arc<dyn Projection>) -> Arc<dyn Engine> + Send + Sync>;
@@ -121,6 +129,10 @@ pub struct Shared {
     /// The catalog of zones and ledgers the Control Plane serves.
     pub catalog: Arc<dyn permguard_core::catalog::Catalog>,
     pub mutations: Mutations,
+    /// The space registry, a table of the Host's shared state written under its lease.
+    pub spaces: Spaces,
+    /// The platform record, a row of the Host's shared state written under its lease.
+    pub platform: Arc<dyn PlatformStore>,
     /// What the stores of other crates are made of over the same connection, each found by its
     /// type: the stream consumers' runs, a Plane's stores. Every store of the process is over the
     /// one database and the one bucket.

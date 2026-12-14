@@ -111,9 +111,6 @@ impl Authority {
                         now,
                     )
                     .map_err(state_failure)?;
-                self.counter
-                    .keep(Some(applying), taken, &principal, now)
-                    .map_err(state_failure)?;
                 Ok(Applied {
                     revision: revised.revision,
                     target: Some(target.clone()),

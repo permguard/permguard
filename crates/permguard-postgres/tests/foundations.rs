@@ -1009,3 +1009,44 @@ fn a_transaction_scope_held_past_the_bound_is_refused() {
         .expect("the database answered")
         .expect("let go, the scope is taken");
 }
+
+/// ARCH-010 and SEC-048 on this backend: the resource profile is a namespace, never a storage
+/// dimension: no table and no column of the schema names a profile, while the rows that keep a
+/// selector or a reference keep it whole, `profile/native` inside it.
+#[test]
+fn arch_010_no_table_or_column_of_the_shared_backend_is_a_profile() {
+    let Some(server) = server("arch_010_no_table_or_column_of_the_shared_backend_is_a_profile")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let named: Vec<String> = scratch
+        .database
+        .write(|transaction| {
+            Ok(transaction
+                .query(
+                    "SELECT table_name || '.' || column_name FROM information_schema.columns
+                     WHERE table_schema = current_schema()
+                       AND (table_name ILIKE '%profile%' OR column_name ILIKE '%profile%')",
+                    &[],
+                )?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .expect("read");
+    assert!(named.is_empty(), "a profile dimension: {named:?}");
+    let tables: i64 = scratch
+        .database
+        .write(|transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT count(*) FROM information_schema.tables
+                     WHERE table_schema = current_schema() AND table_name LIKE 'permguard_%'",
+                    &[],
+                )?
+                .get(0))
+        })
+        .expect("read");
+    assert!(tables > 0, "the schema was read where the backend keeps it");
+}

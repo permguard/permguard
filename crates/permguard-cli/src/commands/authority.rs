@@ -1156,9 +1156,33 @@ fn bootstrap(
                     .ok()
             })
             .ok_or_else(|| Failure::unavailable("the backend holds no Authority Plane state"))?;
+        // The Authority Plane's space, as the Host's shared state registers it at its first start.
+        let space = (backend.spaces)()
+            .load()
+            .map_err(Failure::unavailable)?
+            .and_then(|spaces| {
+                spaces
+                    .iter()
+                    .find(|space| space.identifier() == &configured)
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                Failure::usage(format!(
+                    "the `{}` backend holds no Authority Plane: start the server with the \
+                     Authority Plane once",
+                    backend.backend
+                ))
+            })?;
         let engine = backend
             .offline_engine(permguard_core::build::VERSION)
             .map_err(Failure::unavailable)?;
+        // The space's `security_seq`: its row of the Host's shared state, raised in the operation.
+        let security = permguard_authority_plane::security::Counter(
+            permguard_host::spaces::SecurityCounter::new(
+                std::sync::Arc::clone(&engine),
+                space.plane_id(),
+            ),
+        );
         let mutations = permguard_host::composition::MutationHandle::over(
             engine,
             permguard_authority_plane::accounts::DOMAIN,
@@ -1170,9 +1194,7 @@ fn bootstrap(
                 rights: std::sync::Arc::clone(&stores.rights),
                 moves: std::sync::Arc::clone(&stores.moves),
                 authorities: std::sync::Arc::clone(&stores.authorities),
-                security: permguard_authority_plane::security::Counter::Table(
-                    std::sync::Arc::clone(&stores.security),
-                ),
+                security,
                 plans: std::sync::Arc::clone(&stores.plans),
                 revocations: std::sync::Arc::clone(&stores.revocations),
                 issuing: permguard_authority_plane::issuing::Issuing::Database(
@@ -1261,7 +1283,7 @@ fn bootstrap(
             .map_err(Failure::unavailable)?,
         );
         // The space's `security_seq`: the Host's row, raised by the engine in the operation.
-        let security = permguard_authority_plane::security::Counter::Space(
+        let security = permguard_authority_plane::security::Counter(
             permguard_host::spaces::SecurityCounter::new(
                 std::sync::Arc::clone(&engine) as _,
                 space.plane_id(),

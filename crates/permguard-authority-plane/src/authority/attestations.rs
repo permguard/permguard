@@ -23,7 +23,6 @@ use std::collections::BTreeMap;
 use permguard_core::authz::{Actor, operations};
 use permguard_core::extension::Owner;
 use permguard_core::identifier::Tenant;
-use permguard_core::security::SecuritySeq;
 use permguard_core::{ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
@@ -641,7 +640,7 @@ impl Authority {
                     )
                     .map_err(failure)?;
                 let denied = self.crl_denials(&judged.after, now)?;
-                let taken = self.record_authorities(
+                self.record_authorities(
                     applying,
                     &principal,
                     &[(before.as_ref(), &after)],
@@ -657,9 +656,6 @@ impl Authority {
                         &principal,
                         now,
                     )
-                    .map_err(state_failure)?;
-                self.counter
-                    .keep(Some(applying), taken, &principal, now)
                     .map_err(state_failure)?;
                 let revoked = self.revoke_moved(&judged.after, &principal, now)?;
                 Ok(Applied {
@@ -884,7 +880,7 @@ impl Authority {
                     })
                     .collect();
                 let denied = self.crl_denials(&judged.after, now)?;
-                let taken = self.record_authorities(
+                self.record_authorities(
                     applying,
                     &principal,
                     &recorded,
@@ -900,9 +896,6 @@ impl Authority {
                         &principal,
                         now,
                     )
-                    .map_err(state_failure)?;
-                self.counter
-                    .keep(Some(applying), taken, &principal, now)
                     .map_err(state_failure)?;
                 let revoked = self.revoke_moved(&judged.after, &principal, now)?;
                 Ok(Applied {
@@ -1148,7 +1141,7 @@ impl Authority {
     /// Records each authority a change writes, whole before and after, its certificates whole,
     /// and each key its CRL denies, with the space's next `security_seq`, in the trail of its
     /// owner's tenant, `administration` for the platform's, before the change writes anything: a
-    /// replay rebuilds it. Answers the number taken, which the change keeps once it has written.
+    /// replay rebuilds it.
     pub(super) fn record_authorities(
         &self,
         applying: &Applying<'_>,
@@ -1156,7 +1149,7 @@ impl Authority {
         changes: &[(Option<&Trusted>, &Trusted)],
         approval: Option<&plans::Approval>,
         denied: &[Revoked],
-    ) -> Result<SecuritySeq, Failure<AccountsError>> {
+    ) -> Result<(), Failure<AccountsError>> {
         let taken = self.counter.next(applying).map_err(state_failure)?;
         let parts = (changes.len() + denied.len()) as u64;
         for (part, (before, after)) in changes.iter().enumerate() {
@@ -1208,7 +1201,7 @@ impl Authority {
                 parts,
             )?;
         }
-        Ok(taken)
+        Ok(())
     }
 }
 
